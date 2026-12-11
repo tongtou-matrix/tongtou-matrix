@@ -52,6 +52,7 @@ func TestPublicTreeHygiene(t *testing.T) {
 	}
 	forbidden = append(forbidden, closed...)
 	bareCommand := join("n", "mx")
+	bareUpperCommand := join("NM", "X")
 	legacyDesign := join("DES", "IGN.md")
 	forbidden = append(forbidden, legacyDesign)
 
@@ -76,7 +77,7 @@ func TestPublicTreeHygiene(t *testing.T) {
 				t.Errorf("forbidden marker %q in path %s", marker, rel)
 			}
 		}
-		if containsWord(rel, bareCommand) {
+		if containsWord(rel, bareCommand) || containsWord(rel, bareUpperCommand) {
 			t.Errorf("legacy command in path %s", rel)
 		}
 		if rel == legacyDesign || strings.HasSuffix(rel, "/"+legacyDesign) {
@@ -94,6 +95,15 @@ func TestPublicTreeHygiene(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if filepath.Ext(rel) == ".go" {
+			lines := bytes.Count(data, []byte{'\n'})
+			if len(data) > 0 && data[len(data)-1] != '\n' {
+				lines++
+			}
+			if lines > 500 {
+				t.Errorf("Go file exceeds 500 lines: %s (%d)", rel, lines)
+			}
+		}
 		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 			return nil
 		}
@@ -102,7 +112,7 @@ func TestPublicTreeHygiene(t *testing.T) {
 				t.Errorf("forbidden marker %q in %s", marker, rel)
 			}
 		}
-		if containsWord(string(data), bareCommand) {
+		if containsWord(string(data), bareCommand) || containsWord(string(data), bareUpperCommand) {
 			t.Errorf("legacy command in %s", rel)
 		}
 		return nil

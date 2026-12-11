@@ -116,7 +116,7 @@ func TestMCPInitializeNotificationPingAndToolsList(t *testing.T) {
 	if err := json.Unmarshal(listEnv.Result, &listed); err != nil {
 		t.Fatal(err)
 	}
-	wantNames := []string{"tongtou_status", "tongtou_evidence_list", "tongtou_evidence_verify", "tongtou_diff_page"}
+	wantNames := []string{"tongtou_status", "tongtou_seats", "tongtou_redact", "tongtou_verify", "tongtou_observe", "tongtou_evidence_list", "tongtou_evidence_verify", "tongtou_diff_page"}
 	if len(listed.Tools) != len(wantNames) {
 		t.Fatalf("want %d tools, got %d", len(wantNames), len(listed.Tools))
 	}

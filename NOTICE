@@ -1,0 +1,15 @@
+Tongtou Matrix
+Copyright 2026 Tongtou Matrix Contributors
+
+The Tongtou Matrix source in this distribution is licensed under the
+Functional Source License, Version 1.1, Apache 2.0 Future License
+(FSL-1.1-Apache-2.0). See LICENSE for the complete terms and future
+license grant. This is Fair Source software; FSL is not an OSI-approved
+open source license.
+
+Third-party dependency:
+  golang.org/x/sys — BSD-3-Clause
+  Copyright The Go Authors. All rights reserved.
+  https://cs.opensource.google/go/x/sys
+
+The third-party dependency retains its own license and copyright notices.

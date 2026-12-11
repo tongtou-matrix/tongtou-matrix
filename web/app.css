@@ -66,6 +66,10 @@ body { margin: 0; background: var(--bg); color: var(--ink); -webkit-font-smoothi
 .brand, .header-actions, .hero-row, .card-row, .card-head, .pager {
   display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
 }
+.segmented { display: inline-flex; padding: .18rem; gap: .12rem; border: 1px solid var(--border); border-radius: .62rem; background: var(--surface-2); }
+.segmented button { border: 0; background: transparent; padding: .3rem .62rem; }
+.segmented button[aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, .14); }
+html[data-mode="solo"] .multi-seat-only { display: none; }
 .card-head, .card-row { justify-content: space-between; }
 .brand strong { font-size: .98rem; letter-spacing: -.01em; }
 .mono, .mono-pill, #metrics, #budget, #audit, #snapshot-id, #diff-meta, .diff-list li {
@@ -119,3 +123,10 @@ h2 {
 }
 .diff-list li { font-size: .8rem; color: var(--ink); }
 .card-head + .diff-list { margin-top: .75rem; }
+.readiness-list { list-style: none; padding: 0; margin: .55rem 0 0; }
+.readiness-list li { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .7rem 0; border-top: 1px solid var(--border); }
+.readiness-info { display: grid; gap: .12rem; min-width: 0; overflow-wrap: anywhere; }
+.readiness-info strong { font-size: .9rem; }
+.readiness-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.readiness-actions a { color: var(--accent); font-size: .8rem; text-underline-offset: .16rem; }
+@media (max-width: 640px) { .readiness-list li { align-items: flex-start; flex-direction: column; } }

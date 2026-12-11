@@ -27,6 +27,74 @@ const EVIDENCE_LABELS = {
   independent_pass: ["独立复核通过", "Independent review passed"], baseline_drill_pass: ["仅离线演练通过", "Offline drill only"],
   review_missing: ["独立复核未满足", "Independent review missing"]
 };
+const UI_LABELS = {
+  aggregate: ["聚合与席位", "Aggregate & Seats"], approvals: ["审批与议会", "Approvals & Council"],
+  budget: ["预算与审计", "Budget & Audit"], evidence: ["证据", "Evidence"],
+  dialogue: ["对话", "Dialogue"], diff: ["工作区差异", "Workspace Diff"],
+  transcript: ["本地记录", "Local Transcript"], health: ["本机健康", "Local Health"],
+  readiness: ["本机官方 CLI 与就绪状态", "Local Official CLIs & Readiness"]
+};
+let userLocale = "", latestSnapshot = null;
+function setLabels(zh) {
+  document.documentElement.lang = zh ? "zh-CN" : "en";
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    node.textContent = UI_LABELS[node.dataset.i18n][zh ? 0 : 1];
+  }
+  put("readiness-note", zh ? "发现路径不代表已登录；认证、额度与上游均未核实。" : "A found path is not a login. Auth, quota and upstream are unverified.");
+  put("theme", zh ? "主题" : "Theme");
+}
+function renderReadiness(rows, zh) {
+  const node = byId("seats-readiness");
+  node.replaceChildren();
+  for (const seat of rows || []) {
+    const li = document.createElement("li");
+    const info = document.createElement("div");
+    info.className = "readiness-info";
+    const title = document.createElement("strong");
+    title.textContent = seat.name || "CLI";
+    const status = document.createElement("span");
+    status.className = "meta-line";
+    status.textContent = [seat.installed ? (zh ? "已发现" : "Found") : (zh ? "未发现" : "Not found"),
+      seat.version || "", `${zh ? "认证" : "Auth"}: ${seat.auth_status || "unverified"}`,
+      `${zh ? "额度" : "Quota"}: ${seat.quota_status || "unverified"}`,
+      `${zh ? "上游" : "Upstream"}: ${seat.upstream_status || "unverified"}`].filter(Boolean).join(" · ");
+    info.append(title, status);
+    const actions = document.createElement("div");
+    actions.className = "readiness-actions";
+    if (seat.install_url) {
+      try {
+        const url = new URL(seat.install_url);
+        if (url.protocol === "https:") {
+          const link = document.createElement("a");
+          link.href = url.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = zh ? "官方安装页" : "Official install page";
+          actions.appendChild(link);
+        }
+      } catch (_) {}
+    }
+    if (seat.install_command) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = zh ? "复制安装命令" : "Copy Install Command";
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(seat.install_command);
+          button.textContent = zh ? "已复制" : "Copied";
+        } catch (_) { button.textContent = zh ? "复制失败" : "Copy unavailable"; }
+      });
+      actions.appendChild(button);
+    }
+    li.append(info, actions);
+    node.appendChild(li);
+  }
+  if (!node.children.length) {
+    const li = document.createElement("li");
+    li.textContent = zh ? "本机发现数据暂不可用" : "Local discovery is unavailable";
+    node.appendChild(li);
+  }
+}
 function breakerText(reason, zh) {
   if (!reason || reason === "none") return "";
   return (Object.hasOwn(BREAKER_LABELS, reason) ? BREAKER_LABELS[reason] : ["已安全暂停", "Paused for safety"])[zh ? 0 : 1];
@@ -68,7 +136,9 @@ function renderEvidence(ev, zh) {
   } else { put("evidence-pack", `${ev.pack_id || ""} · ${ev.content_scan_status || ""}`); }
 }
 function render(s) {
-  const zh = s.locale === "zh-CN", snapId = s.snapshot_id || "";
+  latestSnapshot = s;
+  const zh = (userLocale || s.locale) === "zh-CN", snapId = s.snapshot_id || "";
+  setLabels(zh);
   diffState.locale = zh ? "zh-CN" : "en";
   put("version", s.version);
   const snapNode = byId("snapshot-id");
@@ -89,6 +159,7 @@ function render(s) {
   const dlg = s.dialogue;
   if (dlg) {
     const labels = {
+      not_run: zh ? "未运行" : "Not run",
       integrity_failed: zh ? "对话证据完整性失败" : "Dialogue integrity failed",
       unresolved_dissent: zh ? "多席异议未解" : "Unresolved dialogue dissent",
       converged: zh ? "多席对话已收敛" : "Dialogue converged"
@@ -109,6 +180,7 @@ function render(s) {
   put("diff-prev", zh ? "上一页" : "Previous"); put("diff-next", zh ? "下一页" : "Next");
   if (!snapId && diffState.snapshotId) resetDiff();
   put("feedback", s.feedback_prompt?.visible ? s.feedback_prompt.message : "");
+  renderReadiness(s.seats_readiness, zh);
 }
 let token = "";
 try { token = new URLSearchParams(location.hash.slice(1)).get("token") || ""; } catch (_) {}
@@ -122,6 +194,19 @@ byId("theme").addEventListener("click", () => {
   document.documentElement.dataset.theme = theme;
   try { localStorage.setItem(themeKey, theme); } catch (_) {}
 });
+byId("locale").addEventListener("click", () => {
+  userLocale = (userLocale || latestSnapshot?.locale || "en") === "zh-CN" ? "en" : "zh-CN";
+  if (latestSnapshot) render(latestSnapshot);
+  else setLabels(userLocale === "zh-CN");
+});
+function setMode(mode) {
+  document.documentElement.dataset.mode = mode;
+  byId("mode-solo").setAttribute("aria-pressed", String(mode === "solo"));
+  byId("mode-multi").setAttribute("aria-pressed", String(mode === "multi"));
+}
+byId("mode-solo").addEventListener("click", () => setMode("solo"));
+byId("mode-multi").addEventListener("click", () => setMode("multi"));
+setMode("solo");
 let generation = 0, viewSeq = -1, eventId = "", active = false, stopped = false;
 let streamController = null, pollController = null, refreshController = null, pollTimer = null, retryTimer = null;
 const diffState = { snapshotId: "", cursor: "", history: [], nextCursor: "", staleRetried: false, controller: null, locale: "en" };

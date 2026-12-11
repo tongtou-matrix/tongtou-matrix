@@ -16,6 +16,11 @@
     </div>
     <div class="header-actions">
       <span id="local" class="status-chip">Local only · Zero outbound</span>
+      <div class="segmented" role="group" aria-label="View mode">
+        <button id="mode-solo" type="button" aria-pressed="true">Solo</button>
+        <button id="mode-multi" type="button" aria-pressed="false">Multi-Seat</button>
+      </div>
+      <button id="locale" type="button" aria-label="Switch language">EN / 中文</button>
       <button id="theme" type="button">Theme</button>
     </div>
   </header>
@@ -28,20 +33,20 @@
       <p id="task" class="meta-line"></p>
     </section>
     <div class="grid">
-      <section class="card">
-        <h2>Aggregate &amp; Seats</h2>
+      <section class="card multi-seat-only">
+        <h2 data-i18n="aggregate">Aggregate &amp; Seats</h2>
         <div id="metrics" class="metric-value"></div>
         <ul id="seats" class="data-list"></ul>
         <ul id="leases" class="data-list"></ul>
       </section>
-      <section class="card">
-        <h2>Approvals &amp; Council</h2>
+      <section class="card multi-seat-only">
+        <h2 data-i18n="approvals">Approvals &amp; Council</h2>
         <ul id="approvals" class="data-list"></ul>
         <ul id="verdicts" class="data-list"></ul>
         <ul id="locks" class="data-list"></ul>
       </section>
       <section class="card">
-        <h2>Budget &amp; Audit</h2>
+        <h2 data-i18n="budget">Budget &amp; Audit</h2>
         <div class="card-row">
           <div id="budget" class="metric-value"></div>
           <span id="budget-lock-badge" class="badge-pill" hidden></span>
@@ -49,18 +54,18 @@
         <div id="audit" class="meta-line"></div>
       </section>
       <section class="card">
-        <h2>Evidence</h2>
+        <h2 data-i18n="evidence">Evidence</h2>
         <div id="evidence-route" class="metric-value"></div>
         <div id="evidence-pack" class="meta-line mono"></div>
       </section>
-      <section class="card">
-        <h2>Dialogue</h2>
+      <section class="card multi-seat-only">
+        <h2 data-i18n="dialogue">Dialogue</h2>
         <div id="dialogue-status" class="metric-value"></div>
         <div id="dialogue-seats" class="meta-line"></div>
       </section>
       <section class="card card-wide">
         <div class="card-head">
-          <h2>Workspace Diff</h2>
+          <h2 data-i18n="diff">Workspace Diff</h2>
           <div class="pager">
             <span id="diff-meta" class="meta-line mono"></span>
             <button id="diff-prev" type="button" disabled>Previous</button>
@@ -70,14 +75,21 @@
         <ul id="diff-list" class="diff-list"></ul>
       </section>
       <section class="card">
-        <h2>Local Transcript</h2>
+        <h2 data-i18n="transcript">Local Transcript</h2>
         <div id="transcript-mode" class="meta-line"></div>
         <ul id="transcript-list" class="data-list"></ul>
       </section>
       <section class="card">
-        <h2>Local Health</h2>
+        <h2 data-i18n="health">Local Health</h2>
         <div id="health" class="metric-value">Checking…</div>
         <p id="feedback" class="meta-line"></p>
+      </section>
+      <section class="card card-wide">
+        <div class="card-head">
+          <h2 data-i18n="readiness">Local Official CLIs &amp; Readiness</h2>
+          <span id="readiness-note" class="meta-line">Presence is not authentication.</span>
+        </div>
+        <ul id="seats-readiness" class="readiness-list"></ul>
       </section>
     </div>
   </main>

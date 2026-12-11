@@ -6,6 +6,10 @@ import "os"
 
 type packDir struct{}
 
+func openTrustedAnchor(_ string) (*os.File, error) {
+	return nil, ErrUnsupportedPlatformIsolation
+}
+
 func createPackDirectory(_, _ string) (packDir, error) {
 	return packDir{}, ErrUnsupportedPlatformIsolation
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -31,9 +32,13 @@ type DiffQuery struct {
 	Limit      int    `json:"limit,omitempty"`
 }
 
-// ToolProviders binds read-only engine callbacks to the four MCP tools.
+// ToolProviders binds read-only callbacks to the MCP tools.
 type ToolProviders struct {
 	Status         func(ctx context.Context) (any, error)
+	Seats          func(ctx context.Context) (any, error)
+	Redact         func(ctx context.Context, text string) (any, error)
+	Verify         func(ctx context.Context, path string) (any, error)
+	Observe        func(ctx context.Context) (any, error)
 	EvidenceList   func(ctx context.Context) (any, error)
 	EvidenceVerify func(ctx context.Context, packID string) (any, error)
 	DiffPage       func(ctx context.Context, q DiffQuery) (any, error)
@@ -77,6 +82,14 @@ type evidenceVerifyArgs struct {
 	PackID string `json:"pack_id"`
 }
 
+type redactArgs struct {
+	Text string `json:"text"`
+}
+
+type verifyArgs struct {
+	Path string `json:"path"`
+}
+
 type diffPageArgs struct {
 	SnapshotID string `json:"snapshot_id"`
 	Cursor     string `json:"cursor,omitempty"`
@@ -88,6 +101,10 @@ func readOnlyToolDescriptors() []toolDescriptor {
 	emptySchema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
 	return []toolDescriptor{
 		{Name: "tongtou_status", Description: "Return read-only Tongtou Matrix engine status summary.", InputSchema: emptySchema, Annotations: ro},
+		{Name: "tongtou_seats", Description: "Discover local official CLI candidates without executing them.", InputSchema: emptySchema, Annotations: ro},
+		{Name: "tongtou_redact", Description: "Redact supplied text locally without network access.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "maxLength": 65536}}, "required": []string{"text"}, "additionalProperties": false}, Annotations: ro},
+		{Name: "tongtou_verify", Description: "Verify a local evidence pack by absolute path.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"path"}, "additionalProperties": false}, Annotations: ro},
+		{Name: "tongtou_observe", Description: "Return a local read-only health and audit snapshot.", InputSchema: emptySchema, Annotations: ro},
 		{Name: "tongtou_evidence_list", Description: "List available read-only evidence packs.", InputSchema: emptySchema, Annotations: ro},
 		{
 			Name:        "tongtou_evidence_verify",
@@ -134,6 +151,30 @@ func dispatchToolCall(ctx context.Context, p ToolProviders, rawParams json.RawMe
 	switch params.Name {
 	case "tongtou_status":
 		return callNoArgTool(ctx, "tongtou_status", args, p.Status)
+	case "tongtou_seats":
+		return callNoArgTool(ctx, "tongtou_seats", args, p.Seats)
+	case "tongtou_observe":
+		return callNoArgTool(ctx, "tongtou_observe", args, p.Observe)
+	case "tongtou_redact":
+		var in redactArgs
+		if err := decodeStrictObject(args, &in); err != nil || len(in.Text) > 64*1024 {
+			return nil, &rpcError{Code: rpcErrInvalidParams, Message: "ERR_INVALID_PARAMS: invalid redact text"}
+		}
+		if p.Redact == nil {
+			return makeToolErrorResult("ERR_TOOL_UNAVAILABLE", "tongtou_redact provider unavailable"), nil
+		}
+		val, err := p.Redact(ctx, in.Text)
+		return buildToolOutcome(val, err, false)
+	case "tongtou_verify":
+		var in verifyArgs
+		if err := decodeStrictObject(args, &in); err != nil || !filepath.IsAbs(in.Path) || filepath.Clean(in.Path) != in.Path || len(in.Path) > 4096 || hasControlChar(in.Path, false) {
+			return nil, &rpcError{Code: rpcErrInvalidParams, Message: "ERR_INVALID_PARAMS: invalid pack path"}
+		}
+		if p.Verify == nil {
+			return makeToolErrorResult("ERR_TOOL_UNAVAILABLE", "tongtou_verify provider unavailable"), nil
+		}
+		val, err := p.Verify(ctx, in.Path)
+		return buildToolOutcome(val, err, false)
 	case "tongtou_evidence_list":
 		return callNoArgTool(ctx, "tongtou_evidence_list", args, p.EvidenceList)
 	case "tongtou_evidence_verify":

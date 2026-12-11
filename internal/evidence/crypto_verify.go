@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 )
 
 const (
@@ -88,22 +87,11 @@ func TrustedOwnerKey(anchorPath string) (ed25519.PublicKey, error) {
 		subtle.ConstantTimeCompare([]byte(anchorPath), []byte(PinnedTrustAnchorPath)) != 1 {
 		return nil, errors.New("missing or mismatched trust anchor pin")
 	}
-	before, err := os.Lstat(anchorPath)
-	if err != nil {
-		return nil, err
-	}
-	if !before.Mode().IsRegular() || before.Size() > 64*1024 {
-		return nil, errors.New("invalid trust anchor file")
-	}
-	f, err := os.Open(anchorPath)
+	f, err := openTrustedAnchor(anchorPath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	after, err := f.Stat()
-	if err != nil || !os.SameFile(before, after) {
-		return nil, errors.New("trust anchor changed during open")
-	}
 	raw, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
 	if err != nil || len(raw) > 64*1024 {
 		return nil, errors.New("invalid trust anchor size")

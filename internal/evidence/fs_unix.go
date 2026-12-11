@@ -24,6 +24,23 @@ type packDir struct {
 var beforePackReadHook func(string) // deterministic fd versus pathname replacement seam
 var gitProbe = unix.Fstatat
 
+func openTrustedAnchor(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size < 0 || st.Size > 64*1024 {
+		unix.Close(fd)
+		return nil, errors.New("invalid trust anchor file")
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 func checkGitAt(fd int) error {
 	var st unix.Stat_t
 	err := gitProbe(fd, ".git", &st, unix.AT_SYMLINK_NOFOLLOW)

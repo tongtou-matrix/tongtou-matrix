@@ -112,7 +112,7 @@ func (m *MemoryDispatchStore) CheckRelayCredSeat(task, fp, seat string, shared b
 func (m *MemoryDispatchStore) PrepareExternalActionWithRelayCredTx(id, task, seat, kind, key string, cost int64, fp string, shared bool, grant ...DispatchGrant) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.CheckCredentialUnlocked(task, fp, seat, shared); err != nil {
+	if err := m.checkCredentialUnlocked(task, fp, seat, shared); err != nil {
 		return err
 	}
 	if err := m.reserve(id, task, seat, kind, key, cost, grant); err != nil {
@@ -120,7 +120,7 @@ func (m *MemoryDispatchStore) PrepareExternalActionWithRelayCredTx(id, task, sea
 	}
 	return m.bindCredential(task, fp, seat, shared)
 }
-func (m *MemoryDispatchStore) CheckCredentialUnlocked(task, fp, seat string, shared bool) error {
+func (m *MemoryDispatchStore) checkCredentialUnlocked(task, fp, seat string, shared bool) error {
 	if fp == "" || shared {
 		return ErrRelaySharedCredential
 	}

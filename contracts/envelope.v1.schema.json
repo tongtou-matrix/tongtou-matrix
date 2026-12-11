@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tongtou-matrix.github.io/schemas/envelope.v1.json",
+  "title": "Tongtou Matrix Envelope v1 (P0 Open Contract)",
+  "type": "object",
+  "required": ["schema_version", "envelope_id", "task_id", "stage_id", "from_seat", "to_seat", "kind", "data_class", "summary", "created_at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "v1" },
+    "envelope_id": { "type": "string", "minLength": 8, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "task_id": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "stage_id": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "from_seat": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "to_seat": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "kind": { "enum": ["brief", "proposal", "critique", "vote", "verdict", "halt", "handoff"] },
+    "data_class": { "enum": ["P0", "P1", "P2"] },
+    "summary": { "type": "string", "maxLength": 4096, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "artifact_ref": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "artifact_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}

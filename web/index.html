@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tongtou Matrix</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>Tongtou Matrix</strong>
+      <span id="version" class="mono-pill"></span>
+      <span id="snapshot-id" class="mono-pill" hidden></span>
+    </div>
+    <div class="header-actions">
+      <span id="local" class="status-chip">Local only · Zero outbound</span>
+      <button id="theme" type="button">Theme</button>
+    </div>
+  </header>
+  <main>
+    <section class="intro">
+      <div class="hero-row">
+        <h1 id="phase">Prep/Plan</h1>
+        <span id="qa-badge" class="badge-pill" hidden></span>
+      </div>
+      <p id="task" class="meta-line"></p>
+    </section>
+    <div class="grid">
+      <section class="card">
+        <h2>Aggregate &amp; Seats</h2>
+        <div id="metrics" class="metric-value"></div>
+        <ul id="seats" class="data-list"></ul>
+        <ul id="leases" class="data-list"></ul>
+      </section>
+      <section class="card">
+        <h2>Approvals &amp; Council</h2>
+        <ul id="approvals" class="data-list"></ul>
+        <ul id="verdicts" class="data-list"></ul>
+        <ul id="locks" class="data-list"></ul>
+      </section>
+      <section class="card">
+        <h2>Budget &amp; Audit</h2>
+        <div class="card-row">
+          <div id="budget" class="metric-value"></div>
+          <span id="budget-lock-badge" class="badge-pill" hidden></span>
+        </div>
+        <div id="audit" class="meta-line"></div>
+      </section>
+      <section class="card">
+        <h2>Evidence</h2>
+        <div id="evidence-route" class="metric-value"></div>
+        <div id="evidence-pack" class="meta-line mono"></div>
+      </section>
+      <section class="card">
+        <h2>Dialogue</h2>
+        <div id="dialogue-status" class="metric-value"></div>
+        <div id="dialogue-seats" class="meta-line"></div>
+      </section>
+      <section class="card card-wide">
+        <div class="card-head">
+          <h2>Workspace Diff</h2>
+          <div class="pager">
+            <span id="diff-meta" class="meta-line mono"></span>
+            <button id="diff-prev" type="button" disabled>Previous</button>
+            <button id="diff-next" type="button" disabled>Next</button>
+          </div>
+        </div>
+        <ul id="diff-list" class="diff-list"></ul>
+      </section>
+      <section class="card">
+        <h2>Local Transcript</h2>
+        <div id="transcript-mode" class="meta-line"></div>
+        <ul id="transcript-list" class="data-list"></ul>
+      </section>
+      <section class="card">
+        <h2>Local Health</h2>
+        <div id="health" class="metric-value">Checking…</div>
+        <p id="feedback" class="meta-line"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

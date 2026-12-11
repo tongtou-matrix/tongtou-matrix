@@ -1,0 +1,192 @@
+package arch_test
+
+import (
+	"bufio"
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate architecture test")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "../.."))
+}
+
+func TestPublicTreeHygiene(t *testing.T) {
+	root := repositoryRoot(t)
+	license, err := os.ReadFile(filepath.Join(root, "LICENSE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"FSL-1.1-Apache-2.0", "Tongtou Matrix Contributors"} {
+		if !bytes.Contains(license, []byte(required)) {
+			t.Errorf("LICENSE missing %q", required)
+		}
+	}
+
+	join := func(parts ...string) string { return strings.Join(parts, "") }
+	forbidden := []string{
+		join("Nexa", "Matrix"), join("nexa", "matrix"),
+		join("NEXA", "MATRIX"),
+		join("NM", "X_"), join("nm", "x_"),
+		join("wan", "shan"), join("trio", "-trial"),
+		join("tt-", "GROK"), join("pair", "-auto"),
+		join("open", ".py"), join("cross", "fire"),
+		join("grok", "-300k"),
+	}
+	closed := []string{
+		join("ad", "mission"),
+		join("internal/", "store"), join("internal/", "safety"),
+		join("internal/", "gate"), join("internal/", "kernel"),
+		join("internal/", "council"), join("internal/", "blades"),
+		join("internal/", "workflow"), join("internal/", "lease"),
+		join("internal/", "cockpit"),
+	}
+	forbidden = append(forbidden, closed...)
+	bareCommand := join("n", "mx")
+	legacyDesign := join("DES", "IGN.md")
+	forbidden = append(forbidden, legacyDesign)
+
+	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() && entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.Type()&os.ModeSymlink != 0 {
+			t.Errorf("symlink in public tree: %s", rel)
+			return nil
+		}
+		for _, marker := range forbidden {
+			if strings.Contains(rel, marker) {
+				t.Errorf("forbidden marker %q in path %s", marker, rel)
+			}
+		}
+		if containsWord(rel, bareCommand) {
+			t.Errorf("legacy command in path %s", rel)
+		}
+		if rel == legacyDesign || strings.HasSuffix(rel, "/"+legacyDesign) {
+			t.Errorf("forbidden design artifact: %s", rel)
+		}
+		for _, marker := range closed {
+			if rel == marker || strings.HasPrefix(rel, marker+"/") || marker == closed[0] && (strings.HasPrefix(rel, "internal/"+marker+"/") || rel == "internal/"+marker) {
+				t.Errorf("closed component path: %s", rel)
+			}
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			return nil
+		}
+		for _, marker := range forbidden {
+			if bytes.Contains(data, []byte(marker)) {
+				t.Errorf("forbidden marker %q in %s", marker, rel)
+			}
+		}
+		if containsWord(string(data), bareCommand) {
+			t.Errorf("legacy command in %s", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func containsWord(content, word string) bool {
+	for start := 0; start < len(content); {
+		index := strings.Index(content[start:], word)
+		if index < 0 {
+			return false
+		}
+		index += start
+		end := index + len(word)
+		before := index == 0 || !wordByte(content[index-1])
+		after := end == len(content) || !wordByte(content[end])
+		if before && after {
+			return true
+		}
+		start = end
+	}
+	return false
+}
+
+func wordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+func TestModuleDependencies(t *testing.T) {
+	file, err := os.Open(filepath.Join(repositoryRoot(t), "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	inRequire := false
+	count := 0
+	for scanner.Scan() {
+		fields := strings.Fields(strings.SplitN(scanner.Text(), "//", 2)[0])
+		if len(fields) == 0 {
+			continue
+		}
+		if inRequire {
+			if len(fields) == 1 && fields[0] == ")" {
+				inRequire = false
+				continue
+			}
+			if len(fields) != 2 || fields[0] != "golang.org/x/sys" {
+				t.Errorf("unexpected dependency: %v", fields)
+			}
+			count++
+			continue
+		}
+		switch fields[0] {
+		case "module":
+			if len(fields) != 2 || fields[1] != "github.com/tongtou-matrix/tongtou-matrix" {
+				t.Errorf("unexpected module: %v", fields)
+			}
+		case "go", "toolchain":
+			if len(fields) != 2 {
+				t.Errorf("invalid module directive: %v", fields)
+			}
+		case "require":
+			if len(fields) == 2 && fields[1] == "(" {
+				inRequire = true
+			} else if len(fields) == 3 && fields[1] == "golang.org/x/sys" {
+				count++
+			} else {
+				t.Errorf("unexpected dependency: %v", fields)
+			}
+		default:
+			t.Errorf("unexpected module directive: %v", fields)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if inRequire {
+		t.Error("unterminated require block")
+	}
+	if count != 1 {
+		t.Errorf("want exactly one dependency, got %d", count)
+	}
+}

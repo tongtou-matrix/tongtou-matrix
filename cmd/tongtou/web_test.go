@@ -96,10 +96,22 @@ func TestWebStaticAndEventStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/app.css", "/app.js", "/logo.jpg"} {
+	for _, path := range []string{
+		"/", "/index.html", "/app.css", "/logo.jpg", "/api.js", "/app.js",
+		"/workbench.js", "/evidence.js", "/history.js", "/connect.js",
+	} {
 		got := webRequest(app, path, "", "127.0.0.1:5000", "")
-		if got.Code != 200 || got.Body.Len() == 0 || got.Header().Get("Content-Security-Policy") == "" {
-			t.Fatalf("static %s: %d", path, got.Code)
+		csp := got.Header().Get("Content-Security-Policy")
+		if got.Code != 200 || got.Body.Len() == 0 || !strings.Contains(csp, "script-src 'self';") {
+			t.Fatalf("static %s: %d, CSP %q", path, got.Code, csp)
+		}
+		if typ := got.Header().Get("Content-Type"); strings.HasSuffix(path, ".js") && typ != "text/javascript; charset=utf-8" {
+			t.Errorf("static %s: unexpected MIME %q", path, typ)
+		}
+	}
+	for _, path := range []string{"/embed.go", "/unknown.js", "/web/", "/modules/app.js"} {
+		if got := webRequest(app, path, "", "127.0.0.1:5000", ""); got.Code != http.StatusNotFound {
+			t.Errorf("unexpected static entry %s: %d", path, got.Code)
 		}
 	}
 	server := httptest.NewServer(app.handler())

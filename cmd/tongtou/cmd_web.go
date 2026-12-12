@@ -254,7 +254,11 @@ func (a *webApp) serveEvents(w http.ResponseWriter, r *http.Request) {
 func staticWorkbench() http.Handler {
 	static := http.FileServer(http.FS(web.Assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && r.URL.Path != "/index.html" && r.URL.Path != "/app.css" && r.URL.Path != "/app.js" && r.URL.Path != "/logo.jpg" {
+		switch r.URL.Path {
+		case "/", "/index.html", "/app.css", "/logo.jpg":
+		case "/api.js", "/app.js", "/workbench.js", "/evidence.js", "/history.js", "/connect.js":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		default:
 			http.NotFound(w, r)
 			return
 		}

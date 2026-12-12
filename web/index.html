@@ -2,168 +2,34 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tongtou Matrix</title>
   <link rel="icon" href="/logo.jpg">
   <link rel="stylesheet" href="/app.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
-<header>
-  <div class="wrap row">
-    <div class="brand"><img src="/logo.jpg" width="28" height="28" alt="">Tongtou Matrix <code id="version"></code></div>
-    <span class="online" data-zh="纯本地 · 零外发">Local only · Zero outbound</span>
-    <div class="tools">
-      <div class="segment">
-        <button id="solo" aria-pressed="true" data-icon="person">Solo</button>
-        <button id="multi" aria-pressed="false" data-icon="group">Multi-Seat</button>
+  <header>
+    <div class="bar">
+      <div class="brand">
+        <img src="/logo.jpg" width="28" height="28" alt="">
+        Tongtou Matrix <code id="version"></code>
       </div>
-      <button id="locale">EN / 中文</button>
-      <button id="theme" aria-label="Theme" data-icon="sun"></button>
-    </div>
-  </div>
-  <nav class="wrap">
-    <button data-page="verify" data-icon="shield" aria-current="page"><span data-zh="实弹验真台">Verify &amp; Demo</span></button>
-    <button data-page="privacy" data-icon="scan"><span data-zh="隐私脱敏">Redact</span></button>
-    <button data-page="seats" data-icon="group"><span data-zh="模型编组与 MCP">Seats &amp; MCP</span></button>
-    <button data-page="pack" data-icon="box"><span data-zh="打包与审计链">Pack &amp; Audit</span></button>
-  </nav>
-</header>
-<main class="wrap">
-  <p id="error" role="alert" hidden></p>
-  <section id="verify">
-    <div class="hero panel">
-      <svg class="art" viewBox="0 0 400 238" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="edge" x2=".8" y2="1">
-            <stop stop-color="#b6faff"/><stop offset=".49" stop-color="#9993ff"/><stop offset="1" stop-color="#7150ec"/>
-          </linearGradient>
-          <linearGradient id="glass" x2=".4" y2="1">
-            <stop stop-color="#96dbff" stop-opacity=".6"/><stop offset=".5" stop-color="#746aff" stop-opacity=".38"/><stop offset="1" stop-color="#6047dc" stop-opacity=".8"/>
-          </linearGradient>
-          <path id="plate" d="M200 28 Q233 51 267 55 V111 Q267 167 200 201 Q133 167 133 111 V55 Q167 51 200 28Z"/>
-          <pattern id="mesh" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#a29cfc" opacity=".45"/></pattern>
-        </defs>
-        <rect width="400" height="238" fill="url(#mesh)"/>
-        <g stroke="url(#edge)" opacity=".45">
-          <ellipse cx="200" cy="119" rx="174" ry="51" transform="rotate(-16 200 119)"/>
-          <ellipse cx="200" cy="119" rx="174" ry="51" transform="rotate(16 200 119)"/>
-          <circle cx="200" cy="119" r="106" stroke-dasharray="2 6"/>
-        </g>
-        <g fill="#9edfff"><circle cx="63" cy="101" r="3"/><circle cx="319" cy="186" r="3"/><circle cx="303" cy="53" r="2"/></g>
-        <g stroke="url(#edge)" fill="url(#glass)">
-          <use href="#plate" y="16" opacity=".4"/><use href="#plate" y="8" opacity=".65"/>
-          <use href="#plate" stroke-width="2"/>
-          <use href="#plate" transform="translate(34 19) scale(.83)"/>
-        </g>
-        <path d="M200 29V200Q134 167 134 111V56Q168 51 200 29" fill="#c1eaff" opacity=".14"/>
-        <path d="M171 110L191 130L230 89" stroke="white" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <div class="headline">
-        <div class="eyebrow" id="summary" aria-live="polite">•••</div>
-        <h1 data-zh="实弹验真台">Verify evidence</h1>
-        <p data-zh="现场签发一份测试证据包，看看改动一个字节会发生什么。">Sign a test pack locally and see what happens when one byte changes.</p>
-        <div class="actions" id="controls">
-          <button class="primary" id="run" data-icon="play"><span data-zh="运行 4 项实弹验真">Run 4 checks</span></button>
-          <button id="tamper" data-icon="bolt"><span data-zh="模拟篡改 1 个字节">Tamper with 1 byte</span></button>
-          <button id="restore" data-icon="undo"><span data-zh="恢复合法证据包">Restore pack</span></button>
-        </div>
+      <nav></nav>
+      <div class="tools">
+        <span id="status" role="status"></span>
+        <button id="locale" type="button"><span lang="en">EN</span> / <span lang="zh-CN">中文</span></button>
+        <button id="theme" type="button"></button>
       </div>
     </div>
-    <div class="row section-title">
-      <h2 data-zh="验真结果">Check results</h2>
-      <code id="runtime"></code>
-    </div>
-    <div id="checks" class="grid four"></div>
-    <article class="panel" id="manifest" hidden>
-      <div class="row"><h2 data-icon="file"><span data-zh="证据包指纹">Pack fingerprint</span></h2><span id="integrity" class="tag"></span></div>
-      <div id="diff" hidden>
-        <p id="diagnostic"></p>
-        <div class="grid two">
-          <div><small data-zh="签章原文">Signed</small><pre id="before"></pre><code id="original"></code></div>
-          <div><small data-zh="当前内容">Current</small><pre id="after"></pre><code id="modified"></code></div>
-        </div>
-      </div>
-      <div class="hash"><code id="file"></code><code id="digest"></code><button data-copy="digest" data-icon="copy"><span data-zh="复制">Copy</span></button></div>
-    </article>
-    <p class="note" data-icon="info"><span data-zh="每次操作都会临时签发新包。本地合成演练通过不代表外部人工审批。">Each action signs a fresh test pack. This synthetic exercise grants no external human approval.</span></p>
-  </section>
-
-  <section id="privacy" hidden>
-    <h1 data-zh="隐私脱敏安检门">Redact sensitive text</h1>
-    <p data-zh="仅在本机内存处理，单次请求上限 64 KiB。请勿粘贴真实密钥，分享前请人工核对。">Processed locally in memory. Limit 64 KiB per request. Keep real keys out and check the result before sharing.</p>
-    <div class="grid two">
-      <article class="panel">
-        <div class="row"><label for="raw" data-zh="原始日志">Input log</label><button id="sample" data-zh="填入脏日志示例">Load sample log</button></div>
-        <textarea id="raw" spellcheck="false" autocomplete="off" maxlength="65536"></textarea>
-        <div class="row"><code id="size"></code><button class="primary" id="scan" data-icon="scan"><span data-zh="执行脱敏扫描">Run redaction</span></button></div>
-      </article>
-      <article class="panel">
-        <div class="row"><label for="clean" data-zh="脱敏结果">Redacted output</label><button data-copy="clean" data-icon="copy" disabled><span data-zh="复制脱敏结果">Copy result</span></button></div>
-        <textarea id="clean" readonly spellcheck="false"></textarea>
-        <div id="counts" class="actions" role="status"></div>
-      </article>
-    </div>
-  </section>
-
-  <section id="seats" hidden>
-    <div class="row">
-      <h1 data-zh="模型编组与 MCP">Seats &amp; MCP</h1>
-      <button id="add" data-zh="+ 添加自定义模型">+ Add custom model</button>
-    </div>
-    <form id="custom" class="panel" hidden autocomplete="off">
-      <h2 data-zh="添加自定义模型">Add custom model</h2>
-      <p data-zh="仅在本标签页会话中保存。只填写环境变量名，严禁输入密钥或带凭据的网址。">Kept in this tab’s session. Enter only the environment variable name. Never enter a key or a URL with credentials.</p>
-      <div class="grid two">
-        <label><span data-zh="显示名称">Name</span><input name="title" required maxlength="48" placeholder="Studio"></label>
-        <label><span data-zh="厂商">Provider</span><input name="vendor" required maxlength="48" placeholder="Example"></label>
-        <label>Base URL<input name="base" required type="url" placeholder="https://example.org/v1" maxlength="200"></label>
-        <label>Model ID<input name="model" required placeholder="model-v1" maxlength="96"></label>
-        <label><span data-zh="环境变量名">Environment variable name</span><input name="env" required placeholder="MY_API_KEY" maxlength="64"></label>
-        <div class="actions"><button class="primary" data-zh="加入编组器">Add to picker</button><button type="button" id="cancel" data-zh="取消">Cancel</button></div>
-      </div>
-      <p role="alert" id="invalid" hidden data-zh="请检查名称、模型、URL 和变量名。只接受无凭据的 HTTPS 或本机地址，变量名使用大写字母、数字和下划线。">Use a credential-free HTTPS or loopback URL and an uppercase variable name with letters, digits or underscores.</p>
-    </form>
-    <article class="panel">
-      <div id="verdict" role="status"><strong id="grade"></strong><span id="reason"></span></div>
-      <div class="grid" id="board">
-        <label class="seat"><span data-zh="主写席">Author</span><select id="author"></select><small></small></label>
-        <label class="seat multi"><span data-zh="审席 A">Reviewer A</span><select id="reviewA"></select><small></small></label>
-        <label class="seat multi"><span data-zh="审席 B">Reviewer B</span><select id="reviewB"></select><small></small></label>
-      </div>
-      <label class="multi toggle"><input type="checkbox" id="extra"><span data-zh="+1 第 4 刀刃位">+1 Fourth blade</span></label>
-      <label class="seat multi" id="blade" hidden><span data-zh="附加审席">Additional reviewer</span><select id="fourth"></select><small></small></label>
-      <p class="note" data-zh="顶部切换 Solo 或 Multi-Seat。编组只预演来源规则，不调用模型，不改变 CLI 默认值。">Switch Solo or Multi-Seat above. Preview the rules without calling models or changing CLI defaults.</p>
-    </article>
-    <article class="panel">
-      <div class="row"><h2 data-icon="plug"><span data-zh="接入你的 AI 工具">Connect your AI tools</span></h2>
-        <div class="segment"><button data-client="claude">Claude Code</button><button data-client="codex">Codex</button><button data-client="cursor">Cursor</button></div>
-      </div>
-      <p id="configPath"></p>
-      <pre id="snippet"></pre>
-      <div class="actions">
-        <button data-icon="copy" data-copy="snippet"><span data-zh="复制 JSON">Copy JSON</span></button>
-        <button id="toml" data-icon="copy" hidden><span data-zh="复制原生 TOML">Copy native TOML</span></button>
-      </div>
-    </article>
-    <h2 class="section-title" data-zh="本机就绪情况">Local readiness</h2>
-    <p data-zh="只检查 PATH 与环境变量是否存在。登录、额度与上游路由未核实。文档链接会打开外部网站。">Presence checks only. Login, quota and upstream routes remain unverified. Docs links open external sites.</p>
-    <div class="grid two">
-      <article class="panel"><h2 data-zh="5 大官方 CLI">5 official CLIs</h2><ul id="clis"></ul></article>
-      <article class="panel"><h2 data-zh="10 个内置预设">10 built-in presets</h2><ul id="presets"></ul></article>
-    </div>
-  </section>
-  <section id="pack" hidden>
-    <h1 data-zh="打包封存与审计链">Pack &amp; Audit</h1>
-    <p data-zh="在终端执行。使用临时 Ed25519 测试密钥，保留原始验真命令以便核对信任锚。">Run in a terminal. Signing uses a temporary Ed25519 test key. Save the original verify command to check the trust anchor.</p>
-    <div id="commands"></div>
-    <article class="panel">
-      <div class="row"><h2 data-icon="link"><span data-zh="本地 SHA-256 审计链">Local SHA-256 audit chain</span></h2><span class="tag" id="valid"></span></div>
-      <p data-zh="每次打开此页，重新生成并校验内存中的示例链。此处不记录用户操作。">Each visit builds and validates a sample chain in memory. It records no user actions.</p>
-      <div class="hash"><code id="entries"></code><code id="latest"></code></div>
-    </article>
-  </section>
-</main>
-<div id="toast" role="status" hidden></div>
+  </header>
+  <main>
+    <p id="error" class="panel danger" role="alert" hidden></p>
+    <section id="workbench" hidden></section>
+    <section id="evidence" hidden></section>
+    <section id="history" hidden></section>
+    <section id="connect" hidden></section>
+  </main>
+  <div id="toast" role="status" hidden></div>
 </body>
 </html>

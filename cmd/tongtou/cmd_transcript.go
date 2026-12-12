@@ -14,8 +14,49 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
-// runTranscript demonstrates AEAD protected, local-only transcript storage.
 func runTranscript(args []string) error {
+	if len(args) == 0 {
+		return errors.New(transcriptUsage)
+	}
+	switch args[0] {
+	case "status", "export", "purge-preview", "purge":
+		return persistentTranscript(args[0], args[1:])
+	default:
+		return transcriptDemo(args)
+	}
+}
+
+const transcriptUsage = "usage: tongtou transcript status|export|purge-preview|purge [--session ID | --all] [--scope-digest HEX --confirm] [--state-dir DIR] [--json] or transcript --demo"
+
+func persistentTranscript(action string, args []string) error {
+	fs := flag.NewFlagSet("transcript", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var in historyRequest
+	fs.StringVar(&in.SessionID, "session", "", "session ID")
+	fs.BoolVar(&in.All, "all", false, "all sessions")
+	fs.StringVar(&in.ScopeDigest, "scope-digest", "", "digest from purge-preview")
+	fs.BoolVar(&in.Confirm, "confirm", false, "confirm purge")
+	dir := fs.String("state-dir", "", "state directory")
+	asJSON := fs.Bool("json", false, "compact JSON")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || !in.valid(action) {
+		return errors.New(transcriptUsage)
+	}
+	s, err := openState(*dir)
+	if err != nil {
+		return err
+	}
+	result, err := s.historyAction(action, in)
+	if err != nil {
+		return errors.New("transcript action failed; check session, scope and confirmation")
+	}
+	enc := json.NewEncoder(os.Stdout)
+	if !*asJSON {
+		enc.SetIndent("", "  ")
+	}
+	return enc.Encode(result)
+}
+
+func transcriptDemo(args []string) error {
 	fs := flag.NewFlagSet("transcript", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	demo := fs.Bool("demo", false, "run synthetic transcript demo")

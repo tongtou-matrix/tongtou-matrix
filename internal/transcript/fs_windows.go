@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 )
 
-func openTranscriptDir(root string, create bool) (int, error) {
+func openStoreDir(root string, create bool) (int, error) {
 	if !filepath.IsAbs(root) {
 		return -1, errors.New("state directory must be absolute")
 	}

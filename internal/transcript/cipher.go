@@ -31,7 +31,9 @@ const (
 func validMode(m Mode) bool { return m == ModeFull || m == ModeSummary || m == ModeNone }
 
 type Options struct {
-	StateDir                           string
+	StateDir string
+	// Subdir selects the workbench layout. Empty keeps the original "transcripts" layout.
+	Subdir                             string
 	MaxSessionBytes, MaxWorkspaceBytes int64
 	RetentionDays                      int
 	Cipher                             Cipher
@@ -67,16 +69,18 @@ type EntrySummary struct {
 	CreatedAtUnix int64  `json:"created_at_unix"`
 }
 type Summary struct {
-	ConfiguredMode                          Mode   `json:"configured_mode"`
-	EffectiveMode                           Mode   `json:"effective_mode"`
-	ForcedNoneReason                        string `json:"forced_none_reason,omitempty"`
-	HistoryPresent                          bool   `json:"history_present"`
-	SessionCount                            int    `json:"session_count"`
-	TotalBytes                              int64  `json:"total_bytes"`
-	CapBytes                                int64  `json:"cap_bytes"`
-	CapReached, RetentionBlocked, Encrypted bool
-	StatusNotice                            string         `json:"status_notice,omitempty"`
-	RecentEntries                           []EntrySummary `json:"recent_entries,omitempty"`
+	ConfiguredMode   Mode           `json:"configured_mode"`
+	EffectiveMode    Mode           `json:"effective_mode"`
+	ForcedNoneReason string         `json:"forced_none_reason,omitempty"`
+	HistoryPresent   bool           `json:"history_present"`
+	SessionCount     int            `json:"session_count"`
+	TotalBytes       int64          `json:"total_bytes"`
+	CapBytes         int64          `json:"cap_bytes"`
+	CapReached       bool           `json:"cap_reached"`
+	RetentionBlocked bool           `json:"retention_blocked"`
+	Encrypted        bool           `json:"encrypted"`
+	StatusNotice     string         `json:"status_notice,omitempty"`
+	RecentEntries    []EntrySummary `json:"recent_entries,omitempty"`
 }
 type PurgeOptions struct {
 	SessionID, ExpectedScopeDigest string

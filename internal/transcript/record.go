@@ -95,7 +95,7 @@ func (s *Store) readSessions(session string) ([]Record, int64, error) {
 	if session != "" && !validID(session) {
 		return nil, 0, fmt.Errorf("invalid session ID")
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, false)
+	fd, err := s.openDir(false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, 0, nil
 	}

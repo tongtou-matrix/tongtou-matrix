@@ -46,15 +46,50 @@ func collectObservation() (observe.Snapshot, observe.AuditReport, error) {
 	return snapshot, report, nil
 }
 
+func stateObservation(s *localState) (observe.Snapshot, observe.AuditReport, error) {
+	view, err := s.audit.Snapshot()
+	if err != nil {
+		return observe.Snapshot{}, observe.AuditReport{}, err
+	}
+	events := view.EventLog()
+	if len(events) == 0 {
+		return observe.Snapshot{SnapshotID: "snap-empty", State: "idle", AuditChainValid: true}, observe.AuditReport{Valid: true}, nil
+	}
+	collector := observe.NewCollector(view)
+	ctx := context.Background()
+	snap, err := collector.Collect(ctx, events[len(events)-1].TaskID, nil)
+	if err != nil {
+		return snap, observe.AuditReport{}, err
+	}
+	report, err := collector.QueryAuditChain(ctx, 100)
+	return snap, report, err
+}
+
 func runObserve(args []string) error {
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	dir := fs.String("state-dir", "", "private state directory")
+	demo := fs.Bool("demo", false, "isolated synthetic example")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || len(fs.Args()) != 0 {
-		return errors.New("usage: tongtou observe [--json]")
+		return errors.New("usage: tongtou observe [--state-dir DIR] [--demo] [--json]")
 	}
-	snapshot, report, err := collectObservation()
+	var snapshot observe.Snapshot
+	var report observe.AuditReport
+	var err error
+	if *demo {
+		snapshot, report, err = collectObservation()
+	} else {
+		state, e := openAuditState(*dir)
+		if e != nil {
+			return e
+		}
+		snapshot, report, err = stateObservation(state)
+	}
 	if err != nil {
+		if *asJSON {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"audit_chain_valid": false})
+		}
 		return errors.New("local audit chain could not be verified")
 	}
 	output := struct {

@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openTranscriptDir(root string, create bool) (int, error) {
+func openStoreDir(root string, create bool) (int, error) {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return -1, fmt.Errorf("state directory must be clean and absolute")
 	}
@@ -24,7 +24,7 @@ func openTranscriptDir(root string, create bool) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	parts := strings.Split(strings.TrimPrefix(filepath.Join(root, "transcripts"), "/"), "/")
+	parts := strings.Split(strings.TrimPrefix(root, "/"), "/")
 	for _, part := range parts {
 		if part == "" {
 			continue

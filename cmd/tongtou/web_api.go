@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
@@ -19,7 +20,7 @@ func jsonReply(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func registerWorkbench(mux *http.ServeMux) {
+func (a *webApp) registerWorkbench(mux *http.ServeMux) {
 	for _, name := range []string{"demo/run", "demo/tamper", "redact", "provenance/check", "mcp-snippet"} {
 		mux.HandleFunc("/api/v1/"+name, func(w http.ResponseWriter, r *http.Request) {
 			method := http.MethodPost
@@ -32,7 +33,7 @@ func registerWorkbench(mux *http.ServeMux) {
 				return
 			}
 			if method == http.MethodGet {
-				workbenchResult(w, mcpSnippets)
+				workbenchResult(w, a.mcpSnippets)
 				return
 			}
 			body, err := io.ReadAll(r.Body)
@@ -164,17 +165,52 @@ func webRedact(w http.ResponseWriter, text string) {
 		"counts": map[string]int{"secrets": added("[REDACTED]"), "paths": added("[PATH]")}})
 }
 
-func mcpSnippets() (any, error) {
+func (a *webApp) mcpSnippets() (any, error) {
 	path, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	server := map[string]any{"command": path, "args": []string{"mcp"}}
+	args := []string{"mcp"}
+	if def, err := resolveStateDir(""); err != nil || def != a.state.dir {
+		args = append(args, "--state-dir", a.state.dir)
+	}
+	if a.worktree != "" {
+		args = append(args, "--worktree", a.worktree)
+	}
+	tomlArgs, _ := json.Marshal(args)
+	server := map[string]any{"command": path, "args": args}
 	config := map[string]any{"mcpServers": map[string]any{"tongtou": server}}
 	// Codex's user configuration is TOML. Also expose a JSON representation.
 	return map[string]any{
 		"claude": config, "cursor": config,
 		"codex":      map[string]any{"mcp_servers": map[string]any{"tongtou": server}},
-		"codex_toml": "[mcp_servers.tongtou]\ncommand = " + strconv.Quote(path) + "\nargs = [\"mcp\"]",
+		"codex_toml": "[mcp_servers.tongtou]\ncommand = " + strconv.Quote(path) + "\nargs = " + string(tomlArgs),
 	}, nil
+}
+
+func bodyLimit(path string) int64 {
+	switch {
+	case strings.HasPrefix(path, "/api/v1/run/"):
+		return 256 << 10
+	case path == "/api/v1/pack":
+		return maxPackArtifact + (64 << 10) // MIME overhead only
+	case path == "/api/v1/verify":
+		return 32 << 20
+	default:
+		return 64 << 10
+	}
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	body, err := io.ReadAll(r.Body)
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		http.Error(w, "request too large", 413)
+		return false
+	}
+	if err != nil || !utf8.Valid(body) || !decodePayload(bytes.TrimSpace(body), dst) {
+		http.Error(w, "invalid request", 400)
+		return false
+	}
+	return true
 }

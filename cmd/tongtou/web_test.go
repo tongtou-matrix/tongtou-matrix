@@ -45,7 +45,7 @@ func webRequest(app *webApp, path, token, host, origin string) *httptest.Respons
 }
 
 func TestWebCapabilityAndSnapshot(t *testing.T) {
-	app, err := newWebApp("en")
+	app, err := newConfiguredWebApp("en", testStateDir(t), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestWebCapabilityAndSnapshot(t *testing.T) {
 		t.Fatalf("incomplete snapshot: %v", data)
 	}
 	audit := data["audit"].(map[string]any)
-	if audit["valid"] != true || audit["count"].(float64) < 1 {
+	if audit["valid"] != true || audit["count"].(float64) != 0 || audit["latest_hash"] != "" {
 		t.Fatalf("audit: %v", audit)
 	}
 	if got := webRequest(app, "/api/v1/diff?snapshot_id=stale", app.token, "127.0.0.1:5000", ""); got.Code != 409 {
@@ -92,7 +92,7 @@ func TestWebCapabilityAndSnapshot(t *testing.T) {
 }
 
 func TestWebStaticAndEventStream(t *testing.T) {
-	app, err := newWebApp("zh-CN")
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func workbenchRequest(app *webApp, method, name, body, token, host, origin strin
 }
 
 func TestWorkbenchAuthAndMethods(t *testing.T) {
-	app, err := newWebApp("zh-CN")
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestWorkbenchAuthAndMethods(t *testing.T) {
 }
 
 func TestWorkbenchRejectsInvalidPayloads(t *testing.T) {
-	app, err := newWebApp("en")
+	app, err := newConfiguredWebApp("en", testStateDir(t), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestWorkbenchRejectsInvalidPayloads(t *testing.T) {
 }
 
 func TestWorkbenchRedactionAndLimits(t *testing.T) {
-	app, err := newWebApp("en")
+	app, err := newConfiguredWebApp("en", testStateDir(t), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestWorkbenchRedactionAndLimits(t *testing.T) {
 }
 
 func TestWorkbenchMCPAndSnapshot(t *testing.T) {
-	app, err := newWebApp("en")
+	app, err := newConfiguredWebApp("en", testStateDir(t), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +246,14 @@ func TestWorkbenchMCPAndSnapshot(t *testing.T) {
 			t.Fatal(client)
 		}
 		tool := config[root]["tongtou"]
-		if tool.Command != exe || len(tool.Args) != 1 || tool.Args[0] != "mcp" {
+		if tool.Command != exe || len(tool.Args) != 3 || tool.Args[0] != "mcp" || tool.Args[1] != "--state-dir" || tool.Args[2] != app.state.dir {
 			t.Fatal(client)
 		}
 	}
 	t.Setenv("TONGTOU_OPENAI_API_KEY", "sentinel-do-not-return")
+	if err := app.state.record("sample", "test", "{}"); err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := app.snapshot()
 	if err != nil {
 		t.Fatal(err)

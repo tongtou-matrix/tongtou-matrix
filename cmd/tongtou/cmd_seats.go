@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,12 +8,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
-	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 // SeatReadiness describes local binary discovery; identity and quota are unknown.
@@ -69,10 +65,6 @@ func collectPresets() []presetReadiness {
 
 // collectSeats never starts an external executable.
 func collectSeats() []SeatReadiness {
-	return collectSeatsWithVersions(false)
-}
-
-func collectSeatsWithVersions(checkVersion bool) []SeatReadiness {
 	seats := make([]SeatReadiness, 0, len(officialSeatSpecs))
 	for _, spec := range officialSeatSpecs {
 		seat := SeatReadiness{
@@ -85,9 +77,7 @@ func collectSeatsWithVersions(checkVersion bool) []SeatReadiness {
 			info, statErr := os.Lstat(candidate)
 			if statErr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
 				seat.Installed = true
-				if checkVersion {
-					seat.Version = candidateVersion(candidate)
-				}
+				seat.Version = candidateVersion(candidate)
 			}
 		}
 		seats = append(seats, seat)
@@ -95,65 +85,26 @@ func collectSeatsWithVersions(checkVersion bool) []SeatReadiness {
 	return seats
 }
 
-func candidateVersion(candidate string) string {
-	absolute, err := filepath.Abs(candidate)
-	if err != nil {
-		return "unverified"
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return "unverified"
-	}
-	if !safeVersionCandidate(absolute) || !safeVersionCandidate(resolved) {
-		return "unverified"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, resolved, "--version").CombinedOutput()
-	if err != nil || ctx.Err() != nil {
-		return "unverified"
-	}
-	version := strings.TrimSpace(redact.RedactCrashText(string(output)))
-	if version == "" {
-		return "unverified"
-	}
-	if len(version) > 120 {
-		version = version[:120]
-	}
-	return "candidate-reported: " + strings.ReplaceAll(version, "\n", " ")
-}
-
-// A PATH hit is still not proof of vendor identity. Refuse unsafe writable
-// files or ancestors before an explicit --check-version executes the target.
-func safeVersionCandidate(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0022 != 0 {
-		return false
-	}
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
-			return false
-		}
-		if filepath.Dir(dir) == dir {
-			break
-		}
-	}
-	return true
-}
+// PATH discovery provides no trustworthy version, even for a private binary.
+func candidateVersion(_ string) string { return "unverified" }
 
 func runSeats(args []string) error {
 	fs := flag.NewFlagSet("seats", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	checkVersion := fs.Bool("check-version", false, "run --version on found binaries")
+	checkVersion := fs.Bool("check-version", false, "disabled; discovery only")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || len(fs.Args()) != 0 {
 		return errors.New("usage: tongtou seats [--check-version] [--json]")
 	}
-	seats := collectSeatsWithVersions(*checkVersion)
+	if *checkVersion {
+		return errors.New("--check-version disabled: CLI discovery does not execute binaries")
+	}
+	seats := collectSeats()
 	presets := collectPresets()
 	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"seats": seats, "presets": presets})
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"routes": buildCatalog(seats, nil), "seats": seats, "presets": presets,
+		})
 	}
 	var report strings.Builder
 	fmt.Fprintln(&report, "Official CLI candidates")
@@ -163,20 +114,25 @@ func runSeats(args []string) error {
 			state = "binary found"
 		}
 		fmt.Fprintf(&report, "%s: %s; provider=%s; version=%s; auth=unverified; quota=unverified; upstream=unverified\n",
-			seat.Name, state, seat.Provider, seat.Version)
+			"cli:"+seat.Name, state, seat.Provider, seat.Version)
 		if !seat.Installed && seat.InstallURL != "" {
 			fmt.Fprintf(&report, "  official information: %s\n", seat.InstallURL)
 		}
 	}
 	fmt.Fprintln(&report, "\nBuilt-in presets (environment presence only, credentials unverified)")
 	for _, p := range presets {
-		fmt.Fprintf(&report, "%s: provider=%s; model=%s; ", p.Name, p.Provider, p.Model)
+		prefix := "api:"
+		if p.LocalZeroKey {
+			prefix = "local:"
+		}
+		fmt.Fprintf(&report, "%s: provider=%s; model=%s; ", prefix+p.Name, p.Provider, p.Model)
 		if p.LocalZeroKey {
 			fmt.Fprintln(&report, "local, no API key required")
 		} else {
 			fmt.Fprintf(&report, "api_key_env=%s; env_set=%t\n", p.APIKeyEnv, p.EnvSet)
 		}
 	}
+	fmt.Fprintln(&report, "sim:offline: simulated, no network, zero cost")
 	if _, err := io.WriteString(os.Stdout, report.String()); err != nil {
 		return errors.New("cannot write seat report")
 	}

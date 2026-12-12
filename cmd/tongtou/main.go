@@ -15,7 +15,7 @@ const usage = `Tongtou Matrix — local evidence and governance tools
 Usage: tongtou <command> [options]
 
   demo [--json]             Run a 60-second offline synthetic verification
-  web [--open] [--addr ADDR] [--locale en|zh-CN]
+  web [--state-dir DIR] [--worktree DIR] [--allow-metered] [--open] [--addr ADDR] [--locale en|zh-CN]
                             Serve the loopback workbench, optionally open a browser
   pack --artifact FILE --out DIR [--task ID] [--worktree DIR] [--json]
                             Sign a local test pack in an empty directory outside Git
@@ -23,10 +23,18 @@ Usage: tongtou <command> [options]
                             LOCAL_PASS verifies a test seal without review approval
   redact --file FILE        Redact local text (or use --stdin)
   seats [--check-version] [--json]
-                            Discover 5 CLI candidates and 10 built-in model presets
-  observe [--json]          Inspect a local synthetic audit chain
+                            Discover CLI candidates and presets (--check-version disabled)
+  run --prompt-file FILE [--route sim:offline] [--model MODEL]
+  review --prompt-file FILE --author ROUTE --reviewer ROUTE --reviewer ROUTE [--blade ROUTE]
+                            Preview, then confirm with the displayed ID
+                            [--state-dir DIR] [--allow-metered] [--transcript] [--preview] [--seal] [--json]
+  observe [--state-dir DIR] [--demo] [--json]
+                            Verify the persistent audit chain or an isolated example
+  transcript status|export|purge-preview|purge [--state-dir DIR] [--json]
+                            Select --session ID or --all, purge with --scope-digest HEX --confirm
   transcript --demo         Try encrypted local transcript export
-  mcp                       Start the read-only stdio MCP server
+  mcp [--state-dir DIR] [--worktree DIR]
+                            Start the read-only stdio MCP server
   help, --help, -h          Show this usage; not a verification pass
   version, --version, -v    Show version
 
@@ -72,6 +80,8 @@ func run(args []string) int {
 		err = runRedact(args[1:])
 	case "seats":
 		err = runSeats(args[1:])
+	case "run", "review":
+		err = runCommand(args[0], args[1:])
 	case "observe":
 		err = runObserve(args[1:])
 	case "transcript":

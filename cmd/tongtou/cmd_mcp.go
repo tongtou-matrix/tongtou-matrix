@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
+	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,9 +20,34 @@ import (
 // runMCP exposes bounded, read-only local tools through stdio JSON-RPC.
 // The transport writes protocol frames only to stdout.
 func runMCP(args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: tongtou mcp")
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dir := fs.String("state-dir", "", "private state directory")
+	tree := fs.String("worktree", "", "optional read-only root")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return errors.New("usage: tongtou mcp [--state-dir DIR] [--worktree DIR]")
 	}
+	root, err := cleanWorktree(*tree)
+	if err != nil {
+		return err
+	}
+	state, err := openAuditState(*dir)
+	if err != nil {
+		return err
+	}
+	server, err := newMCPServer(state, root)
+	if err != nil {
+		return errors.New("cannot start local MCP server")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := server.Serve(ctx, os.Stdin, os.Stdout); err != nil {
+		return errors.New("local MCP stream ended with an error")
+	}
+	return nil
+}
+
+func newMCPServer(state *localState, worktree string) (*ipc.Server, error) {
 	providers := ipc.ToolProviders{
 		Status: func(context.Context) (any, error) {
 			return map[string]any{
@@ -37,25 +66,10 @@ func runMCP(args []string) error {
 			return map[string]string{"text": clean}, nil
 		},
 		Verify: func(_ context.Context, packPath string) (any, error) {
-			if !filepath.IsAbs(packPath) || filepath.Clean(packPath) != packPath {
-				return nil, errors.New("clean absolute pack path required")
-			}
-			verified, err := evidence.VerifyPack(packPath)
-			if err != nil || !verified.IntegrityOK {
-				return map[string]any{"status": "REJECT", "integrity_ok": false}, nil
-			}
-			status := "REJECT"
-			if verified.OfficialPass && verified.ReviewSatisfied {
-				status = "PASS"
-			}
-			return map[string]any{
-				"status": status, "schema_ver": verified.SchemaVer,
-				"integrity_ok":  verified.IntegrityOK,
-				"official_pass": verified.OfficialPass,
-			}, nil
+			return mcpVerify(state, worktree, packPath)
 		},
 		Observe: func(context.Context) (any, error) {
-			snapshot, report, err := collectObservation()
+			snapshot, report, err := stateObservation(state)
 			if err != nil {
 				return nil, errors.New("audit chain verification failed")
 			}
@@ -67,14 +81,87 @@ func runMCP(args []string) error {
 			}, nil
 		},
 	}
-	server, err := ipc.NewServer(providers)
+	return ipc.NewServer(providers)
+}
+
+// Lexical containment comes before any filesystem operation on packPath.
+// Both the directory check and evidence verifier reject links at every step.
+func mcpVerify(s *localState, worktree, path string) (any, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || evidence.ValidPackID(filepath.Base(path)) != nil {
+		return nil, ipc.ErrInvalidParams
+	}
+	root := filepath.Join(s.dir, "evidence")
+	local := withinEvidenceRoot(root, path)
+	if !local && !withinEvidenceRoot(worktree, path) {
+		return nil, ipc.ErrInvalidParams
+	}
+	blocked := s.dir
+	if local {
+		blocked = ""
+	}
+	fd, err := openEvidenceInput(path, blocked, true)
 	if err != nil {
-		return errors.New("cannot start local MCP server")
+		return nil, ipc.ErrInvalidParams
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := server.Serve(ctx, os.Stdin, os.Stdout); err != nil {
-		return errors.New("local MCP stream ended with an error")
+	defer fd.Close()
+	if filepath.Dir(path) == root {
+		report, err := verifyStoredEvidence(s, filepath.Base(path), "", nil)
+		if err == nil {
+			return report, nil
+		}
 	}
-	return nil
+	// External paths have no independently registered pin.
+	v, err := evidence.VerifyPackWithTrustAnchor(path, nil)
+	report := rejectedEvidence()
+	if err == nil {
+		report.SchemaVer = v.SchemaVer
+		report.IntegrityOK = v.IntegrityOK
+	}
+	return report, nil
+}
+
+func withinEvidenceRoot(root, path string) bool {
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	checked, err := worktreeInput(root, rel)
+	return err == nil && checked == path
+}
+
+func (a *webApp) serveMCPSelfcheck(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 && !readJSON(w, r, &struct{}{}) {
+		return
+	}
+	workbenchResult(w, func() (any, error) {
+		server, err := newMCPServer(a.state, a.worktree)
+		if err != nil {
+			return nil, err
+		}
+		result := map[string]any{"network_egress": false}
+		for i, method := range []string{"initialize", "tools/list"} {
+			frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": i + 1, "method": method, "params": struct{}{}})
+			reply, ok := server.HandleLine(r.Context(), frame)
+			var rpc struct {
+				ID     int
+				Result map[string]any
+			}
+			if !ok || json.Unmarshal(reply, &rpc) != nil || rpc.ID != i+1 || rpc.Result == nil {
+				return nil, errors.New("MCP selfcheck failed")
+			}
+			if method == "initialize" {
+				result["initialize"] = rpc.Result
+			} else {
+				result["tools"] = rpc.Result["tools"]
+			}
+		}
+		if result["tools"] == nil {
+			return nil, errors.New("MCP tools unavailable")
+		}
+		result["ok"] = true
+		return result, nil
+	})
 }

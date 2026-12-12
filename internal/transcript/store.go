@@ -31,7 +31,19 @@ var (
 	ErrPurgeConfirmRequired, ErrPurgePreviewRequired, ErrPurgeScopeChanged = errors.New("purge requires explicit confirmation"), errors.New("purge requires preview scope digest"), errors.New("purge preview scope changed")
 )
 
+func openTranscriptDir(root string, create bool) (int, error) {
+	return openStoreDir(filepath.Join(root, "transcripts"), create)
+}
+
+func (s *Store) openDir(create bool) (int, error) {
+	return openStoreDir(filepath.Join(s.opts.StateDir, s.opts.Subdir), create)
+}
+
 func NewStore(opts Options) (*Store, error) {
+	opts.Subdir = cmp.Or(opts.Subdir, "transcripts")
+	if opts.Subdir != "transcripts" && opts.Subdir != "transcript" {
+		return nil, errors.New("invalid transcript layout")
+	}
 	if !filepath.IsAbs(opts.StateDir) || filepath.Clean(opts.StateDir) != opts.StateDir {
 		return nil, fmt.Errorf("state directory must be clean and absolute")
 	}
@@ -66,7 +78,7 @@ func (s *Store) readConfig(fd int) (configJSON, error) {
 	return cfg, nil
 }
 func (s *Store) configReadOnly() (configJSON, error) {
-	fd, err := openTranscriptDir(s.opts.StateDir, false)
+	fd, err := s.openDir(false)
 	if errors.Is(err, os.ErrNotExist) {
 		return configJSON{Mode: ModeSummary}, nil
 	}
@@ -82,7 +94,7 @@ func (s *Store) recordSensitiveDrop(mode Mode, unit AppendInput) error {
 	if mode == ModeNone || forceNone(configJSON{}, unit) {
 		return nil
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, true)
+	fd, err := s.openDir(true)
 	if err != nil {
 		return err
 	}
@@ -104,7 +116,7 @@ func (s *Store) SetMode(mode Mode) error {
 	if !validMode(mode) {
 		return fmt.Errorf("invalid transcript mode")
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, true)
+	fd, err := s.openDir(true)
 	if err != nil {
 		return err
 	}
@@ -123,7 +135,7 @@ func (s *Store) BeginTurn(override Mode) (TurnHandle, error) {
 	if override != "" && !validMode(override) {
 		return TurnHandle{}, fmt.Errorf("invalid transcript mode override")
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, true)
+	fd, err := s.openDir(true)
 	if err != nil {
 		return TurnHandle{}, err
 	}
@@ -161,7 +173,7 @@ func (s *Store) Append(turn TurnHandle, unit AppendInput) (AppendResult, error) 
 	if classification == protocol.DataClassP3 {
 		return AppendResult{EffectiveMode: ModeNone}, s.recordSensitiveDrop(mode, unit)
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, true)
+	fd, err := s.openDir(true)
 	if err != nil {
 		return AppendResult{}, err
 	}
@@ -287,14 +299,14 @@ func (s *Store) Export(session, out string) (string, error) {
 	if session != "" && !validID(session) {
 		return "", fmt.Errorf("invalid session ID")
 	}
-	if (filepath.IsAbs(out) && filepath.Dir(out) != filepath.Join(s.opts.StateDir, "transcripts", "exports")) || (!filepath.IsAbs(out) && filepath.Base(out) != out) {
+	if (filepath.IsAbs(out) && filepath.Dir(out) != filepath.Join(s.opts.StateDir, s.opts.Subdir, "exports")) || (!filepath.IsAbs(out) && filepath.Base(out) != out) {
 		return "", fmt.Errorf("export path outside transcript exports")
 	}
 	name := filepath.Base(out)
 	if !validFilename(name) {
 		return "", fmt.Errorf("invalid export filename")
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, true)
+	fd, err := s.openDir(true)
 	if err != nil {
 		return "", err
 	}
@@ -326,7 +338,7 @@ func (s *Store) Export(session, out string) (string, error) {
 		if err = writeAtomicWithMode(exports, name, output, true); err != nil {
 			return err
 		}
-		path = filepath.Join(s.opts.StateDir, "transcripts", "exports", name)
+		path = filepath.Join(s.opts.StateDir, s.opts.Subdir, "exports", name)
 		return nil
 	})
 	return path, err
@@ -335,7 +347,7 @@ func (s *Store) PurgePreview(opts PurgeOptions) (PurgePreviewResult, error) {
 	if opts.SessionID != "" && !validID(opts.SessionID) {
 		return PurgePreviewResult{}, fmt.Errorf("invalid session ID")
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, false)
+	fd, err := s.openDir(false)
 	if errors.Is(err, os.ErrNotExist) {
 		return PurgePreviewResult{ScopeDigest: hex.EncodeToString(sha256.New().Sum(nil))}, nil
 	}
@@ -397,7 +409,7 @@ func (s *Store) Purge(opts PurgeOptions) (PurgeResult, error) {
 	if opts.SessionID != "" && !validID(opts.SessionID) {
 		return PurgeResult{}, fmt.Errorf("invalid session ID")
 	}
-	fd, err := openTranscriptDir(s.opts.StateDir, false)
+	fd, err := s.openDir(false)
 	if err != nil {
 		return PurgeResult{}, err
 	}

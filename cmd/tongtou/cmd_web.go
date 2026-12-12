@@ -25,8 +25,11 @@ import (
 )
 
 type webApp struct {
-	token  string
-	locale string
+	state    *localState
+	worktree string
+	runs     *runSession
+	token    string
+	locale   string
 }
 
 func loopbackHost(host string) bool {
@@ -53,11 +56,23 @@ func validListenAddr(addr string) (string, error) {
 }
 
 func newWebApp(locale string) (*webApp, error) {
+	return newConfiguredWebApp(locale, "", "", false)
+}
+
+func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webApp, error) {
+	root, err := cleanWorktree(worktree)
+	if err != nil {
+		return nil, errors.New("invalid read-only worktree")
+	}
+	state, err := openState(dir)
+	if err != nil {
+		return nil, err
+	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	return &webApp{token: hex.EncodeToString(b), locale: locale}, nil
+	return &webApp{token: hex.EncodeToString(b), locale: locale, state: state, worktree: root, runs: newRunSession(state, allowMetered)}, nil
 }
 
 func validWebOrigin(u *url.URL) bool {
@@ -101,15 +116,26 @@ func (a *webApp) authorized(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (a *webApp) snapshot() (map[string]any, error) {
-	s, audit, err := collectObservation()
+	summary, err := a.state.transcripts.SnapshotSummary()
 	if err != nil {
 		return nil, err
 	}
+	s, audit, err := stateObservation(a.state)
+	if err != nil {
+		return nil, err
+	}
+	packID, dialogue := "", "not_run"
+	switch s.StageID {
+	case "pack":
+		packID = s.TaskID
+	case "commit":
+		dialogue = s.State
+	}
 	return map[string]any{
 		"locale": a.locale, "version": Version, "snapshot_id": s.SnapshotID,
-		"view_seq": 1, "five_phase": map[string]any{"phase": "Local demo"},
+		"view_seq": audit.Count + 1, "five_phase": map[string]any{"phase": s.StageID},
 		"task_id": s.TaskID, "state": s.State,
-		"aggregate_metrics": map[string]any{"actual_model": "synthetic", "token_count": 0},
+		"aggregate_metrics": map[string]any{"actual_model": s.ActualModel, "token_count": s.TokenCount},
 		"seats":             []any{}, "leases": []any{}, "approvals": []any{},
 		"council_verdicts": []any{}, "file_locks": []any{},
 		"seats_readiness": collectSeats(), "presets": collectPresets(),
@@ -119,32 +145,44 @@ func (a *webApp) snapshot() (map[string]any, error) {
 		"audit": map[string]any{"count": audit.Count, "valid": audit.Valid, "latest_hash": audit.LatestAuditHash},
 		"evidence": map[string]any{"state": "review_missing", "schema_ver": "",
 			"integrity_ok": false, "official_pass": false, "can_stamp_independent": false,
-			"route_mode": "local_demo", "pack_id": "no pack",
+			"route_mode": "local", "pack_id": packID,
 			"content_scan_status": "not run", "freshness": "UNKNOWN"},
-		"dialogue": map[string]any{"status": "not_run", "seats": []string{}},
-		"transcript": map[string]any{"configured_mode": "none", "effective_mode": "none",
-			"history_present": false, "total_bytes": 0, "cap_bytes": 0,
-			"recent_entries": []any{}, "status_notice": "Local demo only"},
+		"dialogue":        map[string]any{"status": dialogue, "seats": []string{}},
+		"transcript":      summary,
 		"feedback_prompt": map[string]any{"visible": false},
 	}, nil
 }
 
 func (a *webApp) handler() http.Handler {
 	mux := http.NewServeMux()
-	registerWorkbench(mux)
+	a.registerWorkbench(mux)
+	a.registerRuns(mux)
+	a.registerEvidence(mux)
+	a.registerHistory(mux)
 	mux.HandleFunc("/api/v1/snapshot", a.serveSnapshot)
 	mux.HandleFunc("/api/v1/diff", a.serveDiff)
 	mux.HandleFunc("/api/v1/events", a.serveEvents)
-	mux.Handle("/", staticWorkbench())
+	static := staticWorkbench()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			w.Header().Set("Cache-Control", "no-store")
-			if !a.authorized(w, r) {
-				return
+		for _, value := range r.Header.Values("Sec-Fetch-Site") {
+			for _, site := range strings.Split(value, ",") {
+				if strings.EqualFold(strings.TrimSpace(site), "cross-site") {
+					http.Error(w, "cross-site request", 403)
+					return
+				}
 			}
-			if r.Method == http.MethodPost {
-				r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-			}
+		}
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			static.ServeHTTP(w, r)
+			return
+		}
+
+		w.Header().Set("Cache-Control", "no-store")
+		if !a.authorized(w, r) {
+			return
+		}
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -203,7 +241,7 @@ func (a *webApp) serveEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		fmt.Fprintf(w, "event: snapshot\nid: 1\ndata: %s\n\n", b)
+		fmt.Fprintf(w, "event: snapshot\nid: %v\ndata: %s\n\n", s["view_seq"], b)
 		flush.Flush()
 		select {
 		case <-r.Context().Done():
@@ -261,6 +299,9 @@ func openWorkbench(link string) {
 func runWeb(args []string) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	dir := fs.String("state-dir", "", "private local state")
+	worktree := fs.String("worktree", "", "optional read-only root")
+	metered := fs.Bool("allow-metered", false, "allow explicitly priced routes")
 	autoOpen := fs.Bool("open", false, "open in a local browser when interactive")
 	addr := fs.String("addr", "127.0.0.1:0", "loopback listen address")
 	locale := fs.String("locale", "en", "en or zh-CN")
@@ -277,7 +318,7 @@ func runWeb(args []string) error {
 	if err != nil {
 		return err
 	}
-	app, err := newWebApp(*locale)
+	app, err := newConfiguredWebApp(*locale, *dir, *worktree, *metered)
 	if err != nil {
 		return err
 	}

@@ -15,10 +15,15 @@ const usage = `Tongtou Matrix — local evidence and governance tools
 Usage: tongtou <command> [options]
 
   demo [--json]             Run a 60-second offline synthetic verification
-  web [--addr ADDR]         Open the loopback-only local dashboard
-  verify --dir DIR          Verify an evidence pack
+  web [--open] [--addr ADDR] [--locale en|zh-CN]
+                            Serve the loopback workbench, optionally open a browser
+  pack --artifact FILE --out DIR [--task ID] [--worktree DIR] [--json]
+                            Sign a local test pack in an empty directory outside Git
+  verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]
+                            LOCAL_PASS verifies a test seal without review approval
   redact --file FILE        Redact local text (or use --stdin)
-  seats [--json]            Discover official CLI candidates, read-only
+  seats [--check-version] [--json]
+                            Discover 5 CLI candidates and 10 built-in model presets
   observe [--json]          Inspect a local synthetic audit chain
   transcript --demo         Try encrypted local transcript export
   mcp                       Start the read-only stdio MCP server
@@ -29,7 +34,7 @@ Exit codes: 0 = command succeeded or public verification rules passed;
             1 = verification failed or CLI usage error (see diagnostic).
 
 Get started: tongtou demo
-             tongtou web
+             tongtou web --open
 `
 
 func main() { os.Exit(run(os.Args[1:])) }
@@ -59,6 +64,8 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stdout)
 	case "demo":
 		err = runDemo(args[1:])
+	case "pack":
+		err = runPack(args[1:])
 	case "verify":
 		err = runVerify(args[1:])
 	case "redact":

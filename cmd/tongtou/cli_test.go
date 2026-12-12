@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 // captureRun exercises the same router and exit contract used by main.
@@ -125,7 +127,7 @@ func TestVerifySignedAndTamperedPack(t *testing.T) {
 	}
 }
 
-func TestRedactStdinAndReadOnlySeats(t *testing.T) {
+func TestRedactStdin(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -138,12 +140,88 @@ func TestRedactStdinAndReadOnlySeats(t *testing.T) {
 	if code, out, diag := captureRun(t, "redact", "--stdin"); code != 0 || !strings.Contains(out, "[REDACTED]") || !strings.Contains(out, "[PATH]") {
 		t.Fatalf("redact: %d %q %q", code, out, diag)
 	}
-	code, out, diag := captureRun(t, "seats", "--json")
-	if code != 0 {
-		t.Fatalf("seats: %d %q", code, diag)
+}
+
+func TestSeatsReadOnlyCLI(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	marker := filepath.Join(dir, "executed")
+	script := "#!/bin/sh\n: > \"" + marker + "\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
 	}
-	if !json.Valid([]byte(out)) || !strings.Contains(out, `"auth_status":"unverified"`) {
-		t.Fatalf("seats status: %q", out)
+	code, out, _ := captureRun(t, "seats", "--json")
+	var report struct {
+		Seats []SeatReadiness `json:"seats"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &report) != nil {
+		t.Fatal("invalid seats report")
+	}
+	want := map[string]string{
+		"claude": "anthropic", "codex": "openai", "grok": "xai", "agy": "google", "gemini": "google",
+	}
+	for _, seat := range report.Seats {
+		provider, ok := want[seat.Name]
+		if !ok || seat.Provider != provider || seat.Installed != (seat.Name == "claude") {
+			t.Fatalf("unexpected CLI discovery for %s", seat.Name)
+		}
+		if seat.Version != "unverified" || seat.AuthStatus != "unverified" ||
+			seat.QuotaStatus != "unverified" || seat.UpstreamStatus != "unverified" {
+			t.Fatalf("unexpected verification for %s", seat.Name)
+		}
+		delete(want, seat.Name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing CLIs: %v", want)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("default discovery executed candidate: %v", err)
+	}
+}
+
+func TestSeatsPresetPresenceOnly(t *testing.T) {
+	const sentinel = "synthetic-value-never-print"
+	for _, p := range adapter.OpenAICompatPresets() {
+		if p.APIKeyEnv != "" {
+			t.Setenv(p.APIKeyEnv, sentinel)
+		}
+	}
+	t.Setenv("TONGTOU_QWEN_API_KEY", "")
+	if err := os.Unsetenv("TONGTOU_KIMI_API_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	code, out, diag := captureRun(t, "seats", "--json")
+	if code != 0 || strings.Contains(out+diag, sentinel) {
+		t.Fatal("seats JSON failed or exposed an environment value")
+	}
+	var report struct {
+		Presets []map[string]any `json:"presets"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	presets := adapter.OpenAICompatPresets()
+	if len(report.Presets) != 10 || len(report.Presets) != len(presets) {
+		t.Fatalf("unexpected preset count: %d", len(report.Presets))
+	}
+	for i, row := range report.Presets {
+		p := presets[i]
+		set := p.Name != "kimi" && p.Name != "ollama"
+		if len(row) != 6 || row["name"] != p.Name || row["provider"] != p.Provider ||
+			row["model"] != p.DefaultModel || row["api_key_env"] != p.APIKeyEnv ||
+			row["env_set"] != set || row["local_zero_key"] != (p.Name == "ollama") {
+			t.Errorf("incorrect preset report for %s", p.Name)
+		}
+	}
+	code, out, diag = captureRun(t, "seats")
+	if code != 0 || strings.Contains(out+diag, sentinel) {
+		t.Fatal("seats text failed or exposed an environment value")
+	}
+	for _, fragment := range []string{"Official CLI", "Built-in presets", "no API key required",
+		"TONGTOU_QWEN_API_KEY; env_set=true", "TONGTOU_KIMI_API_KEY; env_set=false"} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("missing %q", fragment)
+		}
 	}
 }
 

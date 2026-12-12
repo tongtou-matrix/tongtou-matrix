@@ -11,6 +11,7 @@ import (
 	"regexp"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/evidence"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 )
 
 var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -42,12 +43,7 @@ func runVerify(args []string) error {
 			return errors.New("invalid trust anchor file")
 		}
 	}
-	// This command runs synchronously. The configured pin is restored before return.
-	previousPath, previousSHA := evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256
-	evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256 = *anchor, *anchorSHA
-	defer func() {
-		evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256 = previousPath, previousSHA
-	}()
+	defer useEvidencePin(*anchor, *anchorSHA)()
 	verified, err := evidence.VerifyPack(*dir)
 	if err != nil || !verified.IntegrityOK {
 		printVerifyResult(*asJSON, "REJECT", "integrity or signature check failed", "", false)
@@ -59,11 +55,49 @@ func runVerify(args []string) error {
 		return errors.New("evidence inspection failed")
 	}
 	if !verified.OfficialPass || !verified.ReviewSatisfied {
+		if isLocalPack(verified, *anchor, *anchorSHA) {
+			printVerifyResult(*asJSON, "LOCAL_PASS", localPackTier+" local signature verified, no review approval", verified.SchemaVer, false)
+			return nil
+		}
 		printVerifyResult(*asJSON, "REJECT", "public review rule not satisfied", verified.SchemaVer, false)
 		return errors.New("public verification rule not satisfied")
 	}
 	printVerifyResult(*asJSON, "PASS", "signed evidence and public review rules verified", verified.SchemaVer, true)
 	return nil
+}
+
+// pack and verify are synchronous CLI commands. Restore the process pin even on failure.
+func useEvidencePin(path, sha string) func() {
+	oldPath, oldSHA := evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256
+	evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256 = path, sha
+	return func() {
+		evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256 = oldPath, oldSHA
+	}
+}
+
+// Only call after VerifyPack. Unsigned V2 packs can have integrity without
+// authentication, so require a verified signature and an explicit local profile.
+func isLocalPack(v evidence.VerifyResult, path, pin string) bool {
+	m := v.ManifestV2
+	if !v.IntegrityOK || v.OfficialPass || v.ReviewSatisfied || v.CanStampIndependent || m == nil || m.Signature == "" {
+		return false
+	}
+	if m.WorkflowContext != provenance.WorkflowQAConsultation || m.PolicyMode != provenance.PolicyFast ||
+		m.RouteMode != "fast" || len(m.ReviewTickets) != 0 || len(m.Artifacts) != 1 ||
+		m.Fingerprint.CriteriaVersion != localPackTier || m.ObjectID != "local-pack-"+pin {
+		return false
+	}
+	// VerifyPack validated both public keys. Recheck the digest before relying
+	// on the tier and task metadata from this separate, bounded read.
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
+	var a evidence.TrustAnchor
+	return err == nil && digestHex(raw) == pin && json.Unmarshal(raw, &a) == nil &&
+		a.KeyTier == localPackTier && a.TaskID == m.PackID
 }
 
 func printVerifyResult(asJSON bool, status, detail, schema string, official bool) {

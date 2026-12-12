@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/evidence"
@@ -20,12 +21,19 @@ func digestHex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// makeDemoPack creates a fresh, signed test-tier pack using only synthetic facts.
+// BuildPackV2 and VerifyPack both consult the process-wide evidence pin.
+// Hold this lock until the caller finishes verifying the temporary pack.
+var demoPinMu sync.Mutex
+
+const demoObjectID = "synthetic-item-1"
+
+// makeDemoPack returns a restore function that the caller must defer on success.
 func makeDemoPack(root string) (string, func(), error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", nil, err
 	}
+	defer clear(priv)
 	keyHex, keySHA := hex.EncodeToString(pub), digestHex(pub)
 	anchor := evidence.TrustAnchor{
 		SchemaVer: "v1", TaskID: "offline-demo", OwnerPubKeyHex: keyHex,
@@ -41,11 +49,34 @@ func makeDemoPack(root string) (string, func(), error) {
 	if err := os.WriteFile(anchorPath, raw, 0600); err != nil {
 		return "", nil, err
 	}
+	in, err := demoPackInput(root, pub, priv)
+	if err != nil {
+		return "", nil, err
+	}
+	demoPinMu.Lock()
 	oldPath, oldSHA := evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256
 	evidence.PinnedTrustAnchorPath = anchorPath
 	evidence.PinnedTrustAnchorSHA256 = digestHex(raw)
-	restore := func() { evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256 = oldPath, oldSHA }
+	restore := func() {
+		evidence.PinnedTrustAnchorPath, evidence.PinnedTrustAnchorSHA256 = oldPath, oldSHA
+		demoPinMu.Unlock()
+	}
+	// Restore here on build failure or panic. On success the caller takes over.
+	built := false
+	defer func() {
+		if !built {
+			restore()
+		}
+	}()
+	path, _, err := evidence.BuildPackV2(in)
+	if err != nil {
+		return "", nil, fmt.Errorf("build pack: %w", err)
+	}
+	built = true
+	return path, restore, nil
+}
 
+func demoPackInput(root string, pub ed25519.PublicKey, priv ed25519.PrivateKey) (evidence.PackInputV2, error) {
 	bindings := map[string]provenance.SeatBinding{
 		"agy":   {ProviderID: "google", ModelID: "gemini-demo", AccountID: "demo-1", TransportKind: "official_cli", ProviderTrust: provenance.ProviderTrustOfficial, ProfileID: "p1", RouteEpoch: 1},
 		"grok":  {ProviderID: "xai", ModelID: "grok-demo", AccountID: "demo-2", TransportKind: "official_cli", ProviderTrust: provenance.ProviderTrustOfficial, ProfileID: "p2", RouteEpoch: 2},
@@ -65,6 +96,28 @@ func makeDemoPack(root string) (string, func(), error) {
 		AuthorAccounts: []string{"demo-1"}, ArtifactHash: digestHex([]byte("objective: verified\n")),
 		Revision: "demo-1", NestedStatus: provenance.NestedObserved, SupervisorDirect: true,
 		TransportKind: "official_cli", ProviderTrust: provenance.ProviderTrustOfficial}
+	votes, err := demoVotes(bindings, fp, author, priv)
+	if err != nil {
+		return evidence.PackInputV2{}, err
+	}
+	policy := provenance.PolicySnapshotV2{GovernanceDomain: provenance.DomainStudio,
+		PolicyMode: provenance.PolicyStrict, FrozenSeatBindings: bindings}
+	if err := evidence.SignPolicyV2(&policy, priv); err != nil {
+		return evidence.PackInputV2{}, fmt.Errorf("sign policy: %w", err)
+	}
+	return evidence.PackInputV2{StateDir: root, PackID: "offline-demo", ObjectID: demoObjectID,
+		ParentID: "synthetic-parent", Tier: evidence.TierSubItem,
+		WorkflowContext: provenance.WorkflowFormalGate, RouteMode: "review",
+		PolicyMode: provenance.PolicyStrict, BillingMode: evidence.BillingZeroLocal,
+		ConfigProjection: &cfg, Fingerprint: fp, PolicySnapshot: policy,
+		Author: author, ReviewTickets: votes, ExportedAuditChainValid: true,
+		Rollback: map[string]string{"action": "none"}, Summary: "objective: v2 strict independent review\n",
+		Attachments:          map[string][]byte{"report.txt": []byte("objective: verified\n")},
+		PinnedOfficialPubKey: pub, ManifestSigningKey: priv}, nil
+}
+
+func demoVotes(bindings map[string]provenance.SeatBinding, fp evidence.ProvenanceFingerprint,
+	author provenance.AuthorRecordV2, priv ed25519.PrivateKey) ([]provenance.ReviewVoteV2, error) {
 	votes := make([]provenance.ReviewVoteV2, 0, 2)
 	for _, seat := range []string{"grok", "codex"} {
 		b := bindings[seat]
@@ -80,41 +133,16 @@ func makeDemoPack(root string) (string, func(), error) {
 			Verdict:                        provenance.VerdictAccept}
 		v.VotePayloadSHA256 = provenance.ComputeVotePayloadSHA256(v)
 		if err := evidence.SignVoteV2(&v, priv); err != nil {
-			restore()
-			return "", nil, fmt.Errorf("sign vote: %w", err)
+			return nil, fmt.Errorf("sign vote: %w", err)
 		}
 		votes = append(votes, v)
 	}
-	policy := provenance.PolicySnapshotV2{GovernanceDomain: provenance.DomainStudio,
-		PolicyMode: provenance.PolicyStrict, FrozenSeatBindings: bindings}
-	if err := evidence.SignPolicyV2(&policy, priv); err != nil {
-		restore()
-		return "", nil, fmt.Errorf("sign policy: %w", err)
-	}
-	in := evidence.PackInputV2{StateDir: root, PackID: "offline-demo", ObjectID: "synthetic-item",
-		ParentID: "synthetic-parent", Tier: evidence.TierSubItem,
-		WorkflowContext: provenance.WorkflowFormalGate, RouteMode: "review",
-		PolicyMode: provenance.PolicyStrict, BillingMode: evidence.BillingZeroLocal,
-		ConfigProjection: &cfg, Fingerprint: fp, PolicySnapshot: policy,
-		Author: author, ReviewTickets: votes, ExportedAuditChainValid: true,
-		Rollback: map[string]string{"action": "none"}, Summary: "objective: v2 strict independent review\n",
-		Attachments:          map[string][]byte{"report.txt": []byte("objective: verified\n")},
-		PinnedOfficialPubKey: pub, ManifestSigningKey: priv}
-	path, _, err := evidence.BuildPackV2(in)
-	if err != nil {
-		restore()
-		return "", nil, fmt.Errorf("build pack: %w", err)
-	}
-	return path, restore, nil
+	return votes, nil
 }
 
 // checkDemoQuorum evaluates the complete strict three-seat decision on the
 // signed synthetic facts, then changes both reviewers to the author's vendor.
-func checkDemoQuorum(raw []byte) error {
-	var m evidence.EvidenceManifestV2
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
+func checkDemoQuorum(m evidence.EvidenceManifestV2) error {
 	pack := provenance.PackContextV2{WorkflowContext: m.WorkflowContext,
 		ArtifactHash: m.Author.ArtifactHash, Revision: m.Author.Revision,
 		EffectiveConfigDigest:    m.Fingerprint.EffectiveConfigDigest,

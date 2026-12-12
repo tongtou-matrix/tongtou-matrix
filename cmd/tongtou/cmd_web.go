@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,9 +25,8 @@ import (
 )
 
 type webApp struct {
-	token      string
-	locale     string
-	listenHost string
+	token  string
+	locale string
 }
 
 func loopbackHost(host string) bool {
@@ -59,18 +60,27 @@ func newWebApp(locale string) (*webApp, error) {
 	return &webApp{token: hex.EncodeToString(b), locale: locale}, nil
 }
 
+func validWebOrigin(u *url.URL) bool {
+	return (u.Scheme == "http" || u.Scheme == "https") && loopbackHost(u.Hostname()) &&
+		u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
 func (a *webApp) authorized(w http.ResponseWriter, r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		host = r.Host
+		if host == "[::1]" {
+			host = "::1"
+		}
 	}
 	if !loopbackHost(host) {
 		http.Error(w, "non-loopback Host", http.StatusForbidden)
 		return false
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
+	if origins := r.Header.Values("Origin"); len(origins) > 0 {
+		origin := origins[0]
 		u, err := url.Parse(origin)
-		if err != nil || !loopbackHost(u.Hostname()) || (u.Scheme != "http" && u.Scheme != "https") {
+		if err != nil || len(origins) != 1 || !validWebOrigin(u) {
 			http.Error(w, "non-loopback Origin", http.StatusForbidden)
 			return false
 		}
@@ -102,11 +112,11 @@ func (a *webApp) snapshot() (map[string]any, error) {
 		"aggregate_metrics": map[string]any{"actual_model": "synthetic", "token_count": 0},
 		"seats":             []any{}, "leases": []any{}, "approvals": []any{},
 		"council_verdicts": []any{}, "file_locks": []any{},
-		"seats_readiness": collectSeats(),
+		"seats_readiness": collectSeats(), "presets": collectPresets(),
 		"budget": map[string]any{"spent_micro_usd": s.SpentMicroUSD,
 			"cap_micro_usd": s.BudgetCapMicroUSD, "unknown_cost_locked": s.UnknownCostLocked,
 			"last_breaker_reason": s.LastBreakerReason},
-		"audit": map[string]any{"count": audit.Count, "valid": audit.Valid},
+		"audit": map[string]any{"count": audit.Count, "valid": audit.Valid, "latest_hash": audit.LatestAuditHash},
 		"evidence": map[string]any{"state": "review_missing", "schema_ver": "",
 			"integrity_ok": false, "official_pass": false, "can_stamp_independent": false,
 			"route_mode": "local_demo", "pack_id": "no pack",
@@ -121,96 +131,99 @@ func (a *webApp) snapshot() (map[string]any, error) {
 
 func (a *webApp) handler() http.Handler {
 	mux := http.NewServeMux()
-	jsonReply := func(w http.ResponseWriter, v any) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(v)
+	registerWorkbench(mux)
+	mux.HandleFunc("/api/v1/snapshot", a.serveSnapshot)
+	mux.HandleFunc("/api/v1/diff", a.serveDiff)
+	mux.HandleFunc("/api/v1/events", a.serveEvents)
+	mux.Handle("/", staticWorkbench())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			w.Header().Set("Cache-Control", "no-store")
+			if !a.authorized(w, r) {
+				return
+			}
+			if r.Method == http.MethodPost {
+				r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (a *webApp) serveSnapshot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", 405)
+		return
 	}
-	mux.HandleFunc("/api/v1/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		if !a.authorized(w, r) {
-			return
-		}
-		if r.Method != http.MethodGet {
-			http.Error(w, "GET required", 405)
-			return
-		}
+	s, err := a.snapshot()
+	if err != nil {
+		http.Error(w, "snapshot unavailable", 500)
+		return
+	}
+	jsonReply(w, s)
+}
+
+func (a *webApp) serveDiff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", 405)
+		return
+	}
+	s, err := a.snapshot()
+	if err != nil {
+		http.Error(w, "snapshot unavailable", 500)
+		return
+	}
+	if r.URL.Query().Get("snapshot_id") != s["snapshot_id"] {
+		w.WriteHeader(http.StatusConflict)
+		jsonReply(w, map[string]string{"code": "ERR_SNAPSHOT_STALE"})
+		return
+	}
+	jsonReply(w, map[string]any{"items": []any{}, "next_cursor": "", "total_files": 0, "truncated": false})
+}
+
+func (a *webApp) serveEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", 405)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "stream unavailable", 500)
+		return
+	}
+	for {
 		s, err := a.snapshot()
 		if err != nil {
-			http.Error(w, "snapshot unavailable", 500)
 			return
 		}
-		jsonReply(w, s)
-	})
-	mux.HandleFunc("/api/v1/diff", func(w http.ResponseWriter, r *http.Request) {
-		if !a.authorized(w, r) {
-			return
-		}
-		if r.Method != http.MethodGet {
-			http.Error(w, "GET required", 405)
-			return
-		}
-		s, err := a.snapshot()
+		b, err := json.Marshal(s)
 		if err != nil {
-			http.Error(w, "snapshot unavailable", 500)
 			return
 		}
-		if r.URL.Query().Get("snapshot_id") != s["snapshot_id"] {
-			w.WriteHeader(http.StatusConflict)
-			jsonReply(w, map[string]string{"code": "ERR_SNAPSHOT_STALE"})
+		fmt.Fprintf(w, "event: snapshot\nid: 1\ndata: %s\n\n", b)
+		flush.Flush()
+		select {
+		case <-r.Context().Done():
 			return
+		case <-time.After(5 * time.Second):
 		}
-		jsonReply(w, map[string]any{"items": []any{}, "next_cursor": "", "total_files": 0, "truncated": false})
-	})
-	mux.HandleFunc("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
-		if !a.authorized(w, r) {
-			return
-		}
-		if r.Method != http.MethodGet {
-			http.Error(w, "GET required", 405)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Accel-Buffering", "no")
-		flush, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "stream unavailable", 500)
-			return
-		}
-		for {
-			s, err := a.snapshot()
-			if err != nil {
-				return
-			}
-			b, err := json.Marshal(s)
-			if err != nil {
-				return
-			}
-			fmt.Fprintf(w, "event: snapshot\nid: 1\ndata: %s\n\n", b)
-			flush.Flush()
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(5 * time.Second):
-			}
-		}
-	})
+	}
+}
+
+func staticWorkbench() http.Handler {
 	static := http.FileServer(http.FS(web.Assets))
-	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
-		if !a.authorized(w, r) {
-			return
-		}
-		http.NotFound(w, r)
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && r.URL.Path != "/index.html" && r.URL.Path != "/app.css" && r.URL.Path != "/app.js" {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" && r.URL.Path != "/index.html" && r.URL.Path != "/app.css" && r.URL.Path != "/app.js" && r.URL.Path != "/logo.jpg" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path == "/" {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			body, err := web.Assets.ReadFile("index.html")
 			if err != nil {
 				http.Error(w, "dashboard unavailable", 500)
@@ -222,12 +235,33 @@ func (a *webApp) handler() http.Handler {
 		}
 		static.ServeHTTP(w, r)
 	})
-	return mux
+}
+
+func openWorkbench(link string) {
+	if strings.EqualFold(os.Getenv("CI"), "true") || !interactiveTerminal(os.Stdin) || !interactiveTerminal(os.Stdout) {
+		return
+	}
+	var opener string
+	switch runtime.GOOS {
+	case "darwin":
+		opener = "/usr/bin/open"
+	case "linux":
+		opener = "xdg-open"
+	default:
+		return
+	}
+	// Do not pass the URL through a shell or include the token in diagnostics.
+	go func() {
+		if err := exec.Command(opener, link).Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "Open the printed URL manually.")
+		}
+	}()
 }
 
 func runWeb(args []string) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	autoOpen := fs.Bool("open", false, "open in a local browser when interactive")
 	addr := fs.String("addr", "127.0.0.1:0", "loopback listen address")
 	locale := fs.String("locale", "en", "en or zh-CN")
 	if err := fs.Parse(args); err != nil {
@@ -252,8 +286,17 @@ func runWeb(args []string) error {
 		return err
 	}
 	defer listener.Close()
-	fmt.Fprintf(os.Stdout, "http://%s/#token=%s\n", listener.Addr().String(), app.token)
-	server := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second}
+	link := fmt.Sprintf("http://%s/#token=%s", listener.Addr().String(), app.token)
+	fmt.Fprintln(os.Stdout, link)
+	if *autoOpen {
+		openWorkbench(link)
+	}
+	return serveWorkbench(app, listener)
+}
+
+func serveWorkbench(app *webApp, listener net.Listener) error {
+	server := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	stopped := make(chan struct{})
@@ -266,7 +309,7 @@ func runWeb(args []string) error {
 		case <-stopped:
 		}
 	}()
-	err = server.Serve(listener)
+	err := server.Serve(listener)
 	close(stopped)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

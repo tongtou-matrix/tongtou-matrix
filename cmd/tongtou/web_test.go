@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -95,7 +96,7 @@ func TestWebStaticAndEventStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/", "/app.css", "/app.js"} {
+	for _, path := range []string{"/", "/app.css", "/app.js", "/logo.jpg"} {
 		got := webRequest(app, path, "", "127.0.0.1:5000", "")
 		if got.Code != 200 || got.Body.Len() == 0 || got.Header().Get("Content-Security-Policy") == "" {
 			t.Fatalf("static %s: %d", path, got.Code)
@@ -121,5 +122,157 @@ func TestWebStaticAndEventStream(t *testing.T) {
 	line, err := bufio.NewReader(resp.Body).ReadString('\n')
 	if err != nil || line != "event: snapshot\n" {
 		t.Fatalf("event frame: %q %v", line, err)
+	}
+}
+
+func workbenchRequest(app *webApp, method, name, body, token, host, origin string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "/api/v1/"+name, strings.NewReader(body))
+	r.Host = host
+	r.Header.Set("X-Tongtou-Token", token)
+	r.Header.Set("Origin", origin)
+	w := httptest.NewRecorder()
+	app.handler().ServeHTTP(w, r)
+	return w
+}
+
+func TestWorkbenchAuthAndMethods(t *testing.T) {
+	app, err := newWebApp("zh-CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host, origin = "[::1]", "http://[::1]"
+	for _, tc := range []struct{ method, name, body, field string }{
+		{"POST", "demo/run", "", "checks"},
+		{"POST", "demo/tamper", `{"tamper":true}`, "original_sha256"},
+		{"POST", "redact", `{"text":"password=synthetic-sample /Users/example/log"}`, "redacted"},
+		{"POST", "provenance/check", `{"mode":"solo","author":{"name":"codex","provider":"openai","route_type":"official_cli"}}`, "grade"},
+		{"GET", "mcp-snippet", "", "codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, auth := range []struct {
+				token, host, origin string
+				status              int
+			}{
+				{"", host, origin, 401}, {strings.Repeat("x", 64), host, origin, 401},
+				{app.token, "example.org", origin, 403}, {app.token, host, "https://example.org", 403},
+				{app.token, host, "http://example.org@localhost", 403}, {app.token, host, "null", 403},
+				{app.token, host, origin, 200},
+			} {
+				w := workbenchRequest(app, tc.method, tc.name, tc.body, auth.token, auth.host, auth.origin)
+				if w.Code != auth.status {
+					t.Fatalf("got %d want %d", w.Code, auth.status)
+				}
+				if auth.status == 200 {
+					var data map[string]any
+					if json.Unmarshal(w.Body.Bytes(), &data) != nil || data[tc.field] == nil || w.Header().Get("Cache-Control") != "no-store" {
+						t.Fatal("missing response field or cache control")
+					}
+				}
+			}
+			if w := workbenchRequest(app, "PUT", tc.name, "", app.token, host, origin); w.Code != 405 {
+				t.Fatalf("wrong method: %d", w.Code)
+			}
+			if tc.method == "POST" {
+				if w := workbenchRequest(app, tc.method, tc.name, tc.body+strings.Repeat(" ", 65537), app.token, host, origin); w.Code != 413 {
+					t.Fatalf("oversize: %d", w.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkbenchRejectsInvalidPayloads(t *testing.T) {
+	app, err := newWebApp("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"demo/run", "{}{}"}, {"demo/tamper", "{}"}, {"demo/tamper", `{"tamper":null}`},
+		{"demo/tamper", `{"tamper":false,"tamper":true}`},
+		{"redact", `{"text":1}`}, {"redact", `{"text":"x","api_key":"synthetic-value"}`},
+		{"provenance/check", `{"mode":"solo","author":{"api_key":"synthetic-value"}}`},
+	} {
+		w := workbenchRequest(app, "POST", tc.name, tc.body, app.token, "localhost", "http://localhost")
+		if w.Code != 400 || strings.Contains(w.Body.String(), "synthetic-value") {
+			t.Errorf("%s: %d", tc.name, w.Code)
+		}
+	}
+}
+
+func TestWorkbenchRedactionAndLimits(t *testing.T) {
+	app, err := newWebApp("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := func(body string) *httptest.ResponseRecorder {
+		return workbenchRequest(app, "POST", "redact", body, app.token, "localhost", "http://localhost")
+	}
+	body := `{"text":"password=synthetic-value /Users/example/private.txt"}`
+	w := scan(body + strings.Repeat(" ", 65536-len(body)))
+	var data struct {
+		Redacted string
+		Changed  bool
+		Counts   map[string]int
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || !data.Changed || data.Counts["secrets"] != 1 || data.Counts["paths"] != 1 ||
+		strings.Contains(w.Body.String(), "synthetic-value") || strings.Contains(w.Body.String(), "private.txt") {
+		t.Fatal("redaction or counts failed at 64 KiB")
+	}
+	if w := scan(`{"text":"unchanged"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"changed":false`) {
+		t.Fatal("unchanged input")
+	}
+}
+
+func TestWorkbenchMCPAndSnapshot(t *testing.T) {
+	app, err := newWebApp("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := webRequest(app, "/api/v1/mcp-snippet", app.token, "[::1]", "http://[::1]")
+	var configs map[string]json.RawMessage
+	if json.Unmarshal(w.Body.Bytes(), &configs) != nil {
+		t.Fatal("missing configs")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for client, root := range map[string]string{"claude": "mcpServers", "cursor": "mcpServers", "codex": "mcp_servers"} {
+		var config map[string]map[string]struct {
+			Command string
+			Args    []string
+		}
+		if json.Unmarshal(configs[client], &config) != nil {
+			t.Fatal(client)
+		}
+		tool := config[root]["tongtou"]
+		if tool.Command != exe || len(tool.Args) != 1 || tool.Args[0] != "mcp" {
+			t.Fatal(client)
+		}
+	}
+	t.Setenv("TONGTOU_OPENAI_API_KEY", "sentinel-do-not-return")
+	snapshot, err := app.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil || strings.Contains(string(raw), "sentinel-do-not-return") {
+		t.Fatal("snapshot leaked env")
+	}
+	audit := snapshot["audit"].(map[string]any)
+	if !hexDigest.MatchString(audit["latest_hash"].(string)) || audit["valid"] != true {
+		t.Fatal("invalid audit report")
+	}
+}
+
+func TestWebStructuredLogs(t *testing.T) {
+	input := `{"password":"synthetic-test","lines":["\u002fUsers/example/private"],"id":9007199254740993}`
+	clean, err := cleanWebLog(input)
+	if err != nil || !json.Valid([]byte(clean)) || !strings.Contains(clean, "[REDACTED]") || !strings.Contains(clean, "[PATH]") ||
+		!strings.Contains(clean, "9007199254740993") || strings.Contains(clean, "private") || strings.Contains(clean, "synthetic-test") {
+		t.Fatal("structured redaction failed")
+	}
+	if clean, err := cleanWebLog(`{ "id": 42 }`); err != nil || clean != `{ "id": 42 }` {
+		t.Fatal("changed clean input")
 	}
 }

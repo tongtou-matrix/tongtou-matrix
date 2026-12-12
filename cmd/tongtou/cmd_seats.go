@@ -13,12 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 // SeatReadiness describes local binary discovery; identity and quota are unknown.
 type SeatReadiness struct {
 	Name           string `json:"name"`
+	Provider       string `json:"provider"`
 	Installed      bool   `json:"installed"`
 	Version        string `json:"version"`
 	AuthStatus     string `json:"auth_status"`
@@ -29,15 +31,40 @@ type SeatReadiness struct {
 }
 
 type seatSpec struct {
-	name, url, command string
+	name, provider, url, command string
 }
 
 var officialSeatSpecs = []seatSpec{
-	{"claude", "https://code.claude.com/docs/en/overview", "curl -fsSL https://claude.ai/install.sh | bash"},
-	{"codex", "https://developers.openai.com/codex/cli", "npm install -g @openai/codex"},
-	{"grok", "https://x.ai/build", "curl -fsSL https://x.ai/cli/install.sh | bash"},
-	{"gemini", "https://github.com/google-gemini/gemini-cli", "npm install -g @google/gemini-cli"},
-	{"agy", "https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli", "curl -fsSL https://antigravity.google/cli/install.sh | bash"},
+	{"claude", "anthropic", "https://code.claude.com/docs/en/overview", "curl -fsSL https://claude.ai/install.sh | bash"},
+	{"codex", "openai", "https://developers.openai.com/codex/cli", "npm install -g @openai/codex"},
+	{"grok", "xai", "https://x.ai/build", "curl -fsSL https://x.ai/cli/install.sh | bash"},
+	{"gemini", "google", "https://github.com/google-gemini/gemini-cli", "npm install -g @google/gemini-cli"},
+	{"agy", "google", "https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli", "curl -fsSL https://antigravity.google/cli/install.sh | bash"},
+}
+
+type presetReadiness struct {
+	Name         string `json:"name"`
+	Provider     string `json:"provider"`
+	Model        string `json:"model"`
+	APIKeyEnv    string `json:"api_key_env"`
+	EnvSet       bool   `json:"env_set"`
+	LocalZeroKey bool   `json:"local_zero_key"`
+}
+
+func collectPresets() []presetReadiness {
+	presets := adapter.OpenAICompatPresets()
+	rows := make([]presetReadiness, 0, len(presets))
+	for _, p := range presets {
+		row := presetReadiness{
+			Name: p.Name, Provider: p.Provider, Model: p.DefaultModel, APIKeyEnv: p.APIKeyEnv,
+			LocalZeroKey: p.LocalLoopback && !p.RequiresAPIKey,
+		}
+		if p.APIKeyEnv != "" {
+			_, row.EnvSet = os.LookupEnv(p.APIKeyEnv)
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // collectSeats never starts an external executable.
@@ -49,7 +76,7 @@ func collectSeatsWithVersions(checkVersion bool) []SeatReadiness {
 	seats := make([]SeatReadiness, 0, len(officialSeatSpecs))
 	for _, spec := range officialSeatSpecs {
 		seat := SeatReadiness{
-			Name: spec.name, Version: "unverified", AuthStatus: "unverified",
+			Name: spec.name, Provider: spec.provider, Version: "unverified", AuthStatus: "unverified",
 			QuotaStatus: "unverified", UpstreamStatus: "unverified",
 			InstallURL: spec.url, InstallCommand: spec.command,
 		}
@@ -124,20 +151,34 @@ func runSeats(args []string) error {
 		return errors.New("usage: tongtou seats [--check-version] [--json]")
 	}
 	seats := collectSeatsWithVersions(*checkVersion)
+	presets := collectPresets()
 	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(seats)
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"seats": seats, "presets": presets})
 	}
+	var report strings.Builder
+	fmt.Fprintln(&report, "Official CLI candidates")
 	for _, seat := range seats {
 		state := "not found"
 		if seat.Installed {
 			state = "binary found"
 		}
-		if _, err := fmt.Fprintf(os.Stdout, "%s: %s; version=%s; auth=unverified; quota=unverified; upstream=unverified\n", seat.Name, state, seat.Version); err != nil {
-			return errors.New("cannot write seat report")
-		}
+		fmt.Fprintf(&report, "%s: %s; provider=%s; version=%s; auth=unverified; quota=unverified; upstream=unverified\n",
+			seat.Name, state, seat.Provider, seat.Version)
 		if !seat.Installed && seat.InstallURL != "" {
-			_, _ = fmt.Fprintf(os.Stdout, "  official information: %s\n", seat.InstallURL)
+			fmt.Fprintf(&report, "  official information: %s\n", seat.InstallURL)
 		}
+	}
+	fmt.Fprintln(&report, "\nBuilt-in presets (environment presence only, credentials unverified)")
+	for _, p := range presets {
+		fmt.Fprintf(&report, "%s: provider=%s; model=%s; ", p.Name, p.Provider, p.Model)
+		if p.LocalZeroKey {
+			fmt.Fprintln(&report, "local, no API key required")
+		} else {
+			fmt.Fprintf(&report, "api_key_env=%s; env_set=%t\n", p.APIKeyEnv, p.EnvSet)
+		}
+	}
+	if _, err := io.WriteString(os.Stdout, report.String()); err != nil {
+		return errors.New("cannot write seat report")
 	}
 	return nil
 }

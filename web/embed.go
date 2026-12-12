@@ -2,7 +2,7 @@ package web
 
 import "embed"
 
-// Assets contains only local, immutable cockpit resources.
+// Assets contains only local, immutable workbench resources.
 //
-//go:embed index.html app.css app.js
+//go:embed index.html app.css app.js logo.jpg
 var Assets embed.FS

@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+)
+
+func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
+	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true}
+	if !allowed[name] {
+		return errors.New("unsupported CLI seat")
+	}
+	binPath, err := exec.LookPath(name)
+	if err != nil {
+		return fmt.Errorf("%s CLI not installed on this machine", name)
+	}
+	fullPrompt := buildCLIFullPrompt(spec)
+	model := strings.TrimSpace(spec.Model)
+	if model == "default" {
+		model = ""
+	}
+	if model != "" && !modelName.MatchString(model) {
+		return errors.New("invalid model name")
+	}
+
+	var args []string
+	jsonMode := true
+	switch name {
+	case "agy":
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+	case "grok":
+		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+		if spec.WorkDir != "" {
+			args = append(args, "--cwd", spec.WorkDir)
+		}
+	case "claude":
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+	case "codex":
+		sandbox := "read-only"
+		if spec.Permission == "workspace" {
+			sandbox = "workspace-write"
+		}
+		args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`, "--"}
+		if model != "" {
+			args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`, "-m", model, "--"}
+		}
+		args = append(args, fullPrompt)
+	case "gemini":
+		jsonMode = false
+		args = []string{"-p", fullPrompt}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, binPath, args...)
+	configureSubprocessGroup(cmd)
+	if spec.WorkDir != "" {
+		cmd.Dir = spec.WorkDir
+	}
+	cmd.Env = append(os.Environ(), "GROK_LAYOUT_INNER=1", "NO_COLOR=1", "TERM=dumb")
+	cmd.Stdin = nil
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedWriter{buf: &stderr, max: 8192}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to start %s: %v", name, err)
+	}
+
+	emittedText := false
+	wrapEmit := func(chunk string, reasoning bool) {
+		if chunk == "" {
+			return
+		}
+		if !reasoning {
+			emittedText = true
+		}
+		emit(chunk, reasoning)
+	}
+
+	if jsonMode {
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64<<10), 2<<20)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			if line[0] != '{' {
+				// Non-JSON diagnostic line; ignore warnings unless nothing else arrives.
+				continue
+			}
+			parseCLIJSONLine(name, line, &emittedText, wrapEmit)
+		}
+	} else {
+		buf := make([]byte, 1024)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				wrapEmit(stripANSI(string(buf[:n])), false)
+			}
+			if rerr != nil {
+				break
+			}
+		}
+	}
+
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderr.String())))
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		if len(msg) > 320 {
+			msg = msg[:320] + "…"
+		}
+		if !emittedText {
+			return fmt.Errorf("%s exited with error: %s", name, msg)
+		}
+		emit("\n\n> ["+name+" warning: "+msg+"]", false)
+	}
+	return nil
+}
+
+func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
+	switch name {
+	case "agy":
+		var ev struct {
+			Event      string `json:"event"`
+			StepUpdate struct {
+				StepType     string `json:"step_type"`
+				TextDelta    string `json:"text_delta"`
+				ThoughtDelta string `json:"thought_delta"`
+			} `json:"step_update"`
+			Result struct {
+				Response string `json:"response"`
+			} `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			return
+		}
+		if ev.Event == "step_update" {
+			if ev.StepUpdate.ThoughtDelta != "" {
+				emit(ev.StepUpdate.ThoughtDelta, true)
+			}
+			if ev.StepUpdate.TextDelta != "" {
+				emit(ev.StepUpdate.TextDelta, false)
+			}
+		} else if ev.Event == "result" && !*emittedText && ev.Result.Response != "" {
+			emit(ev.Result.Response, false)
+		}
+
+	case "grok":
+		var ev struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		}
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			return
+		}
+		switch ev.Type {
+		case "thought":
+			emit(ev.Data, true)
+		case "text":
+			emit(ev.Data, false)
+		}
+
+	case "claude":
+		var ev struct {
+			Type  string `json:"type"`
+			Event struct {
+				Type  string `json:"type"`
+				Delta struct {
+					Type     string `json:"type"`
+					Text     string `json:"text"`
+					Thinking string `json:"thinking"`
+				} `json:"delta"`
+			} `json:"event"`
+			Result string `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			return
+		}
+		if ev.Type == "stream_event" && ev.Event.Type == "content_block_delta" {
+			switch ev.Event.Delta.Type {
+			case "thinking_delta":
+				emit(ev.Event.Delta.Thinking, true)
+			case "text_delta":
+				emit(ev.Event.Delta.Text, false)
+			}
+		} else if ev.Type == "result" && !*emittedText && ev.Result != "" {
+			emit(ev.Result, false)
+		}
+
+	case "codex":
+		var ev struct {
+			Type string `json:"type"`
+			Item struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"item"`
+		}
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			return
+		}
+		if ev.Type == "item.completed" && ev.Item.Text != "" {
+			switch ev.Item.Type {
+			case "reasoning":
+				emit(ev.Item.Text+"\n", true)
+			case "agent_message":
+				emit(ev.Item.Text, false)
+			}
+		}
+	}
+}

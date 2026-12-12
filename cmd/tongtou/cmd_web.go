@@ -28,6 +28,7 @@ type webApp struct {
 	state    *localState
 	worktree string
 	runs     *runSession
+	studio   *studioState
 	token    string
 	locale   string
 }
@@ -72,7 +73,14 @@ func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webA
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	return &webApp{token: hex.EncodeToString(b), locale: locale, state: state, worktree: root, runs: newRunSession(state, allowMetered)}, nil
+	return &webApp{
+		token:    hex.EncodeToString(b),
+		locale:   locale,
+		state:    state,
+		worktree: root,
+		runs:     newRunSession(state, allowMetered),
+		studio:   newStudioState(root, state.dir),
+	}, nil
 }
 
 func validWebOrigin(u *url.URL) bool {
@@ -157,6 +165,7 @@ func (a *webApp) handler() http.Handler {
 	mux := http.NewServeMux()
 	a.registerWorkbench(mux)
 	a.registerRuns(mux)
+	a.registerStudio(mux)
 	a.registerEvidence(mux)
 	a.registerHistory(mux)
 	mux.HandleFunc("/api/v1/snapshot", a.serveSnapshot)
@@ -255,15 +264,15 @@ func staticWorkbench() http.Handler {
 	static := http.FileServer(http.FS(web.Assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.css", "/logo.jpg":
-		case "/api.js", "/app.js", "/workbench.js", "/evidence.js", "/history.js", "/connect.js":
+		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg":
+		case "/api.js", "/app.js", "/workbench.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			body, err := web.Assets.ReadFile("index.html")

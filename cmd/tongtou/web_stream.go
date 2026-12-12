@@ -1,0 +1,457 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/observe"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+)
+
+type streamSeatReq struct {
+	Role  string `json:"role"`
+	Route string `json:"route"`
+	Model string `json:"model,omitempty"`
+}
+
+type streamRequest struct {
+	ThreadID   string          `json:"thread_id,omitempty"`
+	Prompt     string          `json:"prompt"`
+	Mode       string          `json:"mode"`               // "solo" | "trio" | "quad"
+	Pipeline   string          `json:"pipeline,omitempty"` // "blind" | "converge"
+	Permission string          `json:"permission,omitempty"`
+	Redact     *bool           `json:"redact,omitempty"`
+	AttachDiff bool            `json:"attach_diff,omitempty"`
+	Files      []string        `json:"files,omitempty"`
+	Locale     string          `json:"locale,omitempty"`
+	Seats      []streamSeatReq `json:"seats"`
+}
+
+type sseWriter struct {
+	mu    sync.Mutex
+	w     http.ResponseWriter
+	flush http.Flusher
+}
+
+func (s *sseWriter) send(event string, payload any) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, b)
+	s.flush.Flush()
+}
+
+func computeIndependenceGrade(models []studioModel, seats []streamSeatReq) string {
+	if len(seats) <= 1 {
+		return "solo"
+	}
+	byRoute := map[string]studioModel{}
+	for _, m := range models {
+		byRoute[m.Route] = m
+	}
+	allSim := true
+	providers := map[string]int{}
+	for _, st := range seats {
+		m := byRoute[st.Route]
+		if m.Provider != "simulated" {
+			allSim = false
+		}
+		providers[m.Provider]++
+	}
+	if allSim {
+		return "simulated"
+	}
+	if providers["simulated"] > 0 {
+		return "mixed_demo"
+	}
+	leadProv := byRoute[seats[0].Route].Provider
+	if providers[leadProv] > 1 {
+		return "same_vendor_warning"
+	}
+	if len(providers) == len(seats) {
+		return "cross_vendor_independent"
+	}
+	return "assisted_review"
+}
+
+func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
+	var in streamRequest
+	if !readJSON(w, r, &in) {
+		return
+	}
+	rawPrompt := strings.TrimSpace(in.Prompt)
+	if rawPrompt == "" {
+		http.Error(w, "prompt required", 400)
+		return
+	}
+	if len(in.Seats) == 0 || len(in.Seats) > 4 {
+		http.Error(w, "1 to 4 seats required", 400)
+		return
+	}
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", 500)
+		return
+	}
+	select {
+	case a.studio.streamSem <- struct{}{}:
+		defer func() { <-a.studio.streamSem }()
+	default:
+		http.Error(w, "too many concurrent streams; stop or wait for active runs", 429)
+		return
+	}
+
+	doRedact := in.Redact == nil || *in.Redact
+	cleanPrompt := rawPrompt
+	redactedChanged := false
+	secretCount, pathCount := 0, 0
+	if doRedact {
+		if cleaned, err := cleanWebLog(rawPrompt); err == nil {
+			cleanPrompt = cleaned
+			redactedChanged = cleanPrompt != rawPrompt
+			secretCount = max(0, strings.Count(cleanPrompt, "[REDACTED]")-strings.Count(rawPrompt, "[REDACTED]"))
+			pathCount = max(0, strings.Count(cleanPrompt, "[PATH]")-strings.Count(rawPrompt, "[PATH]"))
+		}
+	}
+
+	workDir := a.studio.getWorkspace()
+	outboundPrompt := cleanPrompt
+	var attachedFiles []string
+	if workDir != "" && len(in.Files) > 0 {
+		for _, rel := range in.Files {
+			if len(attachedFiles) >= 4 {
+				break
+			}
+			if content, ferr := readSafeWorkspaceFile(workDir, a.state.dir, rel); ferr == nil {
+				attachedFiles = append(attachedFiles, rel)
+				outboundPrompt += "\n\n[Attached File: " + rel + "]\n```\n" + content + "\n```"
+			}
+		}
+	}
+	if in.AttachDiff && workDir != "" {
+		gitInfo := inspectWorkspaceGit(r.Context(), workDir)
+		if diff, _ := gitInfo["diff"].(string); strings.TrimSpace(diff) != "" {
+			if len(diff) > 12000 {
+				diff = diff[:12000] + "\n... [diff truncated]"
+			}
+			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + diff + "\n```"
+		}
+	}
+
+	models := a.studio.models()
+	byRoute := map[string]studioModel{}
+	for _, m := range models {
+		byRoute[m.Route] = m
+	}
+
+	// Build prior thread history per role for multi-turn continuity
+	priorByRole := map[string][]chatMessage{}
+	if in.ThreadID != "" {
+		if th := a.studio.getThread(in.ThreadID); th != nil {
+			start := max(0, len(th.Turns)-4)
+			for _, turn := range th.Turns[start:] {
+				for _, st := range turn.Seats {
+					if st.Status == "done" && st.Output != "" {
+						priorByRole[st.Role] = append(priorByRole[st.Role],
+							chatMessage{Role: "user", Content: turn.Prompt},
+							chatMessage{Role: "assistant", Content: st.Output},
+						)
+					}
+				}
+			}
+		}
+	}
+
+	runID := "run-" + rand.Text()[:16]
+	threadID := in.ThreadID
+	if threadID == "" {
+		threadID = "th-" + rand.Text()[:12]
+	}
+	mode := in.Mode
+	if mode == "" {
+		if len(in.Seats) == 1 {
+			mode = "solo"
+		} else if len(in.Seats) == 4 {
+			mode = "quad"
+		} else {
+			mode = "trio"
+		}
+	}
+	locale := in.Locale
+	if locale == "" {
+		locale = a.locale
+	}
+	grade := computeIndependenceGrade(models, in.Seats)
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	sse := &sseWriter{w: w, flush: flush}
+
+	metaSeats := make([]map[string]string, len(in.Seats))
+	for i, st := range in.Seats {
+		m := byRoute[st.Route]
+		mdl := st.Model
+		if mdl == "" {
+			mdl = m.ActiveModel
+		}
+		metaSeats[i] = map[string]string{
+			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl,
+		}
+	}
+	sse.send("meta", map[string]any{
+		"thread_id":          threadID,
+		"run_id":             runID,
+		"mode":               mode,
+		"pipeline":           in.Pipeline,
+		"files":              attachedFiles,
+		"redacted":           redactedChanged,
+		"redacted_prompt":    cleanPrompt,
+		"redaction_counts":   map[string]int{"secrets": secretCount, "paths": pathCount},
+		"independence_grade": grade,
+		"seats":              metaSeats,
+	})
+	sse.send("phase", map[string]any{"phase": "draft", "step": 1})
+
+	results := make([]threadSeatTurn, len(in.Seats))
+	var wg sync.WaitGroup
+	for i, seat := range in.Seats {
+		i, seat := i, seat
+		m := byRoute[seat.Route]
+		mdl := seat.Model
+		if mdl == "" {
+			mdl = m.ActiveModel
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			started := time.Now()
+			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl})
+			var outBuf, reasonBuf strings.Builder
+			err := a.execSeatStream(r.Context(), seatExecSpec{
+				Role:       seat.Role,
+				Route:      seat.Route,
+				Model:      mdl,
+				System:     roleSystemPrompt(seat.Role, mode, locale),
+				Prompt:     outboundPrompt,
+				History:    priorByRole[seat.Role],
+				Permission: in.Permission,
+				WorkDir:    workDir,
+				Locale:     locale,
+			}, func(chunk string, reasoning bool) {
+				const maxSeatBytes = 2 << 20
+				if reasoning {
+					if reasonBuf.Len() < maxSeatBytes {
+						reasonBuf.WriteString(chunk)
+					}
+				} else {
+					if outBuf.Len() < maxSeatBytes {
+						outBuf.WriteString(chunk)
+					}
+				}
+				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning})
+			})
+			elapsed := time.Since(started).Milliseconds()
+			status := "done"
+			errMsg := ""
+			if err != nil {
+				if r.Context().Err() != nil {
+					status = "stopped"
+				} else {
+					status = "error"
+					errMsg = redact.RedactCrashText(err.Error())
+				}
+			}
+			results[i] = threadSeatTurn{
+				Role:      seat.Role,
+				Route:     seat.Route,
+				Label:     m.Label,
+				Model:     mdl,
+				Provider:  m.Provider,
+				Status:    status,
+				Reasoning: reasonBuf.String(),
+				Output:    outBuf.String(),
+				Error:     errMsg,
+				ElapsedMS: elapsed,
+			}
+			sse.send("seat_done", map[string]any{
+				"role":       seat.Role,
+				"status":     status,
+				"elapsed_ms": elapsed,
+				"error":      errMsg,
+			})
+		}()
+	}
+	wg.Wait()
+
+	complete := true
+	for _, sr := range results {
+		if sr.Status != "done" {
+			complete = false
+		}
+	}
+	turn := threadTurn{
+		ID:        "turn-" + rand.Text()[:10],
+		RunID:     runID,
+		Prompt:    cleanPrompt,
+		Files:     attachedFiles,
+		Redacted:  redactedChanged,
+		Mode:      mode,
+		Pipeline:  in.Pipeline,
+		Grade:     grade,
+		CreatedAt: time.Now().UTC(),
+		Seats:     results,
+	}
+	th := a.studio.upsertTurn(threadID, mode, turn)
+	if in.Pipeline == "converge" && len(results) > 1 && complete && r.Context().Err() == nil {
+		a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, results, byRoute)
+	}
+	a.recordStreamAuditAndSeal(runID, cleanPrompt, grade, complete, results)
+
+	sse.send("done", map[string]any{
+		"thread_id":          th.ID,
+		"thread_title":       th.Title,
+		"run_id":             runID,
+		"independence_grade": grade,
+		"complete":           complete,
+		"sealable":           true,
+	})
+}
+
+func (a *webApp) recordStreamAuditAndSeal(runID, cleanPrompt, grade string, complete bool, seats []threadSeatTurn) {
+	summary := make([]map[string]string, len(seats))
+	for i, s := range seats {
+		summary[i] = map[string]string{
+			"role":          s.Role,
+			"route":         s.Route,
+			"status":        s.Status,
+			"prompt_sha256": digestHex([]byte(cleanPrompt)),
+			"output_sha256": digestHex([]byte(s.Output)),
+		}
+	}
+	if payload, err := json.Marshal(summary); err == nil {
+		state := "complete"
+		if !complete {
+			state = "partial"
+		}
+		rec := observe.TaskRecord{TaskID: runID, StageID: "stream", State: state, LeadSeat: "lead"}
+		_, _ = a.state.audit.Append(rec, "studio.stream", "tongtou", string(payload))
+	}
+	sealDoc := map[string]any{
+		"run_id":             runID,
+		"independence_grade": grade,
+		"complete":           complete,
+		"prompt_sha256":      digestHex([]byte(cleanPrompt)),
+		"seats":              seats,
+		"sealed_candidate":   true,
+	}
+	if raw, err := json.Marshal(sealDoc); err == nil {
+		a.runs.mu.Lock()
+		a.runs.expire(time.Now())
+		a.runs.results[runID] = sealedCandidate{data: raw, expires: time.Now().Add(2 * time.Hour)}
+		a.runs.mu.Unlock()
+	}
+}
+
+func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ThreadID string `json:"thread_id"`
+		RunID    string `json:"run_id"`
+		Route    string `json:"route"`
+		Model    string `json:"model,omitempty"`
+		Locale   string `json:"locale,omitempty"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	th := a.studio.getThread(in.ThreadID)
+	if th == nil || len(th.Turns) == 0 {
+		http.Error(w, "thread turn not found", 404)
+		return
+	}
+	var target *threadTurn
+	for i := len(th.Turns) - 1; i >= 0; i-- {
+		if in.RunID == "" || th.Turns[i].RunID == in.RunID {
+			target = &th.Turns[i]
+			break
+		}
+	}
+	if target == nil {
+		http.Error(w, "run not found", 404)
+		return
+	}
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", 500)
+		return
+	}
+	select {
+	case a.studio.streamSem <- struct{}{}:
+		defer func() { <-a.studio.streamSem }()
+	default:
+		http.Error(w, "too many concurrent streams; stop or wait for active runs", 429)
+		return
+	}
+	route := in.Route
+	if route == "" && len(target.Seats) > 0 {
+		route = target.Seats[0].Route
+	}
+	locale := in.Locale
+	if locale == "" {
+		locale = a.locale
+	}
+	var b strings.Builder
+	if locale == "zh-CN" {
+		b.WriteString("请综合以下多席独立意见，去重并解决分歧，输出一份清晰、无矛盾、可直接执行的【三席一致综合结论】。\n\n原始任务：\n")
+	} else {
+		b.WriteString("Synthesize the following independent seat outputs into one clear, unified, actionable consensus conclusion.\n\nOriginal task:\n")
+	}
+	b.WriteString(target.Prompt)
+	b.WriteString("\n\n")
+	for _, s := range target.Seats {
+		if s.Output == "" {
+			continue
+		}
+		b.WriteString("### " + s.Role + " (" + s.Label + ")\n")
+		out := s.Output
+		if len(out) > 4000 {
+			out = out[:4000] + "\n…"
+		}
+		b.WriteString(out + "\n\n")
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	sse := &sseWriter{w: w, flush: flush}
+	var synth strings.Builder
+	err := a.execSeatStream(r.Context(), seatExecSpec{
+		Role:       "lead",
+		Route:      route,
+		Model:      in.Model,
+		System:     "You are the Lead synthesizer. Merge all seats into one crisp, decisive Markdown conclusion.",
+		Prompt:     b.String(),
+		Permission: "read_only",
+		WorkDir:    a.studio.getWorkspace(),
+		Locale:     locale,
+	}, func(chunk string, reasoning bool) {
+		if !reasoning {
+			synth.WriteString(chunk)
+		}
+		sse.send("delta", map[string]any{"chunk": chunk, "reasoning": reasoning})
+	})
+	if err != nil && r.Context().Err() == nil {
+		sse.send("error", map[string]string{"message": redact.RedactCrashText(err.Error())})
+		return
+	}
+	a.studio.setSynthesis(th.ID, target.RunID, synth.String())
+	sse.send("done", map[string]any{"ok": true, "run_id": target.RunID})
+}

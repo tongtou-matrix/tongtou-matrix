@@ -1,145 +1,117 @@
 <div align="center">
-  <img src="assets/logo.jpg" width="84" alt="Tongtou Matrix 七瓣琉璃标志" style="border-radius: 20px;">
+  <img src="assets/logo.jpg" width="76" alt="Tongtou Matrix 七瓣光学晶核标志" style="border-radius: 18px;">
   <h1>Tongtou Matrix</h1>
-  <p><strong>预览 AI 任务，查看多席复核的独立性，验真本地证据。</strong></p>
-  <p><a href="LICENSE"><img alt="Fair Source: FSL-1.1-Apache-2.0" src="https://img.shields.io/badge/Fair%20Source-FSL--1.1--Apache--2.0-2f7d73"></a></p>
+  <p><strong>一窗三屏跨厂商 AI 协同工作台 —— 独立盲写 · 交叉质询 · 归零定盘 · 本机防篡改封存。</strong></p>
+  <p>
+    <a href="LICENSE"><img alt="Fair Source: FSL-1.1-Apache-2.0" src="https://img.shields.io/badge/Fair%20Source-FSL--1.1--Apache--2.0-10b981"></a>
+    <img alt="Go 1.24+" src="https://img.shields.io/badge/Go-1.24%2B-00ADD8">
+    <img alt="15+ 模型" src="https://img.shields.io/badge/%E6%A8%A1%E5%9E%8B-5%20%E5%AE%98%E6%96%B9%20CLI%20%2B%2010%20%E4%B8%BB%E6%B5%81%20API-6366f1">
+    <img alt="零遥测" src="https://img.shields.io/badge/%E9%9A%90%E7%A7%81-%E4%BB%85%E6%9C%AC%E6%9C%BA%20Loopback%20%C2%B7%20%E9%9B%B6%E9%81%A5%E6%B5%8B-334155">
+    <img alt="双语三主题" src="https://img.shields.io/badge/Web%20IDE-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%C2%B7%20EN-a855f7">
+  </p>
   <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
 </div>
 
-Tongtou Matrix 采用 **Fair Source (FSL-1.1-Apache-2.0)** 许可。
-该许可未获 OSI 开源认证。完整条款和第三方声明见
-[LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+<p align="center">
+  <img src="assets/cockpit-preview.jpg" width="100%" alt="Tongtou Matrix 一窗三屏跨厂商交叉定盘工作台实机预览">
+</p>
 
-## 60 秒上手
+> [!NOTE]
+> **许可说明**：Tongtou Matrix 采用 **Fair Source（[FSL-1.1-Apache-2.0](LICENSE)）** 协议发行（非 OSI 认证开源协议；每个版本发布满两年后自动转为 Apache 2.0）。详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 
-需要 `go.mod` 指定的 Go 版本。Demo 不需要 API Key，也不发出网络请求。
+## 核心亮点
+
+- **真「一窗三屏」可视化驾驶舱**：在浏览器内 1:1 还原高阶终端黄金分屏 —— 左屏主写席（通高 52%）+ 右上架构审席 A + 右下安全审席 B，按需一键唤出 **`+1 第 4 刀刃专席`**；支持自由拖拽分屏比例、单席全屏精读（`⤢`）、`@席位` 定向追问、三套高定主题（黑曜暗色 / 极简亮色 / 护眼莫兰迪）与 `⌘K` 全局命令面板。
+- **三阶全自动「交叉质询 → 归零定盘」引擎**：突破传统并排聊天各自为战的局限，支持一键连续流式完成 **`① 多厂独立盲写 → ② 多向交叉挑刺漏洞 → ③ 主席消解分歧输出一致决议`**，顶部实时点亮跨厂商独立性指示灯。
+- **5 大本机官方 CLI 免 Key 直连 + 10 大国内外 API**：自动发现并直接驱动本机已登录的 **`AGY (Antigravity)`、`Claude Code`、`Grok CLI`、`Codex CLI`、`Gemini CLI`**（实时逐字流式输出 + 折叠思考过程，免重复配 Key）；同时内置 **DeepSeek、通义千问 Qwen、Kimi、智谱 GLM、MiniMax、豆包 Doubao、OpenAI、Grok API、Gemini API** 与零 Key **本地 Ollama**。
+- **实时 Git Diff 抽屉与安全 `@文件` 上下文**：侧栏直接绑定本地项目目录，实时彩色预览当前分支与未提交 Git Diff，或通过 `+ @文件` 附加源码文件（自动拦截符号链接越界、`.env` 与私钥文件）。
+- **静默自动脱敏与本机 Ed25519 防篡改封条**：出站前自动掩码敏感密钥与本机路径；网页会话 API Key 仅驻留当前服务内存（绝不落盘或入 Git）；会话记录（`0600`）与 SHA-256 哈希链审计账本持久保存在本机 `~/.tongtou`，重要决议可一键加盖 Ed25519 数字封条并导出 `.md` 报告。
+- **只读本机 MCP 服务**：一键复制配置即可将脱敏检查、审计链巡检与证据包验真接入 Claude Code、Codex CLI 与 Cursor。
+
+## 60 秒快速上手
+
+需要 `go.mod` 指定的 Go 环境。离线演示与可视化驾驶舱无需任何 API Key，零后台联网、零遥测。
 
 ```sh
 git clone https://github.com/tongtou-matrix/tongtou-matrix.git
 cd tongtou-matrix && go build -trimpath -o tongtou ./cmd/tongtou
+
+# 1. 运行 60 秒离线四项真假对比自证（脱敏 / 跨厂防自审 / 1字节篡改拦截 / 签章验真）
 ./tongtou demo
+
+# 2. 启动本机一窗三屏可视化驾驶舱并自动在浏览器打开
 ./tongtou web --open --locale zh-CN
 ```
 
-在 macOS 和 Linux 的交互终端中，`--open` 会尝试打开浏览器。设置
-`CI=true` 或重定向输入输出时，只打印本机链接。请保管好链接，浏览器读取
-本次服务的能力令牌后立即从 URL 移除，并通过当前标签页的 `sessionStorage`
-在刷新时复用。若浏览器禁用该存储，请重新打开原链接。页面不持久保存任务和布局偏好。
+`tongtou web` 强制仅监听本机回环地址（`127.0.0.1` / `::1`），每次启动动态签发 256 位随机能力令牌（`#token=...`），浏览器加载后立即从地址栏剥离至当前标签页 `sessionStorage`，配合同源策略守护本机服务安全。
 
-## 四个工作区
-
-打开页面只读取路由目录、快照和历史。运行前须手动确认，切换语言或主题不会重发任务。
-
-- **工作台**支持单席，也可由主写席和两个审席并行处理，按需增设第四席。
-  先试 `sim:offline`，检查脱敏后的提示词、目标主机和费用，120 秒内确认运行，
-  再查看独立性判定并封存结果。
-- **证据**可打包最大 16 MiB 的文件。请单独保存信任锚 SHA-256，用它验真历史包。
-  1 字节篡改实验只改动临时样本。
-- **记录**展示持久化 SHA-256 审计链事件与 AEAD 加密会话。可脱敏导出记录、
-  预览清理范围后确认删除，或在内存中脱敏日志。
-- **连接**按类型列出 16 条路由，可复制 CLI 安装命令，以及 Claude Code、
-  Codex（TOML）和 Cursor 的客户端配置。本地 MCP 自检调用 `initialize` 和
-  `tools/list`。自定义模型草稿仅在当前页面暂存，不参与运行。
-
-## 离线运行与复核
-
-构建完成后，在仓库根目录执行下列命令。
+## 终端 CLI 常用工作流
 
 ```sh
 export PATH="$PWD:$PATH"
-printf 'Check the release notes for omissions.\n' | tongtou run --stdin
+
+# 只读扫描本机已安装的官方 CLI 与内置厂商预设（绝不自动执行外部程序）
+tongtou seats
+
+# 终端离线多席复核与加密会话落盘
 tongtou run --route sim:offline --prompt-file go.mod --transcript --seal
 tongtou review --prompt-file go.mod --author sim:offline --reviewer sim:offline --reviewer sim:offline
+
+# 为任意本机文件（<= 16 MiB）签发 Ed25519 V2 防篡改证据包（输出至 Git 目录之外）
+tongtou pack --artifact go.mod --worktree . --out "$HOME/tongtou-proof" --task release-check
+
+# 校验持久化 SHA-256 审计哈希链与 AEAD 加密会话状态
 tongtou observe --json
 tongtou transcript status
 ```
 
-`--stdin` 和 `--preview` 只生成预览。使用文件运行时，请核对计划再输入一次性的
-`preview_id`。多席各自收到相同的脱敏任务与对应角色前缀，演练结果不构成独立审批。
-`--transcript` 保存加密会话，`--seal` 封存已完成的运行结果。
+## CLI 命令速查表
 
-默认状态目录为 `~/.tongtou`，可用 `--state-dir DIR` 选择 Git 之外的私有目录（0700）。
-通过 `tongtou transcript export --session ID` 导出脱敏记录。
-执行 `tongtou transcript purge-preview --session ID` 核对清理范围后，
-将返回的摘要填入 `tongtou transcript purge --session ID --scope-digest HEX --confirm`
-确认删除。范围变化后需要重新预览。
+| 命令 | 用途 | 退出码 `0` / `1` |
+| --- | --- | --- |
+| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | 启动本机一窗三屏可视化工作台 | 正常退出 / 非回环地址或参数错误 |
+| `tongtou demo [--json]` | 四项离线密码学与防自审真假验证 | 四项全过 / 任一校验失败 |
+| `tongtou seats [--json]` | 发现 5 款官方 CLI 与 10 款 API/本地预设 | 输出列表 / 参数错误 |
+| `tongtou pack --artifact FILE --out DIR [--worktree DIR]` | 本机签发 V2 证据包并输出验真命令 | 封存成功 / 路径越界或含敏感词 |
+| `tongtou verify --dir DIR [--anchor PATH --anchor-sha256 HEX]` | 离线验真本机 Ed25519 证据包 | `LOCAL_PASS` / 篡改或指纹不匹配 |
+| `tongtou redact --file PATH`（或 `--stdin`） | 脱敏掩码本机密钥与私有路径 | 净稿校验通过 / 校验未过 |
+| `tongtou run --prompt-file FILE [--route ROUTE]` | 终端单席任务预览与确认执行 | 运行完成 / 路由拒绝或票据过期 |
+| `tongtou review --prompt-file FILE --author R --reviewer R --reviewer R` | 终端三席或四席协同预览与复核 | 复核完成 / 路由拒绝或票据过期 |
+| `tongtou observe [--demo] [--json]` | 校验 `~/.tongtou` 持久化 SHA-256 审计链 | 哈希链完整 / 账本损坏 |
+| `tongtou transcript status\|export\|purge-preview\|purge` | 查看、导出或按摘要确认清理加密会话 | 执行完成 / 范围摘要不一致 |
+| `tongtou mcp [--state-dir DIR] [--worktree DIR]` | 启动只读本机 stdio MCP 服务 | 正常结束 / 初始化错误 |
 
-`local:ollama` 要求本机服务正在运行且模型可用。计量出站的 `api:*` 路由要求
-`run`、`review` 或 `web` 显式开启 `--allow-metered`，同时设置对应的厂商环境变量，
-并在状态目录的 `rates.json` 中指定路由费率。格式见 `tongtou run --help`。
-切勿在页面输入密钥。本地估算不限制厂商实际收费。
-
-## 封存一个文件
-
-二进制已在 PATH 中时，签章后可直接复制执行输出的 `tongtou verify` 命令。
-
-```sh
-tongtou pack --artifact go.mod --worktree . --out "$HOME/tongtou-proof" --task example
-```
-
-输入为不超过 16 MiB 的普通文件。`--worktree` 可限定输入根目录。
-输出须为 Git 工作树外的新目录或空目录，路径不得含符号链接，输出目录及祖先
-不可由组或其他用户写入。临时 Ed25519 测试密钥签发 V2 包，私钥不落盘。
-请单独保存原始命令中的信任锚摘要。验真返回 `LOCAL_PASS` 和
-`official_pass=false` 表示本地签章有效，未授予独立复核或生产审批。
-
-## CLI 速查
-
-| 命令 | 用途 | 成功 | 失败 |
-| --- | --- | ---: | ---: |
-| `tongtou --help` | 仅输出用法 | `0` | — |
-| `tongtou --version` | 版本与构建身份 | `0` | — |
-| `tongtou demo [--json]` | 四项离线真假验证 | `0` | `1` |
-| `tongtou pack --artifact FILE --out DIR [--task ID] [--worktree DIR] [--json]` | 本地签章并打印验真命令 | `0` | `1` |
-| `tongtou verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]` | 验真本地证据包 | `0` | `1` |
-| `tongtou redact --file PATH` 或 `--stdin` | 脱敏本地输入 | `0` | `1` |
-| `tongtou seats [--json]` | 发现 5 个 CLI 和 10 个预设 | `0` | `1` |
-| `tongtou run --prompt-file FILE [--route ROUTE] [--model OLLAMA_MODEL]` | 单席预览与确认 | `0` | `1` |
-| `tongtou review --prompt-file FILE --author ROUTE --reviewer ROUTE --reviewer ROUTE [--blade ROUTE]` | 三席或四席复核同一任务 | `0` | `1` |
-| `tongtou observe [--demo] [--json]` | 验证持久审计链或运行独立示例 | `0` | `1` |
-| `tongtou transcript status` | 查看加密存储，导出和清理可选 `--session ID` 或 `--all` | `0` | `1` |
-| `tongtou transcript --demo [--json]` | 临时加密记录演示 | `0` | `1` |
-| `tongtou mcp` | 只读本地 MCP stdio 服务 | `0` | `1` |
-| `tongtou web --open [--addr 127.0.0.1:0] [--locale en\|zh-CN]` | 启动本机工作台，省略 `--open` 可手动打开 | `0` | `1` |
-
-退出码 `0` 表示命令完成或按公开规则验真通过。`1` 表示命令失败或用法错误，
-具体原因见诊断输出。本地通过不代表外部人工审批、服务商登录、可用额度或真实业务授权。
-`seats` 只检查 PATH 和预设环境变量是否存在，Ollama 免密钥。
-发现过程不会运行或安装外部 CLI，`--check-version` 已禁用。
+> **验真边界说明**：退出码 `0` 或 `LOCAL_PASS`（`official_pass=false`）代表公开离线密码学与结构规则校验通过，**不代表**外部人工签批、上游账号登录/额度核实或生产环境放行授权。
 
 <details>
-<summary>架构与发行边界</summary>
+<summary><strong>架构与首批 12 项公开组件边界</strong></summary>
 
 ```text
-cmd/tongtou         CLI、Demo、验真、MCP、本机 Web
+cmd/tongtou         CLI、离线 Demo、签章验真、只读 MCP 与一窗三屏本机 Web 工作台
     │
-    ├── evidence + seal + provenance  签名证据与复核规则
-    ├── redact + transcript           本地隐私与加密记录
-    ├── observe + ipc                  审计快照与只读 MCP
-    ├── adapter + protocol + i18n      公开集成契约
-    └── brand + web                    品牌身份与内嵌工作台
+    ├── pkg/protocol + contracts     标准信封协议、风险等级与数据分级契约
+    ├── internal/seal + evidence     清单哈希与纯标准库 Ed25519 V2 防篡改证据包
+    ├── internal/provenance          跨厂商独立复核与防自审判定规则
+    ├── internal/redact              密钥与本机路径脱敏及 JSON 结构安全门禁
+    ├── internal/transcript          0600 权限 AEAD 本地加密会话存储
+    ├── internal/observe             flock + fsync 持久化 SHA-256 审计哈希链
+    ├── internal/adapter             加固型 OpenAI 兼容厂商预设与调度窄接口
+    ├── internal/ipc                 目录受限的只读 stdio MCP 服务端
+    └── internal/brand + i18n + web  品牌配置、双语词典与零外部依赖内嵌前端
 ```
 
-首批发行展示 12 项可见源码组件。其他组件计划后续分批开放，不属于当前发行包。
-商业托管云服务有独立产品边界。本仓不包含私有引擎模块。
+本仓库首批公开 **12 项高内聚低耦合核心组件**，仅依赖 Go 标准库与 `golang.org/x/sys`（零第三方运行时与数据库依赖膨胀）。后续批次组件将按路线图分批开放；托管云服务属于独立商业边界。
 
 </details>
 
 <details>
-<summary>常见问题</summary>
+<summary><strong>常见问题（FAQ）</strong></summary>
 
-**Demo 会连接服务商或使用真实密钥吗？** 不会。它在临时目录中现签合成证据，
-退出时清理。
-
-**发现 `claude`、`codex` 等 CLI 就代表就绪吗？** 不代表。发现路径只是文件
-系统观察。登录、额度和上游路由均为 `unverified`，需要使用者另行核实。
-
-**工作台可以暴露到局域网吗？** Web 命令只接受 loopback 地址，调用 API
-还需要本次服务启动时生成的能力令牌。
-
-**FSL 是 Open Source 许可吗？** 不是。它是 Fair Source 许可，未来 Apache 2.0
-授权见 [LICENSE](LICENSE)。
+- **`tongtou demo` 会联网或读取真实密钥吗？** 不会。它在 `0700` 临时目录内现签合成样本并当场验真，退出即清理。
+- **网页端填入的 API Key 存在哪里？** 在「模型与密钥」面板填入的会话密钥仅驻留当前 `tongtou web` 进程内存，进程关闭即销毁，绝不写入 `threads.json`、`audit.jsonl` 或 Git；长期使用亦可在终端导出 `TONGTOU_<PROVIDER>_API_KEY` 环境变量。
+- **工作台能暴露到局域网或公网吗？** 不能。`tongtou web` 拒绝 `0.0.0.0` 及非 loopback 绑定，并同时校验 `Host`、`Origin`、`Sec-Fetch-Site`、`CSP` 与单次启动随机 32 字节令牌。
+- **如何升级或卸载？** 替换单个 `tongtou` 二进制即可完成升级；如需彻底清理本机历史记录与证据包，删除 `~/.tongtou` 目录即可。
 
 </details>
 
-漏洞报告见 [SECURITY.md](SECURITY.md)。普通问题可通过 GitHub Issues 反馈。
+安全漏洞披露请参阅 [SECURITY.md](SECURITY.md)。欢迎通过 GitHub Issues 提交问题与建议。

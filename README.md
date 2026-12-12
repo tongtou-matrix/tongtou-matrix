@@ -1,160 +1,117 @@
 <div align="center">
-  <img src="assets/logo.jpg" width="84" alt="Tongtou Matrix seven-petal glass emblem" style="border-radius: 20px;">
+  <img src="assets/logo.jpg" width="76" alt="Tongtou Matrix seven-petal optical crystal emblem" style="border-radius: 18px;">
   <h1>Tongtou Matrix</h1>
-  <p><strong>Preview AI tasks, check reviewer independence and verify local evidence.</strong></p>
-  <p><a href="LICENSE"><img alt="Fair Source: FSL-1.1-Apache-2.0" src="https://img.shields.io/badge/Fair%20Source-FSL--1.1--Apache--2.0-2f7d73"></a></p>
+  <p><strong>1-Window 3-Pane Cross-Vendor AI Workbench — Blind Review, Cross-Examine, Converge &amp; Seal Locally.</strong></p>
+  <p>
+    <a href="LICENSE"><img alt="Fair Source: FSL-1.1-Apache-2.0" src="https://img.shields.io/badge/Fair%20Source-FSL--1.1--Apache--2.0-10b981"></a>
+    <img alt="Go 1.24+" src="https://img.shields.io/badge/Go-1.24%2B-00ADD8">
+    <img alt="15+ Models" src="https://img.shields.io/badge/Models-5%20Official%20CLIs%20%2B%2010%20APIs-6366f1">
+    <img alt="Zero Telemetry" src="https://img.shields.io/badge/Privacy-Loopback%20%C2%B7%20Zero%20Telemetry-334155">
+    <img alt="Bilingual UI" src="https://img.shields.io/badge/Web%20IDE-EN%20%C2%B7%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-a855f7">
+  </p>
   <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 </div>
 
-Tongtou Matrix is **Fair Source (FSL-1.1-Apache-2.0)**. This license has no
-OSI open source approval. See [LICENSE](LICENSE) and
-[NOTICE](NOTICE) for terms and third-party notices.
+<p align="center">
+  <img src="assets/cockpit-preview.jpg" width="100%" alt="Tongtou Matrix 1-Window 3-Pane Cross-Vendor Convergence Workbench">
+</p>
 
-## Start in 60 seconds
+> [!NOTE]
+> **License Notice**: Tongtou Matrix is distributed under **Fair Source ([FSL-1.1-Apache-2.0](LICENSE))** (not an OSI-approved open source license; converts automatically to Apache 2.0 two years after each release). See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Requires Go as specified in `go.mod`. The demo needs no API key and makes no
-outbound request.
+## Highlights
+
+- **1-Window 3-Pane Cross-Vendor Cockpit**: Mirror an ergonomic terminal split in your browser — Left Lead pane (`52%` full height) paired with Right-Top Architecture Reviewer and Right-Bottom Security Reviewer, plus an on-demand **`+1 4th Challenger Blade`**, draggable split ratio, single-pane zoom (`⤢`), `@seat` targeted follow-ups, 3 studio themes (`Obsidian`, `Daylight`, `Morandi`), and a `⌘K` Command Palette.
+- **3-Phase Auto Cross-Examination & Convergence**: Move beyond isolated side-by-side chats. Run **`① Independent Blind Drafts → ② Cross-Fire Peer Critique → ③ Zero-Conflict Converged Verdict`** in one continuous real-time SSE stream, with live cross-vendor independence verification.
+- **Zero-Friction Local CLIs + 10 Built-in APIs**: Drive already-authenticated official local CLIs (`agy`, `claude`, `grok`, `codex`, `gemini`) with live NDJSON token & thinking streams (no duplicate API keys needed), or enable built-in global & domestic providers (`DeepSeek`, `Qwen`, `Kimi`, `GLM`, `MiniMax`, `Doubao`, `OpenAI`, `xAI Grok`, `Google Gemini`, and zero-key local `Ollama`) in session memory.
+- **Live Git Diff & Confinement-Safe `@File` Context**: Inspect your active repository's branch and uncommitted diff inside the slide-over drawer, or attach workspace files (`@File`) with automatic symlink refusal and `.env`/private-key exclusion.
+- **Automatic Redaction & Local Ed25519 Proof Seals**: Mask credentials and host paths before egress, keep session API keys strictly in server RAM, persist threads locally (`0600`) alongside a SHA-256 hash-chained audit ledger (`~/.tongtou`), and stamp key conclusions into offline-verifiable Ed25519 evidence packs.
+- **Read-Only Local MCP Server**: Expose local redaction, audit chain inspection, and evidence pack verification over stdio to Claude Code, Codex CLI, and Cursor in one click.
+
+## Quick Start (60 Seconds)
+
+Requires Go as specified in `go.mod`. The offline demo and visual workbench require zero API keys and make zero background network calls.
 
 ```sh
 git clone https://github.com/tongtou-matrix/tongtou-matrix.git
 cd tongtou-matrix && go build -trimpath -o tongtou ./cmd/tongtou
+
+# 1. Run the 4-check offline cryptographic & redaction proof
 ./tongtou demo
+
+# 2. Launch the loopback-only 1-Window 3-Pane visual workbench
 ./tongtou web --open
 ```
 
-On interactive macOS and Linux terminals, `--open` tries to launch the browser.
-With `CI=true` or redirected input or output, open the printed loopback URL
-yourself. Keep it private. The page immediately clears the token from the URL
-and uses the tab's `sessionStorage` to survive reloads. If storage is blocked,
-reopen the original link. The page does not save your task or layout preference.
+`tongtou web` binds strictly to loopback (`127.0.0.1` / `::1`) and mints a 256-bit per-run capability token in the URL fragment (`#token=...`). The browser immediately strips the fragment from the address bar into tab `sessionStorage` and authenticates same-origin API/SSE requests via `X-Tongtou-Token`.
 
-## Four workspaces
-
-Opening the page reads the catalog, snapshot and history. Runs require confirmation.
-Switch languages or themes without resending a task.
-
-- **Workbench** runs one seat or an author with two reviewers and an optional
-  fourth challenger. Try `sim:offline`. Check the redacted prompt, destinations
-  and costs, confirm within 120 seconds, then inspect provenance and seal the result.
-- **Evidence** packs a file up to 16 MiB. Keep the anchor SHA-256 separately
-  and use it to verify a saved pack. The one-byte tamper experiment changes
-  only a temporary sample.
-- **History & Audit** shows persistent SHA-256 chain events and AEAD-encrypted
-  sessions. Export redacted records, preview a purge before confirming it,
-  or redact a log in memory.
-- **Models & MCP** groups 16 routes by transport. Copy CLI install commands
-  or client settings for Claude Code, Codex (TOML) and Cursor. A local self-check
-  calls `initialize` and `tools/list`. Model drafts stay on the page and cannot run.
-
-## Run and review offline
-
-After building, use the following commands from the repository root.
+## CLI Workflows
 
 ```sh
 export PATH="$PWD:$PATH"
-printf 'Check the release notes for omissions.\n' | tongtou run --stdin
+
+# Discover installed local CLIs and built-in API presets (read-only, never executes binaries)
+tongtou seats
+
+# Offline multi-seat CLI review & encrypted transcript persistence
 tongtou run --route sim:offline --prompt-file go.mod --transcript --seal
 tongtou review --prompt-file go.mod --author sim:offline --reviewer sim:offline --reviewer sim:offline
+
+# Seal any local file (<= 16 MiB) with an ephemeral Ed25519 V2 pack outside Git
+tongtou pack --artifact go.mod --worktree . --out "$HOME/tongtou-proof" --task release-check
+
+# Inspect the hash-chained audit journal and AEAD-encrypted transcripts
 tongtou observe --json
 tongtou transcript status
 ```
 
-`--stdin` and `--preview` stop at preview. For a file run, check the plan
-and enter its one-use `preview_id` to proceed. In multi-seat runs, each seat receives the same
-redacted brief with a role-specific prefix. Simulated seats provide no independent approval.
-Use `--transcript` to save an encrypted session and `--seal` to pack a completed run.
+## CLI Reference
 
-The default state directory is `~/.tongtou`. Set `--state-dir DIR` to use a
-private directory (0700) outside Git. To manage a saved session, use
-`tongtou transcript export --session ID` or `tongtou transcript purge-preview --session ID`.
-Review the scope before deleting with `tongtou transcript purge --session ID --scope-digest HEX --confirm`.
-Use the digest from that preview. A changed scope requires a new preview.
+| Command | Purpose | Exit `0` / `1` |
+| --- | --- | --- |
+| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Start loopback 1-Window 3-Pane visual workbench | Server clean exit / bind or arg error |
+| `tongtou demo [--json]` | Run 4 offline positive & tamper-rejection proofs | All 4 checks hold / check failed |
+| `tongtou seats [--json]` | Discover 5 official CLIs and 10 API/local presets | Discovery printed / usage error |
+| `tongtou pack --artifact FILE --out DIR [--worktree DIR]` | Sign a local V2 evidence pack and print verify command | Pack sealed / unsafe path or secret |
+| `tongtou verify --dir DIR [--anchor PATH --anchor-sha256 HEX]` | Verify a local Ed25519 evidence pack offline | `LOCAL_PASS` / tamper or mismatch |
+| `tongtou redact --file PATH` (or `--stdin`) | Redact secrets and local host paths | Clean output verified / check failed |
+| `tongtou run --prompt-file FILE [--route ROUTE]` | Preview & run a single-seat CLI task | Run completed / denied or expired |
+| `tongtou review --prompt-file FILE --author R --reviewer R --reviewer R` | Preview & run a 3- or 4-seat CLI review | Review completed / denied or expired |
+| `tongtou observe [--demo] [--json]` | Verify persistent SHA-256 audit chain (`~/.tongtou`) | Chain intact / broken journal |
+| `tongtou transcript status\|export\|purge-preview\|purge` | Manage local AEAD-encrypted transcripts | Completed / scope digest mismatch |
+| `tongtou mcp [--state-dir DIR] [--worktree DIR]` | Start read-only local stdio MCP server | Clean EOF / initialization error |
 
-`local:ollama` needs a running local service and model. Metered `api:*` calls
-require `--allow-metered` on `run`, `review` or `web`, the matching provider
-environment variable and an explicit route price in the state directory's
-`rates.json`. See `tongtou run --help` for the format. Keep keys out of the UI.
-The local estimate cannot cap provider charges.
-
-## Seal one file
-
-With the binary on PATH, run the printed `tongtou verify` command after signing.
-
-```sh
-tongtou pack --artifact go.mod --worktree . --out "$HOME/tongtou-proof" --task example
-```
-
-Use a regular file up to 16 MiB. Optional `--worktree` confines the input.
-Choose a new or empty output directory outside Git. Avoid symlinks and
-group- or world-writable output ancestors. An ephemeral Ed25519 test key
-signs a V2 pack. The private key stays in memory. Save the original trust
-anchor digest separately. A verification result of `LOCAL_PASS` with
-`official_pass=false` confirms the local seal without granting review or
-production approval.
-
-## Command reference
-
-| Command | Purpose | Success | Failure |
-| --- | --- | ---: | ---: |
-| `tongtou --help` | Show usage only | `0` | — |
-| `tongtou --version` | Version and build identity | `0` | — |
-| `tongtou demo [--json]` | Four offline positive and negative checks | `0` | `1` |
-| `tongtou pack --artifact FILE --out DIR [--task ID] [--worktree DIR] [--json]` | Sign locally and print a verify command | `0` | `1` |
-| `tongtou verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]` | Verify a local evidence pack | `0` | `1` |
-| `tongtou redact --file PATH` or `--stdin` | Redact local input | `0` | `1` |
-| `tongtou seats [--json]` | Discover 5 CLIs and 10 presets | `0` | `1` |
-| `tongtou run --prompt-file FILE [--route ROUTE] [--model OLLAMA_MODEL]` | Preview one seat and request confirmation | `0` | `1` |
-| `tongtou review --prompt-file FILE --author ROUTE --reviewer ROUTE --reviewer ROUTE [--blade ROUTE]` | Review one brief across three or four seats | `0` | `1` |
-| `tongtou observe [--demo] [--json]` | Verify the persistent audit chain or run an isolated demo | `0` | `1` |
-| `tongtou transcript status` | Inspect encrypted storage. Export and purge accept `--session ID` or `--all` | `0` | `1` |
-| `tongtou transcript --demo [--json]` | Temporary encrypted transcript example | `0` | `1` |
-| `tongtou mcp` | Read-only local MCP stdio endpoint | `0` | `1` |
-| `tongtou web --open [--addr 127.0.0.1:0] [--locale en\|zh-CN]` | Start the loopback server. Omit `--open` for manual launch | `0` | `1` |
-
-`0` means the command completed or the applicable public validation passed.
-`1` means a command failed or usage was invalid. The diagnostic says
-which. A local pass does **not** imply external human approval, a provider
-login, available quota, or permission for real-world operations. `seats`
-checks PATH and whether preset variables exist. Ollama requires no key.
-CLI discovery never runs or installs binaries. `--check-version` is disabled.
+> **Verification Semantics**: Exit `0` or `LOCAL_PASS` (`official_pass=false`) confirms that local public cryptographic and structural checks succeeded. It does **not** imply external human sign-off, provider login/quota verification, or production deployment authorization.
 
 <details>
-<summary>Architecture and release boundary</summary>
+<summary><strong>Architecture &amp; Wave-1 Source Boundary (12 Public Packages)</strong></summary>
 
 ```text
-cmd/tongtou         CLI, demo, verifier, MCP and loopback Web
+cmd/tongtou         CLI, offline demo, pack/verify, read-only MCP & loopback 3-Pane Web IDE
     │
-    ├── evidence + seal + provenance  signed evidence and review rules
-    ├── redact + transcript           local privacy and encrypted history
-    ├── observe + ipc                  audit snapshots and read-only MCP
-    ├── adapter + protocol + i18n      public integration contracts
-    └── brand + web                    identity and embedded workbench
+    ├── pkg/protocol + contracts     canonical envelope schemas and risk/data classes
+    ├── internal/seal + evidence     manifest hashing and stdlib Ed25519 V2 evidence packs
+    ├── internal/provenance          cross-vendor reviewer independence rules
+    ├── internal/redact              secret and host-path masking + JSON structure guards
+    ├── internal/transcript          0600 AEAD-encrypted local session transcripts
+    ├── internal/observe             flock + fsync SHA-256 hash-chained audit journal
+    ├── internal/adapter             hardened OpenAI-compatible presets & dispatch interfaces
+    ├── internal/ipc                 confined read-only stdio MCP server
+    └── internal/brand + i18n + web  identity, locales, and zero-dependency embedded Web UI
 ```
 
-The initial release exposes the first 12 source-visible components. Additional
-components may be opened in later waves. Their code and capabilities are not
-part of this distribution. Any hosted commercial cloud service is a separate
-product boundary. This repository does not bundle private engine modules.
+This repository ships the **12 Wave-1 source-visible packages** using pure Go stdlib + `golang.org/x/sys` (zero external runtime or database dependencies). Additional governance modules may open in future waves; hosted cloud services remain a separate commercial boundary.
 
 </details>
 
 <details>
-<summary>FAQ</summary>
+<summary><strong>FAQ &amp; Security Model</strong></summary>
 
-**Does the demo call providers or use real credentials?** No. It signs
-synthetic evidence at run time in a temporary directory and cleans up on exit.
-
-**Does finding a `claude`, `codex`, or other CLI mean it is ready?** No.
-Presence is a filesystem observation. Authentication, quota, and upstream
-routing remain `unverified` until separately checked by the operator.
-
-**Can I expose the workbench on a LAN?** The Web command accepts loopback
-addresses only. API requests also require the one-run token.
-
-**Is FSL an open source license?** No. FSL is a Fair Source license with a
-future Apache 2.0 grant described in [LICENSE](LICENSE).
+- **Does `tongtou demo` make network calls or touch real keys?** No. It synthesizes temporary Ed25519 keys and test payloads in a `0700` temp directory and cleans up on exit.
+- **Where are Web UI session API keys stored?** Session keys pasted into *Models & Keys* live strictly in Go process memory for the lifetime of that `tongtou web` process — never written to disk, `audit.jsonl`, `threads.json`, or Git. You can also configure scoped `TONGTOU_<PROVIDER>_API_KEY` environment variables.
+- **Can `tongtou web` be exposed to a LAN or public IP?** No. `validListenAddr` refuses non-loopback binds (`0.0.0.0`, LAN IPs), enforces strict `Host`, `Origin`, `Sec-Fetch-Site`, and `Content-Security-Policy` headers, and requires the per-run 32-byte capability token.
+- **How do I upgrade or uninstall?** Rebuild or replace the single `tongtou` binary; remove `~/.tongtou` if you wish to delete local audit logs, threads, and sealed packs.
 
 </details>
 
-Security reports: [SECURITY.md](SECURITY.md). Contributions and issue reports
-are welcome through the GitHub repository.
+Security disclosures: [SECURITY.md](SECURITY.md). Issues and feedback are welcome via GitHub Issues.

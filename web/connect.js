@@ -1,153 +1,123 @@
-import { action, api, copy, el, field, icon } from './api.js'
+import { action, api, copy, el, icon, localize, notify } from './api.js';
 
-const kinds = new Map([
-  ['sim', ['演练', 'Simulated']],
-  ['local', ['本机', 'Local']],
-  ['api', 'API'],
-  ['cli', 'CLI']
-])
+export function renderModelsDrawer(container, ctx, focusProvider = '') {
+  const models = ctx.models || [];
+  const clis = models.filter(m => m.group === 'cli');
+  const apis = models.filter(m => m.group === 'api' || m.group === 'local');
 
-function readiness(route, kind) {
-  const status = el('div', 'row')
-  function flag(ready, yes, no) {
-    status.append(el('span', ready ? 'badge good' : 'badge muted', ready ? yes : no))
-  }
-  if (kind === 'cli') {
-    flag(route.installed, ['PATH 已发现', 'On PATH'], ['PATH 未发现', 'Off PATH'])
-    status.append(el('small', 'muted', ['仅发现', 'Discovery only']))
-    return status
-  }
-  if (kind === 'api') {
-    flag(route.env_set, ['变量已设', 'Env set'], ['变量未设', 'Env unset'])
-    flag(route.armed, ['已武装', 'Armed'], ['未武装', 'Unarmed'])
-  }
-  flag(route.runnable, ['可运行', 'Runnable'], ['不可运行', 'Disabled'])
-  return status
-}
+  const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
+    const res = await api('/models');
+    ctx.updateModels(res.models || []);
+    notify(['已刷新本机模型安装状态', 'Refreshed local CLI detection']);
+    renderModelsDrawer(container, ctx, focusProvider);
+  }, 'btn-ghost btn-sm', 'refresh');
 
-function setup(route, kind) {
-  if (kind !== 'cli') return el('code', 'muted', route.api_key_env || route.host || '—')
-  const button = copy(route.install_command, ['复制安装命令', 'Copy install command'])
-  button.title = route.install_command
-  const docs = el('a', 'row', ['官方文档', 'Docs'], icon('external'))
-  docs.href = route.install_url
-  docs.target = '_blank'
-  docs.rel = 'noopener noreferrer'
-  return el('div', 'row', button, docs)
-}
+  const cliSection = el('div', 'drawer-section',
+    el('div', 'row spread',
+      el('h3', '', ['本机官方 CLI（直接复用现有订阅，免 API Key）', 'Official Local CLIs (Zero Extra Key)']),
+      el('div', 'row-sm',
+        el('span', 'badge-pill good', `${clis.filter(c => c.installed).length}/${clis.length}`),
+        rescanBtn)));
 
-function routeTable(routes) {
-  const columns = [['类型', 'Type'], ['规范路由', 'Route'], ['厂商 / 模型', 'Provider / Model'],
-    ['就绪状态', 'Readiness'], ['配置', 'Setup']]
-  const header = el('tr', '', ...columns.map(label => el('th', '', label)))
-  const table = el('table', 'routes', el('thead', '', header))
-  const unique = new Map(routes.map(row => [row.route, row]))
-  for (const [kind, label] of kinds) {
-    const body = el('tbody', '')
-    for (const r of unique.values()) {
-      if (!r.route.startsWith(kind + ':')) continue
-      const row = el('tr', '',
-        el('td', '', el('span', 'badge', label)),
-        el('td', 'mono', r.route),
-        el('td', '', el('strong', '', r.provider), r.model ? el('small', 'muted', r.model) : null),
-        el('td', '', readiness(r, kind)),
-        el('td', '', setup(r, kind)))
-      row.dataset.route = r.route
-      body.append(row)
+  const cliGrid = el('div', 'stack-sm');
+  for (const m of clis) {
+    const badge = m.installed
+      ? el('span', 'status-pill is-ready', el('span', 'dot'), ['已安装 · 直接可用', 'Installed · Ready'])
+      : el('span', 'status-pill', el('span', 'dot'), ['未安装 · 可一键装', 'Not installed']);
+    const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''),
+      el('div', 'row spread',
+        el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', m.vendor)),
+        badge));
+    if (!m.installed && m.install_command) {
+      const link = (m.install_url && m.install_url.startsWith('https://'))
+        ? Object.assign(el('a', 'btn-ghost btn-sm ext-link', icon('external'), ['官方文档', 'Docs']), {
+            href: m.install_url, target: '_blank', rel: 'noopener noreferrer'
+          })
+        : null;
+      card.append(
+        el('p', 'muted xs no-margin', [
+          '在终端运行下方官方安装命令并完成登录，回来点右上角“重新检测本机 CLI”即可点亮：',
+          'Run the official install command in your terminal, sign in, then click Re-scan above:'
+        ]),
+        el('div', 'install-row',
+          el('code', 'mono-xs', m.install_command),
+          el('div', 'row-sm', copy(m.install_command, ['复制安装命令', 'Copy install']), link)));
     }
-    table.append(body)
+    cliGrid.append(card);
   }
-  return table
-}
+  cliSection.append(cliGrid);
 
-function draftForm() {
-  const model = el('input', '')
-  const env = el('input', '')
-  for (const input of [model, env]) {
-    input.autocomplete = 'off'
-    input.spellcheck = false
-    input.maxLength = 64
-  }
-  model.placeholder = 'my-model:1'
-  env.placeholder = 'MY_MODEL_API_KEY'
-  const result = el('div', 'row')
-  result.setAttribute('aria-live', 'polite')
-  const form = el('form', 'stack',
-    el('p', 'muted', ['仅在本页暂存，刷新即清除。草稿不参与运行，不出站。只填环境变量名，切勿粘贴密钥。',
-      'Page-only draft. Reload to discard. No requests. Enter a variable name, never a key.']),
-    el('div', 'grid cols2', field(['模型 ID', 'Model ID'], model), field(['环境变量名', 'Environment variable'], env)),
-    el('div', 'row', el('button', '', ['暂存草稿', 'Save draft']), result))
-  form.onsubmit = event => {
-    event.preventDefault()
-    const id = model.value.trim()
-    const name = env.value.trim()
-    form.reset()
-    if (!/^[\w][\w./:-]{0,63}$/.test(id) || !/^[A-Z_][A-Z0-9_]{0,63}$/.test(name) ||
-        /(?:sk-|xai-|ghp_|AIza|github_pat_|[a-z0-9]{32})/i.test(id + ' ' + name)) {
-      result.replaceChildren(el('span', 'warn', ['请检查模型 ID 和大写变量名，勿填密钥。',
-        'Check the model ID and uppercase variable name. Omit secrets.']))
-      return
+  const apiSection = el('div', 'drawer-section',
+    el('div', 'row spread',
+      el('h3', '', ['国内外主流 API 与本地 Ollama（10 家内置）', 'Global & Domestic APIs + Ollama (10 Built-in)']),
+      el('span', 'badge-pill', `${apis.filter(a => a.ready).length}/${apis.length}`)),
+    el('p', 'muted small no-margin', [
+      '密钥仅保存在当前本地服务内存中（关闭即清空，绝不写入硬盘或 Git），也可通过终端环境变量预先配置。',
+      'Keys live strictly in server RAM for this session only (never written to disk or git), or via scoped env vars.'
+    ]));
+
+  const apiGrid = el('div', 'stack-sm');
+  for (const m of apis) {
+    const isOllama = m.group === 'local';
+    const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''));
+    const statusText = isOllama
+      ? ['本地零 Key', 'Local · No Key']
+      : (m.ready
+        ? (m.key_source === 'session' ? ['会话密钥已启用', 'Session key active'] : ['环境变量已就绪', 'Env key active'])
+        : ['未配置密钥', 'Key needed']);
+    card.append(el('div', 'row spread',
+      el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', m.host || m.vendor)),
+      el('span', 'status-pill' + (m.ready ? ' is-ready' : ''), el('span', 'dot'), statusText)));
+
+    if (!isOllama) {
+      const keyInput = el('input', 'input-sm');
+      keyInput.type = 'password';
+      keyInput.autocomplete = 'off';
+      localize(keyInput, 'placeholder', [
+        m.ready ? '已配置（粘贴新密钥可替换）' : `粘贴 ${m.label} API Key…`,
+        m.ready ? 'Configured (paste to replace)' : `Paste ${m.label} API key…`
+      ]);
+      const modelSel = el('select', 'select-sm', ...(m.model_choices || [m.default_model]).map(ch => {
+        const opt = el('option', '', ch);
+        opt.value = ch;
+        if (ch === m.active_model) opt.selected = true;
+        return opt;
+      }));
+      const saveBtn = action(['启用', 'Enable'], async () => {
+        if (!keyInput.value.trim() && !m.ready) {
+          keyInput.focus();
+          notify(['请先粘贴 API Key', 'Please paste an API key first'], true);
+          return;
+        }
+        const res = await api('/session/keys', {
+          provider: m.name,
+          api_key: keyInput.value.trim(),
+          model: modelSel.value
+        });
+        ctx.updateModels(res.models);
+        notify([`${m.label} 已就绪，可直接在任意席位选用`, `${m.label} is now ready in all seat pickers`]);
+        renderModelsDrawer(container, ctx, '');
+      }, 'btn-primary btn-sm', 'key');
+
+      const controls = el('div', 'key-form', keyInput, modelSel, saveBtn);
+      if (m.key_source === 'session') {
+        controls.append(action(['清除', 'Clear'], async () => {
+          const res = await api('/session/keys?provider=' + encodeURIComponent(m.name), undefined, { method: 'DELETE' });
+          ctx.updateModels(res.models);
+          notify([`已清除 ${m.label} 会话密钥`, `Cleared ${m.label} session key`]);
+          renderModelsDrawer(container, ctx, '');
+        }, 'btn-ghost btn-sm'));
+      }
+      card.append(controls, el('span', 'muted xs', `${m.api_key_env}`));
+      if (focusProvider === m.name) {
+        setTimeout(() => keyInput.focus(), 60);
+      }
+    } else {
+      card.append(el('span', 'muted xs', ['确保本机已运行 ollama serve (127.0.0.1:11434)', 'Requires local ollama serve on 127.0.0.1:11434']));
     }
-    result.replaceChildren(el('span', 'badge', ['草稿', 'Draft']), el('code', '', id + ' · ' + name),
-      action(['移除', 'Remove'], () => result.replaceChildren(), 'quiet'))
+    apiGrid.append(card);
   }
-  return el('details', 'draft', el('summary', '', ['自定义草稿模型', 'Custom model draft']), form)
-}
+  apiSection.append(apiGrid);
 
-function mcpSelfcheck() {
-  const result = el('div', 'row')
-  result.setAttribute('aria-live', 'polite')
-  const check = action(['本地 MCP 一键自检', 'Run local MCP self-check'], async () => {
-    result.replaceChildren()
-    const { ok, initialize, tools } = await api('/mcp/selfcheck', {})
-    if (!ok || !initialize?.protocolVersion || !Array.isArray(tools)) {
-      result.append(el('span', 'warn', ['自检未通过', 'Self-check failed']))
-      return
-    }
-    result.append(el('span', 'badge good', ['initialize 通过', 'initialize passed']),
-      el('code', 'muted', initialize.protocolVersion),
-      el('span', 'badge good', ['tools/list 通过', 'tools/list passed']),
-      ...tools.map(tool => el('code', '', tool.name)))
-  }, 'primary', 'activity')
-  return el('div', 'row', check, result)
-}
-
-function clients(snippets) {
-  const choices = el('div', 'segmented')
-  const config = el('div', 'stack')
-  const options = [
-    ['Claude Code', '.mcp.json', JSON.stringify(snippets.claude, null, 2)],
-    ['Codex', '~/.codex/config.toml', snippets.codex_toml],
-    ['Cursor', '.cursor/mcp.json', JSON.stringify(snippets.cursor, null, 2)]
-  ]
-  function select(index) {
-    Array.from(choices.children).forEach((button, i) => {
-      button.classList.toggle('active', i === index)
-      button.setAttribute('aria-pressed', String(i === index))
-    })
-    const [, path, snippet] = options[index]
-    config.replaceChildren(el('div', 'row spread', el('code', 'muted', path),
-      copy(snippet, ['复制配置', 'Copy configuration'])), el('pre', 'mono', snippet))
-  }
-  options.forEach(([name], index) => {
-    const button = el('button', '', name)
-    button.onclick = () => select(index)
-    choices.append(button)
-  })
-  select(0)
-  return el('div', 'stack', choices, config)
-}
-
-export function connect(root, ctx) {
-  const { routes, mcp } = ctx.catalog
-  const table = routeTable(routes)
-  root.append(el('h1', '', ['连接', 'Models & MCP']),
-    el('section', 'panel stack',
-      el('div', 'row spread', el('h2', '', ['模型路由', 'Model routes']),
-        el('span', 'badge', String(table.querySelectorAll('[data-route]').length), [' 条路由', ' routes'])),
-      el('p', 'muted', ['可运行仅表示配置允许调用。未探测服务、登录或额度。CLI 只提供安装指引。',
-        'Runnable checks configuration only. Service, login and quota unverified. Install CLIs manually.']),
-      table, draftForm()),
-    el('section', 'panel stack', el('h2', '', ['接入你的 AI 工具（MCP）', 'Connect your AI tools (MCP)']),
-      mcpSelfcheck(), clients(mcp)))
+  container.replaceChildren(cliSection, apiSection);
 }

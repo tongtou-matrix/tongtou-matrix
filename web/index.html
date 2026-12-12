@@ -1,35 +1,60 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tongtou Matrix</title>
+  <title>Tongtou Matrix — 1-Window 3-Pane AI Workbench</title>
   <link rel="icon" href="/logo.jpg">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header>
-    <div class="bar">
-      <div class="brand">
-        <img src="/logo.jpg" width="28" height="28" alt="">
-        Tongtou Matrix <code id="version"></code>
+  <div id="shell" class="shell">
+    <aside id="rail" class="rail" aria-label="Workspace navigation">
+      <div class="rail-top">
+        <div class="brand">
+          <img src="/logo.jpg" width="28" height="28" alt="" class="brand-icon">
+          <div class="brand-meta">
+            <span class="brand-name">Tongtou Matrix</span>
+            <code id="version" class="brand-ver"></code>
+          </div>
+        </div>
+        <button id="rail-toggle" type="button" class="icon-btn" aria-label="Toggle sidebar"></button>
       </div>
-      <nav></nav>
-      <div class="tools">
-        <span id="status" role="status"></span>
-        <button id="locale" type="button"><span lang="en">EN</span> / <span lang="zh-CN">中文</span></button>
-        <button id="theme" type="button"></button>
+      <div class="rail-action">
+        <button id="new-thread" type="button" class="btn-new"></button>
       </div>
+      <div id="workspace-card" class="ws-card"></div>
+      <div class="rail-section-label" id="threads-heading"></div>
+      <div id="thread-list" class="thread-list"></div>
+      <div class="rail-footer">
+        <button id="open-models" type="button" class="rail-link"></button>
+        <button id="open-seal" type="button" class="rail-link"></button>
+        <button id="open-mcp" type="button" class="rail-link"></button>
+        <button id="open-guide" type="button" class="rail-link"></button>
+        <div class="rail-bottom-bar">
+          <button id="locale" type="button" class="pill-btn"><span lang="en">EN</span> / <span lang="zh-CN">中文</span></button>
+          <button id="theme" type="button" class="pill-btn"></button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header id="toolbar" class="toolbar"></header>
+      <div id="error" class="fatal-banner" role="alert" hidden></div>
+      <section id="workbench" class="workbench"></section>
     </div>
-  </header>
-  <main>
-    <p id="error" class="panel danger" role="alert" hidden></p>
-    <section id="workbench" hidden></section>
-    <section id="evidence" hidden></section>
-    <section id="history" hidden></section>
-    <section id="connect" hidden></section>
-  </main>
-  <div id="toast" role="status" hidden></div>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="drawer" class="drawer" aria-modal="true" hidden>
+    <div class="drawer-head">
+      <h2 id="drawer-title"></h2>
+      <button id="drawer-close" type="button" class="icon-btn" aria-label="Close"></button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

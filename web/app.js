@@ -1,121 +1,212 @@
-import { api, el, icon, localize, setLanguage, t } from './api.js';
-import { workbench } from './workbench.js';
-import { evidence } from './evidence.js';
-import { history } from './history.js';
-import { connect } from './connect.js';
+import { api, el, icon, localize, notify, setLanguage, t } from './api.js';
+import { createDrawerController } from './drawers.js';
+import { createCommandPalette } from './palette.js';
+import { createWorkbench } from './workbench.js';
 
 const find = id => document.getElementById(id);
-const pages = [
-  ['workbench', 'workbench', ['工作台', 'Workbench'], workbench],
-  ['evidence', 'box', ['证据', 'Evidence'], evidence],
-  ['history', 'history', ['记录', 'History & Audit'], history],
-  ['connect', 'plug', ['连接', 'Models & MCP'], connect]
+
+const THEMES = [
+  { id: 'dark', icon: 'moon', name: ['黑曜暗色', 'Obsidian'] },
+  { id: 'light', icon: 'sun', name: ['极简亮色', 'Daylight'] },
+  { id: 'morandi', icon: 'palette', name: ['护眼莫兰迪', 'Morandi'] }
 ];
-const states = {
-  idle: ['空闲', 'Idle'],
-  simulated: ['演练', 'Simulated'],
-  local: ['本机 Ollama', 'Local Ollama'],
-  metered: ['计量出站已武装', 'Metered Armed']
-};
 
-function status(value) {
-  const badge = find('status');
-  badge.dataset.state = value;
-  badge.replaceChildren(el('span', '', states[value]));
-}
+let currentThemeIdx = 0;
 
-function chooseTheme(theme) {
-  document.documentElement.dataset.theme = theme;
+function applyTheme(themeId) {
+  const idx = THEMES.findIndex(x => x.id === themeId);
+  currentThemeIdx = idx >= 0 ? idx : 0;
+  const cur = THEMES[currentThemeIdx];
+  document.documentElement.dataset.theme = cur.id;
   const button = find('theme');
-  const dark = theme === 'dark';
-  const label = dark ? ['切换到亮色', 'Use light theme'] : ['切换到暗色', 'Use dark theme'];
-  localize(button, 'aria-label', label);
-  localize(button, 'title', label);
-  button.replaceChildren(icon(dark ? 'sun' : 'moon'));
-  button.onclick = () => chooseTheme(dark ? 'light' : 'dark');
+  localize(button, 'title', ['点击切换主题（黑曜 / 亮色 / 莫兰迪）', 'Cycle theme (Obsidian / Daylight / Morandi)']);
+  button.replaceChildren(icon(cur.icon), el('span', '', cur.name));
+  button.onclick = () => applyTheme(THEMES[(currentThemeIdx + 1) % THEMES.length].id);
 }
 
-function navigate(name) {
-  find('toast').hidden = true;
-  for (const button of document.querySelectorAll('nav button')) {
-    const selected = button.dataset.page === name;
-    find(button.dataset.page).hidden = !selected;
-    if (selected) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+function renderWorkspaceCard(ws, onOpen) {
+  const card = find('workspace-card');
+  const hasPath = Boolean(ws && ws.path);
+  const files = ws?.files?.length || 0;
+  const top = el('div', 'ws-top',
+    icon('folder'),
+    el('span', 'ws-name', hasPath ? (ws.name || ws.path) : ['绑定项目目录…', 'Bind project folder…']),
+    icon('chevronRight'));
+  const meta = el('div', 'ws-meta',
+    ws?.is_git ? el('span', 'ws-branch', icon('git'), ws.branch || 'HEAD') : el('span', 'muted xs', hasPath ? ['普通目录', 'Local folder'] : ['未选择 Git 项目', 'No repo bound']),
+    ws?.is_git && files > 0 ? el('span', 'ws-dirty', `${files}`) : null);
+  card.replaceChildren(top, meta);
+  card.onclick = onOpen;
+}
+
+function renderThreadList(threads, activeId, onSelect, onDelete) {
+  const list = find('thread-list');
+  if (!threads.length) {
+    list.replaceChildren(el('p', 'rail-empty', ['暂无会话记录，在右侧开始第一轮协作', 'No threads yet. Start on the right.']));
+    return;
   }
-  window.scrollTo(0, 0);
-}
-
-async function readState() {
-  const [history, snapshot] = await Promise.all([
-    api('/history'), api('/snapshot').catch(error => ({ error }))
-  ]);
-  // A broken journal can make the snapshot fail. Show the failed chain explicitly.
-  if (snapshot.error && history.audit.valid) throw snapshot.error;
-  return { history, snapshot };
-}
-
-const subscriptions = [];
-let revision = 0;
-async function refresh() {
-  const current = ++revision;
-  const state = await readState();
-  if (current !== revision) return;
-  Object.assign(ctx, state);
-  subscriptions.forEach(update => update());
-}
-const ctx = { status, refresh };
-
-function mount(nav, [name, glyph, label, initialize]) {
-  const button = el('button', '', icon(glyph), label);
-  button.dataset.page = name;
-  button.setAttribute('aria-controls', name);
-  button.onclick = () => navigate(name);
-  nav.append(button);
-  const section = find(name);
-  const update = initialize(section, ctx);
-  if (update) subscriptions.push(update);
-}
-
-// A fine, local line drawing. Each curve is an interpolation between the two outer ribbons.
-function ribbon() {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 460 144');
-  svg.setAttribute('aria-hidden', 'true');
-  for (let i = 0; i <= 32; i++) {
-    const curve = document.createElementNS(svg.namespaceURI, 'path');
-    const k = i / 32;
-    curve.setAttribute('d', `M0 90 C80 ${135 - 100*k} 110 ${-30 + 235*k} 218 ${75 + 10*k}
-      S350 ${175 - 200*k} 460 ${16 + 95*k}`);
-    curve.setAttribute('stroke', `hsl(${203 + k*64} 94% 70%)`);
-    svg.append(curve);
-  }
-  return svg;
+  list.replaceChildren(...threads.map(th => {
+    const del = el('button', 'thread-del', icon('x'));
+    del.type = 'button';
+    localize(del, 'title', ['删除会话', 'Delete thread']);
+    del.onclick = e => {
+      e.stopPropagation();
+      onDelete(th.id);
+    };
+    const item = el('div', 'thread-item' + (th.id === activeId ? ' is-active' : ''),
+      el('span', 'thread-mode-tag' + (th.converged ? ' is-converged' : ''),
+        (th.mode === 'solo' ? '1P' : (th.mode === 'quad' ? '4P' : '3P')) + (th.converged ? '✓' : '')),
+      el('span', 'thread-title', th.title),
+      del);
+    item.onclick = () => onSelect(th.id);
+    return item;
+  }));
 }
 
 async function start() {
-  const nav = document.querySelector('nav');
-  localize(nav, 'aria-label', ['工作区', 'Workspaces']);
-  localize(find('locale'), 'aria-label', ['切换到英文', 'Switch to Chinese']);
-  find('locale').onclick = () => setLanguage(t('en', 'zh-CN'));
-  chooseTheme('dark');
-  const [catalog, state] = await Promise.all([api('/catalog'), readState()]);
-  Object.assign(ctx, state, { catalog });
-  setLanguage(ctx.snapshot.locale || 'en');
-  find('version').textContent = ctx.snapshot.version || '—';
-  pages.forEach(page => mount(nav, page));
-  const heading = document.querySelector('#workbench h1');
-  const intro = el('div', 'intro', ribbon());
-  heading.replaceWith(intro);
-  intro.append(heading, el('p', 'muted', [
-    '运行前，先核对脱敏后的内容、目标主机与费用。',
-    'Review the sanitized prompt, destination and cost before running.'
-  ]));
-  navigate('workbench');
+  const shell = find('shell');
+  const railToggle = find('rail-toggle');
+  railToggle.replaceChildren(icon('panelLeft'));
+  railToggle.onclick = () => shell.classList.toggle('rail-collapsed');
+
+  applyTheme('dark');
+  localize(find('locale'), 'aria-label', ['切换语言', 'Switch language']);
+  find('locale').onclick = () => {
+    setLanguage(t('en', 'zh-CN'));
+    wb?.refreshModels();
+  };
+
+  const [modelsResp, wsResp, threadsResp, historyResp, snapResp] = await Promise.all([
+    api('/models'),
+    api('/workspace').catch(() => ({ path: '', is_git: false, files: [] })),
+    api('/threads').catch(() => ({ threads: [] })),
+    api('/history').catch(() => ({ packs: [], audit: { count: 0, valid: true } })),
+    api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.4.0' }))
+  ]);
+
+  let activeThreadId = '';
+  let wb = null;
+  let palette = null;
+
+  const ctx = {
+    models: modelsResp.models || [],
+    mcp: modelsResp.mcp || {},
+    workspace: wsResp,
+    history: historyResp,
+    drawer: null,
+    openPalette: () => palette?.open(),
+    isPaletteOpen: () => palette?.isOpen(),
+    updateModels: next => {
+      ctx.models = next;
+      updateRailBadges();
+      wb?.refreshModels();
+    },
+    updateWorkspace: next => {
+      ctx.workspace = next;
+      renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
+    },
+    refreshHistory: async () => {
+      ctx.history = await api('/history').catch(() => ctx.history);
+    },
+    refreshThreads: async selectId => {
+      if (selectId !== undefined) activeThreadId = selectId;
+      const res = await api('/threads').catch(() => ({ threads: [] }));
+      renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
+    }
+  };
+
+  ctx.drawer = createDrawerController(ctx);
+
+  function updateRailBadges() {
+    const cliReady = ctx.models.filter(m => m.group === 'cli' && m.ready).length;
+    const total = ctx.models.filter(m => m.group !== 'simulated').length;
+    find('open-models').replaceChildren(
+      icon('sliders'),
+      el('span', 'rail-link-text', ['模型与密钥', 'Models & Keys']),
+      el('span', 'rail-count', `${cliReady} CLI · ${total}`));
+  }
+
+  find('new-thread').replaceChildren(icon('plus'), el('span', '', ['新建协作会话', 'New Thread']));
+  find('threads-heading').replaceChildren(el('span', '', ['最近会话', 'Recent Threads']));
+  find('open-seal').replaceChildren(icon('shield'), el('span', 'rail-link-text', ['防篡改封条', 'Seal & Verify']));
+  find('open-mcp').replaceChildren(icon('plug'), el('span', 'rail-link-text', ['MCP 连接', 'MCP & Audit']));
+  find('open-guide').replaceChildren(icon('help'), el('span', 'rail-link-text', ['快速指南与快捷键', 'Quick Guide']));
+
+  find('open-models').onclick = () => ctx.drawer.open('models');
+  find('open-seal').onclick = () => ctx.drawer.open('seal');
+  find('open-mcp').onclick = () => ctx.drawer.open('mcp');
+  find('open-guide').onclick = () => ctx.drawer.open('guide');
+  updateRailBadges();
+
+  find('version').textContent = snapResp.version || '0.4.0';
+  renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
+
+  wb = createWorkbench(ctx);
+
+  palette = createCommandPalette(() => [
+    { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },
+    { icon: 'columns', label: ['切换到 一窗三屏 (Trio)', 'Switch to 1-Window 3-Pane (Trio)'], keywords: 'trio 3 pane multi', badge: 'Layout', run: () => wb.applyMode('trio') },
+    { icon: 'layers', label: ['开启 +1 第 4 刀刃专席 (Quad)', 'Enable +1 4th Challenger Blade'], keywords: 'quad 4th blade claude', badge: 'Layout', run: () => wb.applyMode('quad') },
+    { icon: 'solo', label: ['切换到 单屏专注模式 (Solo)', 'Switch to Solo Focus Mode'], keywords: 'solo 1 pane single', badge: 'Layout', run: () => wb.applyMode('solo') },
+    { icon: 'play', label: ['立即运行 3 阶自动定盘演示', 'Run 3-Phase Convergence Demo'], keywords: 'demo simulate converge test', badge: 'Action', run: () => wb.runDemo() },
+    { icon: 'zap', label: ['执行多向交叉挑刺与归零定盘', 'Run Cross-Examination & Converged Verdict'], keywords: 'crossexam critique converge verdict', badge: 'Action', run: () => wb.runCrossExam() },
+    { icon: 'sparkles', label: ['快速合并三席综合结论', 'Quick Synthesize 3-Seat Consensus'], keywords: 'synthesize merge summary', badge: 'Action', run: () => wb.runSynthesis() },
+    { icon: 'shield', label: ['给当前结论加盖 Ed25519 防篡改封条', 'Seal Current Run with Ed25519'], keywords: 'seal pack proof sign', badge: 'Security', run: () => wb.runSeal() },
+    { icon: 'download', label: ['导出当前会话为 Markdown 报告', 'Export Thread as Markdown Report'], keywords: 'export markdown download md', badge: 'Export', run: () => wb.exportMarkdown() },
+    { icon: 'sliders', label: ['打开 模型与密钥中心（15+ 国内外模型）', 'Open Models & Keys (15+ Models)'], keywords: 'models keys api cli deepseek qwen kimi glm', badge: 'Drawer', run: () => ctx.drawer.open('models') },
+    { icon: 'git', label: ['打开 项目工作区与实时 Git Diff', 'Open Workspace & Live Git Diff'], keywords: 'git diff workspace folder branch', badge: 'Drawer', run: () => ctx.drawer.open('workspace') },
+    { icon: 'box', label: ['打开 防篡改封条与离线验真', 'Open Seal & Verify Center'], keywords: 'verify evidence tamper ed25519', badge: 'Drawer', run: () => ctx.drawer.open('seal') },
+    { icon: 'plug', label: ['打开 MCP 接入配置与审计账本', 'Open MCP Connect & Audit Ledger'], keywords: 'mcp claude codex cursor audit', badge: 'Drawer', run: () => ctx.drawer.open('mcp') },
+    { icon: 'help', label: ['打开 一窗三屏快速指南与快捷键', 'Open Quick Guide & Shortcuts'], keywords: 'help guide learn tutorial shortcuts', badge: 'Help', run: () => ctx.drawer.open('guide') },
+    { icon: 'moon', label: ['主题：黑曜暗色 (Obsidian Dark)', 'Theme: Obsidian Dark'], keywords: 'theme dark obsidian', badge: 'Theme', run: () => applyTheme('dark') },
+    { icon: 'sun', label: ['主题：极简亮色 (Daylight Porcelain)', 'Theme: Daylight Porcelain'], keywords: 'theme light white', badge: 'Theme', run: () => applyTheme('light') },
+    { icon: 'palette', label: ['主题：护眼莫兰迪 (Morandi Studio)', 'Theme: Morandi Studio'], keywords: 'theme morandi warm paper', badge: 'Theme', run: () => applyTheme('morandi') },
+    ...ctx.models.map(m => ({
+      icon: m.group === 'cli' ? 'zap' : 'key',
+      label: [`左席主写切换为：${m.label}`, `Set Lead Seat to: ${m.label}`],
+      keywords: `model lead ${m.name} ${m.vendor} ${m.route}`,
+      badge: m.ready ? 'Ready' : 'Setup',
+      run: () => wb.setLeadRoute(m.route)
+    }))
+  ]);
+
+  find('new-thread').onclick = () => {
+    activeThreadId = '';
+    wb.newThread();
+    ctx.refreshThreads('');
+  };
+
+  async function openThread(id) {
+    try {
+      const th = await api('/threads/get?id=' + encodeURIComponent(id));
+      activeThreadId = id;
+      wb.loadThread(th);
+      ctx.refreshThreads(id);
+    } catch (err) {
+      notify(err.translations || err.message, true);
+    }
+  }
+
+  async function deleteThread(id) {
+    try {
+      const res = await api('/threads/delete', { id });
+      if (activeThreadId === id) {
+        activeThreadId = '';
+        wb.newThread();
+      }
+      renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
+    } catch (err) {
+      notify(err.translations || err.message, true);
+    }
+  }
+
+  renderThreadList(threadsResp.threads || [], activeThreadId, openThread, deleteThread);
+  setLanguage(snapResp.locale || 'zh-CN');
+  wb.refreshModels();
 }
 
 start().catch(error => {
   const box = find('error');
-  box.append(el('span', '', error.translations || error.message));
+  box.replaceChildren(el('span', '', error.translations || error.message));
   box.hidden = false;
 });

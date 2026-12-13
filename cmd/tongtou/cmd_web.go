@@ -329,7 +329,15 @@ func loadOrSaveWebToken(stateDir, fallback string) string {
 	return fallback
 }
 
+const webUsage = `usage: tongtou web [--addr 127.0.0.1:17788] [--open] [--locale en|zh-CN] [--worktree DIR] [--state-dir DIR] [--allow-metered]
+Serve the loopback-only 1-Window 3-Pane AI workbench (default http://127.0.0.1:17788/ with persistent ~/.tongtou/web.token).
+Supports 5 local official CLIs (warm session cache continuity), 10 built-in APIs, local Ollama, 2x2 4th Blade, and 5-step convergence.`
+
 func runWeb(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, webUsage)
+		return nil
+	}
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	dir := fs.String("state-dir", "", "private local state")

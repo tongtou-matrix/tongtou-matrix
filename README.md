@@ -21,9 +21,9 @@
 
 ## Highlights
 
-- **1-Window 3-Pane Cross-Vendor Cockpit**: Mirror an ergonomic terminal split in your browser — Left Lead pane (`52%` full height) paired with Right-Top Architecture Reviewer and Right-Bottom Security Reviewer, plus an on-demand **`+1 4th Challenger Blade`**, draggable split ratio, single-pane zoom (`⤢`), `@seat` targeted follow-ups, 3 studio themes (`Obsidian`, `Daylight`, `Morandi`), and a `⌘K` Command Palette.
-- **3-Phase Auto Cross-Examination & Convergence**: Move beyond isolated side-by-side chats. Run **`① Independent Blind Drafts → ② Cross-Fire Peer Critique → ③ Zero-Conflict Converged Verdict`** in one continuous real-time SSE stream, with live cross-vendor independence verification.
-- **Zero-Friction Local CLIs + 10 Built-in APIs**: Drive already-authenticated official local CLIs (`agy`, `claude`, `grok`, `codex`, `gemini`) with live NDJSON token & thinking streams (no duplicate API keys needed), or enable built-in global & domestic providers (`DeepSeek`, `Qwen`, `Kimi`, `GLM`, `MiniMax`, `Doubao`, `OpenAI`, `xAI Grok`, `Google Gemini`, and zero-key local `Ollama`) in session memory.
+- **1-Window 3-Pane Cross-Vendor Cockpit**: Mirror an ergonomic terminal split in your browser — Left Lead pane (`52%` full height) paired with Right-Top Architecture Reviewer and Right-Bottom Security Reviewer, plus an on-demand **`+1 4th Challenger Blade` (2×2 left top/bottom split)**, draggable split ratio, per-pane font zoom (`⌘+` / `⌘-`), single-pane zoom (`⤢`), `@seat` follow-ups, `⇄` point-to-point handoffs, 3 studio themes, and a `⌘K` Command Palette.
+- **5-Step Auto Cross-Examination, Sign-Off & Seal**: Move beyond isolated side-by-side chats. Run **`① Plan (Blind Drafts) → ② Review (Peer Critique) → ③ Converge (sha256_16 Synthesis) → ④ Verify (All-Seat ACCEPT Vote) → ⑤ Seal (Ed25519 Proof)`** in a continuous real-time SSE stream.
+- **Zero-Friction Local CLIs (Warm Session Continuity) + 10 Built-in APIs**: Drive already-authenticated official local CLIs (`agy`, `claude`, `grok`, `codex`, `gemini`) with 3-level Vendor → Model → Effort selectors and automatic native session resume (95%+ prompt cache hit on Turn 2+), or enable built-in global & domestic providers (`DeepSeek`, `Qwen`, `Kimi`, `GLM`, `MiniMax`, `Doubao`, `OpenAI`, `xAI Grok`, `Google Gemini`, and zero-key local `Ollama`) in session memory.
 - **Live Git Diff & Confinement-Safe `@File` Context**: Inspect your active repository's branch and uncommitted diff inside the slide-over drawer, or attach workspace files (`@File`) with automatic symlink refusal and `.env`/private-key exclusion.
 - **Automatic Redaction & Local Ed25519 Proof Seals**: Mask credentials and host paths before egress, keep session API keys strictly in server RAM, persist threads locally (`0600`) alongside a SHA-256 hash-chained audit ledger (`~/.tongtou`), and stamp key conclusions into offline-verifiable Ed25519 evidence packs.
 - **Read-Only Local MCP Server**: Expose local redaction, audit chain inspection, and evidence pack verification over stdio to Claude Code, Codex CLI, and Cursor in one click.
@@ -43,7 +43,7 @@ cd tongtou-matrix && go build -trimpath -o tongtou ./cmd/tongtou
 ./tongtou web --open
 ```
 
-`tongtou web` binds strictly to loopback (`127.0.0.1` / `::1`) and mints a 256-bit per-run capability token in the URL fragment (`#token=...`). The browser immediately strips the fragment from the address bar into tab `sessionStorage` and authenticates same-origin API/SSE requests via `X-Tongtou-Token`.
+`tongtou web` binds strictly to loopback (default `http://127.0.0.1:17788/`) and persists a `0600` 256-bit capability token (`~/.tongtou/web.token`, `#token=...`) for seamless in-place refreshes. The browser immediately strips the fragment from the address bar into tab `sessionStorage` and authenticates same-origin API/SSE requests via `X-Tongtou-Token`.
 
 ## CLI Workflows
 

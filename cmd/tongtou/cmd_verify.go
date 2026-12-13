@@ -19,6 +19,10 @@ var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // runVerify reports the public verification outcome without exposing local paths.
 // An intact pack alone does not imply that independent review passed.
 func runVerify(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, "usage: tongtou verify --dir <abs-pack-dir> [--anchor <abs-path> --anchor-sha256 <64-hex>] [--json]\nVerify an Ed25519 V2 evidence pack offline (PASS, LOCAL_PASS, or REJECT).")
+		return nil
+	}
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "evidence pack directory")

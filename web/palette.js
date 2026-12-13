@@ -5,38 +5,65 @@ export function renderGuideDrawer(container) {
     el('div', 'row-sm', el('span', 'step-num', num), el('strong', '', title)),
     el('p', 'muted small no-margin', desc));
 
+  const btnRow = (label, desc) => el('div', 'list-row',
+    el('strong', 'small', label),
+    el('span', 'muted small', desc));
+
   const kbdRow = (keys, desc) => el('div', 'list-row',
     el('span', 'small', desc),
     el('div', 'row-sm', ...keys.map(k => el('kbd', 'kbd', k))));
 
   container.replaceChildren(
     el('p', 'drawer-lead', [
-      'Tongtou Matrix 把终端里最强大的“一窗三屏跨厂商交叉盲审”变成了零门槛的可视化工作台。',
-      'Tongtou Matrix brings 1-Window 3-Pane cross-vendor collaborative review into a zero-friction visual IDE.'
+      'Tongtou Matrix 单文件同时内置「一窗三屏可视化工作台 (tongtou web，默认固定 127.0.0.1:17788)」与「12 项终端 CLI 命令行工具」，共享 ~/.tongtou 加密会话库、SHA-256 审计哈希链与 Ed25519 数字封条。',
+      'Tongtou Matrix ships both the 1-Window 3-Pane loopback workbench (default 127.0.0.1:17788) and a 12-command terminal CLI in one binary, sharing ~/.tongtou encrypted transcripts, SHA-256 audit chains, and Ed25519 seals.'
     ]),
     el('div', 'drawer-section stack-sm',
-      el('h3', '', ['30 秒上手一窗三屏', 'How 1-Window 3-Pane Works']),
+      el('h3', '', ['五步严谨协同闭环（① 规划 › ② 互审 › ③ 定盘 › ④ 验真 › ⑤ 封存）', '5-Step Collaborative Verification Loop']),
       stepCard('1',
-        ['左席主写 · 右上/右下双盲挑刺', 'Left Lead Drafts · Right Pair Blind-Reviews'],
-        ['左屏负责主方案与最终综合（如 AGY），右上审架构边界（如 Grok），右下审安全落地（如 Codex）。三家不同厂商同时作答，彻底消灭单一模型幻觉与自审盲区。',
-         'Left Lead drafts the core solution while Right-Top and Right-Bottom independently review architecture and security across distinct vendors.']),
+        ['① 规划 · 多厂商独立盲写 + 原生热会话（95%+ 缓存命中）', '① Plan · Multi-Vendor Blind Drafts + Warm Session Cache'],
+        ['左席主写（如 AGY Gemini 4 Neon · medium），右上审架构（如 Grok 4.6 · medium），右下审安全落地（如 Codex GPT-6.3-Astra · high）。每个席位均可独立选「厂商 → 官方型号 → 推理档位」，第 2 轮起自动复用 CLI 原生会话缓存，秒级响应。',
+         'Left Lead drafts while Right-Top and Right-Bottom review across distinct providers. Each pane selects Vendor → Official Model → Effort tier, reusing warm CLI sessions from Turn 2+ for 95%+ prompt cache hit.']),
       stepCard('2',
-        ['16 大国内外模型随切随用（免重复配 Key）', '16 Global & Domestic Models Ready'],
-        ['已安装的本机官方 CLI（AGY / Grok / Codex / Claude / Gemini）直接复用现有订阅；DeepSeek、通义千问、Kimi、智谱、MiniMax、豆包等 10 家 API 支持面板内即填即跑，若缺少某 CLI 可一键复制官方命令安装并点“重新检测”。',
-         'Installed local CLIs work out of the box with zero extra keys; 10 built-in APIs can be enabled in memory in 2 seconds.']),
+        ['② 互审 › ③ 定盘 › ④ 验真（零异议 ACCEPT 签批）', '② Review › ③ Converge › ④ Verify (Zero-Blocker Vote)'],
+        ['点顶部“互审定盘”（或提前打开底部“自动定盘”），各席自动交叉挑刺漏洞、由主写席消解分歧生成带 sha256_16 指纹的综合稿，并由全体席位逐一验真表决 ACCEPT (blockers=0)。单条消息亦可点“⇄ 转交他席”点对点派工。',
+         'Click Converge (or toggle Auto-Converge) to run all-to-all peer critique, Caliber-A sha256_16 synthesis, and all-seat ACCEPT (blockers=0) sign-off. Use ⇄ Handoff on any turn for point-to-point routing.']),
       stepCard('3',
-        ['好钢用在刀刃：+1 第 4 屏 · 一键综合 · 防篡改封条', '+1 4th Blade · Synthesize · Ed25519 Seal'],
-        ['遇到重大架构或安全难题时点顶部“+1 第4屏”唤出专席冷眼把关；跑完点“三席综合”合并一致结论，点“封存证明”加盖本机 Ed25519 数字封条。',
-         'Summon the 4th Challenger Blade for high-stakes architecture, click Synthesize to merge consensus, and Seal Proof locally.'])),
+        ['+1 第 4 屏（左侧上下 2×2 四宫格）· ⑤ Ed25519 防篡改封存', '+1 4th Blade (2×2 Left Split) · ⑤ Ed25519 Proof Seal'],
+        ['遇重大架构或高危安全变更时点顶部“+1 第4屏”，左侧自动上下分出第 4 刀刃专席（如 Claude Sonnet/Opus）；定盘后点“封存证明”即可签发离线可验真的 Ed25519 V2 证据包。',
+         'Toggle +1 4th Blade for a 2×2 left-split challenger pane on high-stakes architecture; click Seal Proof to stamp an offline-verifiable Ed25519 V2 evidence pack.'])),
+    el('div', 'drawer-section stack-xs',
+      el('h3', '', ['界面按钮速查表', 'Button Cheat Sheet']),
+      btnRow(['⚡ 互审定盘', '⚡ Converge'], ['自动执行：② 各席互相挑刺 → ③ 主写席归零定盘 → ④ 全席 ACCEPT 验真签批', 'Run peer critique → synthesis → all-seat ACCEPT vote']),
+      btnRow(['✨ 仅合并', '✨ Quick Merge'], ['跳过互审辩论，直接由主写席把当前各屏发言汇总成一份结论（省时省额度）', 'Merge current pane replies directly without extra debate']),
+      btnRow(['🛡 封存证明', '🛡 Seal Proof'], ['第 ⑤ 步：给当前决议加盖本机 Ed25519 数字封条（改 1 字节即验真失败）', 'Stamp local Ed25519 tamper-evident evidence pack']),
+      btnRow(['⬇ 导出 .md', '⬇ Export .md'], ['把本轮全部席位发言、互审挑刺与最终定盘决议下载为 Markdown 报告', 'Download full multi-seat session & verdict as Markdown']),
+      btnRow(['⇄ 转交他席 / ⏹', '⇄ Handoff / ⏹'], ['把某席输出点对点发给另一席复核；流式生成中点 ⏹ 可单独急停该席进程', 'Point-to-point seat handoff; click ⏹ to stop a single seat']),
+      btnRow(['⚡ 自动定盘（底部）', '⚡ Auto-Converge'], ['开启后按一次发送即可全自动连跑“盲写 → 互审 → 定盘 → 验真”全流程', 'Automatically chain draft → critique → synthesis → vote on send']),
+      btnRow(['+ @文件 / 附带改动', '+ @File / Git Diff'], ['安全附加项目内源码文件或当前未提交的 Git 代码改动供各席联合审查', 'Attach confined project files or live uncommitted Git diff']),
+      btnRow(['🔒 只读安全 / 脱敏', '🔒 Read-Only / Redact'], ['默认锁定只读不改磁盘代码，并在发送前自动掩码 API 密钥、私钥与本机路径', 'Lock seats to read-only inspection and auto-mask secrets/paths']),
+      btnRow(['⚡ 极速 / ⚖ 标准 / 🧠 深思', 'Speed Bar'], ['顶部一键统调全席推理深度档位；也可在各席标题栏单独微调型号与档位', 'Switch all seats between Fast / Standard / Deep reasoning effort'])),
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['高效快捷键', 'Keyboard Shortcuts']),
       kbdRow(['⌘', 'K'], ['唤出全局命令面板（秒切模式、主题、模型、功能）', 'Open global Command Palette']),
-      kbdRow(['⌘', 'B'], ['折叠 / 重新展开左侧边栏', 'Collapse / Expand left sidebar']),
+      kbdRow(['⌘', '/'], ['随时打开 / 关闭本快速指南抽屉', 'Toggle this Quick Guide drawer']),
+      kbdRow(['⌘', 'B'], ['折叠 / 重新展开左侧边栏（折叠后左上角亦会出现“侧栏”按钮）', 'Collapse / Expand left sidebar']),
       kbdRow(['⌘', '+ / - / 0'], ['单独缩放当前鼠标点击席位面板的字体大小（⌘0 复位）', 'Zoom font size of the focused pane (⌘0 reset)']),
       kbdRow(['↑ / ↓'], ['在底部指令栏调出上一条 / 下一条历史发送命令', 'Recall previous / next command in composer']),
-      kbdRow(['Enter'], ['向当前选中席位并发发送指令', 'Send prompt to active seats']),
-      kbdRow(['Shift', 'Enter'], ['输入框内换行', 'Insert newline in composer']),
-      kbdRow(['Esc'], ['退出单屏放大 / 关闭抽屉或命令面板', 'Unzoom pane / Close drawer or palette']))
+      kbdRow(['Enter'], ['向当前选中席位并发发送指令（Shift+Enter 换行）', 'Send prompt to active seats (Shift+Enter for newline)']),
+      kbdRow(['Esc'], ['退出单席放大精读 / 关闭抽屉或命令面板', 'Unzoom pane / Close drawer or palette'])),
+    el('div', 'drawer-section stack-xs',
+      el('h3', '', ['配套终端 CLI 常用命令（同一个 tongtou 二进制）', 'Companion Terminal CLI Commands']),
+      el('pre', 'code-block small',
+        'tongtou --help                        # 查看全部 12 项 CLI 子命令说明\n' +
+        'tongtou web --open --locale zh-CN     # 启动本机 17788 可视化一窗三屏\n' +
+        'tongtou demo                          # 60 秒离线四项密码学与防自审自证\n' +
+        'tongtou seats                         # 只读扫描本机 5 大 CLI 与 10 大 API 预设\n' +
+        'tongtou redact --file note.txt        # 终端脱敏过滤密钥与本机私有路径\n' +
+        'tongtou pack --artifact f --out DIR   # 终端签发 Ed25519 V2 证据包\n' +
+        'tongtou verify --dir DIR ...          # 终端离线验真证据包\n' +
+        'tongtou observe                       # 校验 ~/.tongtou SHA-256 审计哈希链\n' +
+        'tongtou mcp                           # 启动只读 stdio MCP 接入 Claude/Codex/Cursor'))
   );
 }
 

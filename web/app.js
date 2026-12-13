@@ -69,10 +69,14 @@ async function start() {
   railToggle.replaceChildren(icon('panelLeft'));
   localize(railToggle, 'title', ['折叠左侧边栏 (⌘B)', 'Collapse sidebar (⌘B)']);
   railToggle.onclick = () => shell.classList.toggle('rail-collapsed');
+  let drawerCtrl = null;
   window.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
       e.preventDefault();
       shell.classList.toggle('rail-collapsed');
+    } else if ((e.metaKey || e.ctrlKey) && e.key === '/') {
+      e.preventDefault();
+      drawerCtrl?.open('guide');
     }
   });
 
@@ -123,6 +127,7 @@ async function start() {
   };
 
   ctx.drawer = createDrawerController(ctx);
+  drawerCtrl = ctx.drawer;
 
   function updateRailBadges() {
     const cliReady = ctx.models.filter(m => m.group === 'cli' && m.ready).length;
@@ -153,11 +158,11 @@ async function start() {
   palette = createCommandPalette(() => [
     { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },
     { icon: 'columns', label: ['切换到 一窗三屏 (Trio)', 'Switch to 1-Window 3-Pane (Trio)'], keywords: 'trio 3 pane multi', badge: 'Layout', run: () => wb.applyMode('trio') },
-    { icon: 'layers', label: ['开启 +1 第 4 刀刃专席 (Quad)', 'Enable +1 4th Challenger Blade'], keywords: 'quad 4th blade claude', badge: 'Layout', run: () => wb.applyMode('quad') },
+    { icon: 'layers', label: ['开启 +1 第 4 刀刃专席（2×2 左侧上下分屏）', 'Enable +1 4th Challenger Blade (2×2 Split)'], keywords: 'quad 4th blade claude', badge: 'Layout', run: () => wb.applyMode('quad') },
     { icon: 'solo', label: ['切换到 单屏专注模式 (Solo)', 'Switch to Solo Focus Mode'], keywords: 'solo 1 pane single', badge: 'Layout', run: () => wb.applyMode('solo') },
-    { icon: 'play', label: ['立即运行 3 阶自动定盘演示', 'Run 3-Phase Convergence Demo'], keywords: 'demo simulate converge test', badge: 'Action', run: () => wb.runDemo() },
-    { icon: 'zap', label: ['执行多向交叉挑刺与归零定盘', 'Run Cross-Examination & Converged Verdict'], keywords: 'crossexam critique converge verdict', badge: 'Action', run: () => wb.runCrossExam() },
-    { icon: 'sparkles', label: ['快速合并三席综合结论', 'Quick Synthesize 3-Seat Consensus'], keywords: 'synthesize merge summary', badge: 'Action', run: () => wb.runSynthesis() },
+    { icon: 'play', label: ['立即运行五步协同离线演示', 'Run 5-Step Offline Convergence Demo'], keywords: 'demo simulate converge test', badge: 'Action', run: () => wb.runDemo() },
+    { icon: 'zap', label: ['执行互审定盘（交叉挑刺 → 主席定盘 → 全席验真表决）', 'Run Converge (Critique → Synthesis → Sign-Off Vote)'], keywords: 'crossexam critique converge verdict', badge: 'Action', run: () => wb.runCrossExam() },
+    { icon: 'sparkles', label: ['仅合并当前各席结论（跳过辩论）', 'Quick Merge Current Drafts (Skip Debate)'], keywords: 'synthesize merge summary', badge: 'Action', run: () => wb.runSynthesis() },
     { icon: 'shield', label: ['给当前结论加盖 Ed25519 防篡改封条', 'Seal Current Run with Ed25519'], keywords: 'seal pack proof sign', badge: 'Security', run: () => wb.runSeal() },
     { icon: 'download', label: ['导出当前会话为 Markdown 报告', 'Export Thread as Markdown Report'], keywords: 'export markdown download md', badge: 'Export', run: () => wb.exportMarkdown() },
     { icon: 'sliders', label: ['打开 模型与密钥中心（15+ 国内外模型）', 'Open Models & Keys (15+ Models)'], keywords: 'models keys api cli deepseek qwen kimi glm', badge: 'Drawer', run: () => ctx.drawer.open('models') },

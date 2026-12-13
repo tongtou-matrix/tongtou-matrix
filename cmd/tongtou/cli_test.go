@@ -52,6 +52,14 @@ func TestCLIExitContract(t *testing.T) {
 	if code, out, _ := captureRun(t, "--help"); code != 0 || !strings.Contains(out, "not a verification pass") {
 		t.Fatalf("help: %d %q", code, out)
 	}
+	for _, sub := range []string{"web", "demo", "seats", "pack", "verify", "redact", "run", "review", "observe", "transcript", "mcp", "version"} {
+		if code, out, _ := captureRun(t, "help", sub); code != 0 || !strings.Contains(out, "tongtou") {
+			t.Fatalf("help %s: %d %q", sub, code, out)
+		}
+	}
+	if code, _, _ := captureRun(t, "help", "nonexistent"); code != 1 {
+		t.Fatalf("help unknown command should exit 1: %d", code)
+	}
 	if code, out, _ := captureRun(t, "--version"); code != 0 || !strings.Contains(out, "tongtou ") {
 		t.Fatalf("version: %d %q", code, out)
 	}

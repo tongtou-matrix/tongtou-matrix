@@ -66,6 +66,10 @@ func stateObservation(s *localState) (observe.Snapshot, observe.AuditReport, err
 }
 
 func runObserve(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, "usage: tongtou observe [--state-dir DIR] [--demo] [--json]\nVerify the persistent SHA-256 hash-chained audit ledger (~/.tongtou) or run an isolated synthetic check (--demo).")
+		return nil
+	}
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("state-dir", "", "private state directory")

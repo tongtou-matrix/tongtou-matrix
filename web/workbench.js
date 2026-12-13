@@ -259,6 +259,11 @@ export function createWorkbench(ctx) {
   localize(btnCmdK, 'title', ['全局命令面板 (⌘K)', 'Command Palette (⌘K)']);
   btnCmdK.onclick = () => ctx.openPalette?.();
 
+  const btnHelp = el('button', 'tool-btn', icon('help'));
+  btnHelp.type = 'button';
+  localize(btnHelp, 'title', ['快速指南、按钮说明与快捷键 (⌘/)', 'Quick Guide, Buttons & Shortcuts (⌘/)']);
+  btnHelp.onclick = () => ctx.drawer.open('guide');
+
   toolbarEl.replaceChildren(
     el('div', 'toolbar-left',
       railExpandBtn,
@@ -266,7 +271,7 @@ export function createWorkbench(ctx) {
       btnBlade,
       lampPill,
       phaseBar),
-    el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnCmdK)
+    el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnCmdK, btnHelp)
   );
 
   function updateLamp(gradeOverride = '') {

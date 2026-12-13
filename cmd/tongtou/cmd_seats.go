@@ -89,6 +89,10 @@ func collectSeats() []SeatReadiness {
 func candidateVersion(_ string) string { return "unverified" }
 
 func runSeats(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, "usage: tongtou seats [--check-version] [--json]\nRead-only discovery of 5 official local CLIs (agy, claude, codex, grok, gemini) and 10 API/local presets without executing binaries.")
+		return nil
+	}
 	fs := flag.NewFlagSet("seats", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	checkVersion := fs.Bool("check-version", false, "disabled; discovery only")

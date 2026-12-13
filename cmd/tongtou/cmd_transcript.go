@@ -15,6 +15,10 @@ import (
 )
 
 func runTranscript(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, transcriptUsage+"\nInspect, export redacted JSONL, or two-step purge 0600 AEAD encrypted session transcripts.")
+		return nil
+	}
 	if len(args) == 0 {
 		return errors.New(transcriptUsage)
 	}

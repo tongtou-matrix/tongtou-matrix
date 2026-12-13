@@ -16,6 +16,10 @@ const maxRedactBytes = 1 << 20
 
 // runRedact reads stdin only when the caller explicitly requests it.
 func runRedact(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, "usage: tongtou redact --file <path> | --stdin\nMask API keys, PEM blocks, tokens, and host paths from UTF-8 text (up to 1 MiB) and verify clean output.")
+		return nil
+	}
 	fs := flag.NewFlagSet("redact", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	file := fs.String("file", "", "local input file")

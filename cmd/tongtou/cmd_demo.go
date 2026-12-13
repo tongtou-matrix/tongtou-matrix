@@ -28,6 +28,10 @@ type demoOutput struct {
 }
 
 func runDemo(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, "usage: tongtou demo [--json]\nRun the 4-check offline proof (redaction, cross-provider provenance, 1-byte tamper rejection, and fresh Ed25519 VerifyPack).")
+		return nil
+	}
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	asJSON := fs.Bool("json", false, "print JSON")

@@ -10,42 +10,50 @@ import (
 var Version = "dev"
 var Commit = "unknown"
 
-const usage = `Tongtou Matrix — local evidence and governance tools
+const usage = `Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI
 
 Usage: tongtou <command> [options]
 
-  demo [--json]             Run a 60-second offline synthetic verification
-  web [--state-dir DIR] [--worktree DIR] [--allow-metered] [--open] [--addr ADDR] [--locale en|zh-CN]
-                            Serve the loopback workbench, optionally open a browser
-  pack --artifact FILE --out DIR [--task ID] [--worktree DIR] [--json]
-                            Sign a local test pack in an empty directory outside Git
-  verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]
-                            LOCAL_PASS verifies a test seal without review approval
-  redact --file FILE        Redact local text (or use --stdin)
+Visual Workbench (Loopback Browser IDE):
+  web [--addr 127.0.0.1:17788] [--open] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
+                            Serve the 1-Window 3-Pane loopback workbench (persistent token, 5-step convergence)
+
+Terminal CLI Commands (Non-Interactive & Scriptable):
+  demo [--json]             Run a 60-second offline 4-check cryptographic & redaction proof
   seats [--check-version] [--json]
-                            Discover CLI candidates and presets (--check-version disabled)
+                            Discover 5 local CLIs and 10 API/local presets (--check-version disabled)
   run --prompt-file FILE [--route sim:offline] [--model MODEL]
   review --prompt-file FILE --author ROUTE --reviewer ROUTE --reviewer ROUTE [--blade ROUTE]
-                            Preview, then confirm with the displayed ID
+                            Preview sanitized prompt, then confirm with the displayed preview_id
                             [--state-dir DIR] [--allow-metered] [--transcript] [--preview] [--seal] [--json]
+  redact --file FILE        Redact local secrets & host paths from a file (or use --stdin)
+  pack --artifact FILE --out DIR [--task ID] [--worktree DIR] [--json]
+                            Sign a local Ed25519 V2 evidence pack outside Git
+  verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]
+                            Verify an evidence pack; LOCAL_PASS verifies a local seal without review approval
   observe [--state-dir DIR] [--demo] [--json]
-                            Verify the persistent audit chain or an isolated example
+                            Verify the persistent SHA-256 audit hash chain or an isolated example
   transcript status|export|purge-preview|purge [--state-dir DIR] [--json]
-                            Select --session ID or --all, purge with --scope-digest HEX --confirm
-  transcript --demo         Try encrypted local transcript export
+                            Manage 0600 AEAD encrypted transcripts (--session ID | --all, --scope-digest HEX --confirm)
+  transcript --demo         Run an isolated AEAD encrypted local transcript export self-test
   mcp [--state-dir DIR] [--worktree DIR]
-                            Start the read-only stdio MCP server
-  help, --help, -h          Show this usage; not a verification pass
-  version, --version, -v    Show version
+                            Start the directory-confined read-only stdio MCP server
+  help [command], --help, -h
+                            Show this usage (or command usage); not a verification pass
+  version, --version, -v    Show version and build commit
 
 Exit codes: 0 = command succeeded or public verification rules passed;
             1 = verification failed or CLI usage error (see diagnostic).
 
 Get started: tongtou demo
-             tongtou web --open
+             tongtou web --open --locale zh-CN
 `
 
 func main() { os.Exit(run(os.Args[1:])) }
+
+func isHelpArg(args []string) bool {
+	return len(args) == 1 && (args[0] == "--help" || args[0] == "-h")
+}
 
 func run(args []string) int {
 	if len(args) == 0 {
@@ -55,8 +63,20 @@ func run(args []string) int {
 	var err error
 	switch args[0] {
 	case "help", "--help", "-h":
+		if len(args) == 2 && args[0] == "help" {
+			switch args[1] {
+			case "help":
+				fmt.Fprint(os.Stdout, usage)
+				return 0
+			case "version":
+				fmt.Fprintln(os.Stdout, "usage: tongtou version | --version | -v\nPrint version and build commit.")
+				return 0
+			default:
+				return run([]string{args[1], "--help"})
+			}
+		}
 		if len(args) != 1 {
-			err = errors.New("help takes no arguments")
+			err = errors.New("usage: tongtou help [command]")
 			break
 		}
 		fmt.Fprint(os.Stdout, usage)

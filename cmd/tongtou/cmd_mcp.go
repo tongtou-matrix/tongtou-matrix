@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -20,6 +21,10 @@ import (
 // runMCP exposes bounded, read-only local tools through stdio JSON-RPC.
 // The transport writes protocol frames only to stdout.
 func runMCP(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, "usage: tongtou mcp [--state-dir DIR] [--worktree DIR]\nStart the directory-confined read-only stdio JSON-RPC MCP server (status, seats, redact, verify, observe).")
+		return nil
+	}
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("state-dir", "", "private state directory")

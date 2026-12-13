@@ -446,6 +446,23 @@ export function createWorkbench(ctx) {
     setupBtn.hidden = true;
 
     const statusBadge = el('span', 'pane-timer');
+    const stopSeatBtn = el('button', 'btn-stop-seat', icon('stop'));
+    stopSeatBtn.type = 'button';
+    stopSeatBtn.hidden = true;
+    localize(stopSeatBtn, 'title', ['仅停止本席位运行', 'Stop only this seat']);
+    stopSeatBtn.onclick = async () => {
+      if (!lastRunId) return;
+      stopSeatBtn.disabled = true;
+      try {
+        await api('/stream/stop', { run_id: lastRunId, role: spec.role });
+      } catch {
+        // Ignore if seat already finished
+      } finally {
+        stopSeatBtn.disabled = false;
+        stopSeatBtn.hidden = true;
+      }
+    };
+
     const copyPaneBtn = el('button', 'icon-btn btn-xs', icon('copy'));
     copyPaneBtn.type = 'button';
     localize(copyPaneBtn, 'title', ['复制本席最新回复', 'Copy latest reply']);
@@ -464,7 +481,7 @@ export function createWorkbench(ctx) {
         routeSel,
         modelSel,
         setupBtn),
-      el('div', 'pane-head-right', statusBadge, copyPaneBtn, zoomBtn));
+      el('div', 'pane-head-right', statusBadge, stopSeatBtn, copyPaneBtn, zoomBtn));
 
     const paneEl = el('section', 'pane pane-' + spec.accent, head, streamBox);
     paneEl.dataset.role = spec.role;
@@ -487,7 +504,7 @@ export function createWorkbench(ctx) {
     modelSel.onchange = () => { seatConfig[spec.role].model = modelSel.value; };
 
     paneUI[spec.role] = {
-      el: paneEl, routeSel, modelSel, setupBtn, statusBadge, copyPaneBtn, zoomBtn,
+      el: paneEl, routeSel, modelSel, setupBtn, statusBadge, stopSeatBtn, copyPaneBtn, zoomBtn,
       stream: streamBox, lastText: '', syncControls
     };
     copyPaneBtn.onclick = async () => {
@@ -660,7 +677,7 @@ export function createWorkbench(ctx) {
     const box = ensureStreamContainer(role);
     const reasonBody = el('div', 'reason-body');
     const reasonWrap = el('details', 'reason-box',
-      el('summary', '', ['思考过程', 'Thinking']),
+      el('summary', '', ['思考与执行轨迹', 'Thinking & Tool Trace']),
       reasonBody);
     reasonWrap.hidden = true;
     const mdBody = el('div', 'md-body is-streaming');
@@ -731,6 +748,7 @@ export function createWorkbench(ctx) {
       const ui = paneUI[role];
       ui.statusBadge.className = 'pane-timer is-live';
       ui.statusBadge.textContent = '0.0s';
+      ui.stopSeatBtn.hidden = false;
       timers[role] = setInterval(() => {
         const s = ((performance.now() - startedAt[role]) / 1000).toFixed(1);
         ui.statusBadge.textContent = s + 's';
@@ -787,8 +805,10 @@ export function createWorkbench(ctx) {
           if (ev.reasoning) {
             blk.reasoning += ev.chunk;
             blk.reasonWrap.hidden = false;
+            if (!blk.raw) blk.reasonWrap.open = true;
             blk.reasonBody.textContent = blk.reasoning;
           } else {
+            if (!blk.raw && blk.reasonWrap.open) blk.reasonWrap.open = false;
             blk.raw += ev.chunk;
             renderMarkdown(blk.mdBody, blk.raw);
           }
@@ -800,6 +820,7 @@ export function createWorkbench(ctx) {
           const ui = paneUI[ev.role];
           const blk = blocks[ev.role];
           if (!ui || !blk) return;
+          ui.stopSeatBtn.hidden = true;
           blk.mdBody.classList.remove('is-streaming');
           const sec = ((ev.elapsed_ms || 0) / 1000).toFixed(1) + 's';
           if (ev.status === 'error') {
@@ -833,6 +854,7 @@ export function createWorkbench(ctx) {
       if (err?.name !== 'AbortError') notify(err.translations || err.message, true);
     } finally {
       cleanupTimers();
+      for (const spec of SEAT_SPECS) paneUI[spec.role].stopSeatBtn.hidden = true;
       for (const blk of Object.values(blocks)) blk.mdBody.classList.remove('is-streaming');
       setStreamingState(false);
       abortCtrl = null;

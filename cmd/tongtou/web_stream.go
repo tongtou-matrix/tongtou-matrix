@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -233,10 +234,16 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			seatCtx, cancelSeat := context.WithCancel(r.Context())
+			a.studio.registerSeatCancel(runID, seat.Role, cancelSeat)
+			defer func() {
+				cancelSeat()
+				a.studio.clearSeatCancel(runID, seat.Role)
+			}()
 			started := time.Now()
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl})
 			var outBuf, reasonBuf strings.Builder
-			err := a.execSeatStream(r.Context(), seatExecSpec{
+			err := a.execSeatStream(seatCtx, seatExecSpec{
 				Role:       seat.Role,
 				Route:      seat.Route,
 				Model:      mdl,
@@ -263,7 +270,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			status := "done"
 			errMsg := ""
 			if err != nil {
-				if r.Context().Err() != nil {
+				if seatCtx.Err() != nil {
 					status = "stopped"
 				} else {
 					status = "error"
@@ -454,4 +461,17 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	}
 	a.studio.setSynthesis(th.ID, target.RunID, synth.String())
 	sse.send("done", map[string]any{"ok": true, "run_id": target.RunID})
+}
+
+func (a *webApp) serveStopSeat(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RunID string `json:"run_id"`
+		Role  string `json:"role"`
+	}
+	if !readJSON(w, r, &in) || in.RunID == "" || in.Role == "" {
+		http.Error(w, "run_id and role required", 400)
+		return
+	}
+	stopped := a.studio.cancelSeat(in.RunID, in.Role)
+	jsonReply(w, map[string]any{"ok": true, "stopped": stopped})
 }

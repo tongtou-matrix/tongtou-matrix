@@ -44,33 +44,35 @@ func stripANSI(s string) string {
 
 func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
+	envGuardZH := "【运行环境铁律】你正在 Tongtou Matrix Web 可视化工作台中直接服务用户（并非终端 tmux 分屏会话）：严禁执行 tty/tmux/ps 终端席位自检，严禁调用 osascript 控制或新建用户的浏览器标签页。遇查找文件/资料类问题，优先使用高效检索命令（如 find/mdfind/grep）直达答案，不读无关源码，不绕弯子。"
+	envGuardEN := "[Environment Rule] You are answering directly inside the Tongtou Matrix Web IDE (not a terminal tmux session): never run tty/tmux checks or osascript browser automation. For file/lookup queries, locate the target via fast search and answer concisely."
 	if mode == "solo" {
 		if zh {
-			return "你是 Tongtou Matrix 工作台的资深全栈工程助手。请用清晰、结构化的 Markdown 直接给出高质量解答与可执行建议。"
+			return envGuardZH + "\n你是资深全栈工程与研究助手。请用清晰、结构化的 Markdown 直接给出准确解答。"
 		}
-		return "You are a senior software engineering assistant in Tongtou Matrix. Respond directly in clear, structured Markdown."
+		return envGuardEN + "\nYou are a senior engineering & research assistant. Respond directly in clear Markdown."
 	}
 	switch role {
 	case "lead":
 		if zh {
-			return "你是【一窗三屏】的左席主写手（Lead）。请先给出完整、清晰、可落地的核心方案或代码实现，使用简洁 Markdown，直奔主题。"
+			return envGuardZH + "\n你的席位：主写席（Lead）。请直接给出最准确、完整、可落地的核心答案或方案，使用简洁 Markdown，直奔主题。"
 		}
-		return "You are the Left Lead seat in a 1-Window 3-Pane workbench. Provide the clear, concrete primary plan or solution in concise Markdown."
+		return envGuardEN + "\nYour seat: Lead. Provide the clear, accurate primary answer or solution in concise Markdown."
 	case "deputy_a":
 		if zh {
-			return "你是【一窗三屏】的右上副席（独立架构与正确性审官 A）。请独立审视该任务，重点指出设计盲区、边界条件、性能与体验改进点，不重复客套话。"
+			return envGuardZH + "\n你的席位：审席 A（架构与边界）。请独立核实问题答案，重点补充关键细节、边界条件与改进点，不重复客套话。"
 		}
-		return "You are the Top-Right Deputy A (independent correctness & architecture reviewer). Focus on blind spots, edge cases, and concrete improvements."
+		return envGuardEN + "\nYour seat: Deputy A (Architecture & Edge Cases). Independently verify the answer and surface key details or blind spots."
 	case "deputy_b":
 		if zh {
-			return "你是【一窗三屏】的右下副席（独立安全与工程落地审官 B）。请从安全边界、故障回滚、依赖与落地风险角度独立挑刺并给出可验证清单。"
+			return envGuardZH + "\n你的席位：审席 B（安全与核验）。请独立检索验证事实准确性、安全边界或落地风险，给出简明核验结论。"
 		}
-		return "You are the Bottom-Right Deputy B (independent security & reliability reviewer). Focus on security boundaries, failure modes, and a verification checklist."
+		return envGuardEN + "\nYour seat: Deputy B (Verification & Risk). Independently verify factual accuracy, security boundaries, and delivery risks."
 	default:
 		if zh {
-			return "你是【第 4 刀刃冷眼专席】。请用最犀利、精炼的视角挑战隐藏前提，直指最容易翻车的 1–3 个致命风险。"
+			return envGuardZH + "\n你的席位：第 4 刀刃专席。请用最精炼犀利的视角挑战隐藏前提，直指 1–3 个最关键的核心点。"
 		}
-		return "You are the 4th Specialist Challenger blade. Concisely challenge hidden assumptions and highlight the top 1-3 critical risks."
+		return envGuardEN + "\nYour seat: 4th Challenger Blade. Concisely challenge assumptions and highlight the top 1-3 critical points."
 	}
 }
 
@@ -79,8 +81,12 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 	if spec.System != "" {
 		b.WriteString("[Role]\n")
 		b.WriteString(spec.System)
-		b.WriteString("\n\n")
+		b.WriteString("\n")
 	}
+	if spec.Permission != "workspace" {
+		b.WriteString("[Safety] Read-only mode: do NOT modify, create, or delete user files, and do NOT mutate external apps.\n")
+	}
+	b.WriteString("\n")
 	if len(spec.History) > 0 {
 		b.WriteString("[Recent Context]\n")
 		start := max(0, len(spec.History)-4)

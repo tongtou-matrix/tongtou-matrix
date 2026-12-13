@@ -2,7 +2,7 @@ import { copy, el } from './api.js';
 
 // Safe DOM-only Markdown renderer (zero innerHTML, zero external dependencies).
 function appendInline(parent, text) {
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
+  const regex = /(\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
   let last = 0;
   let match;
   while ((match = regex.exec(text)) !== null) {
@@ -10,7 +10,23 @@ function appendInline(parent, text) {
       parent.append(document.createTextNode(text.slice(last, match.index)));
     }
     const token = match[0];
-    if (token.startsWith('**') && token.endsWith('**')) {
+    if (token.startsWith('[') && token.includes('](') && token.endsWith(')')) {
+      const splitIdx = token.indexOf('](');
+      const label = token.slice(1, splitIdx);
+      const url = token.slice(splitIdx + 2, -1);
+      if (url.startsWith('https://') || url.startsWith('http://')) {
+        const a = el('a', 'md-link', label);
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        parent.append(a);
+      } else {
+        const cleanPath = url.replace(/^file:\/\//, '');
+        const chip = el('code', 'inline-code', label);
+        chip.title = cleanPath;
+        parent.append(chip);
+      }
+    } else if (token.startsWith('**') && token.endsWith('**')) {
       parent.append(el('strong', '', token.slice(2, -2)));
     } else if (token.startsWith('`') && token.endsWith('`')) {
       parent.append(el('code', 'inline-code', token.slice(1, -1)));

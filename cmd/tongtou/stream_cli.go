@@ -155,9 +155,14 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		var ev struct {
 			Event      string `json:"event"`
 			StepUpdate struct {
+				State        string `json:"state"`
 				StepType     string `json:"step_type"`
 				TextDelta    string `json:"text_delta"`
 				ThoughtDelta string `json:"thought_delta"`
+				ToolName     string `json:"tool_name"`
+				ToolInfo     struct {
+					Parameters map[string]any `json:"parameters"`
+				} `json:"tool_info"`
 			} `json:"step_update"`
 			Result struct {
 				Response string `json:"response"`
@@ -169,6 +174,10 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		if ev.Event == "step_update" {
 			if ev.StepUpdate.ThoughtDelta != "" {
 				emit(ev.StepUpdate.ThoughtDelta, true)
+			}
+			if ev.StepUpdate.StepType == "tool" && ev.StepUpdate.State == "ACTIVE" && ev.StepUpdate.ToolName != "" {
+				detail := summarizeToolParams(ev.StepUpdate.ToolName, ev.StepUpdate.ToolInfo.Parameters)
+				emit("▸ "+detail+"\n", true)
 			}
 			if ev.StepUpdate.TextDelta != "" {
 				emit(ev.StepUpdate.TextDelta, false)
@@ -196,7 +205,11 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		var ev struct {
 			Type  string `json:"type"`
 			Event struct {
-				Type  string `json:"type"`
+				Type         string `json:"type"`
+				ContentBlock struct {
+					Type string `json:"type"`
+					Name string `json:"name"`
+				} `json:"content_block"`
 				Delta struct {
 					Type     string `json:"type"`
 					Text     string `json:"text"`
@@ -208,12 +221,17 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
 		}
-		if ev.Type == "stream_event" && ev.Event.Type == "content_block_delta" {
-			switch ev.Event.Delta.Type {
-			case "thinking_delta":
-				emit(ev.Event.Delta.Thinking, true)
-			case "text_delta":
-				emit(ev.Event.Delta.Text, false)
+		if ev.Type == "stream_event" {
+			if ev.Event.Type == "content_block_start" && ev.Event.ContentBlock.Type == "tool_use" && ev.Event.ContentBlock.Name != "" {
+				emit("▸ "+ev.Event.ContentBlock.Name+"\n", true)
+			}
+			if ev.Event.Type == "content_block_delta" {
+				switch ev.Event.Delta.Type {
+				case "thinking_delta":
+					emit(ev.Event.Delta.Thinking, true)
+				case "text_delta":
+					emit(ev.Event.Delta.Text, false)
+				}
 			}
 		} else if ev.Type == "result" && !*emittedText && ev.Result != "" {
 			emit(ev.Result, false)
@@ -223,12 +241,20 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		var ev struct {
 			Type string `json:"type"`
 			Item struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Command string `json:"command"`
 			} `json:"item"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
+		}
+		if ev.Type == "item.started" && ev.Item.Type == "command_execution" && ev.Item.Command != "" {
+			cmdTxt := strings.ReplaceAll(ev.Item.Command, "\n", " ")
+			if len(cmdTxt) > 96 {
+				cmdTxt = cmdTxt[:96] + "…"
+			}
+			emit("▸ "+redact.RedactCrashText(cmdTxt)+"\n", true)
 		}
 		if ev.Type == "item.completed" && ev.Item.Text != "" {
 			switch ev.Item.Type {
@@ -239,4 +265,21 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 			}
 		}
 	}
+}
+
+func summarizeToolParams(tool string, params map[string]any) string {
+	var arg string
+	for _, k := range []string{"Path", "CommandLine", "Query", "Pattern", "Directory"} {
+		if v, ok := params[k].(string); ok && v != "" {
+			arg = strings.ReplaceAll(strings.TrimSpace(v), "\n", " ")
+			break
+		}
+	}
+	if len(arg) > 88 {
+		arg = arg[:88] + "…"
+	}
+	if arg != "" {
+		return tool + ": " + redact.RedactCrashText(arg)
+	}
+	return tool
 }

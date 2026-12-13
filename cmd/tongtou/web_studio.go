@@ -43,12 +43,13 @@ type sessionCred struct {
 }
 
 type studioState struct {
-	mu        sync.RWMutex
-	stateDir  string
-	workspace string
-	creds     map[string]sessionCred
-	threads   []*studioThread
-	streamSem chan struct{}
+	mu          sync.RWMutex
+	stateDir    string
+	workspace   string
+	creds       map[string]sessionCred
+	threads     []*studioThread
+	streamSem   chan struct{}
+	seatCancels map[string]context.CancelFunc
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
@@ -67,13 +68,44 @@ func newStudioState(worktree, stateDir string) *studioState {
 		}
 	}
 	st := &studioState{
-		stateDir:  stateDir,
-		workspace: ws,
-		creds:     make(map[string]sessionCred),
-		streamSem: make(chan struct{}, 4),
+		stateDir:    stateDir,
+		workspace:   ws,
+		creds:       make(map[string]sessionCred),
+		streamSem:   make(chan struct{}, 4),
+		seatCancels: make(map[string]context.CancelFunc),
 	}
 	st.loadThreadsFromDisk()
 	return st
+}
+
+func (s *studioState) registerSeatCancel(runID, role string, cancel context.CancelFunc) {
+	if runID == "" || role == "" {
+		return
+	}
+	s.mu.Lock()
+	s.seatCancels[runID+":"+role] = cancel
+	s.mu.Unlock()
+}
+
+func (s *studioState) clearSeatCancel(runID, role string) {
+	if runID == "" || role == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.seatCancels, runID+":"+role)
+	s.mu.Unlock()
+}
+
+func (s *studioState) cancelSeat(runID, role string) bool {
+	s.mu.Lock()
+	fn, ok := s.seatCancels[runID+":"+role]
+	delete(s.seatCancels, runID+":"+role)
+	s.mu.Unlock()
+	if ok && fn != nil {
+		fn()
+		return true
+	}
+	return false
 }
 
 func isSafeDefaultWorkspace(dir, stateDir string) bool {
@@ -192,7 +224,7 @@ var cliMeta = map[string]struct {
 	vendor  string
 	choices []string
 }{
-	"agy":    {"AGY (Antigravity)", "Google", []string{"default", "gemini-4-neon-high", "gemini-4-carbon-high", "claude-sonnet-5-5-medium"}},
+	"agy":    {"AGY (Antigravity)", "Google", []string{"gemini-4-neon-high", "gemini-4-carbon-high", "claude-sonnet-5-5-medium", "claude-opus-5-5-medium", "default"}},
 	"grok":   {"Grok CLI", "xAI", []string{"default", "grok-4.7", "grok-4.6"}},
 	"codex":  {"Codex CLI", "OpenAI", []string{"default", "gpt-6.3-astra", "o4-mini"}},
 	"claude": {"Claude Code", "Anthropic", []string{"default", "sonnet", "opus"}},
@@ -234,6 +266,10 @@ func (s *studioState) models() []studioModel {
 		if st.Installed {
 			src = "cli"
 		}
+		defModel := "default"
+		if len(m.choices) > 0 {
+			defModel = m.choices[0]
+		}
 		out = append(out, studioModel{
 			Route:          "cli:" + name,
 			Name:           name,
@@ -241,8 +277,8 @@ func (s *studioState) models() []studioModel {
 			Group:          "cli",
 			Provider:       st.Provider,
 			Vendor:         m.vendor,
-			DefaultModel:   "default",
-			ActiveModel:    "default",
+			DefaultModel:   defModel,
+			ActiveModel:    defModel,
 			ModelChoices:   m.choices,
 			Installed:      st.Installed,
 			KeyConfigured:  st.Installed,
@@ -296,6 +332,7 @@ func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/threads/get", a.serveThreadGet)
 	mux.HandleFunc("POST /api/v1/threads/delete", a.serveThreadDelete)
 	mux.HandleFunc("POST /api/v1/stream", a.serveStream)
+	mux.HandleFunc("POST /api/v1/stream/stop", a.serveStopSeat)
 	mux.HandleFunc("POST /api/v1/crossexam", a.serveCrossExam)
 	mux.HandleFunc("POST /api/v1/synthesize", a.serveSynthesize)
 }

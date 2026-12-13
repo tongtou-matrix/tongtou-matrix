@@ -28,6 +28,17 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
       el('div', 'row spread',
         el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', m.vendor)),
         badge));
+    if (m.name === 'agy-claude') {
+      card.append(el('p', 'muted xs no-margin', [
+        '第 4 屏默认推荐：直接复用已安装的 AGY 自带内置 Claude 额度（Sonnet 5.5 / Opus 5.5），无需单独购买 Anthropic Claude 订阅。',
+        'Default 4th Blade route: uses built-in Claude quota bundled inside your AGY CLI without a separate Claude subscription.'
+      ]));
+    } else if (m.name === 'claude') {
+      card.append(el('p', 'muted xs no-margin', [
+        '官方独立通道：调用用户自己单独订阅并登录的 Anthropic 官方 claude CLI（与 AGY 内置 Claude 额度完全独立）。',
+        'Standalone official channel: uses your own Anthropic Claude Code CLI subscription (separate from AGY built-in Claude).'
+      ]));
+    }
     if (!m.installed && m.install_command) {
       const link = (m.install_url && m.install_url.startsWith('https://'))
         ? Object.assign(el('a', 'btn-ghost btn-sm ext-link', icon('external'), ['官方文档', 'Docs']), {

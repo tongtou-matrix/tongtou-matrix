@@ -88,8 +88,16 @@ var cliCatalog = map[string]struct {
 			{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
 			{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
 			{ID: "orchestrator", Label: "Orchestrator"},
-			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
-			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "max")},
+			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "max")},
+			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
+		},
+	},
+	"agy-claude": {
+		label:  "Claude (AGY 内置额度)",
+		vendor: "Anthropic · AGY",
+		variants: []studioModelVariant{
+			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5 (AGY 内置)", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "max")},
+			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 		},
 	},
 	"grok": {
@@ -114,12 +122,12 @@ var cliCatalog = map[string]struct {
 		},
 	},
 	"claude": {
-		label:  "Claude Code",
+		label:  "Claude Code (官方独立订阅)",
 		vendor: "Anthropic",
 		variants: []studioModelVariant{
-			{ID: "sonnet", Label: "Claude Sonnet 5.5", Default: true, DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh", "max")},
-			{ID: "opus", Label: "Claude Opus 5.5", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh", "max")},
-			{ID: "haiku", Label: "Claude Haiku 4.5", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
+			{ID: "sonnet", Label: "Claude Sonnet 5.5 (官方)", Default: true, DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh", "max")},
+			{ID: "opus", Label: "Claude Opus 5.5 (官方)", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh", "max")},
+			{ID: "haiku", Label: "Claude Haiku 4.5 (官方)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 		},
 	},
 	"gemini": {
@@ -223,8 +231,14 @@ func (s *studioState) models() []studioModel {
 	for _, st := range seats {
 		seatByName[st.Name] = st
 	}
-	for _, name := range []string{"agy", "grok", "codex", "claude", "gemini"} {
-		st, ok := seatByName[name]
+	for _, name := range []string{"agy", "agy-claude", "grok", "codex", "claude", "gemini"} {
+		lookupName := name
+		provOverride := ""
+		if name == "agy-claude" {
+			lookupName = "agy"
+			provOverride = "anthropic"
+		}
+		st, ok := seatByName[lookupName]
 		if !ok {
 			continue
 		}
@@ -233,6 +247,10 @@ func (s *studioState) models() []studioModel {
 		if st.Installed {
 			src = "cli"
 		}
+		prov := st.Provider
+		if provOverride != "" {
+			prov = provOverride
+		}
 		defModel, defEffort := "default", ""
 		if len(c.variants) > 0 {
 			defModel = c.variants[0].ID
@@ -240,7 +258,7 @@ func (s *studioState) models() []studioModel {
 		}
 		out = append(out, studioModel{
 			Route: "cli:" + name, Name: name, Label: c.label, Group: "cli",
-			Provider: st.Provider, Vendor: c.vendor, DefaultModel: defModel,
+			Provider: prov, Vendor: c.vendor, DefaultModel: defModel,
 			ActiveModel: defModel, DefaultEffort: defEffort,
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
 			Installed: st.Installed, KeyConfigured: st.Installed, KeySource: src,

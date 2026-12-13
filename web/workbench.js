@@ -99,13 +99,28 @@ function pickDefaults(models) {
   assign('lead', ['cli:agy', 'cli:claude', 'cli:codex', 'api:deepseek', 'api:openai', 'local:ollama']);
   assign('deputy_a', ['cli:grok', 'cli:claude', 'api:qwen', 'api:kimi', 'api:grok', 'local:ollama']);
   assign('deputy_b', ['cli:codex', 'cli:claude', 'cli:gemini', 'api:glm', 'api:openai', 'local:ollama']);
-  assign('blade', ['cli:claude', 'api:deepseek', 'api:gemini', 'cli:gemini']);
+  // 4th Blade defaults to AGY's built-in Claude quota first, falling back to standalone official Claude CLI
+  assign('blade', ['cli:agy-claude', 'cli:claude', 'api:deepseek', 'api:gemini', 'cli:gemini']);
   return chosen;
+}
+
+function effectiveClientProvider(m, selectedModel = '') {
+  const mdl = (selectedModel || '').toLowerCase();
+  if (mdl.startsWith('claude') || mdl === 'sonnet' || mdl === 'opus' || mdl === 'haiku') {
+    return 'anthropic';
+  }
+  return m?.provider || 'unknown';
+}
+
+function effectiveClientVendor(m, selectedModel = '') {
+  const mdl = (selectedModel || '').toLowerCase();
+  if (m?.route === 'cli:agy' && mdl.startsWith('claude')) return 'Anthropic · AGY';
+  return m?.vendor || '';
 }
 
 function gradeMeta(grade, activeSeats, models) {
   const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
-  const vendors = [...new Set(activeSeats.map(s => byRoute[s.route]?.vendor).filter(Boolean))];
+  const vendors = [...new Set(activeSeats.map(s => effectiveClientVendor(byRoute[s.route], s.model)).filter(Boolean))];
   if (grade === 'solo' || activeSeats.length <= 1) {
     return { cls: 'is-solo', text: ['单屏专注', 'Solo Focus'] };
   }
@@ -125,7 +140,7 @@ function gradeMeta(grade, activeSeats, models) {
 function computeClientGrade(activeSeats, models) {
   if (activeSeats.length <= 1) return 'solo';
   const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
-  const provs = activeSeats.map(s => byRoute[s.route]?.provider || 'unknown');
+  const provs = activeSeats.map(s => effectiveClientProvider(byRoute[s.route], s.model));
   if (provs.every(p => p === 'simulated')) return 'simulated';
   if (provs.includes('simulated')) return 'mixed_demo';
   if (provs.slice(1).includes(provs[0])) return 'same_vendor_warning';
@@ -298,7 +313,7 @@ export function createWorkbench(ctx) {
   );
 
   function updateLamp(gradeOverride = '') {
-    const allActive = activeRoles().map(role => ({ role, route: seatConfig[role].route }));
+    const allActive = activeRoles().map(role => ({ role, route: seatConfig[role].route, model: seatConfig[role].model }));
     const g = gradeOverride || computeClientGrade(allActive, ctx.models);
     const info = gradeMeta(g, allActive, ctx.models);
     lampPill.className = 'lamp-pill ' + info.cls;
@@ -715,6 +730,7 @@ export function createWorkbench(ctx) {
       seatConfig[spec.role].model = modelSel.value;
       seatConfig[spec.role].effort = v?.default_effort || '';
       syncControls();
+      updateLamp();
     };
     effortSel.onchange = () => {
       seatConfig[spec.role].effort = effortSel.value;

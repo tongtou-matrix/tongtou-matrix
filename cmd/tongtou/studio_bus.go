@@ -108,6 +108,14 @@ func sealCaliberASynthesis(runID, synthesis string) (sha16 string, evasions []st
 	return res.SHA256_16, evasions
 }
 
+func effectiveSeatProvider(m studioModel, selectedModel string) string {
+	mdl := strings.ToLower(strings.TrimSpace(selectedModel))
+	if strings.HasPrefix(mdl, "claude") || mdl == "sonnet" || mdl == "opus" || mdl == "haiku" {
+		return "anthropic"
+	}
+	return m.Provider
+}
+
 // evaluateProvenanceGrade binds #4 internal/provenance directly to Web multi-seat configurations.
 func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string {
 	if len(seats) <= 1 {
@@ -132,22 +140,24 @@ func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string
 		}
 	}
 	leadM := byRoute[seats[0].Route]
+	leadProv := effectiveSeatProvider(leadM, seats[0].Model)
 	author := provenance.AuthorRecordV2{
 		OriginSeat:      seats[0].Role,
-		AuthorProviders: []string{leadM.Provider},
-		AuthorAccounts:  []string{leadM.Route},
+		AuthorProviders: []string{leadProv},
+		AuthorAccounts:  []string{leadM.Route + ":" + leadProv},
 		NestedStatus:    provenance.NestedNone,
 		ProviderTrust:   provenance.ProviderTrustOfficial,
 		TransportKind:   "studio",
 	}
-	seenProv := map[string]bool{leadM.Provider: true}
+	seenProv := map[string]bool{leadProv: true}
 	distinctAll := true
 	for _, rev := range seats[1:] {
 		m := byRoute[rev.Route]
+		revProv := effectiveSeatProvider(m, rev.Model)
 		vote := provenance.ReviewVoteV2{
 			SeatRole:      rev.Role,
-			ProviderID:    m.Provider,
-			AccountID:     m.Route,
+			ProviderID:    revProv,
+			AccountID:     m.Route + ":" + revProv,
 			NestedStatus:  provenance.NestedNone,
 			ProviderTrust: provenance.ProviderTrustOfficial,
 			TransportKind: "studio",
@@ -155,10 +165,10 @@ func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string
 		if !provenance.EligibleReviewer(author, vote) {
 			return "same_vendor_warning"
 		}
-		if seenProv[m.Provider] {
+		if seenProv[revProv] {
 			distinctAll = false
 		}
-		seenProv[m.Provider] = true
+		seenProv[revProv] = true
 	}
 	if distinctAll {
 		return "cross_vendor_independent"

@@ -26,8 +26,20 @@ func TestStudioModelsAndSessionKeys(t *testing.T) {
 	var payload struct {
 		Models []studioModel `json:"models"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || len(payload.Models) != 16 {
-		t.Fatalf("expected 16 models, got %d err=%v", len(payload.Models), err)
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || len(payload.Models) != 17 {
+		t.Fatalf("expected 17 models, got %d err=%v", len(payload.Models), err)
+	}
+	var sawAGYClaude, sawOfficialClaude bool
+	for _, m := range payload.Models {
+		if m.Route == "cli:agy-claude" && strings.Contains(m.Label, "AGY") {
+			sawAGYClaude = true
+		}
+		if m.Route == "cli:claude" && strings.Contains(m.Label, "官方") {
+			sawOfficialClaude = true
+		}
+	}
+	if !sawAGYClaude || !sawOfficialClaude {
+		t.Fatalf("expected distinct cli:agy-claude (%t) and cli:claude (%t)", sawAGYClaude, sawOfficialClaude)
 	}
 
 	// Set a session-scoped API key in RAM and confirm it is NEVER echoed back

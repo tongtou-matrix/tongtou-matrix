@@ -133,6 +133,13 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	case spec.Route == "sim:offline":
 		return runStreamSim(ctx, spec, emit)
 	case strings.HasPrefix(spec.Route, "cli:"):
+		cliBin := strings.TrimPrefix(spec.Route, "cli:")
+		if cliBin == "agy-claude" {
+			cliBin = "agy"
+			if spec.Model == "" || spec.Model == "default" {
+				spec.Model = "claude-sonnet-5-5"
+			}
+		}
 		if spec.ThreadID != "" {
 			if spec.SessionID == "" {
 				spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route, spec.Permission)
@@ -144,7 +151,7 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 				}
 			}
 		}
-		return runStreamCLI(ctx, strings.TrimPrefix(spec.Route, "cli:"), spec, emit)
+		return runStreamCLI(ctx, cliBin, spec, emit)
 	case strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "local:"):
 		name := strings.TrimPrefix(strings.TrimPrefix(spec.Route, "api:"), "local:")
 		return a.runStreamHTTP(ctx, name, spec, emit)

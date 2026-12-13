@@ -86,7 +86,7 @@ var cliCatalog = map[string]struct {
 		label:  "AGY (Antigravity)",
 		vendor: "Google",
 		variants: []studioModelVariant{
-			{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "xhigh")},
+			{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Default: true, DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
 			{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
 			{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
 			{ID: "orchestrator", Label: "Orchestrator"},

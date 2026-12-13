@@ -21,8 +21,9 @@ Native pure-Go multi-directional protocol.Envelope bus for terminal 3-pane colla
   tongtou bus send   [--session SID] [--from SEAT] [--to *|SEAT] [--kind proposal|critique|verdict|vote|handoff] --summary TEXT
   tongtou bus read   [--session SID] [--for SEAT] [--after SEQ] [--json]
   tongtou bus wait   [--session SID] [--for SEAT] [--after SEQ] [--timeout 120s] [--json]
-  tongtou bus seal   [--session SID] [--from lead] --file PATH [--broadcast]
-  tongtou bus status [--session SID] [--json]
+  tongtou bus seal       [--session SID] [--from lead] --file PATH [--broadcast]
+  tongtou bus status     [--session SID] [--json]
+  tongtou bus quota-line --seat <codex|grok|agy|...> [--tmux]
 Defaults --session to $TONGTOU_BUS_SESSION and --from/--for to $TONGTOU_SEAT.`
 
 type busRecord struct {
@@ -303,6 +304,17 @@ func runBus(args []string) error {
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{"messages": len(recs), "latest_seq": maxSeq, "active_seats": len(seats)})
 		}
 		fmt.Fprintf(os.Stdout, "Bus messages: %d (active seats: %d)\n", len(recs), len(seats))
+		return nil
+
+	case "quota-line":
+		fs := flag.NewFlagSet("bus quota-line", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		seat := fs.String("seat", "codex", "CLI seat name")
+		tmuxFmt := fs.Bool("tmux", false, "emit tmux color tags")
+		if fs.Parse(rest) != nil || fs.NArg() != 0 {
+			return errors.New("usage: tongtou bus quota-line --seat <codex|grok|agy> [--tmux]")
+		}
+		fmt.Fprint(os.Stdout, renderTerminalQuotaLine(*seat, *tmuxFmt))
 		return nil
 	default:
 		return errors.New(busUsage)

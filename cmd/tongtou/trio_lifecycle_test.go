@@ -25,9 +25,17 @@ func TestTrioDryRunAndHelp(t *testing.T) {
 		t.Fatalf("unexpected trio plan: %+v", plan)
 	}
 	if !strings.Contains(plan.Panes[0].Command, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%") ||
-		!strings.Contains(plan.Panes[1].Command, "grok-4.6") ||
+		!strings.Contains(plan.Panes[0].Command, "gemini-4-neon-high --effort high") ||
+		!strings.Contains(plan.Panes[1].Command, "grok-4.6 --effort medium") ||
+		!strings.Contains(plan.Panes[2].Command, "gpt-6.3-astra") ||
 		!strings.Contains(plan.Panes[2].Command, "--no-alt-screen") {
 		t.Fatalf("unexpected pane commands: %+v", plan.Panes)
+	}
+	if code, qOut, _ := captureRun(t, "bus", "quota-line", "--seat", "codex", "--tmux"); code != 0 || !strings.Contains(qOut, "Codex") {
+		t.Fatalf("quota-line codex failed: %d %q", code, qOut)
+	}
+	if code, qOut, _ := captureRun(t, "bus", "quota-line", "--seat", "grok", "--tmux"); code != 0 || !strings.Contains(qOut, "ctx") {
+		t.Fatalf("quota-line grok failed: %d %q", code, qOut)
 	}
 	if code, _, _ := captureRun(t, "trio", "--dry-run", "--lead", "unknowncli"); code != 1 {
 		t.Fatalf("expected invalid CLI seat to fail, got %d", code)

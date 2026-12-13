@@ -18,10 +18,10 @@ import (
 
 const trioUsage = `usage: tongtou trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--worktree DIR] [--session NAME] [--dry-run] [--json]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
-  - Auto backend: uses native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom), or universal tmux elsewhere
-  - Left pane (52%):         Lead seat (default agy with AGY_CLI_AUTO_COMPACT_OVERRIDE=60%)
-  - Right-Top pane (48%):    Architecture Reviewer A (default grok -m grok-4.6)
-  - Right-Bottom pane (48%): Security Reviewer B (default codex --no-alt-screen)
+  - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
+  - Left pane (52%):         Lead seat (default: agy --model gemini-4-neon-high --effort high, 60% auto-compact)
+  - Right-Top pane (48%):    Architecture Reviewer A (default: grok -m grok-4.6 --effort medium + live ctx/300k bar)
+  - Right-Bottom pane (48%): Security Reviewer B (default: codex -m gpt-6.3-astra high --no-alt-screen + live weekly quota bar)
 Ordinary CLI commands remain single-seat and non-blocking; only 'tongtou trio' splits a terminal.`
 
 var (
@@ -77,23 +77,59 @@ func detectITermSessionUUID() string {
 	return ""
 }
 
-func trioSeatCommand(cliName, session, role string) (provider, launchCmd, installCmd string, err error) {
-	busEnv := fmt.Sprintf("TONGTOU_BUS_SESSION=%s TONGTOU_SEAT=%s", shellSingleQuote(session), shellSingleQuote(role))
+func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	switch cliName {
 	case "agy":
-		return "google", "env AGY_CLI_AUTO_COMPACT_OVERRIDE=60% " + busEnv + " agy", "curl -fsSL https://antigravity.google/cli/install.sh | bash", nil
+		return []string{"--model", "gemini-4-neon-high", "--effort", "high"}, "Gemini 4 Neon · high"
 	case "grok":
-		return "xai", "env " + busEnv + " grok -m grok-4.6", "curl -fsSL https://x.ai/cli/install.sh | bash", nil
+		return []string{"-m", "grok-4.6", "--effort", "medium"}, "Grok 4.6 · medium"
 	case "codex":
-		return "openai", "env " + busEnv + " codex --no-alt-screen", "npm install -g @openai/codex", nil
+		return []string{"--no-alt-screen", "-m", "gpt-6.3-astra", "-c", `model_reasoning_effort="high"`}, "GPT-6.3-Astra · high"
 	case "claude":
-		return "anthropic", "env " + busEnv + " claude", "curl -fsSL https://claude.ai/install.sh | bash", nil
+		return []string{"--model", "sonnet", "--effort", "high"}, "Claude Sonnet 5.5 · high"
 	case "gemini":
-		return "google", "env " + busEnv + " gemini", "npm install -g @google/gemini-cli", nil
+		return []string{"-m", "gemini-2.5-pro"}, "Gemini 2.5 Pro"
 	case "qwen":
-		return "qwen", "env " + busEnv + " qwen", "npm install -g @qwen-code/qwen-code", nil
+		return []string{"-m", "qwen3-coder-plus"}, "Qwen3-Coder-Plus"
 	case "kimi":
-		return "kimi", "env " + busEnv + " kimi", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", nil
+		return nil, "Kimi K3.1 Pro"
+	default:
+		return nil, cliName
+	}
+}
+
+func formatShellArgs(bin string, args []string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, bin)
+	for _, a := range args {
+		if strings.ContainsAny(a, " \"'\t") {
+			parts = append(parts, shellSingleQuote(a))
+		} else {
+			parts = append(parts, a)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func trioSeatCommand(cliName, session, role string) (provider, launchCmd, installCmd string, err error) {
+	busEnv := fmt.Sprintf("TONGTOU_BUS_SESSION=%s TONGTOU_SEAT=%s", shellSingleQuote(session), shellSingleQuote(role))
+	defArgs, _ := trioSeatDefaultArgs(cliName)
+	cliCall := formatShellArgs(cliName, defArgs)
+	switch cliName {
+	case "agy":
+		return "google", "env AGY_CLI_AUTO_COMPACT_OVERRIDE=60% " + busEnv + " " + cliCall, "curl -fsSL https://antigravity.google/cli/install.sh | bash", nil
+	case "grok":
+		return "xai", "env " + busEnv + " " + cliCall, "curl -fsSL https://x.ai/cli/install.sh | bash", nil
+	case "codex":
+		return "openai", "env " + busEnv + " " + cliCall, "npm install -g @openai/codex", nil
+	case "claude":
+		return "anthropic", "env " + busEnv + " " + cliCall, "curl -fsSL https://claude.ai/install.sh | bash", nil
+	case "gemini":
+		return "google", "env " + busEnv + " " + cliCall, "npm install -g @google/gemini-cli", nil
+	case "qwen":
+		return "qwen", "env " + busEnv + " " + cliCall, "npm install -g @qwen-code/qwen-code", nil
+	case "kimi":
+		return "kimi", "env " + busEnv + " " + cliCall, "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", nil
 	default:
 		return "", "", "", fmt.Errorf("unsupported CLI seat %q (choose agy, grok, codex, claude, gemini, qwen, or kimi)", cliName)
 	}
@@ -234,14 +270,75 @@ func runTrio(args []string) error {
 	return launchTmuxTrio(plan)
 }
 
+func selfBinaryPath() string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if realExe, rerr := filepath.EvalSymlinks(exe); rerr == nil && realExe != "" {
+			return realExe
+		}
+		return exe
+	}
+	return "tongtou"
+}
+
+// preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a deputy seat
+// with a live 10-second bottom quota status bar matching AGY's native statusLine aesthetic.
+func preparePerSeatQuotaTmux(tmuxPath, subSession, worktree string, pane trioPanePlan) error {
+	out, err := exec.Command(tmuxPath, "new-session", "-d", "-s", subSession, "-c", worktree, pane.Command).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("tmux seat %s init failed: %s", pane.Role, strings.TrimSpace(string(out)))
+	}
+	selfQ := shellSingleQuote(selfBinaryPath())
+	_, modeBadge := trioSeatDefaultArgs(pane.CLI)
+	leftFmt := fmt.Sprintf("#(%s bus quota-line --tmux --seat %s)", selfQ, shellSingleQuote(pane.CLI))
+	rightFmt := fmt.Sprintf("#[fg=#94a3b8]%s ", modeBadge)
+	opts := [][2]string{
+		{"status", "on"},
+		{"status-position", "bottom"},
+		{"status-interval", "10"},
+		{"mouse", "on"},
+		{"status-style", "bg=#141722,fg=#cbd5e1"},
+		{"window-status-format", ""},
+		{"window-status-current-format", ""},
+		{"status-left-length", "110"},
+		{"status-right-length", "48"},
+		{"status-left", leftFmt},
+		{"status-right", rightFmt},
+	}
+	for _, kv := range opts {
+		_ = exec.Command(tmuxPath, "set-option", "-t", subSession, kv[0], kv[1]).Run()
+	}
+	return nil
+}
+
 func launchITerm2NativeTrio(plan trioPlan) error {
 	uuid := detectITermSessionUUID()
 	if uuid == "" {
 		return errors.New("native iTerm2 session not detected; open a fresh iTerm2 tab or pass --backend tmux")
 	}
-	cdPrefix := "cd " + shellSingleQuote(plan.Worktree) + " && "
-	cmdRightTop := appleScriptEscape(cdPrefix + plan.Panes[1].Command)
-	cmdRightBot := appleScriptEscape(cdPrefix + plan.Panes[2].Command)
+	// When tmux is installed, wrap each right-side native iTerm2 pane in its own 1-pane tmux session
+	// so Grok and Codex ALSO get a live bottom quota display bar while keeping per-pane ⌘+/- font zoom!
+	var rightTopExec, rightBotExec string
+	var subSessions []string
+	if plan.TmuxInstalled && plan.TmuxPath != "" && !strings.ContainsAny(plan.TmuxPath, " \"'") {
+		sessA := plan.Session + "-a"
+		sessB := plan.Session + "-b"
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessA, plan.Worktree, plan.Panes[1]); err == nil {
+			subSessions = append(subSessions, sessA)
+			rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
+		}
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessB, plan.Worktree, plan.Panes[2]); err == nil {
+			subSessions = append(subSessions, sessB)
+			rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
+		}
+	}
+	if rightTopExec == "" {
+		rightTopExec = "/bin/sh -lc " + shellSingleQuote("cd "+shellSingleQuote(plan.Worktree)+" && "+plan.Panes[1].Command)
+	}
+	if rightBotExec == "" {
+		rightBotExec = "/bin/sh -lc " + shellSingleQuote("cd "+shellSingleQuote(plan.Worktree)+" && "+plan.Panes[2].Command)
+	}
+	cmdRightTop := appleScriptEscape(rightTopExec)
+	cmdRightBot := appleScriptEscape(rightBotExec)
 
 	// Strictly match ONLY the exact iTerm2 session UUID where 'tongtou trio' was typed,
 	// and refuse if that tab already has >1 panes so existing multi-pane tabs are NEVER touched!
@@ -254,14 +351,10 @@ func launchITerm2NativeTrio(plan trioPlan) error {
 						error "ALREADY_SPLIT"
 					end if
 					tell s
-						set rightTop to (split vertically with default profile)
+						set rightTop to (split vertically with same profile command "%s")
 					end tell
 					tell rightTop
-						write text "%s"
-						set rightBot to (split horizontally with default profile)
-					end tell
-					tell rightBot
-						write text "%s"
+						set rightBot to (split horizontally with same profile command "%s")
 					end tell
 					if (count of sessions of t) is not 3 then
 						error "VERIFY_3_PANES_FAILED"
@@ -277,6 +370,9 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 
 	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
 	if err != nil {
+		for _, ss := range subSessions {
+			_ = exec.Command(plan.TmuxPath, "kill-session", "-t", ss).Run()
+		}
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "ALREADY_SPLIT") {
 			return errors.New("current iTerm2 tab already has multiple panes; press ⌘T to open a fresh empty tab and run 'tongtou trio' (or use --backend tmux)")
@@ -284,15 +380,9 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
 
-	// Run Lead seat directly in the current left native pane!
+	// Run Lead seat directly in the current left native pane with its explicit default model & effort!
 	leadBin := plan.Panes[0].BinaryPath
-	var leadArgs []string
-	switch plan.Panes[0].CLI {
-	case "grok":
-		leadArgs = []string{"-m", "grok-4.6"}
-	case "codex":
-		leadArgs = []string{"--no-alt-screen"}
-	}
+	leadArgs, _ := trioSeatDefaultArgs(plan.Panes[0].CLI)
 	cmd := exec.Command(leadBin, leadArgs...)
 	cmd.Dir = plan.Worktree
 	cmd.Env = append(os.Environ(),

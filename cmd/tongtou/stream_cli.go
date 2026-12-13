@@ -26,7 +26,7 @@ func resolveAGYModelSlug(model, effort string) string {
 		}
 	}
 	bases := map[string]string{
-		"gemini-4-neon":     "medium",
+		"gemini-4-neon":     "high",
 		"gemini-4-carbon":   "high",
 		"gemini-4-hydrogen": "high",
 		"claude-sonnet-5-5": "medium",

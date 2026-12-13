@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
@@ -80,10 +79,10 @@ func truncateTitle(s string) string {
 	return s
 }
 
-func sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
-	st.Output = redact.RedactCrashText(st.Output)
-	st.Reasoning = redact.RedactCrashText(st.Reasoning)
-	st.Error = redact.RedactCrashText(st.Error)
+func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
+	st.Output = s.scrubText(st.Output)
+	st.Reasoning = s.scrubText(st.Reasoning)
+	st.Error = s.scrubText(st.Error)
 	return st
 }
 
@@ -159,9 +158,9 @@ func (s *studioState) saveThreadsLocked() {
 }
 
 func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studioThread {
-	turn.Prompt = redact.RedactCrashText(turn.Prompt)
+	turn.Prompt = s.scrubText(turn.Prompt)
 	for i := range turn.Seats {
-		turn.Seats[i] = sanitizeSeatTurn(turn.Seats[i])
+		turn.Seats[i] = s.sanitizeSeatTurn(turn.Seats[i])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -212,7 +211,7 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 
 func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) {
 	for i := range critiques {
-		critiques[i] = sanitizeSeatTurn(critiques[i])
+		critiques[i] = s.sanitizeSeatTurn(critiques[i])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -232,7 +231,7 @@ func (s *studioState) setCritiques(threadID, runID string, critiques []threadSea
 }
 
 func (s *studioState) setSynthesis(threadID, runID, text string) {
-	clean := redact.RedactCrashText(text)
+	clean := s.scrubText(text)
 	sha16, _ := sealCaliberASynthesis(runID, clean)
 	s.mu.Lock()
 	defer s.mu.Unlock()

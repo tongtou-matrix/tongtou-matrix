@@ -260,9 +260,9 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		prompt.WriteString("[Direct Seat-to-Seat Handoff] Message from `" + in.FromRole + "` to `" + in.ToRole + "`. Respond, challenge, or refine directly:\n\n")
 	}
 	if strings.TrimSpace(in.Note) != "" {
-		prompt.WriteString("附加追问：" + redact.RedactCrashText(in.Note) + "\n\n")
+		prompt.WriteString("附加追问：" + a.studio.scrubText(in.Note) + "\n\n")
 	}
-	body := redact.RedactCrashText(in.Content)
+	body := a.studio.scrubText(in.Content)
 	if len(body) > 6000 {
 		body = body[:6000] + "\n…"
 	}

@@ -237,3 +237,80 @@ func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+type memKeyVault struct {
+	items map[string]string
+}
+
+func (m *memKeyVault) Supported() bool { return true }
+func (m *memKeyVault) Put(acct, sec string) error {
+	m.items[acct] = sec
+	return nil
+}
+func (m *memKeyVault) Get(acct string) (string, error) { return m.items[acct], nil }
+func (m *memKeyVault) Delete(acct string) error {
+	delete(m.items, acct)
+	return nil
+}
+
+func TestKeyVaultDynamicScrubAndSelfCheck(t *testing.T) {
+	stateDir := testStateDir(t)
+	app, err := newConfiguredWebApp("zh-CN", stateDir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := &memKeyVault{items: map[string]string{}}
+	app.studio.EnableOSKeychain(vault)
+
+	// Custom domestic UUID-style subscription key (no "sk-" prefix!)
+	const customSubSecret = "ark-99887766-5544-3322-1100-customsubkey"
+	res := workbenchRequest(app, "POST", "session/keys",
+		`{"provider":"doubao-coding","api_key":"`+customSubSecret+`","model":"ark-code-latest","persist_keychain":true}`,
+		app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	if res.Code != 200 || vault.items["doubao-coding"] != customSubSecret {
+		t.Fatalf("keychain save failed: %d %v", res.Code, vault.items)
+	}
+
+	// Simulate user accidentally pasting their custom subscription key into a chat turn
+	app.studio.upsertTurn("th-scrubtest01", "solo", threadTurn{
+		ID: "t1", RunID: "r1", Prompt: "My key is " + customSubSecret + " help me debug",
+		Seats: []threadSeatTurn{{Role: "lead", Route: "sim:offline", Status: "done", Output: "Echo " + customSubSecret}},
+	})
+	th := app.studio.getThread("th-scrubtest01")
+	if strings.Contains(th.Turns[0].Prompt, customSubSecret) || strings.Contains(th.Turns[0].Seats[0].Output, customSubSecret) {
+		t.Fatal("dynamic secret scrubber failed to remove configured custom key from persisted thread")
+	}
+
+	// Run live zero-leakage disk self-check: must scan stateDir and find ZERO plaintext keys!
+	sc := webRequest(app, "/api/v1/security/selfcheck", app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	if sc.Code != 200 || strings.Contains(sc.Body.String(), customSubSecret) {
+		t.Fatalf("selfcheck failed or leaked secret: %d %s", sc.Code, sc.Body.String())
+	}
+	var report struct {
+		OK            bool `json:"ok"`
+		PlaintextHits int  `json:"disk_plaintext_keys_found"`
+		KeychainCount int  `json:"keychain_keys_count"`
+		FilesScanned  int  `json:"files_scanned"`
+	}
+	if err := json.Unmarshal(sc.Body.Bytes(), &report); err != nil || !report.OK || report.PlaintextHits != 0 || report.KeychainCount != 1 || report.FilesScanned < 1 {
+		t.Fatalf("unexpected selfcheck report: %+v err=%v", report, err)
+	}
+
+	// Reload a fresh app against the same stateDir + vault -> key reloads from OS Keychain with 0 disk plaintext
+	appReload, err := newConfiguredWebApp("zh-CN", stateDir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appReload.studio.EnableOSKeychain(vault)
+	p, _ := lookupStudioHTTPPreset("doubao-coding")
+	k, src, _ := appReload.studio.lookupKey(p)
+	if k != customSubSecret || src != "keychain" {
+		t.Fatalf("expected keychain reload, got src=%q", src)
+	}
+
+	// Panic wipe must clear both RAM and OS Keychain
+	pw := workbenchRequest(appReload, "POST", "security/panic-wipe", `{}`, appReload.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	if pw.Code != 200 || len(vault.items) != 0 {
+		t.Fatalf("panic wipe failed: %d vault=%v", pw.Code, vault.items)
+	}
+}

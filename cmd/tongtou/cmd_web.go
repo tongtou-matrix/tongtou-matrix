@@ -369,6 +369,7 @@ func runWeb(args []string) error {
 	if err != nil {
 		return err
 	}
+	app.studio.EnableOSKeychain(macOSKeychainVault{})
 	app.token = loadOrSaveWebToken(app.state.dir, app.token)
 	listener, err := net.Listen("tcp", cleanAddr)
 	if err != nil && !addrExplicit {

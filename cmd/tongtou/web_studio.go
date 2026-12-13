@@ -17,8 +17,9 @@ import (
 )
 
 type sessionCred struct {
-	apiKey string
-	model  string
+	apiKey     string
+	model      string
+	inKeychain bool
 }
 
 type studioState struct {
@@ -26,6 +27,7 @@ type studioState struct {
 	stateDir        string
 	workspace       string
 	creds           map[string]sessionCred
+	vault           keyVaultBackend
 	threads         []*studioThread
 	pendingSessions map[string]string
 	streamSem       chan struct{}
@@ -156,6 +158,9 @@ func (s *studioState) lookupKey(preset adapter.OpenAICompatPreset) (key, source,
 		model = c.model
 	}
 	if ok && c.apiKey != "" {
+		if c.inKeychain {
+			return c.apiKey, "keychain", model
+		}
 		return c.apiKey, "session", model
 	}
 	if preset.APIKeyEnv != "" {
@@ -169,7 +174,7 @@ func (s *studioState) lookupKey(preset adapter.OpenAICompatPreset) (key, source,
 	return "", "", model
 }
 
-func (s *studioState) setKey(name, apiKey, model string) error {
+func (s *studioState) setKey(name, apiKey, model string, persistKeychain bool) error {
 	if _, ok := lookupStudioHTTPPreset(name); !ok {
 		return errors.New("unknown provider preset")
 	}
@@ -181,6 +186,28 @@ func (s *studioState) setKey(name, apiKey, model string) error {
 	if model != "" && !modelName.MatchString(model) {
 		return errors.New("invalid model name")
 	}
+	s.mu.RLock()
+	v := s.vault
+	prev := s.creds[name]
+	s.mu.RUnlock()
+
+	secretToStore := apiKey
+	if secretToStore == "" {
+		secretToStore = prev.apiKey
+	}
+	storedInKC := false
+	if persistKeychain && secretToStore != "" {
+		if v == nil || !v.Supported() {
+			return errors.New("OS keychain unavailable on this host")
+		}
+		if err := v.Put(name, secretToStore); err != nil {
+			return err
+		}
+		storedInKC = true
+	} else if !persistKeychain && prev.inKeychain && v != nil && v.Supported() {
+		_ = v.Delete(name)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.creds[name]
@@ -190,20 +217,30 @@ func (s *studioState) setKey(name, apiKey, model string) error {
 	if model != "" {
 		cur.model = model
 	}
+	cur.inKeychain = storedInKC
 	s.creds[name] = cur
+	s.saveKeychainIndexLocked()
 	return nil
 }
 
 func (s *studioState) clearKey(name string) {
 	s.mu.Lock()
+	v := s.vault
+	wasKC := s.creds[name].inKeychain
 	delete(s.creds, name)
+	s.saveKeychainIndexLocked()
 	s.mu.Unlock()
+	if wasKC && v != nil && v.Supported() {
+		_ = v.Delete(name)
+	}
 }
 
 func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/models", a.serveModels)
 	mux.HandleFunc("POST /api/v1/session/keys", a.serveSetSessionKey)
 	mux.HandleFunc("DELETE /api/v1/session/keys", a.serveClearSessionKey)
+	mux.HandleFunc("GET /api/v1/security/selfcheck", a.serveSecuritySelfCheck)
+	mux.HandleFunc("POST /api/v1/security/panic-wipe", a.servePanicWipeKeys)
 	mux.HandleFunc("GET /api/v1/workspace", a.serveWorkspace)
 	mux.HandleFunc("POST /api/v1/workspace", a.serveSetWorkspace)
 	mux.HandleFunc("GET /api/v1/workspace/files", a.serveWorkspaceFiles)
@@ -222,22 +259,24 @@ func (a *webApp) registerStudio(mux *http.ServeMux) {
 func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
 	snippets, _ := a.mcpSnippets()
 	jsonReply(w, map[string]any{
-		"models":    a.studio.models(),
-		"workspace": a.studio.getWorkspace(),
-		"mcp":       snippets,
+		"models":             a.studio.models(),
+		"workspace":          a.studio.getWorkspace(),
+		"keychain_supported": a.studio.keychainSupported(),
+		"mcp":                snippets,
 	})
 }
 
 func (a *webApp) serveSetSessionKey(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Provider string `json:"provider"`
-		APIKey   string `json:"api_key"`
-		Model    string `json:"model"`
+		Provider        string `json:"provider"`
+		APIKey          string `json:"api_key"`
+		Model           string `json:"model"`
+		PersistKeychain bool   `json:"persist_keychain,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := a.studio.setKey(in.Provider, in.APIKey, in.Model); err != nil {
+	if err := a.studio.setKey(in.Provider, in.APIKey, in.Model, in.PersistKeychain); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}

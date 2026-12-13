@@ -84,12 +84,15 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	redactedChanged := false
 	secretCount, pathCount := 0, 0
 	if doRedact {
-		if cleaned, err := cleanWebLog(rawPrompt); err == nil {
+		scrubbed := a.studio.scrubText(rawPrompt)
+		if cleaned, err := cleanWebLog(scrubbed); err == nil {
 			cleanPrompt = cleaned
-			redactedChanged = cleanPrompt != rawPrompt
-			secretCount = max(0, strings.Count(cleanPrompt, "[REDACTED]")-strings.Count(rawPrompt, "[REDACTED]"))
-			pathCount = max(0, strings.Count(cleanPrompt, "[PATH]")-strings.Count(rawPrompt, "[PATH]"))
+		} else {
+			cleanPrompt = scrubbed
 		}
+		redactedChanged = cleanPrompt != rawPrompt
+		secretCount = max(0, strings.Count(cleanPrompt, "[REDACTED]")-strings.Count(rawPrompt, "[REDACTED]"))
+		pathCount = max(0, strings.Count(cleanPrompt, "[PATH]")-strings.Count(rawPrompt, "[PATH]"))
 	}
 
 	workDir := a.studio.getWorkspace()

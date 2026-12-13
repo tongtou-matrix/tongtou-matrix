@@ -111,6 +111,7 @@ async function start() {
 
   const ctx = {
     models: modelsResp.models || [],
+    keychainSupported: Boolean(modelsResp.keychain_supported),
     mcp: modelsResp.mcp || {},
     workspace: wsResp,
     history: historyResp,

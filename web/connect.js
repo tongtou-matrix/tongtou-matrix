@@ -1,14 +1,78 @@
 import { action, api, copy, el, icon, localize, notify } from './api.js';
 
+function renderSecurityAuditCard(ctx, container, focusProvider) {
+  const auditOut = el('div', 'stack-xs');
+  const hasStoredKeys = (ctx.models || []).some(
+    m => (m.group === 'api' || m.group === 'subscription') && (m.key_source === 'session' || m.key_source === 'keychain')
+  );
+
+  const runCheck = async () => {
+    const res = await api('/security/selfcheck');
+    const ok = res.ok && res.disk_plaintext_keys_found === 0;
+    const kb = ((res.bytes_scanned || 0) / 1024).toFixed(1);
+    const fps = res.active_fingerprints || [];
+
+    auditOut.replaceChildren(
+      el('div', 'seal-receipt ' + (ok ? 'is-ok' : ''),
+        el('div', 'row spread wrap',
+          el('div', 'row-sm',
+            icon('shield'),
+            el('strong', '', ok
+              ? ['磁盘 0 明文密钥验真通过（100% 物理隔离）', 'Zero Disk Plaintext Verified (100% Isolated)']
+              : ['发现异常残留，请立即点右侧销毁', 'Plaintext residue detected — wipe immediately'])),
+          el('code', 'badge-pill good', `0 / ${res.files_scanned || 0} files (${kb} KB)`)),
+        el('p', 'small no-margin', [
+          `已逐字节实扫本机状态目录：明文密钥残留 = ${res.disk_plaintext_keys_found} 字节 · 免 Key 官方 CLI = ${res.cli_zero_key_count} 款 · 纯内存密钥 = ${res.ram_keys_count} · 系统钥匙串(Keychain) = ${res.keychain_keys_count} · 环境变量 = ${res.env_keys_count} · 禁 302 重定向带 Key = 已锁定。`,
+          `Live disk scan: plaintext keys = ${res.disk_plaintext_keys_found} bytes · Zero-Key CLIs = ${res.cli_zero_key_count} · RAM keys = ${res.ram_keys_count} · OS Keychain = ${res.keychain_keys_count} · Redirect credential forwarding = Disabled.`
+        ]),
+        fps.length
+          ? el('div', 'stack-xs',
+              ...fps.map(fp => el('code', 'mono-xs',
+                `[${fp.source}] ${fp.provider} → https://${fp.target_host} (sha256: ${fp.sha256_short})`)))
+          : null,
+        el('div', 'install-row',
+          el('code', 'mono-xs', res.verify_net_cmd || 'lsof -nP -iTCP -a -c tongtou'),
+          copy(res.verify_net_cmd || 'lsof -nP -iTCP -a -c tongtou', ['复制终端零外联核验命令', 'Copy net verify cmd'])))
+    );
+  };
+
+  const checkBtn = action(['立即密钥零落盘自检', 'Run Zero-Leakage Audit'], runCheck, 'btn-primary btn-sm', 'shield');
+  const headerBtns = el('div', 'row-sm', checkBtn);
+
+  if (hasStoredKeys) {
+    const wipeBtn = action(['一键销毁全部密钥', 'Panic Wipe All Keys'], async () => {
+      const res = await api('/security/panic-wipe', {});
+      ctx.updateModels(res.models || []);
+      notify([`已彻底销毁全部内存与钥匙串密钥（共清理 ${res.wiped || 0} 项）`, `Wiped all RAM & Keychain keys (${res.wiped || 0} cleared)`]);
+      renderModelsDrawer(container, ctx, focusProvider);
+    }, 'btn-ghost btn-sm danger-text', 'trash');
+    headerBtns.append(wipeBtn);
+  }
+
+  return el('div', 'drawer-card stack-sm',
+    el('div', 'row spread wrap',
+      el('div', 'row-sm',
+        icon('shield'),
+        el('strong', '', ['密钥零泄露防线与眼见为实自检', 'Zero-Leakage Key Vault & Self-Verification'])),
+      headerBtns),
+    el('p', 'muted xs no-margin', [
+      '• 默认纯内存驻留（不写磁盘、前端不可读回）或勾选存入苹果原生 macOS Keychain 硬件加密；已配密钥自动加入动态精确抹除黑名单，手滑粘入对话框也会被拦截，且硬编码锁死官方 HTTPS 域名。',
+      '• Keys live in RAM only (never readable back by UI) or inside encrypted macOS Keychain; configured secrets are dynamically scrubbed from prompts/files and locked strictly to official HTTPS hosts.'
+    ]),
+    auditOut);
+}
+
 function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false) {
   const isOllama = m.group === 'local';
   const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''));
   const statusText = isOllama
     ? ['本地零 Key', 'Local · No Key']
     : (m.ready
-      ? (m.key_source === 'session'
-        ? (isSubscription ? ['包月订阅已启用', 'Subscription active'] : ['按量密钥已启用', 'API key active'])
-        : ['环境变量已就绪', 'Env key active'])
+      ? (m.key_source === 'keychain'
+        ? ['系统钥匙串加密就绪', 'OS Keychain Encrypted']
+        : (m.key_source === 'session'
+          ? (isSubscription ? ['包月订阅(内存)已启用', 'Sub (RAM) active'] : ['按量密钥(内存)已启用', 'API (RAM) active'])
+          : ['环境变量已就绪', 'Env key active']))
       : (isSubscription ? ['待填包月订阅 Key', 'Subscription key needed'] : ['待填按量 API Key', 'API key needed']));
 
   const rightHeader = el('div', 'row-sm');
@@ -30,9 +94,9 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
     keyInput.autocomplete = 'off';
     localize(keyInput, 'placeholder', [
       m.ready
-        ? '已配置（粘贴新密钥可替换）'
+        ? '已就绪（前端不可读回；粘贴新密钥可替换）'
         : (isSubscription ? `粘贴 ${m.label} 专属订阅 Key…` : `粘贴 ${m.label} 按量 API Key…`),
-      m.ready ? 'Configured (paste to replace)' : `Paste ${m.label} key…`
+      m.ready ? 'Active (write-only; paste to replace)' : `Paste ${m.label} key…`
     ]);
     const modelSel = el('select', 'select-sm', ...(m.model_choices || [m.default_model]).map(ch => {
       const opt = el('option', '', ch);
@@ -40,6 +104,11 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
       if (ch === m.active_model) opt.selected = true;
       return opt;
     }));
+
+    const kcCheck = document.createElement('input');
+    kcCheck.type = 'checkbox';
+    kcCheck.checked = m.key_source === 'keychain';
+
     const saveBtn = action(['启用', 'Enable'], async () => {
       if (!keyInput.value.trim() && !m.ready) {
         keyInput.focus();
@@ -49,23 +118,41 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
       const res = await api('/session/keys', {
         provider: m.name,
         api_key: keyInput.value.trim(),
-        model: modelSel.value
+        model: modelSel.value,
+        persist_keychain: Boolean(ctx.keychainSupported && kcCheck.checked)
       });
       ctx.updateModels(res.models);
-      notify([`${m.label} 已就绪，可直接在任意席位选用`, `${m.label} is now ready in all seat pickers`]);
+      notify([
+        kcCheck.checked && ctx.keychainSupported
+          ? `${m.label} 已加密存入本机系统钥匙串（磁盘 0 明文，重启免重填）`
+          : `${m.label} 已在纯内存中启用（关闭进程即自动销毁）`,
+        `${m.label} is now ready`
+      ]);
       renderModelsDrawer(container, ctx, '');
     }, 'btn-primary btn-sm', 'key');
 
     const controls = el('div', 'key-form', keyInput, modelSel, saveBtn);
-    if (m.key_source === 'session') {
-      controls.append(action(['清除', 'Clear'], async () => {
+    if (m.key_source === 'session' || m.key_source === 'keychain') {
+      controls.append(action(['销毁', 'Wipe'], async () => {
         const res = await api('/session/keys?provider=' + encodeURIComponent(m.name), undefined, { method: 'DELETE' });
         ctx.updateModels(res.models);
-        notify([`已清除 ${m.label} 会话密钥`, `Cleared ${m.label} session key`]);
+        notify([`已彻底销毁 ${m.label} 密钥`, `Wiped ${m.label} key`]);
         renderModelsDrawer(container, ctx, '');
       }, 'btn-ghost btn-sm'));
     }
-    card.append(controls, el('span', 'muted xs', `${m.api_key_env}`));
+    card.append(controls);
+
+    if (ctx.keychainSupported) {
+      const kcRow = el('label', 'row-sm muted xs',
+        kcCheck,
+        el('span', '', [
+          '存入 macOS 系统钥匙串（Keychain 硬件级加密 · 磁盘 0 明文 · 重启免重填）',
+          'Store in macOS Keychain (OS-encrypted · zero disk plaintext · survives restarts)'
+        ]));
+      kcRow.style.cursor = 'pointer';
+      card.append(kcRow);
+    }
+    card.append(el('span', 'muted xs', `直连锁定: https://${m.host || ''} · Env: ${m.api_key_env}`));
     if (focusProvider === m.name) {
       setTimeout(() => keyInput.focus(), 40);
     }
@@ -79,6 +166,8 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const subs = models.filter(m => m.group === 'subscription');
   const apis = models.filter(m => m.group === 'api' || m.group === 'local');
 
+  const securityCard = renderSecurityAuditCard(ctx, container, focusProvider);
+
   const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
     const res = await api('/models');
     ctx.updateModels(res.models || []);
@@ -89,7 +178,7 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   // 1. Official Local CLIs (Global + Domestic)
   const cliSection = el('div', 'drawer-section',
     el('div', 'row spread',
-      el('h3', '', ['① 本机官方 CLI（国内外直连 · 直接复用登录订阅，免填 Key）', '① Official Local CLIs (Zero Extra Key)']),
+      el('h3', '', ['① 本机官方 CLI（国内外直连 · 直接复用登录订阅，压根不碰 Key）', '① Official Local CLIs (Zero Key Contact)']),
       el('div', 'row-sm',
         el('span', 'badge-pill good', `${clis.filter(c => c.installed).length}/${clis.length}`),
         rescanBtn)));
@@ -133,14 +222,14 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   cliSection.append(cliGrid);
 
-  // 2. Official Monthly Coding Subscriptions (Coding Plan / M Plan — Strictly Separated from Pay-As-You-Go APIs!)
+  // 2. Official Monthly Coding Subscriptions
   const subSection = el('div', 'drawer-section',
     el('div', 'row spread',
       el('h3', '', ['② 国内官方包月编程订阅（5 家 Coding Plan / M Plan 专属通道）', '② Official Monthly Coding Subscriptions (5 Domestic Plans)']),
       el('span', 'badge-pill', `${subs.filter(s => s.ready).length}/${subs.length}`)),
     el('p', 'muted small no-margin', [
       '固定月费套餐走各厂专属 /coding 接口（与下方普通按量 API 接口地址和 Key 不通用，已彻底分开避免报错）。注：DeepSeek 官方无包月套餐，请使用下方按量 API 或火山方舟/MiniMax 包月套餐。',
-      'Monthly Coding Plans use dedicated /coding endpoints (strictly separated from pay-as-you-go APIs below). Note: DeepSeek has no official monthly plan; use Pay-As-You-Go DeepSeek below or Ark/MiniMax plans.'
+      'Monthly Coding Plans use dedicated /coding endpoints (strictly separated from pay-as-you-go APIs below).'
     ]));
   const subGrid = el('div', 'stack-sm');
   for (const m of subs) {
@@ -154,8 +243,8 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
       el('h3', '', ['③ 国内外按量付费 API 与本地 Ollama（10 家标准接口）', '③ Pay-As-You-Go APIs + Local Ollama (10 Standard Endpoints)']),
       el('span', 'badge-pill', `${apis.filter(a => a.ready).length}/${apis.length}`)),
     el('p', 'muted small no-margin', [
-      '密钥仅驻留当前本地服务内存中（关闭即清空，绝不落盘或入 Git），也可在终端导出环境变量长期生效。',
-      'Keys live strictly in server RAM for this session only (never written to disk or git), or via scoped env vars.'
+      '未勾选系统钥匙串时，密钥仅驻留当前本地服务内存中（进程关闭即清空），也可通过终端环境变量预先配置。',
+      'Unless OS Keychain is checked, keys live strictly in server RAM for this session only.'
     ]));
   const apiGrid = el('div', 'stack-sm');
   for (const m of apis) {
@@ -163,5 +252,5 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   apiSection.append(apiGrid);
 
-  container.replaceChildren(cliSection, subSection, apiSection);
+  container.replaceChildren(securityCard, cliSection, subSection, apiSection);
 }

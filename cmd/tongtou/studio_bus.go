@@ -1,0 +1,292 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
+	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
+)
+
+type seatVoteRecord struct {
+	Role     string `json:"role"`
+	Label    string `json:"label"`
+	Provider string `json:"provider"`
+	Verdict  string `json:"verdict"` // "ACCEPT" | "CONTEST"
+	Blockers int    `json:"blockers"`
+	SHA25616 string `json:"sha256_16"`
+	Note     string `json:"note,omitempty"`
+}
+
+func sanitizeEnvelopeSummary(raw string) string {
+	clean := redact.RedactCrashText(raw)
+	var b strings.Builder
+	for _, r := range clean {
+		if unicode.IsControl(r) {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	s := strings.TrimSpace(b.String())
+	if s == "" {
+		s = "(empty)"
+	}
+	return truncateUTF8(s, protocol.MaxSummaryBytes-64)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for i := range s {
+		if i > maxBytes {
+			return s[:prevRuneStart(s, i)]
+		}
+	}
+	return s[:maxBytes]
+}
+
+func prevRuneStart(s string, idx int) int {
+	for i := idx - 1; i >= 0; i-- {
+		if (s[i] & 0xC0) != 0x80 {
+			return i
+		}
+	}
+	return 0
+}
+
+// mintBusEnvelope creates and strictly validates a #1 pkg/protocol.Envelope for cross-seat communication.
+func mintBusEnvelope(taskID, stageID, fromSeat, toSeat, kind, body string) (protocol.Envelope, bool) {
+	if taskID == "" {
+		taskID = "task-local"
+	}
+	env := protocol.Envelope{
+		SchemaVersion:  protocol.SchemaVersion,
+		EnvelopeID:     "env-" + rand.Text()[:14],
+		TaskID:         taskID,
+		StageID:        stageID,
+		FromSeat:       fromSeat,
+		ToSeat:         toSeat,
+		Kind:           kind,
+		DataClass:      protocol.DataClassP2,
+		Summary:        sanitizeEnvelopeSummary(body),
+		ArtifactSHA256: digestHex([]byte(body)),
+		CreatedAt:      time.Now().UTC(),
+	}
+	if err := env.Validate(); err != nil {
+		return protocol.Envelope{}, false
+	}
+	return env, true
+}
+
+// sealCaliberASynthesis computes the canonical #2 internal/seal Caliber-A sha256_16 digest
+// and runs semantic evasion lint on a converged synthesis draft.
+func sealCaliberASynthesis(runID, synthesis string) (sha16 string, evasions []string) {
+	norm := strings.ReplaceAll(synthesis, "\r\n", "\n")
+	norm = strings.ReplaceAll(norm, "\r", "\n")
+	evasions = seal.FindEvasionPhrases(norm)
+	// Filter out accidental footer anchor collisions if any line starts with path:/sha256_16:
+	lines := strings.Split(norm, "\n")
+	for i, ln := range lines {
+		if strings.HasPrefix(ln, "path:") || strings.HasPrefix(ln, "path=") ||
+			strings.HasPrefix(ln, "sha256_16:") || strings.HasPrefix(ln, "sha256_16=") {
+			lines[i] = " " + ln
+		}
+	}
+	_, res, err := seal.SealBytes([]byte(strings.Join(lines, "\n")), "/tongtou/verdict/"+runID+".md")
+	if err != nil {
+		return digestHex([]byte(norm))[:16], evasions
+	}
+	return res.SHA256_16, evasions
+}
+
+// evaluateProvenanceGrade binds #4 internal/provenance directly to Web multi-seat configurations.
+func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string {
+	if len(seats) <= 1 {
+		return "solo"
+	}
+	byRoute := map[string]studioModel{}
+	for _, m := range models {
+		byRoute[m.Route] = m
+	}
+	allSim := true
+	for _, st := range seats {
+		if byRoute[st.Route].Provider != "simulated" {
+			allSim = false
+		}
+	}
+	if allSim {
+		return "simulated"
+	}
+	for _, st := range seats {
+		if byRoute[st.Route].Provider == "simulated" {
+			return "mixed_demo"
+		}
+	}
+	leadM := byRoute[seats[0].Route]
+	author := provenance.AuthorRecordV2{
+		OriginSeat:      seats[0].Role,
+		AuthorProviders: []string{leadM.Provider},
+		AuthorAccounts:  []string{leadM.Route},
+		NestedStatus:    provenance.NestedNone,
+		ProviderTrust:   provenance.ProviderTrustOfficial,
+		TransportKind:   "studio",
+	}
+	seenProv := map[string]bool{leadM.Provider: true}
+	distinctAll := true
+	for _, rev := range seats[1:] {
+		m := byRoute[rev.Route]
+		vote := provenance.ReviewVoteV2{
+			SeatRole:      rev.Role,
+			ProviderID:    m.Provider,
+			AccountID:     m.Route,
+			NestedStatus:  provenance.NestedNone,
+			ProviderTrust: provenance.ProviderTrustOfficial,
+			TransportKind: "studio",
+		}
+		if !provenance.EligibleReviewer(author, vote) {
+			return "same_vendor_warning"
+		}
+		if seenProv[m.Provider] {
+			distinctAll = false
+		}
+		seenProv[m.Provider] = true
+	}
+	if distinctAll {
+		return "cross_vendor_independent"
+	}
+	return "assisted_review"
+}
+
+// saveEncryptedWebTranscript writes completed turns into #17 internal/transcript (0600 AEAD).
+func (a *webApp) saveEncryptedWebTranscript(runID, cleanPrompt string, seats []threadSeatTurn, complete bool) {
+	if a.state == nil || a.state.transcripts == nil {
+		return
+	}
+	turn, err := a.state.transcripts.BeginTurn(transcript.ModeFull)
+	if err != nil {
+		return
+	}
+	data, err := json.Marshal(seats)
+	if err != nil {
+		return
+	}
+	_, _ = a.state.transcripts.Append(turn, transcript.AppendInput{
+		SessionID:         runID,
+		RawInput:          cleanPrompt,
+		RawOutput:         string(data),
+		DeclaredDataClass: protocol.DataClassP2,
+		Incomplete:        !complete,
+	})
+}
+
+// serveHandoff streams a point-to-point message from one seat directly to another seat (FromSeat -> ToSeat).
+func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ThreadID string `json:"thread_id"`
+		RunID    string `json:"run_id"`
+		FromRole string `json:"from_role"`
+		ToRole   string `json:"to_role"`
+		ToRoute  string `json:"to_route"`
+		ToModel  string `json:"to_model,omitempty"`
+		ToEffort string `json:"to_effort,omitempty"`
+		Content  string `json:"content"`
+		Note     string `json:"note,omitempty"`
+		Locale   string `json:"locale,omitempty"`
+	}
+	if !readJSON(w, r, &in) || in.FromRole == "" || in.ToRole == "" || in.ToRoute == "" || strings.TrimSpace(in.Content) == "" {
+		http.Error(w, "invalid handoff parameters", 400)
+		return
+	}
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", 500)
+		return
+	}
+	select {
+	case a.studio.streamSem <- struct{}{}:
+		defer func() { <-a.studio.streamSem }()
+	default:
+		http.Error(w, "too many concurrent streams", 429)
+		return
+	}
+
+	locale := in.Locale
+	if locale == "" {
+		locale = a.locale
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	sse := &sseWriter{w: w, flush: flush}
+
+	if env, ok := mintBusEnvelope(in.RunID, "handoff", in.FromRole, in.ToRole, "handoff", in.Content); ok {
+		a.studio.appendEnvelope(in.ThreadID, in.RunID, env)
+		sse.send("envelope", env)
+	}
+
+	var prompt strings.Builder
+	if locale == "zh-CN" {
+		prompt.WriteString("【点对点席间质询 / 转交】来自 `" + in.FromRole + "` 席位的方案/意见如下，请你（`" + in.ToRole + "`）直接针对性地回应、挑刺或完善：\n\n")
+	} else {
+		prompt.WriteString("[Direct Seat-to-Seat Handoff] Message from `" + in.FromRole + "` to `" + in.ToRole + "`. Respond, challenge, or refine directly:\n\n")
+	}
+	if strings.TrimSpace(in.Note) != "" {
+		prompt.WriteString("附加追问：" + redact.RedactCrashText(in.Note) + "\n\n")
+	}
+	body := redact.RedactCrashText(in.Content)
+	if len(body) > 6000 {
+		body = body[:6000] + "\n…"
+	}
+	prompt.WriteString(body)
+
+	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole})
+	started := time.Now()
+	var outBuf, reasonBuf strings.Builder
+	err := a.execSeatStream(r.Context(), seatExecSpec{
+		Role:       in.ToRole,
+		Route:      in.ToRoute,
+		Model:      in.ToModel,
+		Effort:     in.ToEffort,
+		System:     roleSystemPrompt(in.ToRole, "trio", locale),
+		Prompt:     prompt.String(),
+		Permission: "read_only",
+		WorkDir:    a.studio.getWorkspace(),
+		Locale:     locale,
+	}, func(chunk string, reasoning bool) {
+		const maxBytes = 2 << 20
+		if reasoning {
+			if reasonBuf.Len() < maxBytes {
+				reasonBuf.WriteString(chunk)
+			}
+		} else if outBuf.Len() < maxBytes {
+			outBuf.WriteString(chunk)
+		}
+		sse.send("delta", map[string]any{"role": in.ToRole, "chunk": chunk, "reasoning": reasoning, "phase": "handoff"})
+	})
+	elapsed := time.Since(started).Milliseconds()
+	status, errMsg := "done", ""
+	if err != nil {
+		if r.Context().Err() != nil {
+			status = "stopped"
+		} else {
+			status, errMsg = "error", redact.RedactCrashText(err.Error())
+		}
+	}
+	if outBuf.Len() > 0 {
+		if replyEnv, ok := mintBusEnvelope(in.RunID, "handoff-reply", in.ToRole, in.FromRole, "critique", outBuf.String()); ok {
+			a.studio.appendEnvelope(in.ThreadID, in.RunID, replyEnv)
+			sse.send("envelope", replyEnv)
+		}
+	}
+	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff"})
+	sse.send("done", map[string]any{"ok": true, "run_id": in.RunID})
+}

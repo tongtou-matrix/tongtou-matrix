@@ -31,6 +31,9 @@ export function renderGuideDrawer(container) {
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['高效快捷键', 'Keyboard Shortcuts']),
       kbdRow(['⌘', 'K'], ['唤出全局命令面板（秒切模式、主题、模型、功能）', 'Open global Command Palette']),
+      kbdRow(['⌘', 'B'], ['折叠 / 重新展开左侧边栏', 'Collapse / Expand left sidebar']),
+      kbdRow(['⌘', '+ / - / 0'], ['单独缩放当前鼠标点击席位面板的字体大小（⌘0 复位）', 'Zoom font size of the focused pane (⌘0 reset)']),
+      kbdRow(['↑ / ↓'], ['在底部指令栏调出上一条 / 下一条历史发送命令', 'Recall previous / next command in composer']),
       kbdRow(['Enter'], ['向当前选中席位并发发送指令', 'Send prompt to active seats']),
       kbdRow(['Shift', 'Enter'], ['输入框内换行', 'Insert newline in composer']),
       kbdRow(['Esc'], ['退出单屏放大 / 关闭抽屉或命令面板', 'Unzoom pane / Close drawer or palette']))

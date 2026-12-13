@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -10,19 +12,21 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
+var blockersRe = regexp.MustCompile(`(?i)blockers?\s*[:=]\s*(\d+)`)
+
 func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole string) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【第二阶·多向交叉挑刺】。你刚完成了独立盲写，现在请阅读其他席位的一轮草案，直击分歧与盲区（严禁客套附和）：\n")
+		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写，请你阅读全部同伴席位的一轮草案，开展点对点与跨席挑刺（严禁客套附和，严禁求同存异）：\n")
 		b.WriteString("1. **已确认共识**：1-2 条各方一致成立的核心结论；\n")
-		b.WriteString("2. **抓出的漏洞/分歧**：明确指出主写席或其他审席遗漏的边界、风险或错误假设；\n")
-		b.WriteString("3. **必改修正建议**：给出可直接合入最终定盘稿的具体修改项。\n\n")
+		b.WriteString("2. **多向质询与抓出的漏洞**：明确点名指出其他席位草案中遗漏的边界、冲突或错误假设；\n")
+		b.WriteString("3. **分歧消解修正项**：给出可直接合入最终综合定盘稿的具体修改方案。\n\n")
 		b.WriteString("【原始任务】\n")
 	} else {
-		b.WriteString("Enter [Phase 2 · Cross-Examination]. Review the other seats' independent Round-1 drafts and challenge blind spots directly:\n")
-		b.WriteString("1. **Confirmed Consensus**: 1-2 core points that hold up across seats;\n")
-		b.WriteString("2. **Conflicts & Gaps Caught**: Specific flaws, missed edge cases, or risky assumptions in peer drafts;\n")
-		b.WriteString("3. **Must-Fix Deltas**: Concrete adjustments for the final converged plan.\n\n")
+		b.WriteString("Enter [Phase 2 · All-to-All Multi-Directional Cross-Examination]. Inspect every peer seat's Round-1 proposal and challenge blind spots directly:\n")
+		b.WriteString("1. **Confirmed Consensus**: 1-2 core points verified across seats;\n")
+		b.WriteString("2. **Peer Challenges & Gaps Caught**: Specific flaws, conflicts, or missed edge cases in named peer drafts;\n")
+		b.WriteString("3. **Conflict-Resolving Fixes**: Concrete adjustments to converge on zero blockers.\n\n")
 		b.WriteString("[Original Task]\n")
 	}
 	b.WriteString(task + "\n\n")
@@ -32,12 +36,12 @@ func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole strin
 		}
 		tag := s.Role + " (" + s.Label + ")"
 		if s.Role == selfRole {
-			tag += " [Your Round-1 Draft]"
+			tag += " [Your Round-1 Proposal]"
 		}
 		b.WriteString("### " + tag + "\n")
 		out := s.Output
-		if len(out) > 2600 {
-			out = out[:2600] + "\n…"
+		if len(out) > 2400 {
+			out = out[:2400] + "\n…"
 		}
 		b.WriteString(out + "\n\n")
 	}
@@ -47,11 +51,11 @@ func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole strin
 func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【第三阶·主席归零定盘】。请综合第一阶全部独立盲写与第二阶交叉挑刺意见，消解所有分歧，输出一份结构清晰、可直接落地执行的《多席一致定盘决议》：\n")
-		b.WriteString("- **一、最终一致决议（Verdict）**\n- **二、已消解的关键分歧与采纳修正**\n- **三、按序执行与验证清单（Checklist）**\n\n")
+		b.WriteString("进入【第三阶·主席无异议综合定盘】。请综合第一阶全部独立草案与第二阶全员多向交叉质询，彻底消解所有分歧（严禁抛选择题或写“求同存异”），输出一份结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n")
+		b.WriteString("- **一、最终一致决议（Verdict）**\n- **二、已消解的分歧与采纳修正**\n- **三、可执行与验证清单（Checklist）**\n\n")
 		b.WriteString("【原始任务】\n")
 	} else {
-		b.WriteString("Enter [Phase 3 · Final Convergence Verdict]. Merge Round-1 independent drafts and Round-2 cross-examinations, resolve every conflict, and produce a decisive Consensus Verdict:\n")
+		b.WriteString("Enter [Phase 3 · Zero-Conflict Converged Synthesis]. Merge all Round-1 proposals and Round-2 multi-directional critiques, resolve every conflict without punting choices back to the user, and produce the unified Consensus Verdict:\n")
 		b.WriteString("- **1. Final Converged Decision**\n- **2. Resolved Conflicts & Adopted Fixes**\n- **3. Step-by-Step Execution & Verification Checklist**\n\n")
 		b.WriteString("[Original Task]\n")
 	}
@@ -62,8 +66,8 @@ func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []thre
 		}
 		b.WriteString("### [Round 1] " + s.Role + " (" + s.Label + ")\n")
 		out := s.Output
-		if len(out) > 2200 {
-			out = out[:2200] + "\n…"
+		if len(out) > 2000 {
+			out = out[:2000] + "\n…"
 		}
 		b.WriteString(out + "\n\n")
 	}
@@ -71,17 +75,56 @@ func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []thre
 		if c.Output == "" {
 			continue
 		}
-		b.WriteString("### [Round 2 Cross-Exam] " + c.Role + " (" + c.Label + ")\n")
+		b.WriteString("### [Round 2 Multi-Seat Critique] " + c.Role + " (" + c.Label + ")\n")
 		out := c.Output
-		if len(out) > 2200 {
-			out = out[:2200] + "\n…"
+		if len(out) > 2000 {
+			out = out[:2000] + "\n…"
 		}
 		b.WriteString(out + "\n\n")
 	}
 	return b.String()
 }
 
-// runCrossExamAndVerdict executes Phase 2 (parallel reviewer cross-exam) + Phase 3 (Lead final verdict).
+func votePrompt(locale, sha16, synthesis string) string {
+	if locale == "zh-CN" {
+		return "进入【第四阶·口径 A 指纹表决签批】。以下综合定盘稿已封算口径 A 指纹 `sha256_16: " + sha16 + "`。\n" +
+			"请严格核查你此前指出的关键漏洞与分歧是否均已消解。必须按以下三行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`）：\n" +
+			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
+	}
+	return "Enter [Phase 4 · Caliber-A sha256_16 Sign-Off Vote]. The synthesis below has Caliber-A digest `sha256_16: " + sha16 + "`.\n" +
+		"Verify all prior blockers are resolved and reply in exact 3-line format:\n" +
+		"VERDICT: ACCEPT or CONTEST\nBLOCKERS: 0\nNOTE: one-line sign-off reason\n\n[Synthesis Draft (sha256_16=" + sha16 + ")]\n" + synthesis
+}
+
+func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
+	rec := seatVoteRecord{Role: role, Label: label, Provider: provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16}
+	upper := strings.ToUpper(raw)
+	if strings.Contains(upper, "CONTEST") || strings.Contains(upper, "REJECT") {
+		rec.Verdict = "CONTEST"
+		rec.Blockers = 1
+	}
+	if m := blockersRe.FindStringSubmatch(raw); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			rec.Blockers = n
+			if n > 0 {
+				rec.Verdict = "CONTEST"
+			}
+		}
+	}
+	for _, ln := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(ln)
+		if strings.HasPrefix(strings.ToUpper(trimmed), "NOTE:") {
+			rec.Note = strings.TrimSpace(trimmed[5:])
+			break
+		}
+	}
+	if rec.Note == "" {
+		rec.Note = truncateTitle(strings.TrimSpace(raw))
+	}
+	return rec
+}
+
+// runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (Lead sha256_16 synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
 func (a *webApp) runCrossExamAndVerdict(
 	ctx context.Context,
 	sse *sseWriter,
@@ -92,26 +135,28 @@ func (a *webApp) runCrossExamAndVerdict(
 	if len(draftSeats) < 2 || ctx.Err() != nil {
 		return
 	}
-	// Phase 2: reviewers cross-examine in parallel
+	task := a.findTurnPrompt(threadID, runID)
+
+	// Phase 2: ALL active seats (Lead + Deputy A + Deputy B + optional Blade) cross-examine peers in parallel!
 	sse.send("phase", map[string]any{"phase": "cross_exam", "step": 2})
-	reviewers := draftSeats[1:]
-	critiques := make([]threadSeatTurn, len(reviewers))
+	critiques := make([]threadSeatTurn, len(draftSeats))
 	var wg sync.WaitGroup
-	for i, rev := range reviewers {
-		i, rev := i, rev
-		m := byRoute[rev.Route]
+	for i, seat := range draftSeats {
+		i, seat := i, seat
+		m := byRoute[seat.Route]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			started := time.Now()
-			sse.send("seat_start", map[string]any{"role": rev.Role, "route": rev.Route, "model": rev.Model, "phase": "cross_exam"})
+			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam"})
 			var outBuf, reasonBuf strings.Builder
 			err := a.execSeatStream(ctx, seatExecSpec{
-				Role:       rev.Role,
-				Route:      rev.Route,
-				Model:      rev.Model,
-				System:     "You are an independent cross-examiner. Challenge peer blind spots concisely and constructively.",
-				Prompt:     crossExamPrompt(locale, a.findTurnPrompt(threadID, runID), draftSeats, rev.Role),
+				Role:       seat.Role,
+				Route:      seat.Route,
+				Model:      seat.Model,
+				Effort:     seat.Effort,
+				System:     "You are participating in multi-directional cross-examination across all seats. Challenge peer blind spots concisely.",
+				Prompt:     crossExamPrompt(locale, task, draftSeats, seat.Role),
 				Permission: "read_only",
 				WorkDir:    workDir,
 				Locale:     locale,
@@ -121,12 +166,10 @@ func (a *webApp) runCrossExamAndVerdict(
 					if reasonBuf.Len() < maxSeatBytes {
 						reasonBuf.WriteString(chunk)
 					}
-				} else {
-					if outBuf.Len() < maxSeatBytes {
-						outBuf.WriteString(chunk)
-					}
+				} else if outBuf.Len() < maxSeatBytes {
+					outBuf.WriteString(chunk)
 				}
-				sse.send("delta", map[string]any{"role": rev.Role, "chunk": chunk, "reasoning": reasoning, "phase": "cross_exam"})
+				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "cross_exam"})
 			})
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
@@ -138,11 +181,17 @@ func (a *webApp) runCrossExamAndVerdict(
 				}
 			}
 			critiques[i] = threadSeatTurn{
-				Role: rev.Role, Route: rev.Route, Label: m.Label, Model: rev.Model,
+				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: seat.Model, Effort: seat.Effort,
 				Provider: m.Provider, Status: status, Reasoning: reasonBuf.String(),
 				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
 			}
-			sse.send("seat_done", map[string]any{"role": rev.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "cross_exam"})
+			if status == "done" && outBuf.Len() > 0 {
+				if env, ok := mintBusEnvelope(runID, "cross_exam", seat.Role, "*", "critique", outBuf.String()); ok {
+					a.studio.appendEnvelope(threadID, runID, env)
+					sse.send("envelope", env)
+				}
+			}
+			sse.send("seat_done", map[string]any{"role": seat.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "cross_exam"})
 		}()
 	}
 	wg.Wait()
@@ -151,7 +200,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		return
 	}
 
-	// Phase 3: Lead seat streams final converged verdict
+	// Phase 3: Lead seat produces converged synthesis + Caliber-A sha256_16
 	lead := draftSeats[0]
 	sse.send("phase", map[string]any{"phase": "verdict", "step": 3})
 	sse.send("seat_start", map[string]any{"role": "lead", "route": lead.Route, "model": lead.Model, "phase": "verdict"})
@@ -161,13 +210,14 @@ func (a *webApp) runCrossExamAndVerdict(
 		Role:       "lead",
 		Route:      lead.Route,
 		Model:      lead.Model,
-		System:     "You are the Lead chair producing the final zero-conflict Consensus Verdict.",
-		Prompt:     verdictPrompt(locale, a.findTurnPrompt(threadID, runID), draftSeats, critiques),
+		Effort:     lead.Effort,
+		System:     "You are the Lead chair producing the zero-conflict Consensus Verdict.",
+		Prompt:     verdictPrompt(locale, task, draftSeats, critiques),
 		Permission: "read_only",
 		WorkDir:    workDir,
 		Locale:     locale,
 	}, func(chunk string, reasoning bool) {
-		if !reasoning {
+		if !reasoning && synthBuf.Len() < 2<<20 {
 			synthBuf.WriteString(chunk)
 		}
 		sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict"})
@@ -181,10 +231,64 @@ func (a *webApp) runCrossExamAndVerdict(
 			status, errMsg = "error", redact.RedactCrashText(err.Error())
 		}
 	}
-	sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict"})
-	if synthBuf.Len() > 0 {
-		a.studio.setSynthesis(threadID, runID, synthBuf.String())
+	synthesis := synthBuf.String()
+	sha16, evasions := sealCaliberASynthesis(runID, synthesis)
+	sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions})
+	if synthesis == "" || ctx.Err() != nil {
+		return
 	}
+	a.studio.setSynthesis(threadID, runID, synthesis)
+	if vEnv, ok := mintBusEnvelope(runID, "verdict", "lead", "*", "verdict", "sha256_16="+sha16+" "+synthesis); ok {
+		a.studio.appendEnvelope(threadID, runID, vEnv)
+		sse.send("envelope", vEnv)
+	}
+
+	// Phase 4: All active seats cast explicit sign-off vote bound to Caliber-A sha256_16
+	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": sha16})
+	votes := make([]seatVoteRecord, len(draftSeats))
+	votes[0] = seatVoteRecord{Role: lead.Role, Label: lead.Label, Provider: lead.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, Note: "Lead synthesis sealed"}
+	if lVote, ok := mintBusEnvelope(runID, "vote", lead.Role, "lead", "vote", "ACCEPT blockers=0 sha256_16="+sha16); ok {
+		a.studio.appendEnvelope(threadID, runID, lVote)
+		sse.send("envelope", lVote)
+	}
+	var voteWG sync.WaitGroup
+	for i := 1; i < len(draftSeats); i++ {
+		i, rev := i, draftSeats[i]
+		m := byRoute[rev.Route]
+		voteWG.Add(1)
+		go func() {
+			defer voteWG.Done()
+			var vBuf strings.Builder
+			vErr := a.execSeatStream(ctx, seatExecSpec{
+				Role:       rev.Role,
+				Route:      rev.Route,
+				Model:      rev.Model,
+				Effort:     "low", // fast verification vote
+				System:     "Cast an explicit sign-off vote on the Caliber-A sealed synthesis.",
+				Prompt:     votePrompt(locale, sha16, truncateUTF8(synthesis, 6000)),
+				Permission: "read_only",
+				WorkDir:    workDir,
+				Locale:     locale,
+			}, func(chunk string, reasoning bool) {
+				if !reasoning && vBuf.Len() < 8192 {
+					vBuf.WriteString(chunk)
+				}
+			})
+			if vErr != nil {
+				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: redact.RedactCrashText(vErr.Error())}
+				return
+			}
+			rec := parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, vBuf.String())
+			votes[i] = rec
+			if voteEnv, ok := mintBusEnvelope(runID, "vote", rev.Role, "lead", "vote", rec.Verdict+" sha256_16="+sha16+" "+rec.Note); ok {
+				a.studio.appendEnvelope(threadID, runID, voteEnv)
+				sse.send("envelope", voteEnv)
+			}
+		}()
+	}
+	voteWG.Wait()
+	a.studio.setVotes(threadID, runID, votes)
+	sse.send("votes", map[string]any{"sha256_16": sha16, "votes": votes, "evasions": evasions})
 }
 
 func (a *webApp) findTurnPrompt(threadID, runID string) string {

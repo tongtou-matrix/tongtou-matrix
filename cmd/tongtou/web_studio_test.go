@@ -177,8 +177,36 @@ func TestStudioConvergePersistenceAndFileConfinement(t *testing.T) {
 		t.Fatalf("expected persisted converged thread, got %+v", list)
 	}
 	th := app2.studio.getThread(list[0].ID)
-	if th == nil || len(th.Turns) != 1 || len(th.Turns[0].Critiques) != 2 || th.Turns[0].Synthesis == "" {
+	if th == nil || len(th.Turns) != 1 || len(th.Turns[0].Critiques) != 3 || th.Turns[0].Synthesis == "" {
 		t.Fatalf("persisted thread incomplete: %+v", th)
+	}
+	turn := th.Turns[0]
+	if len(turn.SynthesisSHA16) != 16 || len(turn.Votes) != 3 || len(turn.Envelopes) < 7 {
+		t.Fatalf("expected Caliber-A sha256_16, 3 votes, and >=7 protocol envelopes: sha=%q votes=%d envs=%d",
+			turn.SynthesisSHA16, len(turn.Votes), len(turn.Envelopes))
+	}
+	for _, v := range turn.Votes {
+		if v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 != turn.SynthesisSHA16 {
+			t.Fatalf("unexpected vote record: %+v", v)
+		}
+	}
+	// Verify #17 encrypted transcript was persisted automatically
+	trSum, err := app2.state.transcripts.SnapshotSummary()
+	if err != nil || trSum.SessionCount < 1 {
+		t.Fatalf("expected encrypted transcript saved: %+v err=%v", trSum, err)
+	}
+
+	// Verify point-to-point seat handoff (FromSeat -> ToSeat)
+	ho := workbenchRequest(app2, "POST", "handoff", `{
+		"thread_id":`+jsonQuote(th.ID)+`,
+		"run_id":`+jsonQuote(turn.RunID)+`,
+		"from_role":"deputy_b",
+		"to_role":"lead",
+		"to_route":"sim:offline",
+		"content":"Verify boundary check"
+	}`, app2.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	if ho.Code != 200 || !strings.Contains(ho.Body.String(), `"kind":"handoff"`) {
+		t.Fatalf("handoff failed: %d %s", ho.Code, ho.Body.String())
 	}
 }
 

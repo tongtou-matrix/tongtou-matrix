@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 type threadSeatTurn struct {
@@ -18,6 +19,7 @@ type threadSeatTurn struct {
 	Route     string `json:"route"`
 	Label     string `json:"label"`
 	Model     string `json:"model"`
+	Effort    string `json:"effort,omitempty"`
 	Provider  string `json:"provider"`
 	Status    string `json:"status"` // "done" | "error" | "stopped"
 	Reasoning string `json:"reasoning,omitempty"`
@@ -27,20 +29,23 @@ type threadSeatTurn struct {
 }
 
 type threadTurn struct {
-	ID        string           `json:"turn_id"`
-	RunID     string           `json:"run_id"`
-	Prompt    string           `json:"prompt"`
-	Files     []string         `json:"files,omitempty"`
-	Redacted  bool             `json:"redacted"`
-	Mode      string           `json:"mode"`
-	Pipeline  string           `json:"pipeline,omitempty"`
-	Grade     string           `json:"independence_grade"`
-	CreatedAt time.Time        `json:"created_at"`
-	Seats     []threadSeatTurn `json:"seats"`
-	Critiques []threadSeatTurn `json:"critiques,omitempty"`
-	Synthesis string           `json:"synthesis,omitempty"`
-	Sealed    bool             `json:"sealed"`
-	PackID    string           `json:"pack_id,omitempty"`
+	ID             string              `json:"turn_id"`
+	RunID          string              `json:"run_id"`
+	Prompt         string              `json:"prompt"`
+	Files          []string            `json:"files,omitempty"`
+	Redacted       bool                `json:"redacted"`
+	Mode           string              `json:"mode"`
+	Pipeline       string              `json:"pipeline,omitempty"`
+	Grade          string              `json:"independence_grade"`
+	CreatedAt      time.Time           `json:"created_at"`
+	Seats          []threadSeatTurn    `json:"seats"`
+	Critiques      []threadSeatTurn    `json:"critiques,omitempty"`
+	Synthesis      string              `json:"synthesis,omitempty"`
+	SynthesisSHA16 string              `json:"synthesis_sha256_16,omitempty"`
+	Votes          []seatVoteRecord    `json:"votes,omitempty"`
+	Envelopes      []protocol.Envelope `json:"envelopes,omitempty"`
+	Sealed         bool                `json:"sealed"`
+	PackID         string              `json:"pack_id,omitempty"`
 }
 
 type studioThread struct {
@@ -218,6 +223,7 @@ func (s *studioState) setCritiques(threadID, runID string, critiques []threadSea
 
 func (s *studioState) setSynthesis(threadID, runID, text string) {
 	clean := redact.RedactCrashText(text)
+	sha16, _ := sealCaliberASynthesis(runID, clean)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, th := range s.threads {
@@ -227,6 +233,44 @@ func (s *studioState) setSynthesis(threadID, runID, text string) {
 		for i := range th.Turns {
 			if th.Turns[i].RunID == runID {
 				th.Turns[i].Synthesis = clean
+				th.Turns[i].SynthesisSHA16 = sha16
+				th.UpdatedAt = time.Now().UTC()
+				s.saveThreadsLocked()
+				return
+			}
+		}
+	}
+}
+
+func (s *studioState) appendEnvelope(threadID, runID string, env protocol.Envelope) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, th := range s.threads {
+		if threadID != "" && th.ID != threadID {
+			continue
+		}
+		for i := len(th.Turns) - 1; i >= 0; i-- {
+			if runID == "" || th.Turns[i].RunID == runID {
+				if len(th.Turns[i].Envelopes) < 120 {
+					th.Turns[i].Envelopes = append(th.Turns[i].Envelopes, env)
+					s.saveThreadsLocked()
+				}
+				return
+			}
+		}
+	}
+}
+
+func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, th := range s.threads {
+		if th.ID != threadID {
+			continue
+		}
+		for i := range th.Turns {
+			if th.Turns[i].RunID == runID {
+				th.Turns[i].Votes = votes
 				th.UpdatedAt = time.Now().UTC()
 				s.saveThreadsLocked()
 				return
@@ -270,6 +314,8 @@ func (s *studioState) getThread(id string) *studioThread {
 			for i, t := range th.Turns {
 				t.Seats = append([]threadSeatTurn(nil), t.Seats...)
 				t.Critiques = append([]threadSeatTurn(nil), t.Critiques...)
+				t.Votes = append([]seatVoteRecord(nil), t.Votes...)
+				t.Envelopes = append([]protocol.Envelope(nil), t.Envelopes...)
 				t.Files = append([]string(nil), t.Files...)
 				cp.Turns[i] = t
 			}

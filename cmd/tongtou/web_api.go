@@ -190,7 +190,7 @@ func (a *webApp) mcpSnippets() (any, error) {
 
 func bodyLimit(path string) int64 {
 	switch {
-	case path == "/api/v1/stream" || path == "/api/v1/synthesize" || path == "/api/v1/crossexam":
+	case path == "/api/v1/stream" || path == "/api/v1/synthesize" || path == "/api/v1/crossexam" || path == "/api/v1/handoff":
 		return 512 << 10
 	case strings.HasPrefix(path, "/api/v1/run/"):
 		return 256 << 10

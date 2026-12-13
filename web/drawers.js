@@ -20,6 +20,31 @@ function renderDiffView(diffText) {
   return pre;
 }
 
+function renderBusDrawer(container, envelopes) {
+  const list = Array.isArray(envelopes) ? envelopes : [];
+  if (!list.length) {
+    container.replaceChildren(el('p', 'muted small', [
+      '当前轮次暂无跨席信封记录。发送多席任务、执行全员交叉定盘或点面板内的“⇄ 转交质询”后，所有经 pkg/protocol.Envelope 校验的点对点与广播消息都会在此实时呈现。',
+      'No cross-seat envelopes yet. Run a multi-seat turn, convergence, or seat-to-seat handoff to inspect protocol.Envelope traffic.'
+    ]));
+    return;
+  }
+  container.replaceChildren(
+    el('p', 'drawer-lead', [
+      `共记录 ${list.length} 条经 pkg/protocol (v1) 严格校验的多向通信信封（含广播 * 与席间点对点路由，均已通过 P3 禁出与控制字符门禁）：`,
+      `${list.length} validated pkg/protocol (v1) multi-directional envelopes (broadcast & point-to-point):`
+    ]),
+    el('div', 'stack-sm', ...list.map(env => el('div', 'drawer-card stack-xs',
+      el('div', 'row spread',
+        el('div', 'row-sm',
+          el('code', 'badge-pill good', env.kind),
+          el('strong', 'mono-sm', `${env.from_seat} → ${env.to_seat}`)),
+        el('code', 'muted xs', env.stage_id)),
+      el('p', 'small no-margin', env.summary.slice(0, 260) + (env.summary.length > 260 ? '…' : '')),
+      el('code', 'muted xs', `id=${env.envelope_id} · sha256=${(env.artifact_sha256 || '').slice(0, 16)}`))))
+  );
+}
+
 export function renderWorkspaceDrawer(container, ctx) {
   const ws = ctx.workspace || {};
   const pathInput = el('input', 'input-sm');
@@ -110,6 +135,9 @@ export function createDrawerController(ctx) {
     } else if (kind === 'guide') {
       title.replaceChildren(el('span', '', ['一窗三屏快速指南与快捷键', 'Quick Guide & Shortcuts']));
       renderGuideDrawer(body);
+    } else if (kind === 'bus') {
+      title.replaceChildren(el('span', '', ['多人多向通信信封总线 (pkg/protocol v1)', 'Multi-Directional Envelope Bus (protocol v1)']));
+      renderBusDrawer(body, arg);
     }
   };
 

@@ -12,12 +12,14 @@ import (
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/observe"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 type streamSeatReq struct {
-	Role  string `json:"role"`
-	Route string `json:"route"`
-	Model string `json:"model,omitempty"`
+	Role   string `json:"role"`
+	Route  string `json:"route"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 type streamRequest struct {
@@ -48,39 +50,6 @@ func (s *sseWriter) send(event string, payload any) {
 	defer s.mu.Unlock()
 	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, b)
 	s.flush.Flush()
-}
-
-func computeIndependenceGrade(models []studioModel, seats []streamSeatReq) string {
-	if len(seats) <= 1 {
-		return "solo"
-	}
-	byRoute := map[string]studioModel{}
-	for _, m := range models {
-		byRoute[m.Route] = m
-	}
-	allSim := true
-	providers := map[string]int{}
-	for _, st := range seats {
-		m := byRoute[st.Route]
-		if m.Provider != "simulated" {
-			allSim = false
-		}
-		providers[m.Provider]++
-	}
-	if allSim {
-		return "simulated"
-	}
-	if providers["simulated"] > 0 {
-		return "mixed_demo"
-	}
-	leadProv := byRoute[seats[0].Route].Provider
-	if providers[leadProv] > 1 {
-		return "same_vendor_warning"
-	}
-	if len(providers) == len(seats) {
-		return "cross_vendor_independent"
-	}
-	return "assisted_review"
 }
 
 func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
@@ -190,12 +159,17 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	if locale == "" {
 		locale = a.locale
 	}
-	grade := computeIndependenceGrade(models, in.Seats)
+	grade := evaluateProvenanceGrade(models, in.Seats)
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
+
+	var initEnvelopes []protocol.Envelope
+	if briefEnv, ok := mintBusEnvelope(runID, "brief", "user", "*", "brief", cleanPrompt); ok {
+		initEnvelopes = append(initEnvelopes, briefEnv)
+	}
 
 	metaSeats := make([]map[string]string, len(in.Seats))
 	for i, st := range in.Seats {
@@ -204,8 +178,12 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		if mdl == "" {
 			mdl = m.ActiveModel
 		}
+		eff := st.Effort
+		if eff == "" {
+			eff = m.DefaultEffort
+		}
 		metaSeats[i] = map[string]string{
-			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl,
+			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff,
 		}
 	}
 	sse.send("meta", map[string]any{
@@ -221,6 +199,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		"seats":              metaSeats,
 	})
 	sse.send("phase", map[string]any{"phase": "draft", "step": 1})
+	for _, env := range initEnvelopes {
+		sse.send("envelope", env)
+	}
 
 	results := make([]threadSeatTurn, len(in.Seats))
 	var wg sync.WaitGroup
@@ -230,6 +211,10 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		mdl := seat.Model
 		if mdl == "" {
 			mdl = m.ActiveModel
+		}
+		eff := seat.Effort
+		if eff == "" {
+			eff = m.DefaultEffort
 		}
 		wg.Add(1)
 		go func() {
@@ -241,12 +226,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				a.studio.clearSeatCancel(runID, seat.Role)
 			}()
 			started := time.Now()
-			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl})
+			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff})
 			var outBuf, reasonBuf strings.Builder
 			err := a.execSeatStream(seatCtx, seatExecSpec{
 				Role:       seat.Role,
 				Route:      seat.Route,
 				Model:      mdl,
+				Effort:     eff,
 				System:     roleSystemPrompt(seat.Role, mode, locale),
 				Prompt:     outboundPrompt,
 				History:    priorByRole[seat.Role],
@@ -282,12 +268,18 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				Route:     seat.Route,
 				Label:     m.Label,
 				Model:     mdl,
+				Effort:    eff,
 				Provider:  m.Provider,
 				Status:    status,
 				Reasoning: reasonBuf.String(),
 				Output:    outBuf.String(),
 				Error:     errMsg,
 				ElapsedMS: elapsed,
+			}
+			if status == "done" && outBuf.Len() > 0 {
+				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", outBuf.String()); ok {
+					sse.send("envelope", pEnv)
+				}
 			}
 			sse.send("seat_done", map[string]any{
 				"role":       seat.Role,
@@ -305,6 +297,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			complete = false
 		}
 	}
+	for _, sr := range results {
+		if sr.Status == "done" && sr.Output != "" {
+			if pEnv, ok := mintBusEnvelope(runID, "draft", sr.Role, "*", "proposal", sr.Output); ok {
+				initEnvelopes = append(initEnvelopes, pEnv)
+			}
+		}
+	}
 	turn := threadTurn{
 		ID:        "turn-" + rand.Text()[:10],
 		RunID:     runID,
@@ -316,12 +315,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Grade:     grade,
 		CreatedAt: time.Now().UTC(),
 		Seats:     results,
+		Envelopes: initEnvelopes,
 	}
 	th := a.studio.upsertTurn(threadID, mode, turn)
 	if in.Pipeline == "converge" && len(results) > 1 && complete && r.Context().Err() == nil {
 		a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, results, byRoute)
 	}
 	a.recordStreamAuditAndSeal(runID, cleanPrompt, grade, complete, results)
+	a.saveEncryptedWebTranscript(runID, cleanPrompt, results, complete)
 
 	sse.send("done", map[string]any{
 		"thread_id":          th.ID,

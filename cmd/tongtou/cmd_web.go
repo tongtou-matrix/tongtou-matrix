@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -309,6 +310,25 @@ func openWorkbench(link string) {
 	}()
 }
 
+const defaultWebAddr = "127.0.0.1:17788"
+
+func loadOrSaveWebToken(stateDir, fallback string) string {
+	if stateDir == "" {
+		return fallback
+	}
+	p := filepath.Join(stateDir, "web.token")
+	if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 && info.Mode().Perm()&0077 == 0 {
+		if raw, err := os.ReadFile(p); err == nil {
+			tok := strings.TrimSpace(string(raw))
+			if len(tok) == 64 && hexDigest.MatchString(tok) {
+				return tok
+			}
+		}
+	}
+	_ = os.WriteFile(p, []byte(fallback+"\n"), 0600)
+	return fallback
+}
+
 func runWeb(args []string) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -316,7 +336,7 @@ func runWeb(args []string) error {
 	worktree := fs.String("worktree", "", "optional read-only root")
 	metered := fs.Bool("allow-metered", false, "allow explicitly priced routes")
 	autoOpen := fs.Bool("open", false, "open in a local browser when interactive")
-	addr := fs.String("addr", "127.0.0.1:0", "loopback listen address")
+	addr := fs.String("addr", defaultWebAddr, "loopback listen address")
 	locale := fs.String("locale", "en", "en or zh-CN")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -327,6 +347,12 @@ func runWeb(args []string) error {
 	if *locale != "en" && *locale != "zh-CN" {
 		return errors.New("locale must be en or zh-CN")
 	}
+	addrExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "addr" {
+			addrExplicit = true
+		}
+	})
 	cleanAddr, err := validListenAddr(*addr)
 	if err != nil {
 		return err
@@ -335,7 +361,11 @@ func runWeb(args []string) error {
 	if err != nil {
 		return err
 	}
+	app.token = loadOrSaveWebToken(app.state.dir, app.token)
 	listener, err := net.Listen("tcp", cleanAddr)
+	if err != nil && !addrExplicit {
+		listener, err = net.Listen("tcp", "127.0.0.1:0")
+	}
 	if err != nil {
 		return err
 	}

@@ -28,12 +28,22 @@ type seatExecSpec struct {
 	Role       string
 	Route      string
 	Model      string
+	Effort     string
 	System     string
 	Prompt     string
 	History    []chatMessage
 	Permission string // "read_only" | "workspace"
 	WorkDir    string
 	Locale     string
+}
+
+func validEffort(e string) string {
+	switch strings.ToLower(strings.TrimSpace(e)) {
+	case "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(e))
+	default:
+		return ""
+	}
 }
 
 type deltaFunc func(chunk string, reasoning bool)
@@ -165,11 +175,17 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 	msgs = append(msgs, spec.History...)
 	msgs = append(msgs, chatMessage{Role: "user", Content: spec.Prompt})
 
-	payload, err := json.Marshal(map[string]any{
+	reqMap := map[string]any{
 		"model":    model,
 		"messages": msgs,
 		"stream":   true,
-	})
+	}
+	if eff := validEffort(spec.Effort); eff != "" && (strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4") || strings.HasPrefix(model, "grok-4")) {
+		if eff == "low" || eff == "medium" || eff == "high" {
+			reqMap["reasoning_effort"] = eff
+		}
+	}
+	payload, err := json.Marshal(reqMap)
 	if err != nil {
 		return err
 	}
@@ -265,6 +281,15 @@ func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error 
 	zh := spec.Locale == "zh-CN"
 	var text string
 	switch {
+	case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
+		emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 已逐项核对综合定盘稿口径 A 指纹，全部争议已消解归零，同意签批封存。", false)
+		return nil
+	case strings.Contains(spec.Prompt, "点对点席间质询") || strings.Contains(spec.Prompt, "Direct Seat-to-Seat Handoff"):
+		if zh {
+			text = "**[点对点席间回应 · `" + spec.Role + "`]**\n- 已收到转交意见并完成独立交叉核对：核心论点成立，建议在边界校验处同步补齐单元测试断言即可合入。"
+		} else {
+			text = "**[Direct Peer Reply · `" + spec.Role + "`]**\n- Verified the handed-off finding: core claim holds; add a boundary regression assertion before merging."
+		}
 	case strings.Contains(spec.Prompt, "第三阶") || strings.Contains(spec.Prompt, "Phase 3"):
 		if zh {
 			text = "### 一、最终一致决议（Verdict · 0 阻塞分歧）\n\n经三席独立盲写与第二阶交叉质询，各方对核心架构与安全边界达成 **100% 无异议一致结论**：采用高内聚消费方窄接口 + 流式并发 + 本机零遥测闭环。\n\n### 二、已消解的关键分歧与采纳修正\n- **采纳审席 A 修正**：补齐中途 `Stop` 取消信号传递与大文件 `48 KiB` 安全截断边界。\n- **采纳审席 B 修正**：所有会话持久化前强制走脱敏清洗，临时密钥仅驻留服务内存。\n\n### 三、按序执行清单（Checklist）\n1. 运行 `go test -race -count=1 ./...` 确认全包并发零竞态\n2. 点击顶部 **封存证明** 生成本机 Ed25519 数字封条\n3. 点击 **导出 .md** 归档完整三阶评审纪要"

@@ -67,7 +67,14 @@ async function start() {
   const shell = find('shell');
   const railToggle = find('rail-toggle');
   railToggle.replaceChildren(icon('panelLeft'));
+  localize(railToggle, 'title', ['折叠左侧边栏 (⌘B)', 'Collapse sidebar (⌘B)']);
   railToggle.onclick = () => shell.classList.toggle('rail-collapsed');
+  window.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      shell.classList.toggle('rail-collapsed');
+    }
+  });
 
   applyTheme('dark');
   localize(find('locale'), 'aria-label', ['切换语言', 'Switch language']);

@@ -15,6 +15,39 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
+func resolveAGYModelSlug(model, effort string) string {
+	if model == "" {
+		return ""
+	}
+	for _, sfx := range []string{"-low", "-medium", "-high", "-xhigh", "-max"} {
+		if strings.HasSuffix(model, sfx) {
+			return model
+		}
+	}
+	bases := map[string]string{
+		"gemini-4-neon":     "high",
+		"gemini-4-carbon":   "high",
+		"gemini-4-hydrogen": "high",
+		"gemini-4-argon":    "high",
+		"claude-sonnet-5-5": "medium",
+		"claude-opus-5-5":   "medium",
+	}
+	if defEff, ok := bases[model]; ok {
+		eff := effort
+		if eff == "" {
+			eff = defEff
+		}
+		if model != "gemini-4-hydrogen" && eff == "xhigh" {
+			eff = "high"
+		}
+		if model != "claude-sonnet-5-5" && eff == "max" {
+			eff = "high"
+		}
+		return model + "-" + eff
+	}
+	return model
+}
+
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true}
 	if !allowed[name] {
@@ -32,19 +65,26 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 	if model != "" && !modelName.MatchString(model) {
 		return errors.New("invalid model name")
 	}
+	effort := validEffort(spec.Effort)
 
 	var args []string
 	jsonMode := true
 	switch name {
 	case "agy":
 		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands"}
-		if model != "" {
-			args = append(args, "--model", model)
+		resolved := resolveAGYModelSlug(model, effort)
+		if resolved != "" {
+			args = append(args, "--model", resolved)
+		} else if effort != "" {
+			args = append(args, "--effort", effort)
 		}
 	case "grok":
 		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
 		if model != "" {
 			args = append(args, "-m", model)
+		}
+		if effort == "low" || effort == "medium" || effort == "high" {
+			args = append(args, "--reasoning-effort", effort)
 		}
 		if spec.WorkDir != "" {
 			args = append(args, "--cwd", spec.WorkDir)
@@ -54,16 +94,22 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 		if model != "" {
 			args = append(args, "--model", model)
 		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
+		}
 	case "codex":
 		sandbox := "read-only"
 		if spec.Permission == "workspace" {
 			sandbox = "workspace-write"
 		}
-		args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`, "--"}
+		args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`}
 		if model != "" {
-			args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`, "-m", model, "--"}
+			args = append(args, "-m", model)
 		}
-		args = append(args, fullPrompt)
+		if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
+			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
+		}
+		args = append(args, "--", fullPrompt)
 	case "gemini":
 		jsonMode = false
 		args = []string{"-p", fullPrompt}

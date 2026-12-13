@@ -1541,7 +1541,25 @@ html, body {
 :root[data-theme="light"] #toast.danger,
 :root[data-theme="morandi"] #toast.danger { background: #fff1f2; color: #be123c; }
 
-/* Per-Pane Ultra-Slim Direct Input Bar (Independent Async Chat) */
+/* Per-Pane Ultra-Slim Direct Input Bar + Live Quota Status Pill */
+.pane-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-pane);
+  color: var(--text-muted);
+  font: 500 11px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pane-quota-pill.is-good { color: var(--good); border-color: rgba(16, 185, 129, 0.32); }
+.pane-quota-pill.is-warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.42); }
+.pane-quota-pill.is-bad  { color: var(--bad);  border-color: rgba(244, 63, 94, 0.45); }
+
 .pane-foot {
   display: flex;
   align-items: flex-end;

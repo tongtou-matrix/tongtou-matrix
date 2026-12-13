@@ -247,6 +247,7 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 		}
 		return fmt.Errorf("%s HTTP %d: %s", preset.Name, resp.StatusCode, snippet)
 	}
+	a.studio.recordHTTPQuotaHeaders(preset.Name, resp.Header, (len(payload)+3)/4)
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))

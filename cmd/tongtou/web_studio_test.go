@@ -313,4 +313,10 @@ func TestKeyVaultDynamicScrubAndSelfCheck(t *testing.T) {
 	if pw.Code != 200 || len(vault.items) != 0 {
 		t.Fatalf("panic wipe failed: %d vault=%v", pw.Code, vault.items)
 	}
+
+	// Quotas endpoint must return read-only per-route quota metadata cleanly
+	qr := webRequest(appReload, "/api/v1/quotas", appReload.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	if qr.Code != 200 || !strings.Contains(qr.Body.String(), `"cli:grok"`) || !strings.Contains(qr.Body.String(), `"local:ollama"`) {
+		t.Fatalf("quotas endpoint failed: %d %s", qr.Code, qr.Body.String())
+	}
 }

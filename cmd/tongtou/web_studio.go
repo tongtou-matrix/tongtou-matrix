@@ -27,6 +27,7 @@ type studioState struct {
 	stateDir        string
 	workspace       string
 	creds           map[string]sessionCred
+	usage           map[string]providerRuntimeUsage
 	vault           keyVaultBackend
 	threads         []*studioThread
 	pendingSessions map[string]string
@@ -53,6 +54,7 @@ func newStudioState(worktree, stateDir string) *studioState {
 		stateDir:        stateDir,
 		workspace:       ws,
 		creds:           make(map[string]sessionCred),
+		usage:           make(map[string]providerRuntimeUsage),
 		pendingSessions: make(map[string]string),
 		streamSem:       make(chan struct{}, 4),
 		seatCancels:     make(map[string]context.CancelFunc),
@@ -237,6 +239,7 @@ func (s *studioState) clearKey(name string) {
 
 func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/models", a.serveModels)
+	mux.HandleFunc("GET /api/v1/quotas", a.serveQuotas)
 	mux.HandleFunc("POST /api/v1/session/keys", a.serveSetSessionKey)
 	mux.HandleFunc("DELETE /api/v1/session/keys", a.serveClearSessionKey)
 	mux.HandleFunc("GET /api/v1/security/selfcheck", a.serveSecuritySelfCheck)

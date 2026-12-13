@@ -171,6 +171,8 @@ export function createWorkbench(ctx) {
   let masterStreaming = false;
   let masterAbortCtrl = null;
   let seatConfig = pickDefaults(ctx.models);
+  let quotaMap = {};
+  let leadCtxPct = 0;
 
   function anySeatBusy() {
     return masterStreaming || SEAT_SPECS.some(s => Boolean(paneUI[s.role]?.busy));
@@ -694,6 +696,8 @@ export function createWorkbench(ctx) {
 
     const streamBox = el('div', 'pane-stream');
 
+    const paneQuota = el('span', 'pane-quota-pill');
+    paneQuota.hidden = true;
     const paneInput = el('textarea', 'pane-direct-input');
     paneInput.rows = 1;
     localize(paneInput, 'placeholder', [
@@ -703,7 +707,7 @@ export function createWorkbench(ctx) {
     const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
     paneSendBtn.type = 'button';
     localize(paneSendBtn, 'title', [`单独发送给 ${spec.short[0]} (Enter)`, `Send directly to ${spec.short[1]} (Enter)`]);
-    const paneFoot = el('div', 'pane-foot', paneInput, paneSendBtn);
+    const paneFoot = el('div', 'pane-foot', paneQuota, paneInput, paneSendBtn);
 
     const head = el('div', 'pane-head',
       el('div', 'pane-head-left',
@@ -729,6 +733,7 @@ export function createWorkbench(ctx) {
       const m = ctx.models.find(x => x.route === cur.route);
       setupBtn.hidden = !m || m.ready;
       setupBtn.onclick = () => ctx.drawer.open('models', m?.name || '');
+      renderPaneQuota(spec.role);
     };
 
     routeSel.onchange = () => {
@@ -753,7 +758,7 @@ export function createWorkbench(ctx) {
 
     const uiState = {
       el: paneEl, routeSel, modelSel, effortSel, setupBtn, fontBadge, statusBadge, stopSeatBtn,
-      copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneInput, paneSendBtn,
+      copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneQuota, paneInput, paneSendBtn,
       lastText: '', syncControls, busy: false, activeRunId: '', soloAbort: null,
       setBusy(active, runId = '') {
         uiState.busy = active;
@@ -864,8 +869,50 @@ export function createWorkbench(ctx) {
     renderPaneEmpty(spec.role);
     stage.append(paneEl);
   }
+  function renderPaneQuota(role) {
+    const ui = paneUI[role];
+    if (!ui?.paneQuota) return;
+    const cfg = seatConfig[role];
+    // If lead selected AGY built-in Claude variant directly under cli:agy, show Claude bucket too
+    let lookupRoute = cfg.route;
+    if (cfg.route === 'cli:agy' && (cfg.model || '').startsWith('claude')) {
+      lookupRoute = quotaMap['cli:agy-claude'] ? 'cli:agy-claude' : 'cli:agy';
+    }
+    const q = quotaMap[lookupRoute];
+    if (!q) {
+      if (role === 'lead' && leadCtxPct > 0) {
+        ui.paneQuota.hidden = false;
+        ui.paneQuota.className = 'pane-quota-pill' + (leadCtxPct >= 55 ? ' is-warn' : '');
+        ui.paneQuota.textContent = `ctx ${leadCtxPct}%`;
+        ui.paneQuota.title = t('主写席当前上下文水位（满 60% 自动收口压缩）', 'Lead context watermark (auto-compacts at 60%)');
+        return;
+      }
+      ui.paneQuota.hidden = true;
+      return;
+    }
+    ui.paneQuota.hidden = false;
+    const pct = q.used_pct_max || 0;
+    const tone = pct >= 85 ? ' is-bad' : (pct >= 60 ? ' is-warn' : ' is-good');
+    ui.paneQuota.className = 'pane-quota-pill' + tone;
+    const prefix = role === 'lead' ? `ctx ${leadCtxPct || 0}% | ` : '';
+    ui.paneQuota.textContent = prefix + t(q.badge_zh, q.badge_en);
+    ui.paneQuota.title = t(q.detail_zh || q.badge_zh, q.detail_en || q.badge_en);
+  }
+
+  async function refreshQuotas() {
+    try {
+      const qPath = '/quotas' + (currentThreadId ? '?thread_id=' + encodeURIComponent(currentThreadId) : '');
+      const res = await api(qPath);
+      quotaMap = res.quotas || {};
+      leadCtxPct = res.lead_ctx_pct || 0;
+      for (const spec of SEAT_SPECS) renderPaneQuota(spec.role);
+    } catch {}
+  }
+
   stage.append(splitter);
   setFocusedPane('lead');
+  refreshQuotas();
+  setInterval(refreshQuotas, 45000);
 
   // --- Bottom Floating Command Composer + @File Picker ---
   const inputEl = el('textarea', 'composer-input');
@@ -1090,6 +1137,7 @@ export function createWorkbench(ctx) {
           btnSeal.hidden = false;
           btnExport.hidden = false;
           await refreshCurrentThreadSnapshot();
+          refreshQuotas();
           ctx.refreshThreads(currentThreadId);
         }
       }, localAbort.signal);
@@ -1380,6 +1428,7 @@ export function createWorkbench(ctx) {
           btnExport.hidden = false;
           if (pipeline === 'converge') setPhaseStep(5);
           await refreshCurrentThreadSnapshot();
+          refreshQuotas();
           ctx.refreshThreads(currentThreadId);
         }
       }, localAbort.signal);
@@ -1457,6 +1506,7 @@ export function createWorkbench(ctx) {
         done: async () => {
           setPhaseStep(5);
           await refreshCurrentThreadSnapshot();
+          refreshQuotas();
           ctx.refreshThreads(currentThreadId);
           notify(['已完成全员交叉质询、口径 A 综合与全席签批', 'Multi-directional convergence & sign-off complete']);
         }
@@ -1499,6 +1549,7 @@ export function createWorkbench(ctx) {
         done: async () => {
           paneUI.lead.lastText = raw;
           await refreshCurrentThreadSnapshot();
+          refreshQuotas();
           ctx.refreshThreads(currentThreadId);
           notify(['已完成三席一致综合结论', 'Consensus synthesis complete']);
         }
@@ -1643,6 +1694,8 @@ export function createWorkbench(ctx) {
     attachedFiles = [];
     renderAttachedChips();
     lifecycle.reset();
+    leadCtxPct = 0;
+    refreshQuotas();
     syncBusToCtx();
     setPhaseStep(0);
     btnCross.hidden = true;
@@ -1715,6 +1768,7 @@ export function createWorkbench(ctx) {
     }
     syncBusToCtx();
     lifecycle.update(thread.lifecycle || null);
+    refreshQuotas();
     btnCross.hidden = mode === 'solo' || !lastRunId || lastHadSynth;
     btnSynth.hidden = mode === 'solo' || !lastRunId || lastHadSynth;
     btnSeal.hidden = !lastRunId;

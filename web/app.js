@@ -11,17 +11,25 @@ const THEMES = [
   { id: 'morandi', icon: 'palette', name: ['护眼莫兰迪', 'Morandi'] }
 ];
 
+const THEME_KEY = 'tongtou_theme_v1';
 let currentThemeIdx = 0;
+let syncToolbarTheme = null;
 
 function applyTheme(themeId) {
   const idx = THEMES.findIndex(x => x.id === themeId);
   currentThemeIdx = idx >= 0 ? idx : 0;
   const cur = THEMES[currentThemeIdx];
   document.documentElement.dataset.theme = cur.id;
+  try { localStorage.setItem(THEME_KEY, cur.id); } catch {}
   const button = find('theme');
   localize(button, 'title', ['点击切换主题（黑曜 / 亮色 / 莫兰迪）', 'Cycle theme (Obsidian / Daylight / Morandi)']);
   button.replaceChildren(icon(cur.icon), el('span', '', cur.name));
-  button.onclick = () => applyTheme(THEMES[(currentThemeIdx + 1) % THEMES.length].id);
+  button.onclick = () => cycleTheme();
+  syncToolbarTheme?.(cur);
+}
+
+function cycleTheme() {
+  applyTheme(THEMES[(currentThemeIdx + 1) % THEMES.length].id);
 }
 
 function renderWorkspaceCard(ws, onOpen) {
@@ -80,7 +88,9 @@ async function start() {
     }
   });
 
-  applyTheme('dark');
+  let savedTheme = 'dark';
+  try { savedTheme = localStorage.getItem(THEME_KEY) || 'dark'; } catch {}
+  applyTheme(savedTheme);
   localize(find('locale'), 'aria-label', ['切换语言', 'Switch language']);
   find('locale').onclick = () => {
     setLanguage(t('en', 'zh-CN'));
@@ -105,6 +115,9 @@ async function start() {
     workspace: wsResp,
     history: historyResp,
     drawer: null,
+    cycleTheme,
+    getCurrentTheme: () => THEMES[currentThemeIdx],
+    onThemeSync: fn => { syncToolbarTheme = fn; fn(THEMES[currentThemeIdx]); },
     openPalette: () => palette?.open(),
     isPaletteOpen: () => palette?.isOpen(),
     updateModels: next => {

@@ -395,16 +395,13 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thread turn not found", 404)
 		return
 	}
-	var target *threadTurn
-	for i := len(th.Turns) - 1; i >= 0; i-- {
-		if in.RunID == "" || th.Turns[i].RunID == in.RunID {
-			target = &th.Turns[i]
-			break
-		}
-	}
+	target, synthSeats := collectThreadMultiSeatDrafts(th, in.RunID)
 	if target == nil {
 		http.Error(w, "run not found", 404)
 		return
+	}
+	if len(synthSeats) == 0 {
+		synthSeats = target.Seats
 	}
 	flush, ok := w.(http.Flusher)
 	if !ok {
@@ -419,8 +416,8 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route := in.Route
-	if route == "" && len(target.Seats) > 0 {
-		route = target.Seats[0].Route
+	if route == "" && len(synthSeats) > 0 {
+		route = synthSeats[0].Route
 	}
 	locale := in.Locale
 	if locale == "" {
@@ -434,7 +431,7 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	}
 	b.WriteString(target.Prompt)
 	b.WriteString("\n\n")
-	for _, s := range target.Seats {
+	for _, s := range synthSeats {
 		if s.Output == "" {
 			continue
 		}

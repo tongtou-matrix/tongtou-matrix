@@ -281,6 +281,14 @@ export function createWorkbench(ctx) {
   localize(btnGit, 'title', ['查看或切换当前项目目录与未提交 Git 代码差异', 'Inspect active workspace and uncommitted Git diff']);
   btnGit.onclick = () => ctx.drawer.open('workspace');
 
+  const btnThemeTop = el('button', 'tool-btn');
+  btnThemeTop.type = 'button';
+  localize(btnThemeTop, 'title', ['切换屏幕颜色主题（黑曜暗色 / 极简亮色 / 护眼莫兰迪）', 'Switch color theme (Obsidian / Daylight / Morandi)']);
+  btnThemeTop.onclick = () => ctx.cycleTheme?.();
+  ctx.onThemeSync?.(cur => {
+    btnThemeTop.replaceChildren(icon(cur.icon), el('span', '', cur.name));
+  });
+
   const btnCmdK = el('button', 'tool-btn cmdk-btn', icon('search'), el('kbd', 'kbd-inline', '⌘K'));
   btnCmdK.type = 'button';
   localize(btnCmdK, 'title', ['全局命令面板 (⌘K)', 'Command Palette (⌘K)']);
@@ -309,7 +317,7 @@ export function createWorkbench(ctx) {
       lampPill,
       phaseBar,
       lifecycle.pill),
-    el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnCmdK, btnHelp)
+    el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnThemeTop, btnCmdK, btnHelp)
   );
 
   function updateLamp(gradeOverride = '') {
@@ -997,6 +1005,10 @@ export function createWorkbench(ctx) {
   rootEl.replaceChildren(lifecycle.stepBar, stage, composerBar);
   applyMode('trio');
 
+  function countDistinctPaneReplies() {
+    return activeRoles().filter(r => Boolean(paneUI[r]?.lastText?.trim())).length;
+  }
+
   function abortAllStreams() {
     masterAbortCtrl?.abort();
     for (const spec of SEAT_SPECS) {
@@ -1066,6 +1078,19 @@ export function createWorkbench(ctx) {
           paneUI[toRole].setBusy(false);
           if (ev.status === 'done') paneUI[toRole].lastText = blk.raw;
           else if (ev.error) blk.mdBody.append(el('div', 'pane-error', ev.error));
+        },
+        lifecycle: lc => lifecycle.update(lc),
+        done: async info => {
+          currentThreadId = info.thread_id || currentThreadId;
+          lastRunId = info.run_id || lastRunId;
+          if (mode !== 'solo' && countDistinctPaneReplies() >= 2) {
+            btnCross.hidden = false;
+            btnSynth.hidden = false;
+          }
+          btnSeal.hidden = false;
+          btnExport.hidden = false;
+          await refreshCurrentThreadSnapshot();
+          ctx.refreshThreads(currentThreadId);
         }
       }, localAbort.signal);
     } catch (err) {
@@ -1347,7 +1372,7 @@ export function createWorkbench(ctx) {
           if (!fromPane || !lastRunId) lastRunId = info.run_id || lastRunId;
           currentThreadId = info.thread_id || currentThreadId;
           if (info.lifecycle) lifecycle.update(info.lifecycle);
-          if (seats.length > 1 && pipeline !== 'converge') {
+          if (pipeline !== 'converge' && mode !== 'solo' && (seats.length > 1 || countDistinctPaneReplies() >= 2)) {
             btnCross.hidden = false;
             btnSynth.hidden = false;
           }

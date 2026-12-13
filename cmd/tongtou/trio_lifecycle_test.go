@@ -164,4 +164,47 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 	if th == nil || len(th.Turns) != 2 {
 		t.Fatalf("expected 2 merged async turns in preminted thread, got %+v", th)
 	}
+
+	// 6. Point-to-point handoff persistence (FromSeat -> ToSeat) + cross-exam convergence across separate 1-seat turns
+	hoBody, _ := json.Marshal(map[string]any{
+		"thread_id": preminted,
+		"from_role": "lead",
+		"to_role":   "deputy_b",
+		"to_route":  "sim:offline",
+		"content":   "Please verify rollback safety of our modular boundary.",
+		"locale":    "zh-CN",
+	})
+	hoReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/handoff", bytes.NewReader(hoBody))
+	hoReq.Host = "127.0.0.1"
+	hoReq.Header.Set("X-Tongtou-Token", app.token)
+	hoReq.Header.Set("Content-Type", "application/json")
+	hoRec := httptest.NewRecorder()
+	handler.ServeHTTP(hoRec, hoReq)
+	if hoRec.Code != 200 {
+		t.Fatalf("handoff failed: %d %s", hoRec.Code, hoRec.Body.String())
+	}
+	thAfterHO := app.studio.getThread(preminted)
+	if len(thAfterHO.Turns) != 3 || len(thAfterHO.Turns[2].Envelopes) < 2 {
+		t.Fatalf("expected persisted handoff turn + protocol envelopes, got %+v", thAfterHO.Turns)
+	}
+
+	// Cross-examine across the 3 separate 1-seat turns (lead, deputy_a, deputy_b)
+	cxBody, _ := json.Marshal(map[string]any{"thread_id": preminted, "locale": "zh-CN"})
+	cxReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/crossexam", bytes.NewReader(cxBody))
+	cxReq.Host = "127.0.0.1"
+	cxReq.Header.Set("X-Tongtou-Token", app.token)
+	cxReq.Header.Set("Content-Type", "application/json")
+	cxRec := httptest.NewRecorder()
+	handler.ServeHTTP(cxRec, cxReq)
+	if cxRec.Code != 200 || !strings.Contains(cxRec.Body.String(), "event: votes") {
+		t.Fatalf("cross-exam across async 1-seat turns failed: %d %s", cxRec.Code, cxRec.Body.String())
+	}
+
+	// Fail-closed vote gate check
+	if allVotesZeroBlocker([]seatVoteRecord{{Role: "lead", Verdict: "ACCEPT", Blockers: 0}, {Role: "deputy_a", Verdict: "CONTEST", Blockers: 1}}, nil) {
+		t.Fatal("CONTEST vote must not pass zero-blocker gate")
+	}
+	if allVotesZeroBlocker([]seatVoteRecord{{Role: "lead", Verdict: "ACCEPT", Blockers: 0}}, []string{"求同存异"}) {
+		t.Fatal("semantic evasion phrase must not pass zero-blocker gate")
+	}
 }

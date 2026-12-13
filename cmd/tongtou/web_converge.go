@@ -245,7 +245,83 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("envelope", vEnv)
 	}
 
-	// Phase 4: All active seats cast explicit sign-off vote bound to Caliber-A sha256_16
+	votes := a.pollSignOffVotes(ctx, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
+	if !allVotesZeroBlocker(votes, evasions) && ctx.Err() == nil {
+		// Same-turn re-negotiation round to eliminate remaining blockers / semantic evasions
+		sse.send("phase", map[string]any{"phase": "verdict", "step": 3, "renegotiate": true})
+		sse.send("seat_start", map[string]any{"role": "lead", "route": lead.Route, "model": lead.Model, "phase": "verdict"})
+		rStarted := time.Now()
+		var revBuf strings.Builder
+		rErr := a.execSeatStream(ctx, seatExecSpec{
+			ThreadID: threadID, Role: "lead", Route: lead.Route, Model: lead.Model, Effort: lead.Effort,
+			System: "Resolve every contested blocker without punting choices and produce a zero-conflict Verdict.",
+			Prompt: renegotiatePrompt(locale, synthesis, votes, evasions), Permission: "read_only",
+			WorkDir: workDir, Locale: locale,
+		}, func(chunk string, reasoning bool) {
+			if !reasoning && revBuf.Len() < 2<<20 {
+				revBuf.WriteString(chunk)
+			}
+			sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict"})
+		})
+		if rErr == nil && revBuf.Len() > 0 {
+			synthesis = revBuf.String()
+			sha16, evasions = sealCaliberASynthesis(runID, synthesis)
+			sse.send("seat_done", map[string]any{"role": "lead", "status": "done", "elapsed_ms": time.Since(rStarted).Milliseconds(), "phase": "verdict", "sha256_16": sha16, "evasions": evasions})
+			a.studio.setSynthesis(threadID, runID, synthesis)
+			if vEnv2, ok := mintBusEnvelope(runID, "verdict-rev2", "lead", "*", "verdict", "sha256_16="+sha16+" "+synthesis); ok {
+				a.studio.appendEnvelope(threadID, runID, vEnv2)
+				sse.send("envelope", vEnv2)
+			}
+			votes = a.pollSignOffVotes(ctx, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
+		}
+	}
+	a.studio.setVotes(threadID, runID, votes)
+	sse.send("votes", map[string]any{"sha256_16": sha16, "votes": votes, "evasions": evasions})
+	if allVotesZeroBlocker(votes, evasions) {
+		lc := a.studio.closeSliceGovernance(threadID, synthesis, sha16, false)
+		sse.send("lifecycle", lc)
+	}
+}
+
+func allVotesZeroBlocker(votes []seatVoteRecord, evasions []string) bool {
+	if len(votes) == 0 || len(evasions) > 0 {
+		return false
+	}
+	for _, v := range votes {
+		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasions []string) string {
+	var b strings.Builder
+	if locale == "zh-CN" {
+		b.WriteString("进入【同轮续商归零修正】。上一版综合稿未获全席 0 异议通过，请逐条彻底消解以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n\n【待消解阻塞项】\n")
+	} else {
+		b.WriteString("Enter [Same-Turn Zero-Blocker Re-Negotiation]. Resolve every contested blocker and banned evasion phrase below without punting choices, and output the revised Consensus Verdict:\n\n[Open Blockers]\n")
+	}
+	for _, v := range votes {
+		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
+			b.WriteString("- " + v.Role + " (" + v.Verdict + "): " + v.Note + "\n")
+		}
+	}
+	if len(evasions) > 0 {
+		b.WriteString("- Semantic evasion lint caught: " + strings.Join(evasions, ", ") + "\n")
+	}
+	b.WriteString("\n【上一版综合稿】\n" + truncateUTF8(prevSynth, 5000))
+	return b.String()
+}
+
+func (a *webApp) pollSignOffVotes(
+	ctx context.Context,
+	sse *sseWriter,
+	threadID, runID, locale, workDir, sha16, synthesis string,
+	draftSeats []threadSeatTurn,
+	byRoute map[string]studioModel,
+) []seatVoteRecord {
+	lead := draftSeats[0]
 	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": sha16})
 	votes := make([]seatVoteRecord, len(draftSeats))
 	votes[0] = seatVoteRecord{Role: lead.Role, Label: lead.Label, Provider: lead.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, Note: "Lead synthesis sealed"}
@@ -262,16 +338,10 @@ func (a *webApp) runCrossExamAndVerdict(
 			defer voteWG.Done()
 			var vBuf strings.Builder
 			vErr := a.execSeatStream(ctx, seatExecSpec{
-				ThreadID:   threadID,
-				Role:       rev.Role,
-				Route:      rev.Route,
-				Model:      rev.Model,
-				Effort:     "low", // fast verification vote
-				System:     "Cast an explicit sign-off vote on the Caliber-A sealed synthesis.",
-				Prompt:     votePrompt(locale, sha16, truncateUTF8(synthesis, 6000)),
-				Permission: "read_only",
-				WorkDir:    workDir,
-				Locale:     locale,
+				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
+				Effort: "low", System: "Cast an explicit sign-off vote on the Caliber-A sealed synthesis.",
+				Prompt: votePrompt(locale, sha16, truncateUTF8(synthesis, 6000)), Permission: "read_only",
+				WorkDir: workDir, Locale: locale,
 			}, func(chunk string, reasoning bool) {
 				if !reasoning && vBuf.Len() < 8192 {
 					vBuf.WriteString(chunk)
@@ -290,10 +360,44 @@ func (a *webApp) runCrossExamAndVerdict(
 		}()
 	}
 	voteWG.Wait()
-	a.studio.setVotes(threadID, runID, votes)
-	sse.send("votes", map[string]any{"sha256_16": sha16, "votes": votes, "evasions": evasions})
-	lc := a.studio.closeSliceGovernance(threadID, synthesis, sha16, false)
-	sse.send("lifecycle", lc)
+	return votes
+}
+
+// collectThreadMultiSeatDrafts supports converging BOTH simultaneous multi-seat turns
+// AND separate per-pane async chats / point-to-point handoffs within the same thread.
+func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, []threadSeatTurn) {
+	if th == nil || len(th.Turns) == 0 {
+		return nil, nil
+	}
+	var target *threadTurn
+	for i := len(th.Turns) - 1; i >= 0; i-- {
+		if runID == "" || th.Turns[i].RunID == runID {
+			target = &th.Turns[i]
+			break
+		}
+	}
+	if target == nil {
+		target = &th.Turns[len(th.Turns)-1]
+	}
+	if len(target.Seats) >= 2 {
+		return target, target.Seats
+	}
+	latestByRole := map[string]threadSeatTurn{}
+	for _, turn := range th.Turns {
+		for _, st := range turn.Seats {
+			if st.Status == "done" && strings.TrimSpace(st.Output) != "" {
+				latestByRole[st.Role] = st
+			}
+		}
+	}
+	order := []string{"lead", "deputy_a", "deputy_b", "blade"}
+	var merged []threadSeatTurn
+	for _, r := range order {
+		if st, ok := latestByRole[r]; ok {
+			merged = append(merged, st)
+		}
+	}
+	return target, merged
 }
 
 func (a *webApp) findTurnPrompt(threadID, runID string) string {
@@ -323,14 +427,8 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thread not found", 404)
 		return
 	}
-	var target *threadTurn
-	for i := len(th.Turns) - 1; i >= 0; i-- {
-		if in.RunID == "" || th.Turns[i].RunID == in.RunID {
-			target = &th.Turns[i]
-			break
-		}
-	}
-	if target == nil || len(target.Seats) < 2 {
+	target, draftSeats := collectThreadMultiSeatDrafts(th, in.RunID)
+	if target == nil || len(draftSeats) < 2 {
 		http.Error(w, "multi-seat turn required for cross-examination", 400)
 		return
 	}
@@ -358,6 +456,6 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
-	a.runCrossExamAndVerdict(r.Context(), sse, th.ID, target.RunID, locale, a.studio.getWorkspace(), target.Seats, byRoute)
+	a.runCrossExamAndVerdict(r.Context(), sse, th.ID, target.RunID, locale, a.studio.getWorkspace(), draftSeats, byRoute)
 	sse.send("done", map[string]any{"ok": true, "thread_id": th.ID, "run_id": target.RunID})
 }

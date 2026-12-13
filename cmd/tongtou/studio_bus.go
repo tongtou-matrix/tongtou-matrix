@@ -239,8 +239,17 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
 
-	if env, ok := mintBusEnvelope(in.RunID, "handoff", in.FromRole, in.ToRole, "handoff", in.Content); ok {
-		a.studio.appendEnvelope(in.ThreadID, in.RunID, env)
+	runID := strings.TrimSpace(in.RunID)
+	if runID == "" {
+		runID = "run-" + rand.Text()[:16]
+	}
+	threadID := strings.TrimSpace(in.ThreadID)
+	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
+		threadID = "th-" + rand.Text()[:12]
+	}
+	var envs []protocol.Envelope
+	if env, ok := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", in.Content); ok {
+		envs = append(envs, env)
 		sse.send("envelope", env)
 	}
 
@@ -267,7 +276,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
 	err := a.execSeatStream(r.Context(), seatExecSpec{
-		ThreadID:   in.ThreadID,
+		ThreadID:   threadID,
 		Role:       in.ToRole,
 		Route:      in.ToRoute,
 		Model:      in.ToModel,
@@ -298,11 +307,34 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if outBuf.Len() > 0 {
-		if replyEnv, ok := mintBusEnvelope(in.RunID, "handoff-reply", in.ToRole, in.FromRole, "critique", outBuf.String()); ok {
-			a.studio.appendEnvelope(in.ThreadID, in.RunID, replyEnv)
+		if replyEnv, ok := mintBusEnvelope(runID, "handoff-reply", in.ToRole, in.FromRole, "critique", outBuf.String()); ok {
+			envs = append(envs, replyEnv)
 			sse.send("envelope", replyEnv)
 		}
 	}
+	var mLabel, mProv string
+	for _, m := range a.studio.models() {
+		if m.Route == in.ToRoute {
+			mLabel, mProv = m.Label, m.Provider
+			break
+		}
+	}
+	seatRes := []threadSeatTurn{{
+		Role: in.ToRole, Route: in.ToRoute, Label: mLabel, Model: in.ToModel, Effort: in.ToEffort,
+		Provider: mProv, Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(),
+		Error: errMsg, ElapsedMS: elapsed,
+	}}
+	handoffTitle := "[⇄ " + in.FromRole + " → " + in.ToRole + "] " + truncateTitle(body)
+	th := a.studio.upsertTurn(threadID, "trio", threadTurn{
+		ID: "turn-" + rand.Text()[:10], RunID: runID, Prompt: handoffTitle, Mode: "trio",
+		Pipeline: "handoff", Grade: "assisted_review", CreatedAt: time.Now().UTC(),
+		Seats: seatRes, Envelopes: envs,
+	})
+	lc := a.studio.recordTurnLifecycle(th.ID, body, "handoff", seatRes)
+	a.recordStreamAuditAndSeal(runID, handoffTitle, "assisted_review", status == "done", seatRes)
+	a.saveEncryptedWebTranscript(runID, handoffTitle, seatRes, status == "done")
+
 	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff"})
-	sse.send("done", map[string]any{"ok": true, "run_id": in.RunID})
+	sse.send("lifecycle", lc)
+	sse.send("done", map[string]any{"ok": true, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
 }

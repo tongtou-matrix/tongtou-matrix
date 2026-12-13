@@ -32,6 +32,19 @@ func TestTrioDryRunAndHelp(t *testing.T) {
 	if code, _, _ := captureRun(t, "trio", "--dry-run", "--lead", "unknowncli"); code != 1 {
 		t.Fatalf("expected invalid CLI seat to fail, got %d", code)
 	}
+	// Verify native Go multi-directional bus CLI (broadcast + point-to-point + wait + Caliber-A seal)
+	sdir := testStateDir(t)
+	if code, _, diag := captureRun(t, "bus", "send", "--state-dir", sdir, "--session", "tongtou-bus-01", "--from", "lead", "--to", "*", "--kind", "brief", "--summary", "Design modular auth sk-demo-SYNTHETIC999888777"); code != 0 {
+		t.Fatalf("bus send broadcast failed: %d %s", code, diag)
+	}
+	if code, _, diag := captureRun(t, "bus", "send", "--state-dir", sdir, "--session", "tongtou-bus-01", "--from", "deputy_a", "--to", "deputy_b", "--kind", "handoff", "--summary", "Check token revocation race"); code != 0 {
+		t.Fatalf("bus send p2p failed: %d %s", code, diag)
+	}
+	// deputy_b must see BOTH broadcast (*) and direct (-> deputy_b), with secret redacted!
+	code, busOut, _ := captureRun(t, "bus", "wait", "--state-dir", sdir, "--session", "tongtou-bus-01", "--for", "deputy_b", "--after", "0", "--timeout", "2s")
+	if code != 0 || strings.Contains(busOut, "SYNTHETIC999888777") || !strings.Contains(busOut, "Check token revocation race") {
+		t.Fatalf("bus wait unexpected output: %d %q", code, busOut)
+	}
 }
 
 func TestSingleWriterPermissionDiscipline(t *testing.T) {

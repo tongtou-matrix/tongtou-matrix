@@ -170,7 +170,7 @@ func (s *studioState) lookupKey(preset adapter.OpenAICompatPreset) (key, source,
 }
 
 func (s *studioState) setKey(name, apiKey, model string) error {
-	if _, ok := adapter.LookupOpenAICompatPreset(name); !ok {
+	if _, ok := lookupStudioHTTPPreset(name); !ok {
 		return errors.New("unknown provider preset")
 	}
 	apiKey = strings.TrimSpace(apiKey)

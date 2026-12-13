@@ -26,20 +26,31 @@ func TestStudioModelsAndSessionKeys(t *testing.T) {
 	var payload struct {
 		Models []studioModel `json:"models"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || len(payload.Models) != 17 {
-		t.Fatalf("expected 17 models, got %d err=%v", len(payload.Models), err)
+	// 8 CLIs (agy, agy-claude, grok, codex, claude, gemini, qwen, kimi) + 5 official subscriptions + 10 APIs/Ollama + 1 simulator = 24
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || len(payload.Models) != 24 {
+		t.Fatalf("expected 24 models, got %d err=%v", len(payload.Models), err)
 	}
-	var sawAGYClaude, sawOfficialClaude bool
+	var sawAGYClaude, sawOfficialClaude, subCount int
 	for _, m := range payload.Models {
 		if m.Route == "cli:agy-claude" && strings.Contains(m.Label, "AGY") {
-			sawAGYClaude = true
+			sawAGYClaude = 1
 		}
 		if m.Route == "cli:claude" && strings.Contains(m.Label, "官方") {
-			sawOfficialClaude = true
+			sawOfficialClaude = 1
+		}
+		if m.Group == "subscription" && strings.HasPrefix(m.Route, "sub:") {
+			subCount++
 		}
 	}
-	if !sawAGYClaude || !sawOfficialClaude {
-		t.Fatalf("expected distinct cli:agy-claude (%t) and cli:claude (%t)", sawAGYClaude, sawOfficialClaude)
+	if sawAGYClaude == 0 || sawOfficialClaude == 0 || subCount != 5 {
+		t.Fatalf("expected agy-claude=%d official-claude=%d subs=%d", sawAGYClaude, sawOfficialClaude, subCount)
+	}
+
+	// Verify setting a monthly subscription Coding Plan key in session RAM works independently of pay-as-you-go API
+	subKeyBody := `{"provider":"glm-coding","api_key":"sk-sub-glm-coding-test-key","model":"glm-5"}`
+	sw := workbenchRequest(app, "POST", "session/keys", subKeyBody, app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	if sw.Code != 200 || !strings.Contains(sw.Body.String(), `"provider":"glm-coding"`) {
+		t.Fatalf("subscription session key failed: %d %s", sw.Code, sw.Body.String())
 	}
 
 	// Set a session-scoped API key in RAM and confirm it is NEVER echoed back

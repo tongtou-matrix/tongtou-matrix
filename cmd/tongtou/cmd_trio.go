@@ -55,8 +55,12 @@ func trioSeatCommand(cliName string) (provider, launchCmd, installCmd string, er
 		return "anthropic", "claude", "curl -fsSL https://claude.ai/install.sh | bash", nil
 	case "gemini":
 		return "google", "gemini", "npm install -g @google/gemini-cli", nil
+	case "qwen":
+		return "qwen", "qwen", "npm install -g @qwen-code/qwen-code", nil
+	case "kimi":
+		return "kimi", "kimi", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", nil
 	default:
-		return "", "", "", fmt.Errorf("unsupported CLI seat %q (choose agy, grok, codex, claude, or gemini)", cliName)
+		return "", "", "", fmt.Errorf("unsupported CLI seat %q (choose agy, grok, codex, claude, gemini, qwen, or kimi)", cliName)
 	}
 }
 

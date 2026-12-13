@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -152,8 +151,8 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			}
 		}
 		return runStreamCLI(ctx, cliBin, spec, emit)
-	case strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "local:"):
-		name := strings.TrimPrefix(strings.TrimPrefix(spec.Route, "api:"), "local:")
+	case strings.HasPrefix(spec.Route, "sub:"), strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "local:"):
+		name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(spec.Route, "sub:"), "api:"), "local:")
 		return a.runStreamHTTP(ctx, name, spec, emit)
 	default:
 		return errors.New("unsupported route: " + spec.Route)
@@ -178,7 +177,7 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
-	preset, ok := adapter.LookupOpenAICompatPreset(name)
+	preset, ok := lookupStudioHTTPPreset(name)
 	if !ok {
 		return errors.New("unknown model provider")
 	}

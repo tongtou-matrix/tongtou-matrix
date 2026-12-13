@@ -536,8 +536,9 @@ export function createWorkbench(ctx) {
   function populateSelect(selectEl, currentRoute) {
     selectEl.replaceChildren();
     const groups = [
-      ['cli', ['⚡ 本机官方 CLI（免 API Key）', '⚡ Official Local CLIs (No API Key)']],
-      ['api', ['🌐 国内外主流 API（10 家）', '🌐 Global & Domestic APIs']],
+      ['cli', ['⚡ 本机官方 CLI（免配 Key · 直接复用登录订阅）', '⚡ Official Local CLIs (Zero API Key)']],
+      ['subscription', ['💎 国内官方包月编程订阅（5 家 Coding / M Plan）', '💎 Official Monthly Coding Subscriptions (5 Plans)']],
+      ['api', ['🌐 国内外按量付费 API（9 家标准按量接口）', '🌐 Pay-As-You-Go APIs (9 Providers)']],
       ['local', ['💻 本地零 Key 推理', '💻 Local Zero-Key']],
       ['simulated', ['✨ 离线快速演示', '✨ Offline Demo']]
     ];
@@ -550,7 +551,11 @@ export function createWorkbench(ctx) {
         const opt = document.createElement('option');
         opt.value = m.route;
         const mark = m.ready ? '● ' : '○ ';
-        const note = m.ready ? '' : (m.group === 'cli' ? t(' (未安装)', ' (install)') : t(' (配 Key)', ' (key)'));
+        const note = m.ready
+          ? ''
+          : (m.group === 'cli'
+            ? t(' (未安装)', ' (install)')
+            : (m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)')));
         opt.textContent = `${mark}${m.label}${note}`;
         if (m.route === currentRoute) opt.selected = true;
         og.append(opt);

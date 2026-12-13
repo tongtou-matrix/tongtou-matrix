@@ -70,7 +70,7 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 var cliSessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$`)
 
 func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
-	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true}
+	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true, "qwen": true, "kimi": true}
 	if !allowed[name] {
 		return errors.New("unsupported CLI seat")
 	}
@@ -170,12 +170,15 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			}
 			args = append(args, "--", fullPrompt)
 		}
-	case "gemini":
+	case "gemini", "qwen":
 		jsonMode = false
 		args = []string{"-p", fullPrompt}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
+	case "kimi":
+		jsonMode = false
+		args = []string{"--prompt", fullPrompt}
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)

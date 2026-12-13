@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/url"
+	"os"
+	"os/exec"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
@@ -139,6 +141,113 @@ var cliCatalog = map[string]struct {
 			{ID: "gemini-2.5-flash-lite", Label: "Gemini 2.5 Flash-Lite"},
 		},
 	},
+	"qwen": {
+		label:  "Qwen Code CLI (千问官方订阅)",
+		vendor: "Alibaba",
+		variants: []studioModelVariant{
+			{ID: "qwen3-coder-plus", Label: "Qwen3-Coder-Plus", Default: true},
+			{ID: "qwen-max", Label: "Qwen-Max"},
+			{ID: "qwen-plus", Label: "Qwen-Plus"},
+		},
+	},
+	"kimi": {
+		label:  "Kimi Code CLI (官方扫码订阅)",
+		vendor: "Moonshot",
+		variants: []studioModelVariant{
+			{ID: "kimi-k3.1-pro", Label: "Kimi K3.1 Pro", Default: true},
+			{ID: "kimi-k2-0711-preview", Label: "Kimi-K2"},
+		},
+	},
+}
+
+type domesticCLISpec struct {
+	name, provider, url, command string
+}
+
+var domesticCLISpecs = []domesticCLISpec{
+	{"qwen", "qwen", "https://github.com/QwenLM/qwen-code", "npm install -g @qwen-code/qwen-code"},
+	{"kimi", "kimi", "https://www.kimi.com/code", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"},
+}
+
+type subPlanSpec struct {
+	preset   adapter.OpenAICompatPreset
+	label    string
+	vendor   string
+	planURL  string
+	variants []studioModelVariant
+}
+
+// Official monthly coding subscription channels (distinct BaseURLs & keys from pay-as-you-go APIs).
+var subscriptionSpecs = []subPlanSpec{
+	{
+		preset:  adapter.OpenAICompatPreset{Name: "glm-coding", Provider: "glm", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", DefaultModel: "glm-5", APIKeyEnv: "TONGTOU_GLM_CODING_KEY", RequiresAPIKey: true},
+		label:   "智谱 GLM · 官方包月 (Coding Plan)",
+		vendor:  "Zhipu · 包月",
+		planURL: "https://open.bigmodel.cn",
+		variants: []studioModelVariant{
+			{ID: "glm-5", Label: "GLM-5 (包月主力)", Default: true},
+			{ID: "glm-4.7", Label: "GLM-4.7"},
+			{ID: "glm-4-plus", Label: "GLM-4-Plus"},
+		},
+	},
+	{
+		preset:  adapter.OpenAICompatPreset{Name: "qwen-coding", Provider: "qwen", BaseURL: "https://coding.dashscope.aliyuncs.com/v1", DefaultModel: "qwen3-coder-plus", APIKeyEnv: "TONGTOU_QWEN_CODING_KEY", RequiresAPIKey: true},
+		label:   "通义千问 · 百炼包月 (Coding Plan)",
+		vendor:  "Alibaba · 包月",
+		planURL: "https://bailian.console.aliyun.com",
+		variants: []studioModelVariant{
+			{ID: "qwen3-coder-plus", Label: "Qwen3-Coder-Plus", Default: true},
+			{ID: "qwen-max", Label: "Qwen-Max"},
+			{ID: "qwen-plus", Label: "Qwen-Plus"},
+		},
+	},
+	{
+		preset:  adapter.OpenAICompatPreset{Name: "kimi-coding", Provider: "kimi", BaseURL: "https://api.kimi.com/coding/v1", DefaultModel: "kimi-for-coding", APIKeyEnv: "TONGTOU_KIMI_CODING_KEY", RequiresAPIKey: true},
+		label:   "Kimi · 官方包月 (Kimi Code Plan)",
+		vendor:  "Moonshot · 包月",
+		planURL: "https://www.kimi.com/code",
+		variants: []studioModelVariant{
+			{ID: "kimi-for-coding", Label: "Kimi K3.1 Pro (Coding)", Default: true},
+			{ID: "kimi-k2-0711-preview", Label: "Kimi-K2"},
+			{ID: "moonshot-v1-auto", Label: "Moonshot-V1-Auto"},
+		},
+	},
+	{
+		preset:  adapter.OpenAICompatPreset{Name: "minimax-coding", Provider: "minimax", BaseURL: "https://api.minimaxi.com/v1", DefaultModel: "MiniMax-M4", APIKeyEnv: "TONGTOU_MINIMAX_CODING_KEY", RequiresAPIKey: true},
+		label:   "MiniMax · 官方包月 (M Plan)",
+		vendor:  "MiniMax · 包月",
+		planURL: "https://platform.minimaxi.com",
+		variants: []studioModelVariant{
+			{ID: "MiniMax-M4", Label: "MiniMax-M4 (包月主力)", Default: true},
+			{ID: "MiniMax-M2.5", Label: "MiniMax-M2.5"},
+			{ID: "deepseek-chat", Label: "DeepSeek-Flash (M Plan内置)"},
+		},
+	},
+	{
+		preset:  adapter.OpenAICompatPreset{Name: "doubao-coding", Provider: "doubao", BaseURL: "https://ark.cn-beijing.volces.com/api/coding/v3", DefaultModel: "ark-code-latest", APIKeyEnv: "TONGTOU_ARK_CODING_KEY", RequiresAPIKey: true},
+		label:   "火山方舟/豆包 · 多模型包月 (Coding Plan)",
+		vendor:  "Volcengine · 包月",
+		planURL: "https://console.volcengine.com/ark",
+		variants: []studioModelVariant{
+			{ID: "ark-code-latest", Label: "Ark-Code 智能调度", Default: true},
+			{ID: "doubao-seed-code", Label: "Doubao-Seed-Code"},
+			{ID: "deepseek-v3", Label: "DeepSeek-V3 (方舟包月)"},
+			{ID: "glm-4-plus", Label: "GLM-4-Plus (方舟包月)"},
+			{ID: "kimi-k2", Label: "Kimi-K2 (方舟包月)"},
+		},
+	},
+}
+
+func lookupStudioHTTPPreset(name string) (adapter.OpenAICompatPreset, bool) {
+	if p, ok := adapter.LookupOpenAICompatPreset(name); ok {
+		return p, true
+	}
+	for _, sp := range subscriptionSpecs {
+		if sp.preset.Name == name {
+			return sp.preset, true
+		}
+	}
+	return adapter.OpenAICompatPreset{}, false
 }
 
 var apiCatalog = map[string]struct {
@@ -147,14 +256,14 @@ var apiCatalog = map[string]struct {
 	variants []studioModelVariant
 }{
 	"deepseek": {
-		label: "DeepSeek", vendor: "DeepSeek",
+		label: "DeepSeek (按量 API · 无包月)", vendor: "DeepSeek",
 		variants: []studioModelVariant{
 			{ID: "deepseek-chat", Label: "DeepSeek-V3.2 Chat", Default: true},
 			{ID: "deepseek-reasoner", Label: "DeepSeek-R1 Reasoner"},
 		},
 	},
 	"qwen": {
-		label: "通义千问 Qwen", vendor: "Alibaba",
+		label: "通义千问 Qwen (按量 API)", vendor: "Alibaba",
 		variants: []studioModelVariant{
 			{ID: "qwen-plus", Label: "Qwen-Plus", Default: true},
 			{ID: "qwen-max", Label: "Qwen-Max"},
@@ -163,7 +272,7 @@ var apiCatalog = map[string]struct {
 		},
 	},
 	"kimi": {
-		label: "Kimi Moonshot", vendor: "Moonshot",
+		label: "Kimi Moonshot (按量 API)", vendor: "Moonshot",
 		variants: []studioModelVariant{
 			{ID: "kimi-k2-0711-preview", Label: "Kimi-K2", Default: true},
 			{ID: "moonshot-v1-auto", Label: "Moonshot-V1-Auto"},
@@ -171,29 +280,29 @@ var apiCatalog = map[string]struct {
 		},
 	},
 	"glm": {
-		label: "智谱 GLM", vendor: "Zhipu",
+		label: "智谱 GLM (按量 API)", vendor: "Zhipu",
 		variants: []studioModelVariant{
-			{ID: "glm-4.5", Label: "GLM-4.5", Default: true},
+			{ID: "glm-5", Label: "GLM-5", Default: true},
+			{ID: "glm-4.5", Label: "GLM-4.5"},
 			{ID: "glm-4-plus", Label: "GLM-4-Plus"},
-			{ID: "glm-z1-air", Label: "GLM-Z1-Air"},
 		},
 	},
 	"minimax": {
-		label: "MiniMax", vendor: "MiniMax",
+		label: "MiniMax (按量 API)", vendor: "MiniMax",
 		variants: []studioModelVariant{
-			{ID: "MiniMax-M1", Label: "MiniMax-M1", Default: true},
-			{ID: "MiniMax-Text-01", Label: "MiniMax-Text-01"},
+			{ID: "MiniMax-M4", Label: "MiniMax-M4", Default: true},
+			{ID: "MiniMax-M1", Label: "MiniMax-M1"},
 		},
 	},
 	"doubao": {
-		label: "豆包 Doubao", vendor: "Volcengine",
+		label: "豆包 Doubao (按量 API)", vendor: "Volcengine",
 		variants: []studioModelVariant{
 			{ID: "doubao-1-5-pro-32k", Label: "Doubao-1.5-Pro", Default: true},
 			{ID: "doubao-1-5-thinking-pro", Label: "Doubao-1.5-Thinking"},
 		},
 	},
 	"openai": {
-		label: "OpenAI API", vendor: "OpenAI",
+		label: "OpenAI (按量 API)", vendor: "OpenAI",
 		variants: []studioModelVariant{
 			{ID: "gpt-4.1", Label: "GPT-4.1", Default: true},
 			{ID: "o4-mini", Label: "o4-mini", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
@@ -201,14 +310,14 @@ var apiCatalog = map[string]struct {
 		},
 	},
 	"grok": {
-		label: "xAI Grok API", vendor: "xAI",
+		label: "xAI Grok (按量 API)", vendor: "xAI",
 		variants: []studioModelVariant{
 			{ID: "grok-4", Label: "Grok 4", Default: true, DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high")},
 			{ID: "grok-4-fast", Label: "Grok 4 Fast"},
 		},
 	},
 	"gemini": {
-		label: "Gemini API", vendor: "Google",
+		label: "Gemini (按量 API)", vendor: "Google",
 		variants: []studioModelVariant{
 			{ID: "gemini-2.5-pro", Label: "Gemini 2.5 Pro", Default: true},
 			{ID: "gemini-2.5-flash", Label: "Gemini 2.5 Flash"},
@@ -263,6 +372,42 @@ func (s *studioState) models() []studioModel {
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
 			Installed: st.Installed, KeyConfigured: st.Installed, KeySource: src,
 			Ready: st.Installed, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
+		})
+	}
+	for _, dc := range domesticCLISpecs {
+		c := cliCatalog[dc.name]
+		installed := false
+		if cand, err := exec.LookPath(dc.name); err == nil {
+			if info, serr := os.Lstat(cand); serr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
+				installed = true
+			}
+		}
+		src := ""
+		if installed {
+			src = "cli"
+		}
+		defModel := c.variants[0].ID
+		out = append(out, studioModel{
+			Route: "cli:" + dc.name, Name: dc.name, Label: c.label, Group: "cli",
+			Provider: dc.provider, Vendor: c.vendor, DefaultModel: defModel,
+			ActiveModel: defModel, ModelChoices: variantIDs(c.variants), Variants: c.variants,
+			Installed: installed, KeyConfigured: installed, KeySource: src,
+			Ready: installed, InstallCommand: dc.command, InstallURL: dc.url,
+		})
+	}
+	for _, sp := range subscriptionSpecs {
+		u, _ := url.Parse(sp.preset.BaseURL)
+		key, src, active := s.lookupKey(sp.preset)
+		defModel := sp.variants[0].ID
+		if active == "" {
+			active = defModel
+		}
+		out = append(out, studioModel{
+			Route: "sub:" + sp.preset.Name, Name: sp.preset.Name, Label: sp.label, Group: "subscription",
+			Provider: sp.preset.Provider, Vendor: sp.vendor, DefaultModel: defModel,
+			ActiveModel: active, ModelChoices: variantIDs(sp.variants), Variants: sp.variants,
+			Host: u.Host, APIKeyEnv: sp.preset.APIKeyEnv, InstallURL: sp.planURL,
+			KeyConfigured: key != "", KeySource: src, Ready: key != "",
 		})
 	}
 	for _, p := range adapter.OpenAICompatPresets() {

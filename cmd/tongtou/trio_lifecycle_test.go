@@ -134,4 +134,34 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 	if closedLC.Steps[0].Status != "done" || closedLC.Steps[1].Status != "active" || closedLC.ActiveStep != 2 {
 		t.Fatalf("expected decomposed step progression 1->done, 2->active, got %+v", closedLC.Steps)
 	}
+
+	// 5. Concurrent independent per-pane direct streams into the same pre-minted thread ID
+	preminted := "th-asyncpanes0001"
+	doneCh := make(chan int, 2)
+	for _, role := range []string{"lead", "deputy_a"} {
+		role := role
+		go func() {
+			body, _ := json.Marshal(map[string]any{
+				"thread_id": preminted,
+				"prompt":    "independent async query for " + role,
+				"mode":      "trio",
+				"pipeline":  "blind",
+				"seats":     []map[string]string{{"role": role, "route": "sim:offline", "model": "offline"}},
+			})
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/stream", bytes.NewReader(body))
+			r.Host = "127.0.0.1"
+			r.Header.Set("X-Tongtou-Token", app.token)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			doneCh <- w.Code
+		}()
+	}
+	if c1, c2 := <-doneCh, <-doneCh; c1 != 200 || c2 != 200 {
+		t.Fatalf("concurrent per-pane streams failed: %d %d", c1, c2)
+	}
+	th := app.studio.getThread(preminted)
+	if th == nil || len(th.Turns) != 2 {
+		t.Fatalf("expected 2 merged async turns in preminted thread, got %+v", th)
+	}
 }

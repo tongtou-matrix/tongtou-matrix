@@ -153,9 +153,20 @@ export function createWorkbench(ctx) {
   let currentEnvelopes = [];
   let lastRunId = '';
   let lastSealPackId = '';
-  let streaming = false;
-  let abortCtrl = null;
+  let masterStreaming = false;
+  let masterAbortCtrl = null;
   let seatConfig = pickDefaults(ctx.models);
+
+  function anySeatBusy() {
+    return masterStreaming || SEAT_SPECS.some(s => Boolean(paneUI[s.role]?.busy));
+  }
+  function ensureThreadId() {
+    if (!currentThreadId) {
+      const rnd = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 8);
+      currentThreadId = 'th-' + rnd + Date.now().toString(36).slice(-5);
+    }
+    return currentThreadId;
+  }
 
   // Command history state (ArrowUp / ArrowDown)
   let cmdHistory = loadCmdHistory();
@@ -268,7 +279,7 @@ export function createWorkbench(ctx) {
   const lifecycle = createLifecycleController({
     getThreadId: () => currentThreadId,
     setThreadId: id => { currentThreadId = id; },
-    isStreaming: () => streaming,
+    isStreaming: () => anySeatBusy(),
     getInputText: () => inputEl.value,
     getLeadSeat: () => seatConfig.lead,
     onRunStep: stepPrompt => startStream(stepPrompt, undefined, autoConverge ? 'converge' : 'blind'),
@@ -457,14 +468,14 @@ export function createWorkbench(ctx) {
     }
     if (targetRole !== 'all' && !roles.includes(targetRole)) targetRole = 'all';
     const items = [
-      { key: 'all', label: [`@全部 (${roles.length})`, `@All (${roles.length})`] },
+      { key: 'all', label: [`@全员齐发 (${roles.length})`, `@Broadcast All (${roles.length})`] },
       ...roles.map(r => {
         const spec = SEAT_SPECS.find(s => s.role === r);
         return { key: r, label: [`@${spec.short[0]}`, `@${spec.short[1]}`] };
       })
     ];
     const routeGroup = el('div', 'row-sm wrap',
-      el('span', 'target-hint', ['派发：', 'To:']),
+      el('span', 'target-hint', ['总控广播：', 'Broadcast:']),
       ...items.map(it => {
         const b = el('button', 'target-pill' + (targetRole === it.key ? ' is-active' : ''), el('span', '', it.label));
         b.type = 'button';
@@ -487,6 +498,7 @@ export function createWorkbench(ctx) {
     convergeBtn.hidden = mode === 'solo';
     for (const spec of SEAT_SPECS) {
       paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
+      if (paneUI[spec.role].paneFoot) paneUI[spec.role].paneFoot.hidden = mode === 'solo';
       paneUI[spec.role].zoomBtn.replaceChildren(icon('maximize'));
       paneUI[spec.role].zoomBtn.hidden = mode === 'solo';
     }
@@ -636,13 +648,6 @@ export function createWorkbench(ctx) {
     stopSeatBtn.type = 'button';
     stopSeatBtn.hidden = true;
     localize(stopSeatBtn, 'title', ['仅停止本席位运行', 'Stop only this seat']);
-    stopSeatBtn.onclick = async () => {
-      if (!lastRunId) return;
-      stopSeatBtn.disabled = true;
-      try { await api('/stream/stop', { run_id: lastRunId, role: spec.role }); } catch {}
-      stopSeatBtn.disabled = false;
-      stopSeatBtn.hidden = true;
-    };
 
     const copyPaneBtn = el('button', 'icon-btn btn-xs', icon('copy'));
     copyPaneBtn.type = 'button';
@@ -655,6 +660,17 @@ export function createWorkbench(ctx) {
 
     const streamBox = el('div', 'pane-stream');
 
+    const paneInput = el('textarea', 'pane-direct-input');
+    paneInput.rows = 1;
+    localize(paneInput, 'placeholder', [
+      `单独发给 ${spec.short[0]}（独立并行不互锁，Enter 发送，↑ 历史）…`,
+      `Direct to ${spec.short[1]} (independent async, Enter to send)…`
+    ]);
+    const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
+    paneSendBtn.type = 'button';
+    localize(paneSendBtn, 'title', [`单独发送给 ${spec.short[0]} (Enter)`, `Send directly to ${spec.short[1]} (Enter)`]);
+    const paneFoot = el('div', 'pane-foot', paneInput, paneSendBtn);
+
     const head = el('div', 'pane-head',
       el('div', 'pane-head-left',
         el('span', 'role-dot role-' + spec.accent),
@@ -665,7 +681,7 @@ export function createWorkbench(ctx) {
         setupBtn),
       el('div', 'pane-head-right', fontBadge, statusBadge, stopSeatBtn, copyPaneBtn, zoomBtn));
 
-    const paneEl = el('section', 'pane pane-' + spec.accent, head, streamBox);
+    const paneEl = el('section', 'pane pane-' + spec.accent, head, streamBox, paneFoot);
     paneEl.dataset.role = spec.role;
     paneEl.addEventListener('mousedown', () => setFocusedPane(spec.role));
     paneEl.addEventListener('focusin', () => setFocusedPane(spec.role));
@@ -700,10 +716,103 @@ export function createWorkbench(ctx) {
       renderTargetPills();
     };
 
-    paneUI[spec.role] = {
+    const uiState = {
       el: paneEl, routeSel, modelSel, effortSel, setupBtn, fontBadge, statusBadge, stopSeatBtn,
-      copyPaneBtn, zoomBtn, stream: streamBox, lastText: '', syncControls
+      copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneInput, paneSendBtn,
+      lastText: '', syncControls, busy: false, activeRunId: '', soloAbort: null,
+      setBusy(active, runId = '') {
+        uiState.busy = active;
+        if (runId) uiState.activeRunId = runId;
+        stopSeatBtn.hidden = !active;
+        paneSendBtn.classList.toggle('is-stop', active);
+        paneSendBtn.replaceChildren(icon(active ? 'stop' : 'send'));
+      },
+      async stopOnlyThisSeat() {
+        const rid = uiState.activeRunId || lastRunId;
+        if (rid) {
+          try { await api('/stream/stop', { run_id: rid, role: spec.role }); } catch {}
+        }
+        if (uiState.soloAbort) {
+          uiState.soloAbort.abort();
+          uiState.soloAbort = null;
+        }
+        uiState.setBusy(false);
+      }
     };
+    stopSeatBtn.onclick = () => uiState.stopOnlyThisSeat();
+
+    let paneHistIdx = -1;
+    let paneDraft = '';
+    const growPaneInput = () => {
+      paneInput.style.height = 'auto';
+      paneInput.style.height = Math.min(84, Math.max(24, paneInput.scrollHeight)) + 'px';
+    };
+    paneInput.addEventListener('input', () => {
+      paneHistIdx = -1;
+      growPaneInput();
+    });
+    const sendDirectToPane = () => {
+      if (uiState.busy) {
+        uiState.stopOnlyThisSeat();
+        return;
+      }
+      const txt = paneInput.value.trim();
+      if (!txt) {
+        paneInput.focus();
+        return;
+      }
+      paneInput.value = '';
+      paneInput.style.height = '24px';
+      paneHistIdx = -1;
+      const cfg = seatConfig[spec.role];
+      startStream(txt, [{
+        role: spec.role,
+        route: cfg.route,
+        model: cfg.model || '',
+        effort: cfg.effort || ''
+      }], 'blind', { fromPane: true });
+    };
+    paneSendBtn.onclick = sendDirectToPane;
+    paneInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendDirectToPane();
+        return;
+      }
+      if (e.key === 'ArrowUp' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const before = paneInput.value.slice(0, paneInput.selectionStart);
+        if (!before.includes('\n') && cmdHistory.length > 0) {
+          e.preventDefault();
+          if (paneHistIdx === -1) {
+            paneDraft = paneInput.value;
+            paneHistIdx = cmdHistory.length - 1;
+          } else if (paneHistIdx > 0) {
+            paneHistIdx--;
+          }
+          paneInput.value = cmdHistory[paneHistIdx];
+          growPaneInput();
+          paneInput.setSelectionRange(paneInput.value.length, paneInput.value.length);
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const after = paneInput.value.slice(paneInput.selectionEnd);
+        if (paneHistIdx !== -1 && !after.includes('\n')) {
+          e.preventDefault();
+          if (paneHistIdx < cmdHistory.length - 1) {
+            paneHistIdx++;
+            paneInput.value = cmdHistory[paneHistIdx];
+          } else {
+            paneHistIdx = -1;
+            paneInput.value = paneDraft;
+          }
+          growPaneInput();
+          paneInput.setSelectionRange(paneInput.value.length, paneInput.value.length);
+        }
+      }
+    });
+
+    paneUI[spec.role] = uiState;
     if (paneFonts[spec.role]) applyPaneFont(spec.role, paneFonts[spec.role], false);
 
     copyPaneBtn.onclick = async () => {
@@ -727,8 +836,8 @@ export function createWorkbench(ctx) {
   const inputEl = el('textarea', 'composer-input');
   inputEl.rows = 2;
   localize(inputEl, 'placeholder', [
-    '输入指令（↑/↓ 调出历史命令，点任意屏按 ⌘+/⌘- 缩放字号，Enter 发送）…',
-    'Ask anything (↑/↓ recall command history, click any pane + ⌘+/⌘- zoom font, Enter send)…'
+    '全员总控栏：一次回车三屏齐发盲审 / 自动定盘（想像终端一样单独问某一席，可直接点上方该屏底部的直聊条输入，多屏并行不互锁）…',
+    'Master Broadcast: press Enter to dispatch across panes (or type directly inside any pane footer above for independent async chat)…'
   ]);
 
   const autoGrow = () => {
@@ -845,7 +954,7 @@ export function createWorkbench(ctx) {
   const shieldNotice = el('span', 'shield-notice');
   shieldNotice.hidden = true;
 
-  const sendBtn = el('button', 'btn-send', icon('send'), el('span', '', ['发送', 'Send']));
+  const sendBtn = el('button', 'btn-send', icon('send'), el('span', '', ['全员发送', 'Send']));
   sendBtn.type = 'button';
 
   const composerBar = el('div', 'composer-dock',
@@ -861,9 +970,20 @@ export function createWorkbench(ctx) {
   rootEl.replaceChildren(lifecycle.stepBar, stage, composerBar);
   applyMode('trio');
 
+  function abortAllStreams() {
+    masterAbortCtrl?.abort();
+    for (const spec of SEAT_SPECS) {
+      if (paneUI[spec.role]?.busy) paneUI[spec.role].stopOnlyThisSeat();
+    }
+  }
+
   // --- Point-to-Point Seat Handoff (FromSeat -> ToSeat) ---
   async function runSeatHandoff(fromRole, toRole, content) {
-    if (streaming || !content.trim()) return;
+    if (!content.trim()) return;
+    if (paneUI[toRole]?.busy) {
+      notify(['目标席位正在运行中，请等它完成或先点该席 ⏹', 'Target seat is busy; wait or stop it first'], true);
+      return;
+    }
     if (!activeRoles().includes(toRole)) {
       if (toRole === 'blade') applyMode('quad');
       else applyMode('trio');
@@ -875,18 +995,18 @@ export function createWorkbench(ctx) {
       ctx.drawer.open('models', m.name);
       return;
     }
-    abortCtrl = new AbortController();
-    setStreamingState(true);
+    const localAbort = new AbortController();
+    paneUI[toRole].soloAbort = localAbort;
+    paneUI[toRole].setBusy(true, lastRunId);
     const fromSpec = SEAT_SPECS.find(s => s.role === fromRole);
     const blk = createAssistantBlock(
       toRole,
       t(`⇄ 点对点回应（接收自 ${fromSpec.short[0]}）`, `⇄ Peer Reply (from ${fromSpec.short[1]})`),
       'is-critique'
     );
-    paneUI[toRole].stopSeatBtn.hidden = false;
     try {
       await apiStream('/handoff', {
-        thread_id: currentThreadId,
+        thread_id: ensureThreadId(),
         run_id: lastRunId,
         from_role: fromRole,
         to_role: toRole,
@@ -916,29 +1036,28 @@ export function createWorkbench(ctx) {
         },
         seat_done: ev => {
           blk.mdBody.classList.remove('is-streaming');
-          paneUI[toRole].stopSeatBtn.hidden = true;
+          paneUI[toRole].setBusy(false);
           if (ev.status === 'done') paneUI[toRole].lastText = blk.raw;
           else if (ev.error) blk.mdBody.append(el('div', 'pane-error', ev.error));
         }
-      }, abortCtrl.signal);
+      }, localAbort.signal);
     } catch (err) {
       if (err?.name !== 'AbortError') notify(err.translations || err.message, true);
     } finally {
       blk.mdBody.classList.remove('is-streaming');
-      paneUI[toRole].stopSeatBtn.hidden = true;
-      setStreamingState(false);
-      abortCtrl = null;
+      paneUI[toRole].soloAbort = null;
+      paneUI[toRole].setBusy(false);
     }
   }
 
-  function setStreamingState(active) {
-    streaming = active;
+  function setMasterStreamingState(active) {
+    masterStreaming = active;
     if (active) {
       sendBtn.classList.add('is-stop');
-      sendBtn.replaceChildren(icon('stop'), el('span', '', ['停止', 'Stop']));
+      sendBtn.replaceChildren(icon('stop'), el('span', '', ['停止总控', 'Stop']));
     } else {
       sendBtn.classList.remove('is-stop');
-      sendBtn.replaceChildren(icon('send'), el('span', '', ['发送', 'Send']));
+      sendBtn.replaceChildren(icon('send'), el('span', '', ['全员发送', 'Send']));
     }
   }
 
@@ -1026,9 +1145,10 @@ export function createWorkbench(ctx) {
     currentThreadObj = await api('/threads/get?id=' + encodeURIComponent(currentThreadId)).catch(() => currentThreadObj);
   }
 
-  async function startStream(promptOverride = '', seatsOverride = null, pipelineOverride = '') {
-    if (streaming) {
-      abortCtrl?.abort();
+  async function startStream(promptOverride = '', seatsOverride = null, pipelineOverride = '', opts = {}) {
+    const fromPane = Boolean(opts.fromPane);
+    if (!fromPane && masterStreaming) {
+      masterAbortCtrl?.abort();
       return;
     }
     const promptText = (promptOverride || inputEl.value).trim();
@@ -1037,7 +1157,13 @@ export function createWorkbench(ctx) {
       return;
     }
     const seats = seatsOverride || activeSeatPayload();
-    const pipeline = pipelineOverride || (autoConverge && seats.length > 1 ? 'converge' : 'blind');
+    const busyConflict = seats.find(s => paneUI[s.role]?.busy);
+    if (busyConflict) {
+      const sp = SEAT_SPECS.find(x => x.role === busyConflict.role);
+      notify([`${sp?.short[0] || busyConflict.role} 正在运行中，其他空闲分屏可独立发送，或先点该屏 ⏹ 停止`, `${sp?.short[1] || busyConflict.role} is busy; other idle panes remain usable`], true);
+      return;
+    }
+    const pipeline = pipelineOverride || (!fromPane && autoConverge && seats.length > 1 ? 'converge' : 'blind');
 
     const unready = seats.find(s => {
       const m = ctx.models.find(x => x.route === s.route);
@@ -1059,20 +1185,25 @@ export function createWorkbench(ctx) {
       renderAttachedChips();
     }
     shieldNotice.hidden = true;
-    btnCross.hidden = true;
-    btnSynth.hidden = true;
-    btnSeal.hidden = true;
-    btnExport.hidden = true;
-    currentEnvelopes = [];
-    syncBusToCtx();
-    setPhaseStep(pipeline === 'converge' ? 1 : 0);
+    if (!fromPane) {
+      btnCross.hidden = true;
+      btnSynth.hidden = true;
+      setPhaseStep(pipeline === 'converge' ? 1 : 0);
+    }
 
-    abortCtrl = new AbortController();
-    setStreamingState(true);
+    const tid = ensureThreadId();
+    const localAbort = new AbortController();
+    if (!fromPane) {
+      masterAbortCtrl = localAbort;
+      setMasterStreamingState(true);
+    } else if (seats.length === 1) {
+      paneUI[seats[0].role].soloAbort = localAbort;
+    }
 
     const blocks = {};
     const timers = {};
     const startedAt = {};
+    let thisRunId = '';
 
     const startSeatBlock = (role, label, variant = '') => {
       clearInterval(timers[role]);
@@ -1081,7 +1212,7 @@ export function createWorkbench(ctx) {
       const ui = paneUI[role];
       ui.statusBadge.className = 'pane-timer is-live';
       ui.statusBadge.textContent = '0.0s';
-      ui.stopSeatBtn.hidden = false;
+      ui.setBusy(true, thisRunId);
       timers[role] = setInterval(() => {
         const s = ((performance.now() - startedAt[role]) / 1000).toFixed(1);
         ui.statusBadge.textContent = s + 's';
@@ -1099,7 +1230,7 @@ export function createWorkbench(ctx) {
 
     try {
       await apiStream('/stream', {
-        thread_id: currentThreadId,
+        thread_id: tid,
         prompt: promptText,
         mode,
         pipeline,
@@ -1112,9 +1243,15 @@ export function createWorkbench(ctx) {
       }, {
         meta: info => {
           currentThreadId = info.thread_id || currentThreadId;
-          lastRunId = info.run_id || '';
-          lastSealPackId = '';
-          updateLamp(info.independence_grade);
+          thisRunId = info.run_id || '';
+          if (!fromPane || !lastRunId) lastRunId = thisRunId || lastRunId;
+          for (const st of seats) {
+            if (paneUI[st.role]?.busy) paneUI[st.role].activeRunId = thisRunId;
+          }
+          if (!fromPane) {
+            lastSealPackId = '';
+            updateLamp(info.independence_grade);
+          }
           if (info.redacted) {
             const sc = info.redaction_counts?.secrets || 0;
             const pc = info.redaction_counts?.paths || 0;
@@ -1157,7 +1294,7 @@ export function createWorkbench(ctx) {
           const ui = paneUI[ev.role];
           const blk = blocks[ev.role];
           if (!ui || !blk) return;
-          ui.stopSeatBtn.hidden = true;
+          ui.setBusy(false);
           blk.mdBody.classList.remove('is-streaming');
           const sec = ((ev.elapsed_ms || 0) / 1000).toFixed(1) + 's';
           if (ev.status === 'error') {
@@ -1180,7 +1317,7 @@ export function createWorkbench(ctx) {
           lifecycle.update(lc);
         },
         done: async info => {
-          lastRunId = info.run_id || lastRunId;
+          if (!fromPane || !lastRunId) lastRunId = info.run_id || lastRunId;
           currentThreadId = info.thread_id || currentThreadId;
           if (info.lifecycle) lifecycle.update(info.lifecycle);
           if (seats.length > 1 && pipeline !== 'converge') {
@@ -1193,22 +1330,30 @@ export function createWorkbench(ctx) {
           await refreshCurrentThreadSnapshot();
           ctx.refreshThreads(currentThreadId);
         }
-      }, abortCtrl.signal);
+      }, localAbort.signal);
     } catch (err) {
       if (err?.name !== 'AbortError') notify(err.translations || err.message, true);
     } finally {
       cleanupTimers();
-      for (const spec of SEAT_SPECS) paneUI[spec.role].stopSeatBtn.hidden = true;
+      for (const st of seats) {
+        if (paneUI[st.role]) {
+          paneUI[st.role].soloAbort = null;
+          paneUI[st.role].setBusy(false);
+        }
+      }
       for (const blk of Object.values(blocks)) blk.mdBody.classList.remove('is-streaming');
-      setStreamingState(false);
-      abortCtrl = null;
+      if (!fromPane) {
+        setMasterStreamingState(false);
+        masterAbortCtrl = null;
+      }
     }
   }
 
   async function runCrossExam() {
-    if (streaming || !currentThreadId || !lastRunId) return;
-    abortCtrl = new AbortController();
-    setStreamingState(true);
+    if (anySeatBusy() || !currentThreadId || !lastRunId) return;
+    const localAbort = new AbortController();
+    masterAbortCtrl = localAbort;
+    setMasterStreamingState(true);
     btnCross.hidden = true;
     btnSynth.hidden = true;
     setPhaseStep(2);
@@ -1226,6 +1371,7 @@ export function createWorkbench(ctx) {
         },
         phase: info => setPhaseStep(info.step),
         seat_start: ev => {
+          paneUI[ev.role]?.setBusy(true, lastRunId);
           if (ev.phase === 'cross_exam') {
             blocks[ev.role] = createAssistantBlock(ev.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique');
           } else if (ev.phase === 'verdict') {
@@ -1246,6 +1392,7 @@ export function createWorkbench(ctx) {
           paneUI[ev.role].stream.scrollTop = paneUI[ev.role].stream.scrollHeight;
         },
         seat_done: ev => {
+          paneUI[ev.role]?.setBusy(false);
           const blk = blocks[ev.role];
           if (blk) {
             blk.mdBody.classList.remove('is-streaming');
@@ -1261,21 +1408,24 @@ export function createWorkbench(ctx) {
           ctx.refreshThreads(currentThreadId);
           notify(['已完成全员交叉质询、口径 A 综合与全席签批', 'Multi-directional convergence & sign-off complete']);
         }
-      }, abortCtrl.signal);
+      }, localAbort.signal);
     } catch (err) {
       if (err?.name !== 'AbortError') notify(err.translations || err.message, true);
     } finally {
+      for (const spec of SEAT_SPECS) paneUI[spec.role]?.setBusy(false);
       for (const blk of Object.values(blocks)) blk.mdBody.classList.remove('is-streaming');
-      setStreamingState(false);
-      abortCtrl = null;
+      setMasterStreamingState(false);
+      masterAbortCtrl = null;
     }
   }
   btnCross.onclick = runCrossExam;
 
   async function runSynthesis() {
-    if (streaming || !currentThreadId || !lastRunId) return;
-    abortCtrl = new AbortController();
-    setStreamingState(true);
+    if (paneUI.lead.busy || !currentThreadId || !lastRunId) return;
+    const localAbort = new AbortController();
+    masterAbortCtrl = localAbort;
+    setMasterStreamingState(true);
+    paneUI.lead.setBusy(true, lastRunId);
     const blk = createAssistantBlock('lead', t('三席一致综合结论 · Lead', 'Consensus Synthesis · Lead'), 'is-synthesis');
     let raw = '';
     try {
@@ -1300,13 +1450,14 @@ export function createWorkbench(ctx) {
           ctx.refreshThreads(currentThreadId);
           notify(['已完成三席一致综合结论', 'Consensus synthesis complete']);
         }
-      }, abortCtrl.signal);
+      }, localAbort.signal);
     } catch (err) {
       if (err?.name !== 'AbortError') notify(err.translations || err.message, true);
     } finally {
       blk.mdBody.classList.remove('is-streaming');
-      setStreamingState(false);
-      abortCtrl = null;
+      paneUI.lead.setBusy(false);
+      setMasterStreamingState(false);
+      masterAbortCtrl = null;
     }
   }
   btnSynth.onclick = runSynthesis;
@@ -1431,7 +1582,7 @@ export function createWorkbench(ctx) {
   });
 
   function newThread() {
-    if (streaming) abortCtrl?.abort();
+    abortAllStreams();
     currentThreadId = '';
     currentThreadObj = null;
     currentEnvelopes = [];
@@ -1458,7 +1609,7 @@ export function createWorkbench(ctx) {
   }
 
   function loadThread(thread) {
-    if (streaming) abortCtrl?.abort();
+    abortAllStreams();
     currentThreadId = thread.id;
     currentThreadObj = thread;
     currentEnvelopes = [];

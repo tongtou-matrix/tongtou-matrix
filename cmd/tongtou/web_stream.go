@@ -143,8 +143,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	runID := "run-" + rand.Text()[:16]
-	threadID := in.ThreadID
-	if threadID == "" {
+	threadID := strings.TrimSpace(in.ThreadID)
+	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
 		threadID = "th-" + rand.Text()[:12]
 	}
 	mode := in.Mode

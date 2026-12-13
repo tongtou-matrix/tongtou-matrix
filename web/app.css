@@ -1541,6 +1541,65 @@ html, body {
 :root[data-theme="light"] #toast.danger,
 :root[data-theme="morandi"] #toast.danger { background: #fff1f2; color: #be123c; }
 
+/* Per-Pane Ultra-Slim Direct Input Bar (Independent Async Chat) */
+.pane-foot {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  flex-shrink: 0;
+}
+.pane-foot[hidden] { display: none !important; }
+.pane-direct-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  min-height: 24px;
+  max-height: 84px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  font: 400 12.5px/1.4 var(--font-sans);
+  resize: none;
+  outline: none;
+}
+.pane-direct-input:focus {
+  border-color: var(--accent);
+}
+.pane-direct-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.72;
+  font-size: 11.5px;
+}
+.pane-direct-send {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-pane);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pane-direct-send:hover {
+  border-color: var(--accent);
+  color: var(--accent-bright);
+}
+.pane-direct-send.is-stop {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.pane-direct-send svg { width: 13px; height: 13px; }
+
 /* Context Lifecycle Pill & Multi-Step Task Decomposition Bar */
 .lifecycle-pill {
   gap: 6px;

@@ -1,4 +1,5 @@
 import { api, apiStream, el, icon, localize, notify, receipt, t } from './api.js';
+import { createLifecycleController } from './lifecycle.js';
 import { renderMarkdown } from './markdown.js';
 
 const SEAT_SPECS = [
@@ -264,13 +265,24 @@ export function createWorkbench(ctx) {
   localize(btnHelp, 'title', ['快速指南、按钮说明与快捷键 (⌘/)', 'Quick Guide, Buttons & Shortcuts (⌘/)']);
   btnHelp.onclick = () => ctx.drawer.open('guide');
 
+  const lifecycle = createLifecycleController({
+    getThreadId: () => currentThreadId,
+    setThreadId: id => { currentThreadId = id; },
+    isStreaming: () => streaming,
+    getInputText: () => inputEl.value,
+    getLeadSeat: () => seatConfig.lead,
+    onRunStep: stepPrompt => startStream(stepPrompt, undefined, autoConverge ? 'converge' : 'blind'),
+    onRefreshThreads: id => ctx.refreshThreads(id)
+  });
+
   toolbarEl.replaceChildren(
     el('div', 'toolbar-left',
       railExpandBtn,
       el('div', 'mode-seg', btnSolo, btnTrio),
       btnBlade,
       lampPill,
-      phaseBar),
+      phaseBar,
+      lifecycle.pill),
     el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnCmdK, btnHelp)
   );
 
@@ -803,7 +815,10 @@ export function createWorkbench(ctx) {
 
   const permBtn = el('button', 'chip-toggle', icon('lock'), el('span', '', ['只读安全', 'Read-Only']));
   permBtn.type = 'button';
-  localize(permBtn, 'title', ['只读模式禁止修改项目文件；点击可切换为允许读写工作区', 'Read-Only prevents file edits; click to toggle Workspace write access']);
+  localize(permBtn, 'title', [
+    '切换读写权限：并发三席时仅主写席获写代码权限、两审席只读核查防撞车；定向 @席位 或 ⇄ 转交时由指定席位操刀写代码',
+    'Toggle write access: in parallel mode only Lead edits while Reviewers inspect read-only; targeted @seat or ⇄ handoff grants write to that seat'
+  ]);
   permBtn.onclick = () => {
     permission = permission === 'read_only' ? 'workspace' : 'read_only';
     permBtn.classList.toggle('is-warn', permission === 'workspace');
@@ -840,10 +855,10 @@ export function createWorkbench(ctx) {
       inputEl,
       filePopover,
       el('div', 'composer-foot',
-        el('div', 'composer-chips', convergeBtn, fileBtn, diffBtn, permBtn, redactBtn, demoChip, shieldNotice),
+        el('div', 'composer-chips', convergeBtn, lifecycle.decomposeBtn, fileBtn, diffBtn, permBtn, redactBtn, demoChip, shieldNotice),
         sendBtn)));
 
-  rootEl.replaceChildren(stage, composerBar);
+  rootEl.replaceChildren(lifecycle.stepBar, stage, composerBar);
   applyMode('trio');
 
   // --- Point-to-Point Seat Handoff (FromSeat -> ToSeat) ---
@@ -879,6 +894,7 @@ export function createWorkbench(ctx) {
         to_model: targetCfg.model || '',
         to_effort: targetCfg.effort || '',
         content,
+        permission,
         locale: document.documentElement.lang
       }, {
         envelope: env => {
@@ -1160,9 +1176,13 @@ export function createWorkbench(ctx) {
         votes: info => {
           renderVoteStrip(info.sha256_16, info.votes || []);
         },
+        lifecycle: lc => {
+          lifecycle.update(lc);
+        },
         done: async info => {
           lastRunId = info.run_id || lastRunId;
           currentThreadId = info.thread_id || currentThreadId;
+          if (info.lifecycle) lifecycle.update(info.lifecycle);
           if (seats.length > 1 && pipeline !== 'converge') {
             btnCross.hidden = false;
             btnSynth.hidden = false;
@@ -1234,6 +1254,7 @@ export function createWorkbench(ctx) {
           }
         },
         votes: info => renderVoteStrip(info.sha256_16, info.votes || []),
+        lifecycle: lc => lifecycle.update(lc),
         done: async () => {
           setPhaseStep(5);
           await refreshCurrentThreadSnapshot();
@@ -1418,6 +1439,7 @@ export function createWorkbench(ctx) {
     lastSealPackId = '';
     attachedFiles = [];
     renderAttachedChips();
+    lifecycle.reset();
     syncBusToCtx();
     setPhaseStep(0);
     btnCross.hidden = true;
@@ -1489,6 +1511,7 @@ export function createWorkbench(ctx) {
       updateLamp(turn.grade);
     }
     syncBusToCtx();
+    lifecycle.update(thread.lifecycle || null);
     btnCross.hidden = mode === 'solo' || !lastRunId || lastHadSynth;
     btnSynth.hidden = mode === 'solo' || !lastRunId || lastHadSynth;
     btnSeal.hidden = !lastRunId;

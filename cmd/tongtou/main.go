@@ -18,6 +18,10 @@ Visual Workbench (Loopback Browser IDE):
   web [--addr 127.0.0.1:17788] [--open] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
                             Serve the 1-Window 3-Pane loopback workbench (persistent token, 5-step convergence)
 
+Terminal 1-Window 3-Pane Workspace (tmux):
+  trio [--lead agy] [--deputy-a grok] [--deputy-b codex] [--worktree DIR] [--dry-run] [--json]
+                            Launch an interactive 3-pane tmux workspace (fail-closed 3-pane check, 60% Lead auto-compact)
+
 Terminal CLI Commands (Non-Interactive & Scriptable):
   demo [--json]             Run a 60-second offline 4-check cryptographic & redaction proof
   seats [--check-version] [--json]
@@ -110,6 +114,8 @@ func run(args []string) int {
 		err = runMCP(args[1:])
 	case "web":
 		err = runWeb(args[1:])
+	case "trio":
+		err = runTrio(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

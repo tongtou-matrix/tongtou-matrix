@@ -292,6 +292,8 @@ func (a *webApp) runCrossExamAndVerdict(
 	voteWG.Wait()
 	a.studio.setVotes(threadID, runID, votes)
 	sse.send("votes", map[string]any{"sha256_16": sha16, "votes": votes, "evasions": evasions})
+	lc := a.studio.closeSliceGovernance(threadID, synthesis, sha16, false)
+	sse.send("lifecycle", lc)
 }
 
 func (a *webApp) findTurnPrompt(threadID, runID string) string {

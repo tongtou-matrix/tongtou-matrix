@@ -69,7 +69,8 @@ tongtou transcript status
 
 | 命令 | 用途 | 退出码 `0` / `1` |
 | --- | --- | --- |
-| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | 启动本机一窗三屏可视化工作台 | 正常退出 / 非回环地址或参数错误 |
+| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | 启动本机一窗三屏可视化工作台（默认 `127.0.0.1:17788`） | 正常退出 / 非回环地址或参数错误 |
+| `tongtou trio [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | 启动终端 `tmux` 一窗三屏工作区（出厂三分屏自检 + 60% 压缩） | 会话结束 / 缺 `tmux` 或缺席位 CLI |
 | `tongtou demo [--json]` | 四项离线密码学与防自审真假验证 | 四项全过 / 任一校验失败 |
 | `tongtou seats [--json]` | 发现 5 款官方 CLI 与 10 款 API/本地预设 | 输出列表 / 参数错误 |
 | `tongtou pack --artifact FILE --out DIR [--worktree DIR]` | 本机签发 V2 证据包并输出验真命令 | 封存成功 / 路径越界或含敏感词 |

@@ -29,12 +29,13 @@ export function renderGuideDrawer(container) {
         ['点顶部“互审定盘”（或提前打开底部“自动定盘”），各席自动交叉挑刺漏洞、由主写席消解分歧生成带 sha256_16 指纹的综合稿，并由全体席位逐一验真表决 ACCEPT (blockers=0)。单条消息亦可点“⇄ 转交他席”点对点派工。',
          'Click Converge (or toggle Auto-Converge) to run all-to-all peer critique, Caliber-A sha256_16 synthesis, and all-seat ACCEPT (blockers=0) sign-off. Use ⇄ Handoff on any turn for point-to-point routing.']),
       stepCard('3',
-        ['+1 第 4 屏（左侧上下 2×2 四宫格）· ⑤ Ed25519 防篡改封存', '+1 4th Blade (2×2 Left Split) · ⑤ Ed25519 Proof Seal'],
-        ['遇重大架构或高危安全变更时点顶部“+1 第4屏”，左侧自动上下分出第 4 刀刃专席（如 Claude Sonnet/Opus）；定盘后点“封存证明”即可签发离线可验真的 Ed25519 V2 证据包。',
-         'Toggle +1 4th Blade for a 2×2 left-split challenger pane on high-stakes architecture; click Seal Proof to stamp an offline-verifiable Ed25519 V2 evidence pack.'])),
+        ['+1 第 4 屏（2×2 四宫格）· 大任务分步拆刀 · 主席60%压缩 & 副席收口清屏', '+1 4th Blade (2×2) · Step Decompose · 60% Compact & Deputy Reset'],
+        ['点“大任务分步”可将复杂工程自动拆为顺序子步骤：每步收口自动封印 sha256_16 交接单并给两个审席清屏重置(/new)，主写席满 60% 自动无损压缩；开启“工作区可写”时严格执行单写手防冲突（主写或被 @/⇄ 指定的单席改代码，其余审席只读复核真实改动）。',
+         'Click Decompose to split large goals into sequential slices: closing each slice seals a sha256_16 handoff, resets deputies (/new), and auto-compacts Lead at >=60%. Workspace Edit enforces single-writer safety alongside read-only reviewers.'])),
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['界面按钮速查表', 'Button Cheat Sheet']),
-      btnRow(['⚡ 互审定盘', '⚡ Converge'], ['自动执行：② 各席互相挑刺 → ③ 主写席归零定盘 → ④ 全席 ACCEPT 验真签批', 'Run peer critique → synthesis → all-seat ACCEPT vote']),
+      btnRow(['⚡ 互审定盘', '⚡ Converge'], ['自动执行：② 各席互相挑刺 → ③ 主写席归零定盘 → ④ 全席 ACCEPT 验真 → 收口清屏副席', 'Run peer critique → synthesis → ACCEPT vote → reset deputies']),
+      btnRow(['🧩 大任务分步', '🧩 Decompose'], ['把大任务自动拆为 3–5 个顺序子步骤，逐刀推进、按步清屏副席并携带交接指纹续接', 'Split large tasks into 3–5 sequential slices with automatic handoffs']),
       btnRow(['✨ 仅合并', '✨ Quick Merge'], ['跳过互审辩论，直接由主写席把当前各屏发言汇总成一份结论（省时省额度）', 'Merge current pane replies directly without extra debate']),
       btnRow(['🛡 封存证明', '🛡 Seal Proof'], ['第 ⑤ 步：给当前决议加盖本机 Ed25519 数字封条（改 1 字节即验真失败）', 'Stamp local Ed25519 tamper-evident evidence pack']),
       btnRow(['⬇ 导出 .md', '⬇ Export .md'], ['把本轮全部席位发言、互审挑刺与最终定盘决议下载为 Markdown 报告', 'Download full multi-seat session & verdict as Markdown']),
@@ -55,8 +56,9 @@ export function renderGuideDrawer(container) {
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['配套终端 CLI 常用命令（同一个 tongtou 二进制）', 'Companion Terminal CLI Commands']),
       el('pre', 'code-block small',
-        'tongtou --help                        # 查看全部 12 项 CLI 子命令说明\n' +
+        'tongtou --help                        # 查看全部 13 项 CLI 子命令说明\n' +
         'tongtou web --open --locale zh-CN     # 启动本机 17788 可视化一窗三屏\n' +
+        'tongtou trio                          # 启动终端 tmux 版一窗三屏 (AGY+Grok+Codex)\n' +
         'tongtou demo                          # 60 秒离线四项密码学与防自审自证\n' +
         'tongtou seats                         # 只读扫描本机 5 大 CLI 与 10 大 API 预设\n' +
         'tongtou redact --file note.txt        # 终端脱敏过滤密钥与本机私有路径\n' +

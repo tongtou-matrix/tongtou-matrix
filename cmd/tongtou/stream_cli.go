@@ -95,9 +95,14 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 
 	var args []string
 	jsonMode := true
+	writable := spec.Permission == "workspace"
 	switch name {
 	case "agy":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands"}
+		agyMode := "plan"
+		if writable {
+			agyMode = "accept-edits"
+		}
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands", "--mode", agyMode}
 		if resumeID != "" {
 			args = append(args, "-r", resumeID)
 		}
@@ -109,7 +114,11 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			args = append(args, "--effort", effort)
 		}
 	case "grok":
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
+		grokPerm := "plan"
+		if writable {
+			grokPerm = "acceptEdits"
+		}
+		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--permission-mode", grokPerm}
 		if resumeID != "" {
 			args = append(args, "-r", resumeID)
 		}
@@ -123,7 +132,11 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			args = append(args, "--cwd", spec.WorkDir)
 		}
 	case "claude":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands"}
+		claudePerm := "plan"
+		if writable {
+			claudePerm = "acceptEdits"
+		}
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto", "--permission-mode", claudePerm}
 		if resumeID != "" {
 			args = append(args, "--resume", resumeID)
 		}
@@ -134,8 +147,12 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			args = append(args, "--effort", effort)
 		}
 	case "codex":
+		sandbox := "read-only"
+		if writable {
+			sandbox = "workspace-write"
+		}
 		if resumeID != "" {
-			args = []string{"exec", "resume", "--skip-git-repo-check", "--json", "-c", `approval_policy="never"`}
+			args = []string{"exec", "resume", "--skip-git-repo-check", "--json", "-c", `approval_policy="never"`, "-c", `sandbox_mode="` + sandbox + `"`}
 			if model != "" {
 				args = append(args, "-m", model)
 			}
@@ -144,10 +161,6 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			}
 			args = append(args, "--", resumeID, fullPrompt)
 		} else {
-			sandbox := "read-only"
-			if spec.Permission == "workspace" {
-				sandbox = "workspace-write"
-			}
 			args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`}
 			if model != "" {
 				args = append(args, "-m", model)
@@ -172,7 +185,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.WorkDir != "" {
 		cmd.Dir = spec.WorkDir
 	}
-	cmd.Env = append(os.Environ(), "GROK_LAYOUT_INNER=1", "NO_COLOR=1", "TERM=dumb")
+	cmd.Env = append(os.Environ(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "GROK_LAYOUT_INNER=1", "NO_COLOR=1", "TERM=dumb")
 	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

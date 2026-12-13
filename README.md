@@ -69,7 +69,8 @@ tongtou transcript status
 
 | Command | Purpose | Exit `0` / `1` |
 | --- | --- | --- |
-| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Start loopback 1-Window 3-Pane visual workbench | Server clean exit / bind or arg error |
+| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Start loopback 1-Window 3-Pane visual workbench (default `127.0.0.1:17788`) | Server clean exit / bind or arg error |
+| `tongtou trio [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | Launch interactive 3-pane `tmux` terminal workspace (fail-closed check) | Session exit / missing `tmux` or CLI |
 | `tongtou demo [--json]` | Run 4 offline positive & tamper-rejection proofs | All 4 checks hold / check failed |
 | `tongtou seats [--json]` | Discover 5 official CLIs and 10 API/local presets | Discovery printed / usage error |
 | `tongtou pack --artifact FILE --out DIR [--worktree DIR]` | Sign a local V2 evidence pack and print verify command | Pack sealed / unsafe path or secret |

@@ -1541,6 +1541,83 @@ html, body {
 :root[data-theme="light"] #toast.danger,
 :root[data-theme="morandi"] #toast.danger { background: #fff1f2; color: #be123c; }
 
+/* Context Lifecycle Pill & Multi-Step Task Decomposition Bar */
+.lifecycle-pill {
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.lifecycle-pill.is-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  color: var(--warn);
+}
+.lc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--good);
+  flex-shrink: 0;
+}
+.lc-dot.is-warn { background: var(--warn); }
+
+.step-decomp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  margin: 0 10px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.step-decomp-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-bright);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.step-decomp-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+.step-decomp-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--bg-pane);
+  font-variant-numeric: tabular-nums;
+}
+.step-decomp-chip.is-active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: rgba(99, 102, 241, 0.16);
+  font-weight: 600;
+}
+.step-decomp-chip.is-done {
+  border-color: rgba(16, 185, 129, 0.4);
+  color: var(--good);
+}
+.step-decomp-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.step-decomp-done {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--good);
+}
+
 /* 1. Sidebar Expand Button when collapsed */
 .rail-expand-btn { display: none; }
 .shell.rail-collapsed .rail-expand-btn { display: inline-flex; }

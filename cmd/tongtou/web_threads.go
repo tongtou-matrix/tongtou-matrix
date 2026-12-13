@@ -54,6 +54,7 @@ type studioThread struct {
 	Mode        string            `json:"mode"`
 	UpdatedAt   time.Time         `json:"updated_at"`
 	CLISessions map[string]string `json:"cli_sessions,omitempty"`
+	Lifecycle   *threadLifecycle  `json:"lifecycle,omitempty"`
 	Turns       []threadTurn      `json:"turns"`
 }
 
@@ -288,26 +289,36 @@ func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) {
 	}
 }
 
-func (s *studioState) getCLISession(threadID, role, route string) string {
+func cliSessionSlot(role, route, permission string) string {
+	perm := "ro"
+	if permission == "workspace" {
+		perm = "ws"
+	}
+	return role + "|" + route + "|" + perm
+}
+
+func (s *studioState) getCLISession(threadID, role, route, permission string) string {
 	if threadID == "" {
 		return ""
 	}
+	slot := cliSessionSlot(role, route, permission)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, th := range s.threads {
 		if th.ID == threadID && th.CLISessions != nil {
-			if v := th.CLISessions[role+"|"+route]; v != "" {
+			if v := th.CLISessions[slot]; v != "" {
 				return v
 			}
 		}
 	}
-	return s.pendingSessions[threadID+"|"+role+"|"+route]
+	return s.pendingSessions[threadID+"|"+slot]
 }
 
-func (s *studioState) setCLISession(threadID, role, route, sid string) {
+func (s *studioState) setCLISession(threadID, role, route, permission, sid string) {
 	if threadID == "" || role == "" || route == "" || sid == "" {
 		return
 	}
+	slot := cliSessionSlot(role, route, permission)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, th := range s.threads {
@@ -315,15 +326,15 @@ func (s *studioState) setCLISession(threadID, role, route, sid string) {
 			if th.CLISessions == nil {
 				th.CLISessions = make(map[string]string)
 			}
-			if th.CLISessions[role+"|"+route] != sid {
-				th.CLISessions[role+"|"+route] = sid
+			if th.CLISessions[slot] != sid {
+				th.CLISessions[slot] = sid
 				s.saveThreadsLocked()
 			}
 			return
 		}
 	}
 	if len(s.pendingSessions) < 256 {
-		s.pendingSessions[threadID+"|"+role+"|"+route] = sid
+		s.pendingSessions[threadID+"|"+slot] = sid
 	}
 }
 
@@ -358,6 +369,7 @@ func (s *studioState) getThread(id string) *studioThread {
 	for _, th := range s.threads {
 		if th.ID == id {
 			cp := *th
+			cp.Lifecycle = cloneLifecycle(th.Lifecycle)
 			cp.Turns = make([]threadTurn, len(th.Turns))
 			for i, t := range th.Turns {
 				t.Seats = append([]threadSeatTurn(nil), t.Seats...)

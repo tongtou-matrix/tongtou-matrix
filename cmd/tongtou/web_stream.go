@@ -123,9 +123,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build prior thread history per role for multi-turn continuity
+	var existingTh *studioThread
 	priorByRole := map[string][]chatMessage{}
 	if in.ThreadID != "" {
 		if th := a.studio.getThread(in.ThreadID); th != nil {
+			existingTh = th
 			start := max(0, len(th.Turns)-4)
 			for _, turn := range th.Turns[start:] {
 				for _, st := range turn.Seats {
@@ -226,7 +228,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				a.studio.clearSeatCancel(runID, seat.Role)
 			}()
 			started := time.Now()
-			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff})
+			effPerm := seatEffectivePermission(in.Permission, len(in.Seats), i, seat.Role)
+			seatPrompt := prependLifecycleContext(existingTh, seat.Role, outboundPrompt)
+			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm})
 			var outBuf, reasonBuf strings.Builder
 			err := a.execSeatStream(seatCtx, seatExecSpec{
 				ThreadID:   threadID,
@@ -235,9 +239,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				Model:      mdl,
 				Effort:     eff,
 				System:     roleSystemPrompt(seat.Role, mode, locale),
-				Prompt:     outboundPrompt,
+				Prompt:     seatPrompt,
 				History:    priorByRole[seat.Role],
-				Permission: in.Permission,
+				Permission: effPerm,
 				WorkDir:    workDir,
 				Locale:     locale,
 			}, func(chunk string, reasoning bool) {
@@ -319,8 +323,12 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Envelopes: initEnvelopes,
 	}
 	th := a.studio.upsertTurn(threadID, mode, turn)
+	lc := a.studio.recordTurnLifecycle(th.ID, cleanPrompt, in.Pipeline, results)
 	if in.Pipeline == "converge" && len(results) > 1 && complete && r.Context().Err() == nil {
 		a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, results, byRoute)
+		if updated := a.studio.getThread(th.ID); updated != nil && updated.Lifecycle != nil {
+			lc = *updated.Lifecycle
+		}
 	}
 	a.recordStreamAuditAndSeal(runID, cleanPrompt, grade, complete, results)
 	a.saveEncryptedWebTranscript(runID, cleanPrompt, results, complete)
@@ -332,6 +340,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		"independence_grade": grade,
 		"complete":           complete,
 		"sealable":           true,
+		"lifecycle":          lc,
 	})
 }
 

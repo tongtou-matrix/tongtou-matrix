@@ -215,6 +215,8 @@ func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/crossexam", a.serveCrossExam)
 	mux.HandleFunc("POST /api/v1/handoff", a.serveHandoff)
 	mux.HandleFunc("POST /api/v1/synthesize", a.serveSynthesize)
+	mux.HandleFunc("POST /api/v1/decompose", a.serveDecompose)
+	mux.HandleFunc("POST /api/v1/lifecycle/close-step", a.serveCloseStep)
 }
 
 func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {

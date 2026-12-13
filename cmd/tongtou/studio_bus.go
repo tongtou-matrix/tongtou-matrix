@@ -198,9 +198,10 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		ToRoute  string `json:"to_route"`
 		ToModel  string `json:"to_model,omitempty"`
 		ToEffort string `json:"to_effort,omitempty"`
-		Content  string `json:"content"`
-		Note     string `json:"note,omitempty"`
-		Locale   string `json:"locale,omitempty"`
+		Content    string `json:"content"`
+		Note       string `json:"note,omitempty"`
+		Permission string `json:"permission,omitempty"`
+		Locale     string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) || in.FromRole == "" || in.ToRole == "" || in.ToRoute == "" || strings.TrimSpace(in.Content) == "" {
 		http.Error(w, "invalid handoff parameters", 400)
@@ -248,7 +249,11 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	prompt.WriteString(body)
 
-	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole})
+	perm := "read_only"
+	if in.Permission == "workspace" {
+		perm = "workspace"
+	}
+	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
 	err := a.execSeatStream(r.Context(), seatExecSpec{
@@ -259,7 +264,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		Effort:     in.ToEffort,
 		System:     roleSystemPrompt(in.ToRole, "trio", locale),
 		Prompt:     prompt.String(),
-		Permission: "read_only",
+		Permission: perm,
 		WorkDir:    a.studio.getWorkspace(),
 		Locale:     locale,
 	}, func(chunk string, reasoning bool) {

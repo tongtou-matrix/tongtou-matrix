@@ -135,12 +135,12 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	case strings.HasPrefix(spec.Route, "cli:"):
 		if spec.ThreadID != "" {
 			if spec.SessionID == "" {
-				spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route)
+				spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route, spec.Permission)
 			}
 			if spec.OnSession == nil {
-				tid, role, route := spec.ThreadID, spec.Role, spec.Route
+				tid, role, route, perm := spec.ThreadID, spec.Role, spec.Route, spec.Permission
 				spec.OnSession = func(sid string) {
-					a.studio.setCLISession(tid, role, route, sid)
+					a.studio.setCLISession(tid, role, route, perm, sid)
 				}
 			}
 		}

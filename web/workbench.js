@@ -422,40 +422,46 @@ export function createWorkbench(ctx) {
     }));
   }
 
-  // Global 3-gear speed switcher (⚡ 极速 low / ⚖ 标准 medium / 🧠 深思 high)
+  // Global speed switcher (● 各席默认 '' | ⚡ 极速 low | ⚖ 标准 medium | 🧠 深思 high)
   function setGlobalEffortGear(gear) {
-    speedPreset = speedPreset === gear ? '' : gear;
-    const targetEff = speedPreset;
+    speedPreset = gear;
     for (const role of activeRoles()) {
       const m = ctx.models.find(x => x.route === seatConfig[role].route);
       const v = (m?.variants || []).find(x => x.id === seatConfig[role].model) || m?.variants?.[0];
       if (!v?.efforts?.length) continue;
-      if (!targetEff) {
+      if (!speedPreset) {
         seatConfig[role].effort = v.default_effort || v.efforts[0].id;
-      } else if (v.efforts.some(e => e.id === targetEff)) {
-        seatConfig[role].effort = targetEff;
+      } else if (v.efforts.some(e => e.id === speedPreset)) {
+        seatConfig[role].effort = speedPreset;
       }
       paneUI[role].syncControls();
     }
     renderTargetPills();
-    if (targetEff) {
-      const names = { low: ['⚡ 极速 Low', '⚡ Fast Low'], medium: ['⚖ 标准 Medium', '⚖ Balanced Medium'], high: ['🧠 深思 High', '🧠 Deep High'] };
-      notify([`已将当前席位统一切至 ${names[targetEff][0]}`, `Switched active seats to ${names[targetEff][1]}`]);
+    const names = {
+      '': ['● 各席最佳默认档', '● Per-Seat Defaults'],
+      low: ['⚡ 极速 Low', '⚡ Fast Low'],
+      medium: ['⚖ 标准 Medium', '⚖ Balanced Medium'],
+      high: ['🧠 深思 High', '🧠 Deep High']
+    };
+    if (names[speedPreset]) {
+      notify([`速度档已切至：${names[speedPreset][0]}`, `Speed preset: ${names[speedPreset][1]}`]);
     }
   }
 
   function renderTargetPills() {
     const roles = activeRoles();
     const gears = [
-      { id: 'low', label: ['⚡ 极速', '⚡ Fast'] },
-      { id: 'medium', label: ['⚖ 标准', '⚖ Med'] },
-      { id: 'high', label: ['🧠 深思', '🧠 Deep'] }
+      { id: '', label: ['● 默认', '● Default'], tip: ['各席自动使用官方最佳默认档（AGY Neon 标准 · Grok 4.6 标准 · Codex Astra 深思），无需每次手选', 'Use each seat’s recommended default tier automatically'] },
+      { id: 'low', label: ['⚡ 极速', '⚡ Fast'], tip: ['一键将当前所有席位统一切为 Low 极速档', 'Switch all active seats to Low fast tier'] },
+      { id: 'medium', label: ['⚖ 标准', '⚖ Med'], tip: ['一键将当前所有席位统一切为 Medium 标准档', 'Switch all active seats to Medium balanced tier'] },
+      { id: 'high', label: ['🧠 深思', '🧠 Deep'], tip: ['一键将当前所有席位统一切为 High 深思档', 'Switch all active seats to High deep-reasoning tier'] }
     ];
     const gearGroup = el('div', 'speed-gears',
       el('span', 'target-hint', ['速度档：', 'Speed:']),
       ...gears.map(g => {
         const b = el('button', 'target-pill' + (speedPreset === g.id ? ' is-active' : ''), el('span', '', g.label));
         b.type = 'button';
+        localize(b, 'title', g.tip);
         b.onclick = () => setGlobalEffortGear(g.id);
         return b;
       })

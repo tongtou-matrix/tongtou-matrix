@@ -22,13 +22,14 @@ type sessionCred struct {
 }
 
 type studioState struct {
-	mu          sync.RWMutex
-	stateDir    string
-	workspace   string
-	creds       map[string]sessionCred
-	threads     []*studioThread
-	streamSem   chan struct{}
-	seatCancels map[string]context.CancelFunc
+	mu              sync.RWMutex
+	stateDir        string
+	workspace       string
+	creds           map[string]sessionCred
+	threads         []*studioThread
+	pendingSessions map[string]string
+	streamSem       chan struct{}
+	seatCancels     map[string]context.CancelFunc
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
@@ -47,11 +48,12 @@ func newStudioState(worktree, stateDir string) *studioState {
 		}
 	}
 	st := &studioState{
-		stateDir:    stateDir,
-		workspace:   ws,
-		creds:       make(map[string]sessionCred),
-		streamSem:   make(chan struct{}, 4),
-		seatCancels: make(map[string]context.CancelFunc),
+		stateDir:        stateDir,
+		workspace:       ws,
+		creds:           make(map[string]sessionCred),
+		pendingSessions: make(map[string]string),
+		streamSem:       make(chan struct{}, 4),
+		seatCancels:     make(map[string]context.CancelFunc),
 	}
 	st.loadThreadsFromDisk()
 	return st

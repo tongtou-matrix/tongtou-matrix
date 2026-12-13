@@ -49,11 +49,12 @@ type threadTurn struct {
 }
 
 type studioThread struct {
-	ID        string       `json:"id"`
-	Title     string       `json:"title"`
-	Mode      string       `json:"mode"`
-	UpdatedAt time.Time    `json:"updated_at"`
-	Turns     []threadTurn `json:"turns"`
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	Mode        string            `json:"mode"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+	CLISessions map[string]string `json:"cli_sessions,omitempty"`
+	Turns       []threadTurn      `json:"turns"`
 }
 
 type threadSummary struct {
@@ -185,11 +186,19 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 		id = "th-" + rand.Text()[:12]
 	}
 	th := &studioThread{
-		ID:        id,
-		Title:     truncateTitle(turn.Prompt),
-		Mode:      mode,
-		UpdatedAt: now,
-		Turns:     []threadTurn{turn},
+		ID:          id,
+		Title:       truncateTitle(turn.Prompt),
+		Mode:        mode,
+		UpdatedAt:   now,
+		CLISessions: make(map[string]string),
+		Turns:       []threadTurn{turn},
+	}
+	prefix := id + "|"
+	for k, v := range s.pendingSessions {
+		if strings.HasPrefix(k, prefix) {
+			th.CLISessions[strings.TrimPrefix(k, prefix)] = v
+			delete(s.pendingSessions, k)
+		}
 	}
 	s.threads = append([]*studioThread{th}, s.threads...)
 	if len(s.threads) > 50 {
@@ -276,6 +285,45 @@ func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) {
 				return
 			}
 		}
+	}
+}
+
+func (s *studioState) getCLISession(threadID, role, route string) string {
+	if threadID == "" {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, th := range s.threads {
+		if th.ID == threadID && th.CLISessions != nil {
+			if v := th.CLISessions[role+"|"+route]; v != "" {
+				return v
+			}
+		}
+	}
+	return s.pendingSessions[threadID+"|"+role+"|"+route]
+}
+
+func (s *studioState) setCLISession(threadID, role, route, sid string) {
+	if threadID == "" || role == "" || route == "" || sid == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, th := range s.threads {
+		if th.ID == threadID {
+			if th.CLISessions == nil {
+				th.CLISessions = make(map[string]string)
+			}
+			if th.CLISessions[role+"|"+route] != sid {
+				th.CLISessions[role+"|"+route] = sid
+				s.saveThreadsLocked()
+			}
+			return
+		}
+	}
+	if len(s.pendingSessions) < 256 {
+		s.pendingSessions[threadID+"|"+role+"|"+route] = sid
 	}
 }
 

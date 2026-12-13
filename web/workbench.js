@@ -11,8 +11,8 @@ const SEAT_SPECS = [
 const WORKFLOW_CARDS = [
   {
     icon: 'zap',
-    title: ['四阶全员多向定盘（盲写 → 互审 → 综合稿 → 指纹签批）', '4-Stage Multi-Directional Convergence & Vote'],
-    prompt: ['请对当前项目的核心架构与上线前风险执行完整四阶多向定盘：独立盲写、全员交叉质询、口径 A 综合稿与全席 blockers=0 签批。', 'Run full 4-stage convergence: blind proposals, all-to-all cross-exam, Caliber-A synthesis, and blockers=0 sign-off.'],
+    title: ['五步全自动闭环（规划 → 互审 → 定盘 → 验真 → 封存）', '5-Step Auto Convergence (Plan → Review → Build → Verify → Close)'],
+    prompt: ['请对当前项目的核心架构与上线前风险执行完整多向互审定盘：独立规划、全员交叉挑刺、口径 A 定盘稿与全席 blockers=0 验真签批。', 'Run full convergence: blind proposals, all-to-all cross-exam, Caliber-A synthesis, and blockers=0 verification.'],
     diff: false,
     converge: true
   },
@@ -193,15 +193,17 @@ export function createWorkbench(ctx) {
   const lampText = el('span', 'lamp-text');
   const lampPill = el('div', 'lamp-pill', lampDot, lampText);
 
-  const phaseStep1 = el('span', 'phase-step', ['① 盲写', '① Draft']);
-  const phaseStep2 = el('span', 'phase-step', ['② 互审', '② Critique']);
-  const phaseStep3 = el('span', 'phase-step', ['③ 综合', '③ Verdict']);
-  const phaseStep4 = el('span', 'phase-step', ['④ 签批', '④ Vote']);
+  const phaseStep1 = el('span', 'phase-step', ['① 规划', '① Plan']);
+  const phaseStep2 = el('span', 'phase-step', ['② 互审', '② Review']);
+  const phaseStep3 = el('span', 'phase-step', ['③ 定盘', '③ Converge']);
+  const phaseStep4 = el('span', 'phase-step', ['④ 验真', '④ Verify']);
+  const phaseStep5 = el('span', 'phase-step', ['⑤ 封存', '⑤ Seal']);
   const phaseBar = el('div', 'phase-stepper',
     phaseStep1, el('span', 'phase-sep', '›'),
     phaseStep2, el('span', 'phase-sep', '›'),
     phaseStep3, el('span', 'phase-sep', '›'),
-    phaseStep4);
+    phaseStep4, el('span', 'phase-sep', '›'),
+    phaseStep5);
   phaseBar.hidden = true;
 
   function setPhaseStep(step) {
@@ -210,7 +212,7 @@ export function createWorkbench(ctx) {
       return;
     }
     phaseBar.hidden = false;
-    [phaseStep1, phaseStep2, phaseStep3, phaseStep4].forEach((node, idx) => {
+    [phaseStep1, phaseStep2, phaseStep3, phaseStep4, phaseStep5].forEach((node, idx) => {
       node.classList.toggle('is-active', idx + 1 === step);
       node.classList.toggle('is-done', idx + 1 < step);
     });
@@ -223,35 +225,33 @@ export function createWorkbench(ctx) {
   const btnBlade = el('button', 'seg-btn blade-toggle', icon('layers'), el('span', '', ['+1 第4屏', '+1 Blade']));
   btnBlade.type = 'button';
 
-  const btnBus = el('button', 'tool-btn', icon('plug'), el('span', 'bus-count', ['信封 0', 'Bus 0']));
-  btnBus.type = 'button';
-  btnBus.hidden = true;
-  btnBus.onclick = () => ctx.drawer.open('bus', currentEnvelopes);
-
-  function updateBusBadge() {
-    btnBus.hidden = currentEnvelopes.length === 0;
-    const label = btnBus.querySelector('.bus-count');
-    if (label) label.textContent = t(`信封 ${currentEnvelopes.length}`, `Bus ${currentEnvelopes.length}`);
+  function syncBusToCtx() {
+    ctx.envelopes = currentEnvelopes;
   }
 
-  const btnCross = el('button', 'tool-btn is-accent', icon('zap'), el('span', '', ['多向定盘', 'Converge']));
+  const btnCross = el('button', 'tool-btn is-accent', icon('zap'), el('span', '', ['互审定盘', 'Converge']));
   btnCross.type = 'button';
   btnCross.hidden = true;
+  localize(btnCross, 'title', ['让各席互相挑刺分歧、合成一致结论并完成全员验真签批', 'Run all-to-all cross-examination, synthesis, and sign-off vote']);
 
-  const btnSynth = el('button', 'tool-btn', icon('sparkles'), el('span', '', ['快速综合', 'Synthesize']));
+  const btnSynth = el('button', 'tool-btn', icon('sparkles'), el('span', '', ['仅合并', 'Quick Merge']));
   btnSynth.type = 'button';
   btnSynth.hidden = true;
+  localize(btnSynth, 'title', ['跳过互审辩论，直接由主写席快速汇总各方要点', 'Skip debate and merge current drafts directly']);
 
   const btnSeal = el('button', 'tool-btn', icon('shield'), el('span', '', ['封存证明', 'Seal Proof']));
   btnSeal.type = 'button';
   btnSeal.hidden = true;
+  localize(btnSeal, 'title', ['第⑤步：加盖本机 Ed25519 数字封条（改 1 个字节即验真失败）', 'Step 5: Stamp local Ed25519 tamper-evident seal']);
 
   const btnExport = el('button', 'tool-btn', icon('download'), el('span', '', ['导出 .md', 'Export .md']));
   btnExport.type = 'button';
   btnExport.hidden = true;
+  localize(btnExport, 'title', ['导出完整多席发言、互审记录与定盘决议 Markdown', 'Export full session as Markdown']);
 
   const btnGit = el('button', 'tool-btn', icon('git'), el('span', '', ['Git 改动', 'Git Diff']));
   btnGit.type = 'button';
+  localize(btnGit, 'title', ['查看或切换当前项目目录与未提交 Git 代码差异', 'Inspect active workspace and uncommitted Git diff']);
   btnGit.onclick = () => ctx.drawer.open('workspace');
 
   const btnCmdK = el('button', 'tool-btn cmdk-btn', icon('search'), el('kbd', 'kbd-inline', '⌘K'));
@@ -266,7 +266,7 @@ export function createWorkbench(ctx) {
       btnBlade,
       lampPill,
       phaseBar),
-    el('div', 'toolbar-right', btnBus, btnCross, btnSynth, btnSeal, btnExport, btnGit, btnCmdK)
+    el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnCmdK)
   );
 
   function updateLamp(gradeOverride = '') {
@@ -735,9 +735,9 @@ export function createWorkbench(ctx) {
     draftBeforeHistory = '';
   }
 
-  const convergeBtn = el('button', 'chip-toggle', icon('zap'), el('span', '', ['四阶定盘', '4-Stage Converge']));
+  const convergeBtn = el('button', 'chip-toggle', icon('zap'), el('span', '', ['自动定盘', 'Auto-Converge']));
   convergeBtn.type = 'button';
-  localize(convergeBtn, 'title', ['自动执行：①独立盲写 → ②全员多向互审 → ③口径A综合稿 → ④全席签批表决', 'Auto-run: ① Blind → ② All-to-All Critique → ③ Caliber-A Synthesis → ④ Sign-Off Vote']);
+  localize(convergeBtn, 'title', ['开启后按一次发送即可自动完成：①规划 → ②全员互审 → ③归零定盘 → ④验真签批', 'Auto-run: ① Plan → ② Cross-Review → ③ Converge → ④ Verify']);
   convergeBtn.onclick = () => {
     autoConverge = !autoConverge;
     convergeBtn.classList.toggle('is-converge', autoConverge);
@@ -779,6 +779,7 @@ export function createWorkbench(ctx) {
 
   const fileBtn = el('button', 'chip-toggle', icon('file'), el('span', '', ['+ @文件', '+ @File']));
   fileBtn.type = 'button';
+  localize(fileBtn, 'title', ['从当前项目目录挑选源码文件附带给各席审查', 'Attach workspace source files to prompt']);
   fileBtn.onclick = async e => {
     e.stopPropagation();
     if (!filePopover.hidden) { filePopover.hidden = true; return; }
@@ -797,6 +798,7 @@ export function createWorkbench(ctx) {
 
   const permBtn = el('button', 'chip-toggle', icon('lock'), el('span', '', ['只读安全', 'Read-Only']));
   permBtn.type = 'button';
+  localize(permBtn, 'title', ['只读模式禁止修改项目文件；点击可切换为允许读写工作区', 'Read-Only prevents file edits; click to toggle Workspace write access']);
   permBtn.onclick = () => {
     permission = permission === 'read_only' ? 'workspace' : 'read_only';
     permBtn.classList.toggle('is-warn', permission === 'workspace');
@@ -808,14 +810,17 @@ export function createWorkbench(ctx) {
 
   const redactBtn = el('button', 'chip-toggle is-on', icon('shield'), el('span', '', ['自动脱敏', 'Auto-Redact']));
   redactBtn.type = 'button';
+  localize(redactBtn, 'title', ['发送前自动掩码 API 密钥、口令与本机隐私路径', 'Automatically mask secrets and local paths before sending']);
   redactBtn.onclick = () => { redactOn = !redactOn; redactBtn.classList.toggle('is-on', redactOn); };
 
-  const diffBtn = el('button', 'chip-toggle', icon('git'), el('span', '', ['附带 Git Diff', 'Attach Diff']));
+  const diffBtn = el('button', 'chip-toggle', icon('git'), el('span', '', ['附带改动', 'Attach Diff']));
   diffBtn.type = 'button';
+  localize(diffBtn, 'title', ['把当前项目未提交的 Git Diff 代码改动一并附带发送', 'Attach uncommitted Git diff from active workspace']);
   diffBtn.onclick = () => { attachDiff = !attachDiff; diffBtn.classList.toggle('is-on', attachDiff); };
 
-  const demoChip = el('button', 'chip-toggle', icon('play'), el('span', '', ['4 阶定盘演示', '4-Stage Demo']));
+  const demoChip = el('button', 'chip-toggle', icon('play'), el('span', '', ['快速演示', 'Quick Demo']));
   demoChip.type = 'button';
+  localize(demoChip, 'title', ['免配 Key 离线体验完整的五步多席互审与定盘流程', 'Run offline 5-step multi-seat convergence demo']);
 
   const shieldNotice = el('span', 'shield-notice');
   shieldNotice.hidden = true;
@@ -873,7 +878,7 @@ export function createWorkbench(ctx) {
       }, {
         envelope: env => {
           currentEnvelopes.push(env);
-          updateBusBadge();
+          syncBusToCtx();
         },
         delta: ev => {
           if (ev.reasoning) {
@@ -1038,7 +1043,7 @@ export function createWorkbench(ctx) {
     btnSeal.hidden = true;
     btnExport.hidden = true;
     currentEnvelopes = [];
-    updateBusBadge();
+    syncBusToCtx();
     setPhaseStep(pipeline === 'converge' ? 1 : 0);
 
     abortCtrl = new AbortController();
@@ -1099,7 +1104,7 @@ export function createWorkbench(ctx) {
         },
         envelope: env => {
           currentEnvelopes.push(env);
-          updateBusBadge();
+          syncBusToCtx();
         },
         phase: info => {
           if (pipeline === 'converge' || info.step > 1) setPhaseStep(info.step);
@@ -1192,7 +1197,7 @@ export function createWorkbench(ctx) {
       }, {
         envelope: env => {
           currentEnvelopes.push(env);
-          updateBusBadge();
+          syncBusToCtx();
         },
         phase: info => setPhaseStep(info.step),
         seat_start: ev => {
@@ -1286,6 +1291,7 @@ export function createWorkbench(ctx) {
     try {
       const pack = await api('/run/seal', { run_id: lastRunId });
       lastSealPackId = pack.pack_id || '';
+      setPhaseStep(6); // All 5 steps including ⑤ 封存 green!
       const card = receipt(pack);
       paneUI.lead.stream.append(card);
       paneUI.lead.stream.scrollTop = paneUI.lead.stream.scrollHeight;
@@ -1407,7 +1413,7 @@ export function createWorkbench(ctx) {
     lastSealPackId = '';
     attachedFiles = [];
     renderAttachedChips();
-    updateBusBadge();
+    syncBusToCtx();
     setPhaseStep(0);
     btnCross.hidden = true;
     btnSynth.hidden = true;
@@ -1477,7 +1483,7 @@ export function createWorkbench(ctx) {
       }
       updateLamp(turn.grade);
     }
-    updateBusBadge();
+    syncBusToCtx();
     btnCross.hidden = mode === 'solo' || !lastRunId || lastHadSynth;
     btnSynth.hidden = mode === 'solo' || !lastRunId || lastHadSynth;
     btnSeal.hidden = !lastRunId;

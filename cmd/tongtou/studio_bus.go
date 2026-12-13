@@ -252,6 +252,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
 	err := a.execSeatStream(r.Context(), seatExecSpec{
+		ThreadID:   in.ThreadID,
 		Role:       in.ToRole,
 		Route:      in.ToRoute,
 		Model:      in.ToModel,

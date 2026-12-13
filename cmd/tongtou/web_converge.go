@@ -151,6 +151,7 @@ func (a *webApp) runCrossExamAndVerdict(
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam"})
 			var outBuf, reasonBuf strings.Builder
 			err := a.execSeatStream(ctx, seatExecSpec{
+				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,
 				Model:      seat.Model,
@@ -207,6 +208,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	started := time.Now()
 	var synthBuf strings.Builder
 	err := a.execSeatStream(ctx, seatExecSpec{
+		ThreadID:   threadID,
 		Role:       "lead",
 		Route:      lead.Route,
 		Model:      lead.Model,
@@ -260,6 +262,7 @@ func (a *webApp) runCrossExamAndVerdict(
 			defer voteWG.Done()
 			var vBuf strings.Builder
 			vErr := a.execSeatStream(ctx, seatExecSpec{
+				ThreadID:   threadID,
 				Role:       rev.Role,
 				Route:      rev.Route,
 				Model:      rev.Model,

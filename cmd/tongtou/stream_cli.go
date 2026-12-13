@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,23 +26,29 @@ func resolveAGYModelSlug(model, effort string) string {
 		}
 	}
 	bases := map[string]string{
-		"gemini-4-neon":     "high",
+		"gemini-4-neon":     "medium",
 		"gemini-4-carbon":   "high",
 		"gemini-4-hydrogen": "high",
-		"gemini-4-argon":    "high",
 		"claude-sonnet-5-5": "medium",
 		"claude-opus-5-5":   "medium",
+	}
+	if model == "orchestrator" {
+		return ""
 	}
 	if defEff, ok := bases[model]; ok {
 		eff := effort
 		if eff == "" {
 			eff = defEff
 		}
-		if model != "gemini-4-hydrogen" && eff == "xhigh" {
+		if model != "gemini-4-hydrogen" && model != "gemini-4-neon" && model != "gemini-4-carbon" && eff == "xhigh" {
 			eff = "high"
 		}
 		if model != "claude-sonnet-5-5" && eff == "max" {
 			eff = "high"
+		}
+		// Neon/Carbon support low/medium/high slug suffixes; xhigh passes via --effort
+		if (model == "gemini-4-neon" || model == "gemini-4-carbon") && eff == "xhigh" {
+			return model + "-high"
 		}
 		return model + "-" + eff
 	}
@@ -49,6 +56,20 @@ func resolveAGYModelSlug(model, effort string) string {
 }
 
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
+	if spec.SessionID != "" {
+		err := runStreamCLIOnce(ctx, name, spec, emit)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		// Self-heal if a cached CLI session ID expired or was compacted
+		spec.SessionID = ""
+	}
+	return runStreamCLIOnce(ctx, name, spec, emit)
+}
+
+var cliSessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$`)
+
+func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true}
 	if !allowed[name] {
 		return errors.New("unsupported CLI seat")
@@ -56,6 +77,11 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 	binPath, err := exec.LookPath(name)
 	if err != nil {
 		return fmt.Errorf("%s CLI not installed on this machine", name)
+	}
+	resumeID := strings.TrimSpace(spec.SessionID)
+	if !cliSessionIDRe.MatchString(resumeID) {
+		resumeID = ""
+		spec.SessionID = ""
 	}
 	fullPrompt := buildCLIFullPrompt(spec)
 	model := strings.TrimSpace(spec.Model)
@@ -72,14 +98,21 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 	switch name {
 	case "agy":
 		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands"}
+		if resumeID != "" {
+			args = append(args, "-r", resumeID)
+		}
 		resolved := resolveAGYModelSlug(model, effort)
 		if resolved != "" {
 			args = append(args, "--model", resolved)
-		} else if effort != "" {
+		}
+		if effort != "" {
 			args = append(args, "--effort", effort)
 		}
 	case "grok":
 		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
+		if resumeID != "" {
+			args = append(args, "-r", resumeID)
+		}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -90,7 +123,10 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 			args = append(args, "--cwd", spec.WorkDir)
 		}
 	case "claude":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands"}
+		if resumeID != "" {
+			args = append(args, "--resume", resumeID)
+		}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
@@ -98,18 +134,29 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 			args = append(args, "--effort", effort)
 		}
 	case "codex":
-		sandbox := "read-only"
-		if spec.Permission == "workspace" {
-			sandbox = "workspace-write"
+		if resumeID != "" {
+			args = []string{"exec", "resume", "--skip-git-repo-check", "--json", "-c", `approval_policy="never"`}
+			if model != "" {
+				args = append(args, "-m", model)
+			}
+			if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
+				args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
+			}
+			args = append(args, "--", resumeID, fullPrompt)
+		} else {
+			sandbox := "read-only"
+			if spec.Permission == "workspace" {
+				sandbox = "workspace-write"
+			}
+			args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`}
+			if model != "" {
+				args = append(args, "-m", model)
+			}
+			if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
+				args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
+			}
+			args = append(args, "--", fullPrompt)
 		}
-		args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`}
-		if model != "" {
-			args = append(args, "-m", model)
-		}
-		if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
-			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
-		}
-		args = append(args, "--", fullPrompt)
 	case "gemini":
 		jsonMode = false
 		args = []string{"-p", fullPrompt}
@@ -160,7 +207,7 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 				// Non-JSON diagnostic line; ignore warnings unless nothing else arrives.
 				continue
 			}
-			parseCLIJSONLine(name, line, &emittedText, wrapEmit)
+			parseCLIJSONLine(name, line, &emittedText, spec.OnSession, wrapEmit)
 		}
 	} else {
 		buf := make([]byte, 1024)
@@ -195,12 +242,18 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 	return nil
 }
 
-func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
+func parseCLIJSONLine(name, line string, emittedText *bool, onSession func(string), emit deltaFunc) {
+	noteSession := func(id string) {
+		if onSession != nil && cliSessionIDRe.MatchString(id) {
+			onSession(id)
+		}
+	}
 	switch name {
 	case "agy":
 		var ev struct {
-			Event      string `json:"event"`
-			StepUpdate struct {
+			Event          string `json:"event"`
+			ConversationID string `json:"conversation_id"`
+			StepUpdate     struct {
 				State        string `json:"state"`
 				StepType     string `json:"step_type"`
 				TextDelta    string `json:"text_delta"`
@@ -211,11 +264,17 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 				} `json:"tool_info"`
 			} `json:"step_update"`
 			Result struct {
-				Response string `json:"response"`
+				ConversationID string `json:"conversation_id"`
+				Response       string `json:"response"`
 			} `json:"result"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
+		}
+		if ev.ConversationID != "" {
+			noteSession(ev.ConversationID)
+		} else if ev.Result.ConversationID != "" {
+			noteSession(ev.Result.ConversationID)
 		}
 		if ev.Event == "step_update" {
 			if ev.StepUpdate.ThoughtDelta != "" {
@@ -234,11 +293,15 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 
 	case "grok":
 		var ev struct {
-			Type string `json:"type"`
-			Data string `json:"data"`
+			Type      string `json:"type"`
+			Data      string `json:"data"`
+			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
+		}
+		if ev.SessionID != "" {
+			noteSession(ev.SessionID)
 		}
 		switch ev.Type {
 		case "thought":
@@ -249,8 +312,9 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 
 	case "claude":
 		var ev struct {
-			Type  string `json:"type"`
-			Event struct {
+			Type      string `json:"type"`
+			SessionID string `json:"session_id"`
+			Event     struct {
 				Type         string `json:"type"`
 				ContentBlock struct {
 					Type string `json:"type"`
@@ -266,6 +330,9 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
+		}
+		if ev.SessionID != "" {
+			noteSession(ev.SessionID)
 		}
 		if ev.Type == "stream_event" {
 			if ev.Event.Type == "content_block_start" && ev.Event.ContentBlock.Type == "tool_use" && ev.Event.ContentBlock.Name != "" {
@@ -285,8 +352,9 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 
 	case "codex":
 		var ev struct {
-			Type string `json:"type"`
-			Item struct {
+			Type     string `json:"type"`
+			ThreadID string `json:"thread_id"`
+			Item     struct {
 				Type    string `json:"type"`
 				Text    string `json:"text"`
 				Command string `json:"command"`
@@ -294,6 +362,9 @@ func parseCLIJSONLine(name, line string, emittedText *bool, emit deltaFunc) {
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
+		}
+		if ev.ThreadID != "" {
+			noteSession(ev.ThreadID)
 		}
 		if ev.Type == "item.started" && ev.Item.Type == "command_execution" && ev.Item.Command != "" {
 			cmdTxt := strings.ReplaceAll(ev.Item.Command, "\n", " ")

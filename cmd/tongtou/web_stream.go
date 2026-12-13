@@ -229,6 +229,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff})
 			var outBuf, reasonBuf strings.Builder
 			err := a.execSeatStream(seatCtx, seatExecSpec{
+				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,
 				Model:      mdl,

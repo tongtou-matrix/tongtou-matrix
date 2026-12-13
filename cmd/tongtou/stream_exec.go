@@ -25,10 +25,13 @@ type chatMessage struct {
 }
 
 type seatExecSpec struct {
+	ThreadID   string
 	Role       string
 	Route      string
 	Model      string
 	Effort     string
+	SessionID  string
+	OnSession  func(string)
 	System     string
 	Prompt     string
 	History    []chatMessage
@@ -87,6 +90,14 @@ func roleSystemPrompt(role, mode, locale string) string {
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {
+	// When resuming an already-warm native CLI session, send only the fresh turn delta
+	// so the CLI hits 95%+ prompt cache instead of re-prefilling history & role preambles!
+	if spec.SessionID != "" {
+		if spec.Permission != "workspace" {
+			return "[Read-Only Turn] " + spec.Prompt
+		}
+		return spec.Prompt
+	}
 	var b strings.Builder
 	if spec.System != "" {
 		b.WriteString("[Role]\n")
@@ -122,6 +133,17 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	case spec.Route == "sim:offline":
 		return runStreamSim(ctx, spec, emit)
 	case strings.HasPrefix(spec.Route, "cli:"):
+		if spec.ThreadID != "" {
+			if spec.SessionID == "" {
+				spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route)
+			}
+			if spec.OnSession == nil {
+				tid, role, route := spec.ThreadID, spec.Role, spec.Route
+				spec.OnSession = func(sid string) {
+					a.studio.setCLISession(tid, role, route, sid)
+				}
+			}
+		}
 		return runStreamCLI(ctx, strings.TrimPrefix(spec.Route, "cli:"), spec, emit)
 	case strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "local:"):
 		name := strings.TrimPrefix(strings.TrimPrefix(spec.Route, "api:"), "local:")

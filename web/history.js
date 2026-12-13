@@ -57,6 +57,10 @@ export function renderMCPDrawer(container, ctx) {
         el('div', 'row spread',
           el('span', 'muted small', [`加密会话数：${tr.session_count || 0}`, `Encrypted sessions: ${tr.session_count || 0}`]),
           el('div', 'row-sm', exportBtn, purgeBtn)),
-        trOut))
+        trOut)),
+    (ctx.envelopes?.length ? el('details', 'drawer-card',
+      el('summary', 'small', [`底层多向通信信封诊断 (${ctx.envelopes.length} 条 pkg/protocol v1)`, `Background Protocol Envelopes (${ctx.envelopes.length})`]),
+      el('div', 'stack-xs', ...ctx.envelopes.slice(-20).map(env =>
+        el('code', 'mono-xs', `[${env.kind}] ${env.from_seat} → ${env.to_seat} · ${(env.artifact_sha256 || '').slice(0, 12)}`)))) : null)
   );
 }

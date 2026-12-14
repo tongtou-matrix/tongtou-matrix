@@ -19,10 +19,14 @@ Visual Workbench (Loopback Browser IDE):
                             Serve the 1-Window 3-Pane loopback workbench (persistent token, 5-step convergence)
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
-  trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--worktree DIR] [--dry-run]
+  trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--dry-run]
                             Launch a 3-pane workspace (native iTerm2 split on macOS iTerm2, or tmux 3.4+/3.6+)
   bus <send|read|wait|seal|status> [--session SID] ...
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
+  blade [--mode audit|plan] [--via auto|agy|claude] [--diff] [--file PATH] [--out FILE]
+                            Invoke the on-demand 4th Challenger Blade (Claude Sonnet/Opus 5.5 slim-feed specialist)
+  update [--check] [--source auto|global|cn] [--json]
+                            Dual-origin (Global + China mirror) Ed25519-verified atomic self-upgrade
 
 Terminal CLI Commands (Non-Interactive & Scriptable):
   demo [--json]             Run a 60-second offline 4-check cryptographic & redaction proof
@@ -120,6 +124,10 @@ func run(args []string) int {
 		err = runTrio(args[1:])
 	case "bus":
 		err = runBus(args[1:])
+	case "blade":
+		err = runBlade(args[1:])
+	case "update":
+		err = runUpdate(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

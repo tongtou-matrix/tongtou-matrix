@@ -1,0 +1,141 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestBladeDryRunRoutingAndSeparation(t *testing.T) {
+	if code, out, _ := captureRun(t, "help", "blade"); code != 0 || !strings.Contains(out, "tongtou blade") {
+		t.Fatalf("help blade failed: %d %q", code, out)
+	}
+	// Default audit mode -> Sonnet 5.5 medium
+	code, out, diag := captureRun(t, "blade", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("blade dry-run failed: %d %q %q", code, out, diag)
+	}
+	var pAudit bladePlan
+	if err := json.Unmarshal([]byte(out), &pAudit); err != nil {
+		t.Fatal(err)
+	}
+	if pAudit.Mode != "audit" || pAudit.Effort != "medium" || !strings.Contains(pAudit.Model, "sonnet") {
+		t.Fatalf("unexpected default audit blade plan: %+v", pAudit)
+	}
+
+	// Plan mode -> Opus 5.5 medium
+	code, out, _ = captureRun(t, "blade", "--mode", "plan", "--via", "agy", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("blade plan dry-run failed: %d", code)
+	}
+	var pPlan bladePlan
+	_ = json.Unmarshal([]byte(out), &pPlan)
+	if pPlan.Channel != "agy_builtin_claude" || pPlan.Model != "claude-opus-5-5" || pPlan.Effort != "medium" {
+		t.Fatalf("expected agy_builtin_claude opus medium, got %+v", pPlan)
+	}
+
+	// Standalone Claude Code channel strictly distinct from AGY built-in Claude
+	code, out, _ = captureRun(t, "blade", "--via", "claude", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("blade claude dry-run failed: %d", code)
+	}
+	var pClaude bladePlan
+	_ = json.Unmarshal([]byte(out), &pClaude)
+	if pClaude.Channel != "standalone_claude_cli" || pClaude.ViaCLI != "claude" {
+		t.Fatalf("expected standalone_claude_cli, got %+v", pClaude)
+	}
+}
+
+func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script dummy binary uses POSIX sh")
+	}
+	if compareSemVer3("0.6.10", "0.6.7") <= 0 || compareSemVer3("0.7.0", "0.6.99") <= 0 {
+		t.Fatal("compareSemVer3 ordering failed")
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+
+	fakeNewBin := []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'tongtou 0.7.0'; exit 0; fi\nexit 0\n")
+	sum := sha256.Sum256(fakeNewBin)
+	goodSHA := hex.EncodeToString(sum[:])
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	var servePayload []byte
+	var activeManifest releaseManifest
+	var mux http.ServeMux
+	srv := httptest.NewServer(&mux)
+	defer srv.Close()
+
+	mux.HandleFunc("/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(activeManifest)
+	})
+	mux.HandleFunc("/bin", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(servePayload)
+	})
+
+	baseManifest := releaseManifest{
+		Schema: "tongtou-release-v1", Version: "0.7.0", Channel: "stable", PublishedAt: "2026-12-15T00:00:00Z",
+		Artifacts: map[string]releaseArtifact{
+			plat: {URL: srv.URL + "/bin", CNURL: srv.URL + "/bin", SHA256: goodSHA, Size: int64(len(fakeNewBin))},
+		},
+	}
+	if err := signReleaseManifest(&baseManifest, priv); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpDir := t.TempDir()
+	targetBin := filepath.Join(tmpDir, "tongtou")
+	origBytes := []byte("#!/bin/sh\necho 'tongtou 0.6.6'\n")
+	if err := os.WriteFile(targetBin, origBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Tampered manifest version (1 byte altered after Ed25519 signing) MUST be blocked!
+	tamperedM := baseManifest
+	tamperedM.Version = "0.7.9"
+	activeManifest = tamperedM
+	servePayload = fakeNewBin
+	code, _, diag := captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin)
+	if code == 0 || !strings.Contains(diag, "ERR_UPDATE_SIGNATURE_INVALID") {
+		t.Fatalf("expected Ed25519 tamper rejection, got code=%d diag=%q", code, diag)
+	}
+
+	// 2. Valid Ed25519 manifest, but mirror binary payload tampered by 1 byte MUST be blocked!
+	activeManifest = baseManifest
+	corruptBin := append([]byte(nil), fakeNewBin...)
+	corruptBin[len(corruptBin)-2] = 'X'
+	servePayload = corruptBin
+	code, _, diag = captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin)
+	if code == 0 || !strings.Contains(diag, "ERR_UPDATE_SHA256_MISMATCH") {
+		t.Fatalf("expected SHA-256 tamper rejection, got code=%d diag=%q", code, diag)
+	}
+	stillOrig, _ := os.ReadFile(targetBin)
+	if string(stillOrig) != string(origBytes) {
+		t.Fatal("target binary must remain 100% untouched on failed verification")
+	}
+
+	// 3. Valid Ed25519 signature + valid SHA-256 + --version smoke check -> atomic upgrade PASS!
+	servePayload = fakeNewBin
+	code, out, diag := captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin, "--json")
+	if code != 0 || !strings.Contains(out, `"installed_version":"0.7.0"`) {
+		t.Fatalf("expected clean verified upgrade, got code=%d out=%q diag=%q", code, out, diag)
+	}
+	upgraded, _ := os.ReadFile(targetBin)
+	if string(upgraded) != string(fakeNewBin) {
+		t.Fatal("target binary was not atomically replaced with verified 0.7.0 payload")
+	}
+}

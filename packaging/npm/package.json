@@ -1,0 +1,23 @@
+{
+  "name": "@tongtou/cli",
+  "version": "0.6.7",
+  "description": "Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI (single zero-dependency Go binary, auto-mirrored to npmmirror.com for Mainland China)",
+  "license": "SEE LICENSE IN LICENSE",
+  "bin": {
+    "tongtou": "bin/tongtou.js"
+  },
+  "files": [
+    "bin/",
+    "vendor/"
+  ],
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "preferUnplugged": true
+}

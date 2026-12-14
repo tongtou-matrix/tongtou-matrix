@@ -75,6 +75,67 @@ export function renderWorkspaceDrawer(container, ctx) {
     renderWorkspaceDrawer(container, ctx);
   }, 'btn-ghost btn-sm', 'refresh');
 
+  const browserBox = el('div', 'folder-browser stack-xs',
+    el('div', 'muted xs', ['正在读取本机项目目录…', 'Loading local folders…']));
+
+  async function loadFolderBrowser(dir = '') {
+    try {
+      const q = dir ? '?dir=' + encodeURIComponent(dir) : (ws.path ? '?dir=' + encodeURIComponent(ws.path) : '');
+      const res = await api('/workspace/browse' + q);
+      const jumpRow = el('div', 'folder-jumps');
+      if (res.parent) {
+        const upBtn = el('button', 'btn-ghost btn-xs', ['⬆ 上级目录', '⬆ Up']);
+        upBtn.type = 'button';
+        upBtn.onclick = () => loadFolderBrowser(res.parent);
+        jumpRow.append(upBtn);
+      }
+      for (const rt of res.roots || []) {
+        const b = el('button', 'btn-ghost btn-xs', rt.label);
+        b.type = 'button';
+        b.onclick = () => loadFolderBrowser(rt.path);
+        jumpRow.append(b);
+      }
+      const bindCurBtn = action(['✓ 绑定当前浏览目录', '✓ Bind Current Folder'], async () => {
+        const updated = await api('/workspace', { path: res.current, tab_only: true });
+        ctx.updateWorkspace(updated);
+        notify([`本窗三席已同步进入：${updated.name || updated.path}`, `Bound workspace: ${updated.name || updated.path}`]);
+        renderWorkspaceDrawer(container, ctx);
+      }, 'btn-primary btn-xs', 'check');
+
+      const curHeader = el('div', 'folder-cur-bar spread',
+        el('code', 'mono-xs truncate', res.current),
+        bindCurBtn);
+
+      const listEl = el('div', 'folder-list');
+      if (!(res.dirs || []).length) {
+        listEl.append(el('div', 'muted xs pad-xs', ['此目录下无子文件夹，可直接点击右上“✓ 绑定当前浏览目录”', 'No subfolders here; click Bind Current Folder above']));
+      } else {
+        for (const d of res.dirs) {
+          const openDirBtn = el('button', 'folder-open-btn',
+            icon('folder'),
+            el('span', 'folder-name truncate', d.name),
+            d.is_git ? el('code', 'badge-pill good', 'Git') : null);
+          openDirBtn.type = 'button';
+          openDirBtn.onclick = () => loadFolderBrowser(d.path);
+
+          const pickBtn = el('button', 'btn-ghost btn-xs folder-pick-btn', ['绑定', 'Select']);
+          pickBtn.type = 'button';
+          pickBtn.onclick = async () => {
+            const updated = await api('/workspace', { path: d.path, tab_only: true });
+            ctx.updateWorkspace(updated);
+            notify([`本窗三席已同步进入：${updated.name || updated.path}`, `Bound workspace: ${updated.name || updated.path}`]);
+            renderWorkspaceDrawer(container, ctx);
+          };
+          listEl.append(el('div', 'folder-row spread', openDirBtn, pickBtn));
+        }
+      }
+      browserBox.replaceChildren(jumpRow, curHeader, listEl);
+    } catch {
+      browserBox.replaceChildren(el('div', 'muted xs', ['可在上方输入框直接填写项目目录路径。', 'Enter a folder path above to bind.']));
+    }
+  }
+  loadFolderBrowser();
+
   const files = ws.files || [];
   const fileList = el('div', 'stack-xs');
   if (!ws.path) {
@@ -131,9 +192,10 @@ export function renderWorkspaceDrawer(container, ctx) {
       el('div', 'key-form', titleInput, saveTitleBtn)),
     el('div', 'drawer-card stack-sm',
       el('div', 'row spread',
-        el('strong', '', ['本窗绑定项目目录（多窗互不干扰）', 'This Window’s Bound Project Folder']),
+        el('strong', '', ['本窗绑定项目目录（点选即让三席同步进入）', 'This Window’s Bound Project Folder']),
         ws.is_git ? el('span', 'branch-pill', icon('git'), ws.branch || 'HEAD') : null),
-      el('div', 'key-form', pathInput, applyBtn, refreshBtn)),
+      el('div', 'key-form', pathInput, applyBtn, refreshBtn),
+      browserBox),
     ws.is_git ? el('div', 'drawer-section stack-xs',
       el('h3', '', [`变更文件 (${files.length})`, `Changed Files (${files.length})`]),
       fileList) : null,

@@ -177,7 +177,7 @@ export function createWorkbench(ctx) {
   let targetRole = 'all';
   let splitRatio = 52;
   let speedPreset = ''; // '' | 'low' | 'medium' | 'high'
-  let autoConverge = false;
+  let autoConverge = true;
   let permission = 'read_only';
   let redactOn = true;
   let attachDiff = false;
@@ -848,8 +848,12 @@ export function createWorkbench(ctx) {
     const paneInput = el('textarea', 'pane-direct-input');
     paneInput.rows = 1;
     localize(paneInput, 'placeholder', [
-      `单独发给 ${spec.short[0]}（三屏齐发请用最底部总控栏，Enter 发送）…`,
-      `Direct to ${spec.short[1]} (use bottom bar for all 3 seats)…`
+      spec.role === 'lead'
+        ? '发给主写席（写“你们三一起…”自动联动三席互审；输 /clear 清屏）…'
+        : `单独发给 ${spec.short[0]}（输 /clear 清本屏，Enter 发送）…`,
+      spec.role === 'lead'
+        ? 'Message Lead (say "all 3 seats..." to auto-coordinate trio; /clear to reset)…'
+        : `Direct to ${spec.short[1]} (/clear resets pane, Enter to send)…`
     ]);
     const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
     paneSendBtn.type = 'button';
@@ -977,7 +981,7 @@ export function createWorkbench(ctx) {
       paneHistIdx = -1;
       growPaneInput();
     });
-    const sendDirectToPane = () => {
+    const sendDirectToPane = async () => {
       if (uiState.busy) {
         uiState.stopOnlyThisSeat();
         return;
@@ -991,13 +995,22 @@ export function createWorkbench(ctx) {
       paneInput.style.height = '30px';
       paneInput.style.overflowY = 'hidden';
       paneHistIdx = -1;
-      const cfg = seatConfig[spec.role];
-      startStream(txt, [{
-        role: spec.role,
-        route: cfg.route,
-        model: cfg.model || '',
-        effort: cfg.effort || ''
-      }], 'blind', { fromPane: true });
+      if (await tryHandleLocalCommand(txt, spec.role)) {
+        return;
+      }
+      const dispatch = resolvePaneTeamDispatch(spec.role, txt);
+      if (dispatch.teamBroadcast) {
+        notify([
+          '已联动三席并行取证 + 多向交叉互审定盘',
+          'Coordinating all active seats with multi-directional cross-review'
+        ]);
+        startStream(txt, dispatch.seats, dispatch.pipeline, { fromPane: false });
+        return;
+      }
+      if (dispatch.delegatedNote) {
+        notify(dispatch.delegatedNote);
+      }
+      startStream(txt, dispatch.seats, dispatch.pipeline, { fromPane: dispatch.seats.length === 1 });
     };
     paneSendBtn.onclick = sendDirectToPane;
     paneInput.addEventListener('keydown', e => {
@@ -1129,7 +1142,7 @@ export function createWorkbench(ctx) {
     draftBeforeHistory = '';
   }
 
-  const convergeBtn = el('button', 'chip-toggle', icon('zap'), el('span', '', ['自动定盘', 'Auto-Converge']));
+  const convergeBtn = el('button', 'chip-toggle is-converge', icon('zap'), el('span', '', ['自动定盘', 'Auto-Converge']));
   convergeBtn.type = 'button';
   localize(convergeBtn, 'title', ['开启后按一次发送即可自动完成：①规划 → ②全员互审 → ③归零定盘 → ④验真签批', 'Auto-run: ① Plan → ② Cross-Review → ③ Converge → ④ Verify']);
   convergeBtn.onclick = () => {
@@ -1431,6 +1444,110 @@ export function createWorkbench(ctx) {
     currentThreadObj = await api('/threads/get?id=' + encodeURIComponent(currentThreadId)).catch(() => currentThreadObj);
   }
 
+  function seatPayloadForRoles(roles) {
+    return roles.map(role => ({
+      role,
+      route: seatConfig[role].route,
+      model: seatConfig[role].model || '',
+      effort: seatConfig[role].effort || ''
+    }));
+  }
+
+  async function tryHandleLocalCommand(rawText, fromRole = '') {
+    const trimmed = rawText.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'clear' || lower === '/clear' || lower === '/cls' || trimmed === '清屏') {
+      if (fromRole && mode !== 'solo') {
+        const sp = SEAT_SPECS.find(s => s.role === fromRole);
+        paneUI[fromRole].lastText = '';
+        paneUI[fromRole].statusBadge.textContent = '';
+        paneUI[fromRole].statusBadge.className = 'pane-timer';
+        renderPaneEmpty(fromRole);
+        if (currentThreadId) {
+          const res = await api('/threads/clear-seat', { thread_id: currentThreadId, role: fromRole }).catch(() => null);
+          if (res?.lifecycle) lifecycle.update(res.lifecycle);
+          refreshQuotas();
+        }
+        notify([`已清空 ${sp?.short[0] || fromRole} 屏幕与上下文（0 Token）`, `Cleared ${sp?.short[1] || fromRole} pane & context (0 tokens)`]);
+      } else {
+        newThread();
+        notify(['已清空全屏并开启新会话（0 Token）', 'Cleared screen & started fresh session (0 tokens)']);
+      }
+      return true;
+    }
+    if (lower === '/new' || lower === '/reset' || trimmed === '新会话' || trimmed === '重置会话') {
+      newThread();
+      notify(['已开启全新会话（0 Token）', 'Started fresh session (0 tokens)']);
+      return true;
+    }
+    const cdMatch = /^(?:\/cd|cd)\s+(.+)$/i.exec(trimmed);
+    if (cdMatch) {
+      const targetDir = cdMatch[1].trim().replace(/^['"]|['"]$/g, '');
+      try {
+        const updated = await api('/workspace', { path: targetDir, tab_only: true });
+        ctx.updateWorkspace(updated);
+        syncProjectTitle();
+        notify([`三席已同步切换至项目目录：${updated.name || updated.path}`, `Switched all seats to workspace: ${updated.name || updated.path}`]);
+      } catch (err) {
+        notify(err.translations || err.message, true);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function resolvePaneTeamDispatch(fromRole, text) {
+    const single = seatPayloadForRoles([fromRole]);
+    if (mode === 'solo') {
+      return { seats: single, pipeline: 'blind', teamBroadcast: false };
+    }
+    const teamWideRe = /(你们三|你们仨|咱们三|三席|三人|三方|三个席位|全员|大家一起|一起帮|共同审|联合审|协同审|@全部|@all)/i;
+    if (teamWideRe.test(text)) {
+      const allRoles = activeRoles();
+      return {
+        seats: seatPayloadForRoles(allRoles),
+        pipeline: autoConverge && allRoles.length > 1 ? 'converge' : 'blind',
+        teamBroadcast: true
+      };
+    }
+    const roles = activeRoles();
+    const matchedPeers = new Set();
+    const routeTag = r => (seatConfig[r]?.route || '').split(':')[1] || '';
+    for (const r of roles) {
+      if (r === fromRole) continue;
+      const rTag = routeTag(r).toLowerCase();
+      if (r === 'deputy_a' && (/(审席\s*a|副席\s*a|右上席|@deputy_a)/i.test(text) || (rTag && text.toLowerCase().includes(rTag)))) {
+        matchedPeers.add('deputy_a');
+      }
+      if (r === 'deputy_b' && (/(审席\s*b|副席\s*b|右下席|@deputy_b)/i.test(text) || (rTag && text.toLowerCase().includes(rTag)))) {
+        matchedPeers.add('deputy_b');
+      }
+      if (r === 'blade' && /(第\s*4\s*[屏席刃]|四屏|@blade)/i.test(text)) {
+        matchedPeers.add('blade');
+      }
+    }
+    const askDelegateRe = /(请你?让|让|请|叫|通知|派|联合|带着|协同|会同|和|与|@)/i;
+    if (matchedPeers.size >= 2 && askDelegateRe.test(text)) {
+      const runRoles = Array.from(new Set([fromRole, ...matchedPeers]));
+      return {
+        seats: seatPayloadForRoles(runRoles),
+        pipeline: autoConverge ? 'converge' : 'blind',
+        teamBroadcast: true
+      };
+    }
+    if (matchedPeers.size === 1 && /^(@|请你?让|让|请让|叫|派)/.test(text.trim())) {
+      const targetPeer = Array.from(matchedPeers)[0];
+      const sp = SEAT_SPECS.find(s => s.role === targetPeer);
+      return {
+        seats: seatPayloadForRoles([targetPeer]),
+        pipeline: 'blind',
+        teamBroadcast: false,
+        delegatedNote: [`已按指令派发给 ${sp?.short[0] || targetPeer}`, `Dispatched directly to ${sp?.short[1] || targetPeer}`]
+      };
+    }
+    return { seats: single, pipeline: 'blind', teamBroadcast: false };
+  }
+
   async function startStream(promptOverride = '', seatsOverride = null, pipelineOverride = '', opts = {}) {
     const fromPane = Boolean(opts.fromPane);
     if (!fromPane && masterStreaming) {
@@ -1441,6 +1558,13 @@ export function createWorkbench(ctx) {
     if (!promptText) {
       inputEl.focus();
       return;
+    }
+    if (!promptOverride) {
+      if (await tryHandleLocalCommand(promptText, '')) {
+        inputEl.value = '';
+        autoGrow();
+        return;
+      }
     }
     const seats = seatsOverride || activeSeatPayload();
     const busyConflict = seats.find(s => paneUI[s.role]?.busy);

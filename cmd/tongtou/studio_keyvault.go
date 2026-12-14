@@ -200,7 +200,18 @@ func (s *studioState) activeSecretValues() []string {
 	return secrets
 }
 
-func (s *studioState) scrubText(text string) string {
+var (
+	localPemRe      = regexp.MustCompile(`(?is)-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----.*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`)
+	localTokenRe    = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{8,}|xai-[a-z0-9_-]{8,}|AIza[a-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|glpat-[a-z0-9_-]{8,}|npm_[a-z0-9_]{8,}|pypi-[a-z0-9_-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[bpas]-[a-z0-9-]{8,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`)
+	localBearerRe   = regexp.MustCompile(`(?i)\bBearer\s+[a-z0-9._~+/-]{6,}={0,2}`)
+	localSecretKVRe = regexp.MustCompile(`(?i)\b(?:api[_-]?key|access_token|refresh_token|client_secret|private_key|db_password|password)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s"',;}]+)`)
+	localSensDirRe  = regexp.MustCompile(`(?i)(?:~|/(?:Users|home)/[^\s"'/]+)/(?:\.ssh|\.aws|\.gnupg|\.tongtou)(?:/[^\s"',;)}\]]*)?`)
+	localURLCredsRe = regexp.MustCompile(`(?i)(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s/@:]+:[^\s/@]+@`)
+)
+
+// scrubLocalText scrubs credentials, API tokens, PEM keys, and sensitive dot-dirs (~/.ssh, ~/.aws)
+// while preserving slash commands (/clear, /new) and local project paths for native local CLIs & 0600 local UI bubbles.
+func (s *studioState) scrubLocalText(text string) string {
 	if text == "" {
 		return ""
 	}
@@ -213,7 +224,17 @@ func (s *studioState) scrubText(text string) string {
 			out = strings.ReplaceAll(out, enc, "[REDACTED]")
 		}
 	}
-	return redact.RedactCrashText(out)
+	for _, re := range []*regexp.Regexp{localPemRe, localTokenRe, localBearerRe, localSecretKVRe, localURLCredsRe, localSensDirRe} {
+		out = re.ReplaceAllString(out, "[REDACTED]")
+	}
+	return out
+}
+
+func (s *studioState) scrubText(text string) string {
+	if text == "" {
+		return ""
+	}
+	return redact.RedactCrashText(s.scrubLocalText(text))
 }
 
 func (s *studioState) panicWipeAllKeys() int {

@@ -932,6 +932,55 @@ html, body {
   padding: 2px 0;
 }
 
+/* Visual Workspace Folder Picker */
+.folder-browser {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.folder-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.folder-cur-bar {
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+}
+.folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.folder-row {
+  padding: 3px 6px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+.folder-row:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.folder-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 500 12.5px var(--font-sans);
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  padding: 3px 2px;
+}
+.folder-open-btn svg { width: 14px; height: 14px; color: var(--accent-bright); flex-shrink: 0; }
+.folder-pick-btn { flex-shrink: 0; }
+
 .md-body {
   font-size: var(--pane-font, 13.5px);
   line-height: 1.62;

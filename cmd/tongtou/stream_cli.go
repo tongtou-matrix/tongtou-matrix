@@ -135,7 +135,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if writable {
 			grokPerm = "acceptEdits"
 		}
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--permission-mode", grokPerm}
+		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--no-subagents", "--permission-mode", grokPerm}
 		if resumeID != "" {
 			args = append(args, "-r", resumeID)
 		}
@@ -198,7 +198,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		args = []string{"--prompt", fullPrompt}
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, binPath, args...)
 	configureSubprocessGroup(cmd)
@@ -241,7 +241,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 				// Non-JSON diagnostic line; ignore warnings unless nothing else arrives.
 				continue
 			}
-			parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, wrapEmit)
+			parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
 		}
 	} else {
 		buf := make([]byte, 1024)
@@ -276,10 +276,15 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	return nil
 }
 
-func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), emit deltaFunc) {
+func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), onUsage func(int, int), emit deltaFunc) {
 	noteSession := func(id string) {
 		if onSession != nil && cliSessionIDRe.MatchString(id) {
 			onSession(id)
+		}
+	}
+	noteUsage := func(inTok, outTok int) {
+		if onUsage != nil && (inTok > 0 || outTok > 0) {
+			onUsage(inTok, outTok)
 		}
 	}
 	switch name {
@@ -296,7 +301,10 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				ToolName        string  `json:"tool_name"`
 				DurationSeconds float64 `json:"duration_seconds"`
 				Usage           struct {
-					ThinkingTokens int `json:"thinking_tokens"`
+					InputTokens     int `json:"input_tokens"`
+					CacheReadTokens int `json:"cache_read_tokens"`
+					OutputTokens    int `json:"output_tokens"`
+					ThinkingTokens  int `json:"thinking_tokens"`
 				} `json:"usage"`
 				ToolInfo struct {
 					Parameters map[string]any `json:"parameters"`
@@ -305,6 +313,11 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			Result struct {
 				ConversationID string `json:"conversation_id"`
 				Response       string `json:"response"`
+				Usage          struct {
+					InputTokens     int `json:"input_tokens"`
+					CacheReadTokens int `json:"cache_read_tokens"`
+					OutputTokens    int `json:"output_tokens"`
+				} `json:"usage"`
 			} `json:"result"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
@@ -318,38 +331,46 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteSession(ev.Result.ConversationID)
 		}
 		if ev.Event == "step_update" {
+			u := ev.StepUpdate.Usage
+			noteUsage(max(u.InputTokens, u.CacheReadTokens), u.OutputTokens)
 			if ev.StepUpdate.ThoughtDelta != "" {
 				*emittedThought = true
 				emit(ev.StepUpdate.ThoughtDelta, true)
 			}
 			if ev.StepUpdate.StepType == "agent_response" && ev.StepUpdate.State == "DONE" &&
 				ev.StepUpdate.Usage.ThinkingTokens > 0 && ev.StepUpdate.TextDelta == "" && !*emittedThought {
-				dur := ev.StepUpdate.DurationSeconds
-				if dur < 0.1 {
-					dur = 0.1
-				}
+				dur := max(0.1, ev.StepUpdate.DurationSeconds)
 				emit(fmt.Sprintf("○ Thought for %.1fs\n", dur), true)
 			}
 			if ev.StepUpdate.StepType == "tool" && ev.StepUpdate.State == "ACTIVE" && ev.StepUpdate.ToolName != "" {
 				*emittedThought = false
-				detail := formatTerminalToolStep(workDir, ev.StepUpdate.ToolName, ev.StepUpdate.ToolInfo.Parameters)
-				emit(detail+"\n", true)
+				emit(formatTerminalToolStep(workDir, ev.StepUpdate.ToolName, ev.StepUpdate.ToolInfo.Parameters)+"\n", true)
 			}
 			if ev.StepUpdate.TextDelta != "" {
 				emit(ev.StepUpdate.TextDelta, false)
 			}
-		} else if ev.Event == "result" && !*emittedText && ev.Result.Response != "" {
-			emit(ev.Result.Response, false)
+		} else if ev.Event == "result" {
+			noteUsage(max(ev.Result.Usage.InputTokens, ev.Result.Usage.CacheReadTokens), ev.Result.Usage.OutputTokens)
+			if !*emittedText && ev.Result.Response != "" {
+				emit(ev.Result.Response, false)
+			}
 		}
 
 	case "grok":
 		var ev struct {
 			Type      string         `json:"type"`
 			Data      string         `json:"data"`
-			ToolName  string         `json:"tool_name"`
+			ToolName  string         `json:"toolName"`
+			ToolSnake string         `json:"tool_name"`
 			Name      string         `json:"name"`
+			RawInput  map[string]any `json:"rawInput"`
 			Args      map[string]any `json:"args"`
 			SessionID string         `json:"sessionId"`
+			Usage     struct {
+				InputTokens     int `json:"input_tokens"`
+				CacheReadTokens int `json:"cache_read_input_tokens"`
+				OutputTokens    int `json:"output_tokens"`
+			} `json:"usage"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
@@ -357,16 +378,18 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		if ev.SessionID != "" {
 			noteSession(ev.SessionID)
 		}
+		noteUsage(ev.Usage.InputTokens+ev.Usage.CacheReadTokens, ev.Usage.OutputTokens)
 		switch ev.Type {
 		case "thought":
 			emit(ev.Data, true)
 		case "tool_call", "tool_use", "tool":
-			tName := ev.ToolName
-			if tName == "" {
-				tName = ev.Name
+			tName := firstNonEmpty(ev.ToolName, ev.ToolSnake, ev.Name)
+			params := ev.RawInput
+			if len(params) == 0 {
+				params = ev.Args
 			}
 			if tName != "" {
-				emit(formatTerminalToolStep(workDir, tName, ev.Args)+"\n", true)
+				emit(formatTerminalToolStep(workDir, tName, params)+"\n", true)
 			} else if strings.TrimSpace(ev.Data) != "" {
 				emit("● Ran ("+cleanWorkspaceDisplayArg(workDir, ev.Data)+")\n", true)
 			}
@@ -424,12 +447,19 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				Text    string `json:"text"`
 				Command string `json:"command"`
 			} `json:"item"`
+			Usage struct {
+				InputTokens  int `json:"input_tokens"`
+				OutputTokens int `json:"output_tokens"`
+			} `json:"usage"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
 		}
 		if ev.ThreadID != "" {
 			noteSession(ev.ThreadID)
+		}
+		if ev.Type == "turn.completed" {
+			noteUsage(ev.Usage.InputTokens, ev.Usage.OutputTokens)
 		}
 		if ev.Type == "item.started" && ev.Item.Type == "command_execution" && ev.Item.Command != "" {
 			emit(formatTerminalToolStep(workDir, "command_execution", map[string]any{"command": ev.Item.Command})+"\n", true)
@@ -442,7 +472,11 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 					emit("○ "+strings.ReplaceAll(txt, "\n", " ")+"\n", true)
 				}
 			case "agent_message":
-				emit(ev.Item.Text, false)
+				if *emittedText {
+					emit("\n\n"+ev.Item.Text, false)
+				} else {
+					emit(ev.Item.Text, false)
+				}
 			}
 		}
 	}

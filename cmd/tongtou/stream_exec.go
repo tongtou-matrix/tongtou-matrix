@@ -32,6 +32,7 @@ type seatExecSpec struct {
 	Effort     string
 	SessionID  string
 	OnSession  func(string)
+	OnUsage    func(inTokens, outTokens int)
 	System     string
 	Prompt     string
 	History    []chatMessage
@@ -153,6 +154,10 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		if spec.ThreadID != "" {
 			if spec.SessionID == "" {
 				spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route, spec.Permission)
+				if spec.SessionID == "" && spec.Permission == "read_only" {
+					// Reuse warm workspace session safely under CLI read-only flags during Phase 2-4 review/vote
+					spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route, "workspace")
+				}
 			}
 			if spec.OnSession == nil {
 				tid, role, route, perm := spec.ThreadID, spec.Role, spec.Route, spec.Permission

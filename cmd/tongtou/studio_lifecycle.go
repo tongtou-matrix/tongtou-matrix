@@ -167,22 +167,39 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 		}
 		switch sr.Role {
 		case "lead":
-			toks := estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.LeadTokens == 0)
-			lc.LeadTokens += toks
+			if sr.Tokens > 0 {
+				lc.LeadTokens = max(lc.LeadTokens, sr.Tokens)
+			} else {
+				lc.LeadTokens += estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.LeadTokens == 0)
+			}
 			lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
 		case "deputy_a":
-			toks := estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.DeputyATokens == 0)
+			toks := sr.Tokens
+			if toks <= 0 {
+				toks = estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.DeputyATokens == 0)
+			}
 			if lc.DeputyABase <= 0 {
 				lc.DeputyABase = max(1800, toks)
 			}
-			lc.DeputyATokens += toks
+			if sr.Tokens > 0 {
+				lc.DeputyATokens = max(lc.DeputyATokens, toks)
+			} else {
+				lc.DeputyATokens += toks
+			}
 			lc.DeputyAMult = round1(float64(lc.DeputyATokens) / float64(lc.DeputyABase))
 		case "deputy_b":
-			toks := estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.DeputyBTokens == 0)
+			toks := sr.Tokens
+			if toks <= 0 {
+				toks = estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.DeputyBTokens == 0)
+			}
 			if lc.DeputyBBase <= 0 {
 				lc.DeputyBBase = max(1800, toks)
 			}
-			lc.DeputyBTokens += toks
+			if sr.Tokens > 0 {
+				lc.DeputyBTokens = max(lc.DeputyBTokens, toks)
+			} else {
+				lc.DeputyBTokens += toks
+			}
 			lc.DeputyBMult = round1(float64(lc.DeputyBTokens) / float64(lc.DeputyBBase))
 		}
 	}

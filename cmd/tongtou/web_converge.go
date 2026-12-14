@@ -17,7 +17,7 @@ var blockersRe = regexp.MustCompile(`(?i)blockers?\s*[:=]\s*(\d+)`)
 func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole string) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写，请你阅读全部同伴席位的一轮草案，开展点对点与跨席挑刺（严禁客套附和，严禁求同存异）：\n")
+		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写并完整附在下方（无需重复全仓扫描，直接聚焦对比挑刺；严禁客套附和，严禁求同存异）：\n")
 		b.WriteString("1. **已确认共识**：1-2 条各方一致成立的核心结论；\n")
 		b.WriteString("2. **多向质询与抓出的漏洞**：明确点名指出其他席位草案中遗漏的边界、冲突或错误假设；\n")
 		b.WriteString("3. **分歧消解修正项**：给出可直接合入最终综合定盘稿的具体修改方案。\n\n")
@@ -51,7 +51,7 @@ func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole strin
 func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【第三阶·主席无异议综合定盘】。请综合第一阶全部独立草案与第二阶全员多向交叉质询，彻底消解所有分歧（严禁抛选择题或写“求同存异”），输出一份结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n")
+		b.WriteString("进入【第三阶·主席无异议综合定盘】。各席一轮草案与二轮多向质询已在下方完整附上（无需重复调用工具扫全仓），请彻底消解所有分歧（严禁抛选择题或写“求同存异”），直接输出结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n")
 		b.WriteString("- **一、最终一致决议（Verdict）**\n- **二、已消解的分歧与采纳修正**\n- **三、可执行与验证清单（Checklist）**\n\n")
 		b.WriteString("【原始任务】\n")
 	} else {
@@ -87,7 +87,7 @@ func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []thre
 
 func votePrompt(locale, sha16, synthesis string) string {
 	if locale == "zh-CN" {
-		return "进入【第四阶·口径 A 指纹表决签批】。以下综合定盘稿已封算口径 A 指纹 `sha256_16: " + sha16 + "`。\n" +
+		return "进入【第四阶·口径 A 指纹表决签批】（无需调用任何工具，直接审阅下方定盘稿文本作答）。以下综合定盘稿已封算口径 A 指纹 `sha256_16: " + sha16 + "`。\n" +
 			"请严格核查你此前指出的关键漏洞与分歧是否均已消解。必须按以下三行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`）：\n" +
 			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
 	}

@@ -365,10 +365,17 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 		grokToks = lc.DeputyATokens
 	}
 	grokPct := min(100, (grokToks*100)/deputyAbsoluteTokenLimit)
+	if grokToks > 0 && grokPct == 0 {
+		grokPct = 1
+	}
+	grokK := fmt.Sprintf("%dk", grokToks/1000)
+	if grokToks > 0 && grokToks < 10000 {
+		grokK = fmt.Sprintf("%.1fk", float64(grokToks)/1000.0)
+	}
 	quotas["cli:grok"] = routeQuotaInfo{
 		Route:      "cli:grok",
-		BadgeZH:    fmt.Sprintf("会话 %dk/300k (%d%%)", grokToks/1000, grokPct),
-		BadgeEN:    fmt.Sprintf("Ctx %dk/300k (%d%%)", grokToks/1000, grokPct),
+		BadgeZH:    fmt.Sprintf("会话 %s/300k (%d%%)", grokK, grokPct),
+		BadgeEN:    fmt.Sprintf("Ctx %s/300k (%d%%)", grokK, grokPct),
 		DetailZH:   "Grok CLI 本会话上下文水位（满 300k 或每步定盘收口自动清屏重置）",
 		DetailEN:   "Grok CLI session context watermark (auto-resets at 300k or on slice close)",
 		UsedPctMax: grokPct,

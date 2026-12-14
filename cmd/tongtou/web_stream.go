@@ -81,13 +81,23 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	doRedact := in.Redact == nil || *in.Redact
+	localOnly := allSeatsLocalRoute(in.Seats)
 	cleanPrompt := rawPrompt
 	redactedChanged := false
 	secretCount, pathCount := 0, 0
 	if doRedact {
-		scrubbed := a.studio.scrubText(rawPrompt)
-		if cleaned, err := cleanWebLog(scrubbed); err == nil {
-			cleanPrompt = cleaned
+		var scrubbed string
+		if localOnly {
+			scrubbed = a.studio.scrubLocalText(rawPrompt)
+		} else {
+			scrubbed = a.studio.scrubText(rawPrompt)
+		}
+		if !localOnly {
+			if cleaned, err := cleanWebLog(scrubbed); err == nil {
+				cleanPrompt = cleaned
+			} else {
+				cleanPrompt = scrubbed
+			}
 		} else {
 			cleanPrompt = scrubbed
 		}
@@ -183,14 +193,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	metaSeats := make([]map[string]string, len(in.Seats))
 	for i, st := range in.Seats {
 		m := byRoute[st.Route]
-		mdl := st.Model
-		if mdl == "" {
-			mdl = m.ActiveModel
-		}
-		eff := st.Effort
-		if eff == "" {
-			eff = m.DefaultEffort
-		}
+		mdl := normalizeModelChoice(st.Model, m.ActiveModel)
+		eff := normalizeModelChoice(st.Effort, m.DefaultEffort)
 		metaSeats[i] = map[string]string{
 			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff,
 		}
@@ -217,14 +221,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	for i, seat := range in.Seats {
 		i, seat := i, seat
 		m := byRoute[seat.Route]
-		mdl := seat.Model
-		if mdl == "" {
-			mdl = m.ActiveModel
-		}
-		eff := seat.Effort
-		if eff == "" {
-			eff = m.DefaultEffort
-		}
+		mdl := normalizeModelChoice(seat.Model, m.ActiveModel)
+		eff := normalizeModelChoice(seat.Effort, m.DefaultEffort)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -239,12 +237,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(existingTh, seat.Role, outboundPrompt)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm})
 			var outBuf, reasonBuf strings.Builder
+			reportedTokens := 0
 			err := a.execSeatStream(seatCtx, seatExecSpec{
 				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,
 				Model:      mdl,
 				Effort:     eff,
+				OnUsage:    func(inTok, outTok int) { reportedTokens = max(reportedTokens, inTok+outTok) },
 				System:     roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
 				Prompt:     seatPrompt,
 				History:    priorByRole[seat.Role],
@@ -287,6 +287,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				Output:    outBuf.String(),
 				Error:     errMsg,
 				ElapsedMS: elapsed,
+				Tokens:    reportedTokens,
 			}
 			if status == "done" && outBuf.Len() > 0 {
 				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", outBuf.String()); ok {

@@ -134,16 +134,25 @@ func intParam(params map[string]any, keys ...string) int {
 	return 0
 }
 
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 func formatTerminalToolStep(workDir, tool string, params map[string]any) string {
 	switch tool {
-	case "run_command", "Bash", "command_execution", "notebook_execution", "send_command_input":
-		arg := cleanWorkspaceDisplayArg(workDir, strParam(params, "CommandLine", "command", "Input", "toolSummary"))
+	case "run_command", "run_terminal_command", "Bash", "command_execution", "notebook_execution", "send_command_input":
+		arg := cleanWorkspaceDisplayArg(workDir, strParam(params, "CommandLine", "command", "cmd", "Input", "toolSummary"))
 		if arg != "" {
 			return "● Ran (" + arg + ")"
 		}
 		return "● Ran"
 	case "read_file", "view_file", "Read", "read_resource":
-		p := cleanWorkspaceDisplayArg(workDir, strParam(params, "Path", "TargetFile", "AbsolutePath", "file_path", "Uri"))
+		p := cleanWorkspaceDisplayArg(workDir, strParam(params, "Path", "target_file", "TargetFile", "AbsolutePath", "file_path", "path", "Uri"))
 		startL := intParam(params, "StartLine", "offset", "start_line")
 		endL := intParam(params, "EndLine", "end_line")
 		if p != "" && startL > 0 && endL >= startL {
@@ -156,12 +165,12 @@ func formatTerminalToolStep(workDir, tool string, params map[string]any) string 
 		}
 		return "● Explored 1 file"
 	case "list_dir", "LS":
-		p := cleanWorkspaceDisplayArg(workDir, strParam(params, "DirectoryPath", "Path", "Directory", "path"))
+		p := cleanWorkspaceDisplayArg(workDir, strParam(params, "DirectoryPath", "Path", "Directory", "path", "target_directory"))
 		if p == "" {
 			p = "."
 		}
 		return "● Listed (" + p + ")"
-	case "grep_search", "find_by_name", "Grep", "Glob":
+	case "grep_search", "grep", "find_by_name", "Grep", "Glob":
 		q := strParam(params, "Query", "Pattern", "query", "pattern")
 		dir := cleanWorkspaceDisplayArg(workDir, strParam(params, "SearchPath", "SearchDirectory", "Path", "path"))
 		composed := q
@@ -177,13 +186,13 @@ func formatTerminalToolStep(workDir, tool string, params map[string]any) string 
 			return "● Searched (" + arg + ")"
 		}
 		return "● Searched"
-	case "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "Edit", "Write", "MultiEdit":
-		p := cleanWorkspaceDisplayArg(workDir, strParam(params, "Path", "TargetFile", "file_path"))
+	case "edit_file", "search_replace", "write", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "Edit", "Write", "MultiEdit":
+		p := cleanWorkspaceDisplayArg(workDir, strParam(params, "Path", "target_file", "TargetFile", "file_path", "path"))
 		if p != "" {
 			return "● Edited 1 file (" + p + ")"
 		}
 		return "● Edited 1 file"
-	case "search_web", "read_url_content", "WebSearch", "WebFetch":
+	case "search_web", "web_search", "web_fetch", "read_url_content", "WebSearch", "WebFetch":
 		q := cleanWorkspaceDisplayArg(workDir, strParam(params, "query", "Query", "Url", "url"))
 		if q != "" {
 			return "● Searched web (" + q + ")"

@@ -25,6 +25,7 @@ type threadSeatTurn struct {
 	Output    string `json:"output"`
 	Error     string `json:"error,omitempty"`
 	ElapsedMS int64  `json:"elapsed_ms"`
+	Tokens    int    `json:"tokens,omitempty"`
 }
 
 type threadTurn struct {
@@ -81,9 +82,9 @@ func truncateTitle(s string) string {
 }
 
 func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
-	st.Output = s.scrubText(st.Output)
-	st.Reasoning = s.scrubText(st.Reasoning)
-	st.Error = s.scrubText(st.Error)
+	st.Output = s.scrubLocalText(st.Output)
+	st.Reasoning = s.scrubLocalText(st.Reasoning)
+	st.Error = s.scrubLocalText(st.Error)
 	return st
 }
 
@@ -163,7 +164,7 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 }
 
 func (s *studioState) upsertTurnWithWorktree(threadID, mode, worktree string, turn threadTurn) *studioThread {
-	turn.Prompt = s.scrubText(turn.Prompt)
+	turn.Prompt = s.scrubLocalText(turn.Prompt)
 	for i := range turn.Seats {
 		turn.Seats[i] = s.sanitizeSeatTurn(turn.Seats[i])
 	}
@@ -344,6 +345,43 @@ func (s *studioState) setCLISession(threadID, role, route, permission, sid strin
 	if len(s.pendingSessions) < 256 {
 		s.pendingSessions[threadID+"|"+slot] = sid
 	}
+}
+
+func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if threadID != "" {
+		for k := range s.pendingSessions {
+			if strings.HasPrefix(k, threadID+"|"+role+"|") {
+				delete(s.pendingSessions, k)
+			}
+		}
+	}
+	for _, th := range s.threads {
+		if th.ID == threadID {
+			clearRoleSessionsLocked(th, role)
+			if th.Lifecycle == nil {
+				th.Lifecycle = newDefaultLifecycle()
+			}
+			switch role {
+			case "lead":
+				th.Lifecycle.LeadTokens = 0
+				th.Lifecycle.LeadPct = 0
+			case "deputy_a":
+				th.Lifecycle.DeputyATokens = 0
+				th.Lifecycle.DeputyAMult = 1.0
+				th.Lifecycle.DeputyAClears++
+			case "deputy_b":
+				th.Lifecycle.DeputyBTokens = 0
+				th.Lifecycle.DeputyBMult = 1.0
+				th.Lifecycle.DeputyBClears++
+			}
+			th.Lifecycle.LastEvent = role + " manual clear (/clear)"
+			s.saveThreadsLocked()
+			return *cloneLifecycle(th.Lifecycle)
+		}
+	}
+	return *newDefaultLifecycle()
 }
 
 func (s *studioState) listThreads() []threadSummary {

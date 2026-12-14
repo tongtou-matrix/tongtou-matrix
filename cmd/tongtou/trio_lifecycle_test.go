@@ -444,3 +444,19 @@ func TestGitFileRevertConfinement(t *testing.T) {
 		t.Fatalf("expected file restored to clean-v1, got %q", string(got))
 	}
 }
+
+func TestTrioContinueResumeFlags(t *testing.T) {
+	code, out, diag := captureRun(t, "trio", "-c", "--dry-run", "--json", "--session", "tongtou-cont-01")
+	if code != 0 {
+		t.Fatalf("trio -c dry-run failed: %d %q %q", code, out, diag)
+	}
+	var plan trioPlan
+	if err := json.Unmarshal([]byte(out), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(plan.Panes[0].Command, " -c") ||
+		!strings.HasSuffix(plan.Panes[1].Command, " -c") ||
+		!strings.HasSuffix(plan.Panes[2].Command, " resume --last") {
+		t.Fatalf("expected continue/resume flags on all 3 seats, got %+v", plan.Panes)
+	}
+}

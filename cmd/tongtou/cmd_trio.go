@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const trioUsage = `usage: tongtou trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE --message TEXT] [--worktree DIR] [--session NAME] [--dry-run] [--json]
+const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE --message TEXT] [--worktree DIR] [--session NAME] [--dry-run] [--json]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
@@ -70,19 +70,6 @@ func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	default:
 		return nil, cliName
 	}
-}
-
-func formatShellArgs(bin string, args []string) string {
-	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, bin)
-	for _, a := range args {
-		if strings.ContainsAny(a, " \"'\t") {
-			parts = append(parts, shellSingleQuote(a))
-		} else {
-			parts = append(parts, a)
-		}
-	}
-	return strings.Join(parts, " ")
 }
 
 func trioSeatCommand(cliName, session, role string) (provider, launchCmd, installCmd string, err error) {
@@ -215,6 +202,8 @@ func runTrio(args []string) error {
 	sendMsg := fs.String("message", "", "prompt text for --send")
 	stateDir := fs.String("state-dir", "", "optional state dir override")
 	pick := fs.Bool("pick", false, "interactively choose trio seats before opening")
+	contLong := fs.Bool("continue", false, "resume the last 3-seat conversation in this worktree")
+	contShort := fs.Bool("c", false, "shorthand for --continue")
 	rawMode := fs.Bool("raw", false, "open blank CLIs without injecting the coordinator team brief")
 	dryRun := fs.Bool("dry-run", false, "verify binaries and print layout plan without splitting")
 	asJSON := fs.Bool("json", false, "JSON output")
@@ -236,6 +225,11 @@ func runTrio(args []string) error {
 	plan, err := buildTrioPlan(*backend, *session, *worktree, *lead, *depA, *depB)
 	if err != nil {
 		return err
+	}
+	contMode := *contLong || *contShort
+	reusedLive := false
+	if contMode {
+		reusedLive = applyContinueToPlan(*stateDir, &plan)
 	}
 	if *dryRun {
 		if *asJSON {
@@ -274,9 +268,9 @@ func runTrio(args []string) error {
 	}
 
 	if plan.Backend == "iterm2" {
-		return launchITerm2NativeTrio(plan, *rawMode)
+		return launchITerm2NativeTrio(plan, *rawMode, contMode, reusedLive)
 	}
-	return launchTmuxTrio(plan, *rawMode)
+	return launchTmuxTrio(plan, *rawMode || contMode)
 }
 
 // preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a deputy seat
@@ -320,7 +314,7 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 	return nil
 }
 
-func launchITerm2NativeTrio(plan trioPlan, rawMode bool) error {
+func launchITerm2NativeTrio(plan trioPlan, rawMode, contMode, reusedLive bool) error {
 	uuid := detectITermSessionUUID()
 	if uuid == "" {
 		return errors.New("native iTerm2 session not detected; open a fresh iTerm2 tab or pass --backend tmux")
@@ -332,15 +326,21 @@ func launchITerm2NativeTrio(plan trioPlan, rawMode bool) error {
 	if canTmux {
 		sessA := plan.Session + "-a"
 		sessB := plan.Session + "-b"
-		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessA, plan.Worktree, plan.Panes[1]); err == nil {
-			subSessions = append(subSessions, sessA)
-			subMap["deputy_a"] = sessA
+		if reusedLive {
+			subMap["deputy_a"], subMap["deputy_b"] = sessA, sessB
 			rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
-		}
-		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessB, plan.Worktree, plan.Panes[2]); err == nil {
-			subSessions = append(subSessions, sessB)
-			subMap["deputy_b"] = sessB
 			rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
+		} else {
+			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessA, plan.Worktree, plan.Panes[1]); err == nil {
+				subSessions = append(subSessions, sessA)
+				subMap["deputy_a"] = sessA
+				rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
+			}
+			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessB, plan.Worktree, plan.Panes[2]); err == nil {
+				subSessions = append(subSessions, sessB)
+				subMap["deputy_b"] = sessB
+				rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
+			}
 		}
 	}
 	if rightTopExec == "" {
@@ -399,9 +399,15 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		subMap["lead"] = plan.Session + "-lead"
 	}
 	_ = saveTrioManifest(plan, subMap)
-	brief := buildTrioLeadBrief(plan, subMap)
-	baseArgs, _ := trioSeatDefaultArgs(leadPane.CLI)
-	leadArgs, prePrint := trioLeadArgsWithBrief(leadPane.CLI, baseArgs, brief, rawMode)
+	var leadArgs []string
+	var prePrint bool
+	if contMode {
+		leadArgs = trioSeatContinueArgs(leadPane.CLI)
+	} else {
+		brief := buildTrioLeadBrief(plan, subMap)
+		baseArgs, _ := trioSeatDefaultArgs(leadPane.CLI)
+		leadArgs, prePrint = trioLeadArgsWithBrief(leadPane.CLI, baseArgs, brief, rawMode)
+	}
 	if prePrint {
 		_ = runTrioVerifyLive(plan.Session, false)
 	}

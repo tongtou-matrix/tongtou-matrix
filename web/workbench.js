@@ -795,10 +795,10 @@ export function createWorkbench(ctx) {
             `${cliCount} 个本机 CLI 已就绪 · ${totalCount} 款国内外模型 · ⌘+/- 单屏缩放 · ↑ 历史指令`,
             `${cliCount} Local CLIs Ready · ${totalCount} Models · ⌘+/- Pane Zoom · ↑ History`
           ])),
-        el('h2', 'welcome-heading', ['一窗三屏 · 多人多向通信与口径 A 定盘工作台', '1-Window 3-Pane Multi-Directional Convergence IDE']),
+        el('h2', 'welcome-heading', ['一窗三屏 · 多人多向通信与交叉盲审工作台', '1-Window 3-Pane · Multi-Directional & Cross-Vendor Blind-Review IDE']),
         el('p', 'welcome-manifesto', [
-          '以跨厂系统性协同制衡，弥补单一大模型的认知盲区与能力短板 —— 实事求是 · 严禁盲从 · 异源盲审 · 分歧归零',
-          'System-level cross-vendor governance that overcomes single-model blind spots — truth-first, zero sycophancy, converged proof'
+          '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板，多模型盲审交叉验证、高自动化归零闭环，大幅减少返工与额度浪费。',
+          'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots via cross-vendor blind review and automated zero-conflict convergence.'
         ]),
         lineup.renderDivisionStrip(),
         cards));
@@ -834,18 +834,25 @@ export function createWorkbench(ctx) {
 
     const streamBox = el('div', 'pane-stream');
 
+    const paneStatusDot = el('span', 'pane-status-dot', '●');
     const paneQuota = el('span', 'pane-quota-pill');
-    paneQuota.hidden = true;
+    const paneModeTag = el('span', 'pane-mode-tag');
+    const paneStatusLine = el('div', 'pane-status-line',
+      el('div', 'pane-status-left', paneStatusDot, paneQuota),
+      paneModeTag);
+
+    const panePromptGlyph = el('span', 'pane-prompt-glyph', '❯');
     const paneInput = el('textarea', 'pane-direct-input');
     paneInput.rows = 1;
     localize(paneInput, 'placeholder', [
-      `单独发给 ${spec.short[0]}（独立并行不互锁，Enter 发送，↑ 历史）…`,
-      `Direct to ${spec.short[1]} (independent async, Enter to send)…`
+      `发给 ${spec.short[0]}（Enter 发送，⇧Enter 换行）…`,
+      `Message ${spec.short[1]} (Enter to send)…`
     ]);
     const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
     paneSendBtn.type = 'button';
     localize(paneSendBtn, 'title', [`单独发送给 ${spec.short[0]} (Enter)`, `Send directly to ${spec.short[1]} (Enter)`]);
-    const paneFoot = el('div', 'pane-foot', paneQuota, paneInput, paneSendBtn);
+    const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, paneSendBtn);
+    const paneFoot = el('div', 'pane-foot', paneInputRow, paneStatusLine);
 
     const head = el('div', 'pane-head',
       el('div', 'pane-head-left',
@@ -862,6 +869,14 @@ export function createWorkbench(ctx) {
     paneEl.addEventListener('mousedown', () => setFocusedPane(spec.role));
     paneEl.addEventListener('focusin', () => setFocusedPane(spec.role));
 
+    const updatePaneModeTag = () => {
+      const cur = seatConfig[spec.role];
+      const m = ctx.models.find(x => x.route === cur.route);
+      const v = (m?.variants || []).find(x => x.id === cur.model);
+      const modelLabel = v?.label || cur.model || m?.label || cur.route;
+      paneModeTag.textContent = cur.effort ? `${modelLabel} · ${cur.effort}` : modelLabel;
+    };
+
     const syncControls = () => {
       const cur = seatConfig[spec.role];
       populateSelect(routeSel, cur.route, spec.role);
@@ -871,6 +886,7 @@ export function createWorkbench(ctx) {
       const m = ctx.models.find(x => x.route === cur.route);
       setupBtn.hidden = !m || m.ready;
       setupBtn.onclick = () => ctx.drawer.open('models', m?.name || '');
+      updatePaneModeTag();
       renderPaneQuota(spec.role);
       lineup.syncButtonLabel();
     };
@@ -915,6 +931,7 @@ export function createWorkbench(ctx) {
       if (masterStreaming || uiState.busy) return;
       seatConfig[spec.role].effort = effortSel.value;
       speedPreset = '';
+      updatePaneModeTag();
       renderTargetPills();
     };
 
@@ -948,7 +965,9 @@ export function createWorkbench(ctx) {
     let paneDraft = '';
     const growPaneInput = () => {
       paneInput.style.height = 'auto';
-      paneInput.style.height = Math.min(84, Math.max(24, paneInput.scrollHeight)) + 'px';
+      const sh = paneInput.scrollHeight;
+      paneInput.style.overflowY = sh > 92 ? 'auto' : 'hidden';
+      paneInput.style.height = Math.min(92, Math.max(30, sh)) + 'px';
     };
     paneInput.addEventListener('input', () => {
       paneHistIdx = -1;
@@ -965,7 +984,8 @@ export function createWorkbench(ctx) {
         return;
       }
       paneInput.value = '';
-      paneInput.style.height = '24px';
+      paneInput.style.height = '30px';
+      paneInput.style.overflowY = 'hidden';
       paneHistIdx = -1;
       const cfg = seatConfig[spec.role];
       startStream(txt, [{
@@ -1044,20 +1064,19 @@ export function createWorkbench(ctx) {
     const q = quotaMap[lookupRoute];
     if (!q) {
       if (role === 'lead' && leadCtxPct > 0) {
-        ui.paneQuota.hidden = false;
         ui.paneQuota.className = 'pane-quota-pill' + (leadCtxPct >= 55 ? ' is-warn' : '');
-        ui.paneQuota.textContent = `ctx ${leadCtxPct}%`;
+        ui.paneQuota.textContent = `│ ctx ${leadCtxPct}%`;
         ui.paneQuota.title = t('主写席当前上下文水位（满 60% 自动收口压缩）', 'Lead context watermark (auto-compacts at 60%)');
         return;
       }
-      ui.paneQuota.hidden = true;
+      ui.paneQuota.className = 'pane-quota-pill';
+      ui.paneQuota.textContent = t('│ ctx 0% │ 席位就绪', '│ ctx 0% │ Ready');
       return;
     }
-    ui.paneQuota.hidden = false;
     const pct = q.used_pct_max || 0;
     const tone = pct >= 85 ? ' is-bad' : (pct >= 60 ? ' is-warn' : ' is-good');
     ui.paneQuota.className = 'pane-quota-pill' + tone;
-    const prefix = role === 'lead' ? `ctx ${leadCtxPct || 0}% | ` : '';
+    const prefix = role === 'lead' ? `│ ctx ${leadCtxPct || 0}% │ ` : '│ ';
     ui.paneQuota.textContent = prefix + t(q.badge_zh, q.badge_en);
     ui.paneQuota.title = t(q.detail_zh || q.badge_zh, q.detail_en || q.badge_en);
   }
@@ -1889,6 +1908,24 @@ export function createWorkbench(ctx) {
     for (const spec of SEAT_SPECS) {
       paneUI[spec.role].stream.replaceChildren();
       paneUI[spec.role].lastText = '';
+    }
+    // Restore exact bound project worktree & seat models recorded on this thread
+    if (thread.worktree && thread.worktree !== ctx.workspace?.path) {
+      api('/workspace', { path: thread.worktree }).then(ws => ctx.updateWorkspace(ws)).catch(() => {});
+    }
+    const latestSeats = {};
+    for (const turn of thread.turns || []) {
+      for (const s of turn.seats || []) {
+        if (s.role && s.route && s.route !== 'sim:offline') {
+          latestSeats[s.role] = s;
+        }
+      }
+    }
+    for (const [r, st] of Object.entries(latestSeats)) {
+      if (seatConfig[r] && ctx.models.some(m => m.route === st.route)) {
+        seatConfig[r] = { route: st.route, model: st.model || '', effort: st.effort || '' };
+        paneUI[r]?.syncControls();
+      }
     }
     let lastHadSynth = false;
     for (const turn of thread.turns || []) {

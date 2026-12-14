@@ -151,8 +151,8 @@ export function createLineupController(ctx, hooks) {
         el('h3', '', ['一窗三屏 · 席位分工总表与黄金阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
         closeBtn),
       el('p', 'lineup-manifesto', [
-        '核心理念：以跨厂系统性协同制衡，弥补单一大模型的认知盲区与能力短板 —— 实事求是 · 严禁盲从 · 异源盲审 · 分歧归零。',
-        'Philosophy: System-level cross-vendor governance that overcomes single-model blind spots — truth-first, zero sycophancy, converged proof.'
+        '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板，多模型盲审交叉验证、高自动化归零闭环，大幅减少返工与额度浪费。',
+        'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots via cross-vendor blind review and automated zero-conflict convergence.'
       ]),
       el('div', 'lineup-section-title', ['一、一键黄金阵容预设', '1. Golden Lineup Presets']),
       el('div', 'lineup-preset-list', ...presetCards),

@@ -1,4 +1,4 @@
-import { api, el, icon, localize, notify, setLanguage, t } from './api.js';
+import { api, el, icon, isExplicitNewTab, localize, notify, setLanguage, t } from './api.js';
 import { createDrawerController } from './drawers.js';
 import { createCommandPalette } from './palette.js';
 import { createWorkbench } from './workbench.js';
@@ -12,6 +12,7 @@ const THEMES = [
 ];
 
 const THEME_KEY = 'tongtou_theme_v1';
+const LAST_THREAD_KEY = 'tongtou_last_thread_v1';
 let currentThemeIdx = 0;
 let syncToolbarTheme = null;
 
@@ -136,7 +137,10 @@ async function start() {
       ctx.history = await api('/history').catch(() => ctx.history);
     },
     refreshThreads: async selectId => {
-      if (selectId !== undefined) activeThreadId = selectId;
+      if (selectId !== undefined) {
+        activeThreadId = selectId;
+        try { localStorage.setItem(LAST_THREAD_KEY, selectId || ''); } catch {}
+      }
       const res = await api('/threads').catch(() => ({ threads: [] }));
       renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
     }
@@ -205,6 +209,7 @@ async function start() {
 
   find('new-thread').onclick = () => {
     activeThreadId = '';
+    try { localStorage.setItem(LAST_THREAD_KEY, ''); } catch {}
     wb.newThread();
     ctx.refreshThreads('');
   };
@@ -213,6 +218,7 @@ async function start() {
     try {
       const th = await api('/threads/get?id=' + encodeURIComponent(id));
       activeThreadId = id;
+      try { localStorage.setItem(LAST_THREAD_KEY, id); } catch {}
       wb.loadThread(th);
       ctx.refreshThreads(id);
     } catch (err) {
@@ -225,6 +231,7 @@ async function start() {
       const res = await api('/threads/delete', { id });
       if (activeThreadId === id) {
         activeThreadId = '';
+        try { localStorage.setItem(LAST_THREAD_KEY, ''); } catch {}
         wb.newThread();
       }
       renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
@@ -233,9 +240,22 @@ async function start() {
     }
   }
 
-  renderThreadList(threadsResp.threads || [], activeThreadId, openThread, deleteThread);
+  const initialThreads = threadsResp.threads || [];
+  renderThreadList(initialThreads, activeThreadId, openThread, deleteThread);
   setLanguage(snapResp.locale || 'zh-CN');
   wb.refreshModels();
+
+  // Auto-restore last active task across browser close / server restart (unless user clicked '⧉ 新开窗')
+  if (!isExplicitNewTab && initialThreads.length > 0) {
+    let savedId = null;
+    try { savedId = localStorage.getItem(LAST_THREAD_KEY); } catch {}
+    const targetId = savedId === null
+      ? initialThreads[0].id
+      : (savedId && initialThreads.some(x => x.id === savedId) ? savedId : '');
+    if (targetId) {
+      await openThread(targetId);
+    }
+  }
 }
 
 start().catch(error => {

@@ -4,6 +4,7 @@ export const initialLaunchMode = (() => {
   const m = (initialHashParams.get('mode') || '').toLowerCase();
   return (m === 'solo' || m === 'trio' || m === 'quad') ? m : '';
 })();
+export const isExplicitNewTab = initialHashParams.get('new') === '1';
 
 function readCapability() {
   const supplied = initialHashParams.get('token');
@@ -26,9 +27,9 @@ const token = readCapability();
 export function buildNewTabHref(mode = 'trio') {
   const cleanMode = (mode === 'solo' || mode === 'quad') ? mode : 'trio';
   if (/^[a-f0-9]{64}$/.test(token || '')) {
-    return `${location.pathname}#token=${token}&mode=${cleanMode}`;
+    return `${location.pathname}#token=${token}&mode=${cleanMode}&new=1`;
   }
-  return `${location.pathname}#mode=${cleanMode}`;
+  return `${location.pathname}#mode=${cleanMode}&new=1`;
 }
 
 const fallbackErrors = {

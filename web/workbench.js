@@ -288,7 +288,7 @@ export function createWorkbench(ctx) {
   const btnBlade = el('button', 'seg-btn blade-toggle', icon('layers'), el('span', '', ['+1 第4屏', '+1 Blade']));
   btnBlade.type = 'button';
 
-  const btnNewWin = el('a', 'tool-btn new-win-btn', icon('external'), el('span', '', ['新开窗', 'New Tab']));
+  const btnNewWin = el('a', 'tool-btn new-win-btn', icon('external'), el('span', '', ['新开窗', 'New Tab']), el('kbd', 'kbd-inline', 'control+T'));
   btnNewWin.target = '_blank';
   btnNewWin.rel = 'noopener';
   btnNewWin.href = buildNewTabHref('trio');

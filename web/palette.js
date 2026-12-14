@@ -47,6 +47,7 @@ export function renderGuideDrawer(container) {
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['高效快捷键', 'Keyboard Shortcuts']),
       kbdRow(['⌘', 'K'], ['唤出全局命令面板（秒切模式、主题、模型、功能）', 'Open global Command Palette']),
+      kbdRow(['control', 'T'], ['在浏览器新标签页打开独立并行窗口（继承当前单屏/三屏模式）', 'Open an independent parallel workbench tab']),
       kbdRow(['⌘', '/'], ['随时打开 / 关闭本快速指南抽屉', 'Toggle this Quick Guide drawer']),
       kbdRow(['⌘', 'B'], ['折叠 / 重新展开左侧边栏（折叠后左上角亦会出现“侧栏”按钮）', 'Collapse / Expand left sidebar']),
       kbdRow(['⌘', '+ / - / 0'], ['单独缩放当前鼠标点击席位面板的字体大小（⌘0 复位）', 'Zoom font size of the focused pane (⌘0 reset)']),

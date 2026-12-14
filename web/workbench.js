@@ -489,9 +489,10 @@ export function createWorkbench(ctx) {
   function applyPaneFont(role, px, announce = false) {
     const ui = paneUI[role];
     if (!ui) return;
-    const clamped = Math.max(11, Math.min(24, Number(px) || 13.5));
+    const clamped = Math.max(11, Math.min(28, Number(px) || 13.5));
     paneFonts[role] = clamped;
     ui.el.style.setProperty('--pane-font', clamped + 'px');
+    if (role === 'lead') rootEl.style.setProperty('--lead-font', clamped + 'px');
     ui.fontBadge.textContent = clamped === 13.5 ? '' : `${Math.round(clamped)}px`;
     ui.fontBadge.hidden = clamped === 13.5;
     savePaneFonts(paneFonts);
@@ -868,6 +869,7 @@ export function createWorkbench(ctx) {
 
     const paneEl = el('section', 'pane pane-' + spec.accent, head, streamBox, paneFoot);
     paneEl.dataset.role = spec.role;
+    paneEl.addEventListener('mouseenter', () => setFocusedPane(spec.role));
     paneEl.addEventListener('mousedown', () => setFocusedPane(spec.role));
     paneEl.addEventListener('focusin', () => setFocusedPane(spec.role));
 

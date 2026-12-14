@@ -712,13 +712,14 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  font-size: var(--pane-font, 13.5px);
 }
 
 /* --- Lead Optical Welcome & Compact Deputy Empty States --- */
 .lead-welcome {
   margin: auto;
   width: 100%;
-  max-width: 520px;
+  max-width: 44em;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -751,18 +752,18 @@ html, body {
   background: var(--good-bg);
   border: 1px solid rgba(16, 185, 129, 0.28);
   color: var(--good);
-  font-size: 11.5px;
+  font-size: 0.85em;
   font-weight: 550;
 }
 .welcome-heading {
   margin: 2px 0 0;
-  font-size: 17px;
+  font-size: 1.26em;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 .pane-empty {
   margin: auto;
-  max-width: 360px;
+  max-width: 27em;
   text-align: center;
   padding: 16px 12px;
   display: flex;
@@ -771,13 +772,13 @@ html, body {
   gap: 6px;
 }
 .pane-empty-title {
-  font-size: 13.5px;
+  font-size: 1em;
   font-weight: 600;
   color: var(--text-soft);
 }
 .pane-empty-hint {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 0.93em;
   color: var(--text-muted);
   line-height: 1.5;
 }
@@ -812,9 +813,9 @@ html, body {
   gap: 2px;
   min-width: 0;
 }
-.quick-chip-title { font-size: 12.5px; font-weight: 600; }
+.quick-chip-title { font-size: 0.93em; font-weight: 600; }
 .quick-chip-desc {
-  font-size: 11.5px;
+  font-size: 0.85em;
   color: var(--text-muted);
   display: -webkit-box;
   -webkit-line-clamp: 1;
@@ -856,7 +857,7 @@ html, body {
 }
 .msg-file-tag {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 0.82em;
   padding: 1px 6px;
   border-radius: 5px;
   background: var(--bg-code);
@@ -864,7 +865,7 @@ html, body {
 }
 .msg-meta { display: flex; align-items: center; gap: 6px; }
 .msg-label {
-  font-size: 11px;
+  font-size: 0.82em;
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.02em;
@@ -874,7 +875,7 @@ html, body {
   border-radius: 8px;
   background: var(--bg-code);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: 0.89em;
   color: var(--text-muted);
 }
 .reason-box summary { cursor: pointer; font-weight: 500; color: var(--text-soft); }
@@ -882,7 +883,7 @@ html, body {
   margin-top: 6px;
   white-space: pre-wrap;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 0.94em;
   line-height: 1.5;
 }
 
@@ -900,7 +901,7 @@ html, body {
 }
 @keyframes blink { 50% { opacity: 0; } }
 
-.md-h { margin: 10px 0 4px; font-size: 14px; font-weight: 650; letter-spacing: -0.01em; }
+.md-h { margin: 10px 0 4px; font-size: 1.08em; font-weight: 650; letter-spacing: -0.01em; }
 .md-p { margin: 5px 0; white-space: pre-wrap; }
 .md-list { margin: 5px 0; padding-left: 20px; }
 .md-list li { margin: 3px 0; }
@@ -911,7 +912,7 @@ html, body {
   background: var(--bg-elev);
   border-radius: 0 7px 7px 0;
   color: var(--text-soft);
-  font-size: 12.5px;
+  font-size: 0.93em;
 }
 .md-hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
 .md-link {
@@ -921,7 +922,7 @@ html, body {
 }
 .inline-code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 0.9em;
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--bg-code);
@@ -943,7 +944,7 @@ html, body {
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
 }
-.md-code-lang { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.md-code-lang { font-family: var(--font-mono); font-size: 0.82em; color: var(--text-muted); }
 .md-code pre {
   margin: 0;
   padding: 10px 12px;
@@ -971,7 +972,7 @@ html, body {
   border: 1px solid rgba(244, 63, 94, 0.35);
   background: var(--bad-bg);
   color: var(--bad);
-  font-size: 12.5px;
+  font-size: 0.93em;
 }
 
 /* --- Bottom Floating Command Composer + Target Seat Bar --- */
@@ -1098,7 +1099,9 @@ html, body {
   border: 0;
   background: transparent;
   color: var(--text);
-  font: 14px/1.5 var(--font-sans);
+  font-family: var(--font-sans);
+  font-size: var(--lead-font, 14px);
+  line-height: 1.5;
   resize: none;
   outline: none;
   min-height: 44px;
@@ -1558,7 +1561,10 @@ html, body {
   padding: 6px 9px;
 }
 .pane-prompt-glyph {
-  font: 700 13px/1 var(--font-mono);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: calc(var(--pane-font, 13.5px) * 0.96);
+  line-height: 1;
   color: var(--accent-bright);
   user-select: none;
   flex-shrink: 0;
@@ -1567,15 +1573,17 @@ html, body {
   flex: 1;
   min-width: 0;
   width: 100%;
-  height: 30px;
+  height: auto;
   min-height: 30px;
-  max-height: 92px;
+  max-height: 98px;
   padding: 5px 9px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--bg-input);
   color: var(--text);
-  font: 400 13px/1.4 var(--font-sans);
+  font-family: var(--font-sans);
+  font-size: calc(var(--pane-font, 13.5px) * 0.96);
+  line-height: 1.4;
   resize: none;
   outline: none;
   overflow-y: hidden;
@@ -1586,7 +1594,7 @@ html, body {
 .pane-direct-input::placeholder {
   color: var(--text-muted);
   opacity: 0.72;
-  font-size: 12px;
+  font-size: calc(var(--pane-font, 13.5px) * 0.89);
 }
 .pane-direct-send {
   width: 30px;
@@ -1746,7 +1754,7 @@ html, body {
 }
 .duty-strip {
   width: 100%;
-  max-width: 760px;
+  max-width: 54em;
   margin: 6px auto 12px;
   padding: 10px 12px;
   border-radius: 10px;
@@ -1763,7 +1771,7 @@ html, body {
   flex-wrap: wrap;
 }
 .duty-strip-badge {
-  font-size: 12px;
+  font-size: 0.89em;
   font-weight: 600;
   color: var(--good);
 }
@@ -1771,7 +1779,7 @@ html, body {
   background: transparent;
   border: 0;
   color: var(--accent);
-  font-size: 12px;
+  font-size: 0.89em;
   cursor: pointer;
   padding: 2px 4px;
 }
@@ -1794,15 +1802,15 @@ html, body {
   gap: 3px;
   margin-bottom: 4px;
 }
-.duty-pos { font-size: 12px; color: var(--text); }
+.duty-pos { font-size: 0.89em; color: var(--text); }
 .duty-model-tag {
-  font-size: 11px;
+  font-size: 0.82em;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 .duty-desc {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 0.85em;
   line-height: 1.45;
   color: var(--muted);
 }
@@ -1897,7 +1905,13 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.welcome-manifesto, .lineup-manifesto {
+.welcome-manifesto {
+  margin: -2px 0 6px;
+  font-size: 0.93em;
+  font-weight: 500;
+  color: var(--accent);
+}
+.lineup-manifesto {
   margin: -2px 0 6px;
   font-size: 12.5px;
   font-weight: 500;
@@ -1926,7 +1940,7 @@ html, body {
   font-weight: 600;
 }
 .solo-welcome {
-  max-width: 660px;
+  max-width: 46em;
   margin: 48px auto 24px;
   padding: 0 18px;
   display: flex;

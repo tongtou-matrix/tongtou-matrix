@@ -11,12 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 )
 
-const trioUsage = `usage: tongtou trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--worktree DIR] [--session NAME] [--dry-run] [--json]
+const trioUsage = `usage: tongtou trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE --message TEXT] [--worktree DIR] [--session NAME] [--dry-run] [--json]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
@@ -50,32 +49,6 @@ type trioPlan struct {
 	IndependenceGrade string         `json:"independence_grade"`
 	Ready             bool           `json:"ready"`
 	Panes             []trioPanePlan `json:"panes"`
-}
-
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func appleScriptEscape(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	return strings.ReplaceAll(s, `"`, `\"`)
-}
-
-func detectITermSessionUUID() string {
-	if runtime.GOOS != "darwin" || os.Getenv("TMUX") != "" {
-		return ""
-	}
-	if os.Getenv("TERM_PROGRAM") != "iTerm.app" {
-		return ""
-	}
-	raw := strings.TrimSpace(os.Getenv("ITERM_SESSION_ID"))
-	if idx := strings.IndexByte(raw, ':'); idx >= 0 {
-		raw = raw[idx+1:]
-	}
-	if validITermUUIDRe.MatchString(raw) {
-		return raw
-	}
-	return ""
 }
 
 func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
@@ -237,12 +210,19 @@ func runTrio(args []string) error {
 	worktree := fs.String("worktree", "", "project directory")
 	session := fs.String("session", "", "session name")
 	verifySID := fs.String("verify", "", "verify live readiness & division-of-labor of an active trio session")
+	sendMode := fs.Bool("send", false, "guarded cross-pane dispatch with anti-cross-window watermark verification")
+	sendTo := fs.String("to", "", "target role for --send (deputy_a or deputy_b)")
+	sendMsg := fs.String("message", "", "prompt text for --send")
+	stateDir := fs.String("state-dir", "", "optional state dir override")
 	pick := fs.Bool("pick", false, "interactively choose trio seats before opening")
 	rawMode := fs.Bool("raw", false, "open blank CLIs without injecting the coordinator team brief")
 	dryRun := fs.Bool("dry-run", false, "verify binaries and print layout plan without splitting")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New(trioUsage)
+	}
+	if *sendMode {
+		return runTrioControlledSend(*stateDir, *session, *sendTo, *sendMsg, nil)
 	}
 	if strings.TrimSpace(*verifySID) != "" {
 		return runTrioVerifyLive(strings.TrimSpace(*verifySID), *asJSON)
@@ -300,17 +280,22 @@ func runTrio(args []string) error {
 }
 
 // preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a deputy seat
-// with a live 10-second bottom quota status bar matching AGY's native statusLine aesthetic.
-func preparePerSeatQuotaTmux(tmuxPath, subSession, worktree string, pane trioPanePlan) error {
+// with immutable @tongtou_session watermarks and a live 10-second bottom quota status bar.
+func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan) error {
 	out, err := exec.Command(tmuxPath, "new-session", "-d", "-s", subSession, "-c", worktree, pane.Command).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tmux seat %s init failed: %s", pane.Role, strings.TrimSpace(string(out)))
 	}
 	selfQ := shellSingleQuote(selfBinaryPath())
 	_, modeBadge := trioSeatDefaultArgs(pane.CLI)
-	leftFmt := fmt.Sprintf("#(%s bus quota-line --tmux --seat %s)", selfQ, shellSingleQuote(pane.CLI))
+	since := fmt.Sprintf("%d", time.Now().Unix())
+	leftFmt := fmt.Sprintf("#(%s bus quota-line --tmux --seat %s --worktree %s --since %s)",
+		selfQ, shellSingleQuote(pane.CLI), shellSingleQuote(worktree), since)
 	rightFmt := fmt.Sprintf("#[fg=#94a3b8]%s ", modeBadge)
 	opts := [][2]string{
+		{"@tongtou_session", parentSession},
+		{"@tongtou_role", pane.Role},
+		{"@tongtou_worktree", worktree},
 		{"status", "on"},
 		{"status-position", "bottom"},
 		{"status-interval", "10"},
@@ -341,12 +326,12 @@ func launchITerm2NativeTrio(plan trioPlan, rawMode bool) error {
 	if canTmux {
 		sessA := plan.Session + "-a"
 		sessB := plan.Session + "-b"
-		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessA, plan.Worktree, plan.Panes[1]); err == nil {
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessA, plan.Worktree, plan.Panes[1]); err == nil {
 			subSessions = append(subSessions, sessA)
 			subMap["deputy_a"] = sessA
 			rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
 		}
-		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessB, plan.Worktree, plan.Panes[2]); err == nil {
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessB, plan.Worktree, plan.Panes[2]); err == nil {
 			subSessions = append(subSessions, sessB)
 			subMap["deputy_b"] = sessB
 			rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
@@ -415,7 +400,7 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 	if sessLead := subMap["lead"]; sessLead != "" {
 		leadPane.Command = fmt.Sprintf("env TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
 			shellSingleQuote(plan.Session), formatShellArgs(leadPane.CLI, leadArgs))
-		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessLead, plan.Worktree, leadPane); err == nil {
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessLead, plan.Worktree, leadPane); err == nil {
 			att := exec.Command(plan.TmuxPath, "attach-session", "-t", sessLead)
 			att.Stdin, att.Stdout, att.Stderr = os.Stdin, os.Stdout, os.Stderr
 			return att.Run()

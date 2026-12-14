@@ -24,6 +24,7 @@ type streamSeatReq struct {
 
 type streamRequest struct {
 	ThreadID   string          `json:"thread_id,omitempty"`
+	Worktree   string          `json:"worktree,omitempty"`
 	Prompt     string          `json:"prompt"`
 	Mode       string          `json:"mode"`               // "solo" | "trio" | "quad"
 	Pipeline   string          `json:"pipeline,omitempty"` // "blind" | "converge"
@@ -95,7 +96,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		pathCount = max(0, strings.Count(cleanPrompt, "[PATH]")-strings.Count(rawPrompt, "[PATH]"))
 	}
 
-	workDir := a.studio.getWorkspace()
+	workDir := a.studio.resolveSafeWorktree(in.Worktree)
 	outboundPrompt := cleanPrompt
 	var attachedFiles []string
 	if workDir != "" && len(in.Files) > 0 {
@@ -328,7 +329,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Seats:     results,
 		Envelopes: initEnvelopes,
 	}
-	th := a.studio.upsertTurn(threadID, mode, turn)
+	th := a.studio.upsertTurnWithWorktree(threadID, mode, workDir, turn)
 	lc := a.studio.recordTurnLifecycle(th.ID, cleanPrompt, in.Pipeline, results)
 	if in.Pipeline == "converge" && len(results) > 1 && complete && r.Context().Err() == nil {
 		a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, results, byRoute)

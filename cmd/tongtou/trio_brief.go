@@ -109,6 +109,18 @@ func saveTrioManifest(plan trioPlan, subMap map[string]string) error {
 	return os.WriteFile(filepath.Join(dir, plan.Session+".json"), raw, 0o600)
 }
 
+func readTrioManifestFile(p, session string) (trioSessionManifest, error) {
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return trioSessionManifest{}, fmt.Errorf("trio session %q not found", session)
+	}
+	var m trioSessionManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return trioSessionManifest{}, err
+	}
+	return m, nil
+}
+
 func loadTrioManifest(session string) (trioSessionManifest, string, error) {
 	if !validTrioSessionRe.MatchString(session) {
 		return trioSessionManifest{}, "", errors.New("invalid --verify session ID")
@@ -118,15 +130,8 @@ func loadTrioManifest(session string) (trioSessionManifest, string, error) {
 		return trioSessionManifest{}, "", err
 	}
 	p := filepath.Join(sdir, "trio", session+".json")
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return trioSessionManifest{}, "", fmt.Errorf("trio session %q not found", session)
-	}
-	var m trioSessionManifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return trioSessionManifest{}, "", err
-	}
-	return m, p, nil
+	m, err := readTrioManifestFile(p, session)
+	return m, p, err
 }
 
 // runTrioVerifyLive performs a zero-token (<30ms) post-split live check of all 3 seats
@@ -226,12 +231,14 @@ func buildTrioLeadBrief(plan trioPlan, subMap map[string]string) string {
 			"2. 右上审席 A（deputy_a，tmux 会话 %s）：%s (%s) —— %s\n"+
 			"3. 右下审席 B（deputy_b，tmux 会话 %s）：%s (%s) —— %s\n"+
 			"【默认协同工作流】① 规划拆步与三席盲写 → ② 多向总线交叉质询（%s bus send/read/wait --session %s） → ③ 分歧同轮续商归零（禁抛选择题） → ④ 口径 A sha256_16 全员签 ACCEPT（%s bus seal） → ⑤ 单步收口后副席空闲可重置防上下文膨胀、主写席达 60%% 压缩（遇顶层 Plan 或重大安全终审可按需启用 Claude 专席）。只向本局 %s / %s 会话协同，严禁触碰其他窗口。\n"+
+			"【防串屏硬铁律】向右上/右下席派发指令时，必须调用受控发键门禁 `%s trio --send --to deputy_a|deputy_b --message \"...\"`（Go 引擎自动核验本窗 @tongtou_session 水印并同步记入总线），严禁裸调 tmux send-keys，严禁触碰非本局 %s / %s 的任何其他窗口。\n"+
 			"【首回合动作】请立即执行一次 `%s trio --verify %s` 完成三席实机二次核对，向用户简洁展示三席就绪与分工表，然后提示“请下达本轮任务。”",
 		plan.Session, plan.Worktree,
 		p0.CLI, b0, d0,
 		sA, p1.CLI, b1, d1,
 		sB, p2.CLI, b2, d2,
 		selfBin, plan.Session, selfBin, sA, sB,
+		selfBin, sA, sB,
 		selfBin, plan.Session,
 	)
 }

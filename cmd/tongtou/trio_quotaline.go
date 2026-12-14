@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// readLatestGrokLiveTokens estimates active Grok TUI session context tokens read-only from ~/.grok/sessions.
-func readLatestGrokLiveTokens() int {
+// readLatestGrokLiveTokens estimates active Grok TUI session context tokens scoped to this window's launch time.
+func readLatestGrokLiveTokens(sinceUnix int64) int {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return 0
@@ -23,6 +23,9 @@ func readLatestGrokLiveTokens() int {
 	var newestDir string
 	var newestMod time.Time
 	cutoff := time.Now().Add(-24 * time.Hour)
+	if sinceUnix > 0 {
+		cutoff = time.Unix(sinceUnix-2, 0)
+	}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil || d.IsDir() || d.Name() != "chat_history.jsonl" {
 			return nil
@@ -34,6 +37,9 @@ func readLatestGrokLiveTokens() int {
 		return nil
 	})
 	if newestDir == "" {
+		if sinceUnix > 0 {
+			return 0
+		}
 		return 1800
 	}
 	var totalBytes int64
@@ -45,9 +51,9 @@ func readLatestGrokLiveTokens() int {
 	return max(1200, int((totalBytes+3)/4))
 }
 
-// readCodexLiveCtxPct reads the latest active turn input_tokens from ~/.codex/sessions to compute ctx %.
-func readCodexLiveCtxPct() (ctxPct int, ctxTokens int) {
-	p := newestCodexSessionFile()
+// readCodexLiveCtxPct reads active turn input_tokens scoped to this window's worktree and launch time.
+func readCodexLiveCtxPct(worktree string, sinceUnix int64) (ctxPct int, ctxTokens int) {
+	p := newestCodexSessionFileScoped(worktree, sinceUnix)
 	if p == "" {
 		return 0, 0
 	}
@@ -93,12 +99,56 @@ func tmuxPctColor(usedPct int) string {
 	return "#22c55e"
 }
 
+func newestCodexSessionFileScoped(worktree string, sinceUnix int64) string {
+	if sinceUnix <= 0 && worktree == "" {
+		return newestCodexSessionFile()
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	root := filepath.Join(home, ".codex", "sessions")
+	var newest string
+	var newestMod time.Time
+	cutoff := time.Now().Add(-14 * 24 * time.Hour)
+	if sinceUnix > 0 {
+		cutoff = time.Unix(sinceUnix-2, 0)
+	}
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		st, serr := d.Info()
+		if serr != nil || !st.ModTime().After(cutoff) || !st.ModTime().After(newestMod) {
+			return nil
+		}
+		if worktree != "" {
+			if f, ferr := os.Open(path); ferr == nil {
+				head := make([]byte, 2048)
+				n, _ := f.Read(head)
+				_ = f.Close()
+				if n > 0 && !strings.Contains(string(head[:n]), worktree) {
+					return nil
+				}
+			}
+		}
+		newestMod = st.ModTime()
+		newest = path
+		return nil
+	})
+	return newest
+}
+
 // renderTerminalQuotaLine produces a fast (<15ms), zero-network status bar line for terminal panes.
 func renderTerminalQuotaLine(seat string, tmuxStyled bool) string {
+	return renderTerminalQuotaLineScoped(seat, "", 0, tmuxStyled)
+}
+
+func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxStyled bool) string {
 	seat = strings.ToLower(strings.TrimSpace(seat))
 	switch seat {
 	case "codex":
-		ctxPct, _ := readCodexLiveCtxPct()
+		ctxPct, _ := readCodexLiveCtxPct(worktree, sinceUnix)
 		q := readCodexLocalQuota()
 		if !tmuxStyled {
 			if q != nil {
@@ -116,7 +166,7 @@ func renderTerminalQuotaLine(seat string, tmuxStyled bool) string {
 		return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex 额度就绪", ctxCol, ctxPct)
 
 	case "grok":
-		toks := readLatestGrokLiveTokens()
+		toks := readLatestGrokLiveTokens(sinceUnix)
 		pct := min(100, (toks*100)/256000)
 		kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
 		if !tmuxStyled {

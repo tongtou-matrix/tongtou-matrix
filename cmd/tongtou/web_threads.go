@@ -51,6 +51,7 @@ type studioThread struct {
 	ID          string            `json:"id"`
 	Title       string            `json:"title"`
 	Mode        string            `json:"mode"`
+	Worktree    string            `json:"worktree,omitempty"`
 	UpdatedAt   time.Time         `json:"updated_at"`
 	CLISessions map[string]string `json:"cli_sessions,omitempty"`
 	Lifecycle   *threadLifecycle  `json:"lifecycle,omitempty"`
@@ -158,6 +159,10 @@ func (s *studioState) saveThreadsLocked() {
 }
 
 func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studioThread {
+	return s.upsertTurnWithWorktree(threadID, mode, "", turn)
+}
+
+func (s *studioState) upsertTurnWithWorktree(threadID, mode, worktree string, turn threadTurn) *studioThread {
 	turn.Prompt = s.scrubText(turn.Prompt)
 	for i := range turn.Seats {
 		turn.Seats[i] = s.sanitizeSeatTurn(turn.Seats[i])
@@ -171,6 +176,9 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 			th.UpdatedAt = now
 			if mode != "" {
 				th.Mode = mode
+			}
+			if worktree != "" {
+				th.Worktree = worktree
 			}
 			if i > 0 {
 				copy(s.threads[1:i+1], s.threads[0:i])
@@ -189,6 +197,7 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 		ID:          id,
 		Title:       truncateTitle(turn.Prompt),
 		Mode:        mode,
+		Worktree:    worktree,
 		UpdatedAt:   now,
 		CLISessions: make(map[string]string),
 		Turns:       []threadTurn{turn},

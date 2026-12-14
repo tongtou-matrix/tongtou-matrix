@@ -1,4 +1,4 @@
-import { api, apiStream, el, icon, localize, notify, receipt, t } from './api.js';
+import { api, apiStream, buildNewTabHref, el, icon, initialLaunchMode, localize, notify, receipt, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
 import { createLineupController, roleFitBadge } from './lineup.js';
 import { renderMarkdown } from './markdown.js';
@@ -8,6 +8,24 @@ const SEAT_SPECS = [
   { role: 'deputy_a', accent: 'deputy-a', short: ['审席 A', 'Deputy A'], title: ['审席 A · 架构边界', 'Deputy A · Arch'], hint: ['独立盲审 + 全员多向质询 + 指纹表决', 'Blind review + cross-exam + sha256_16 vote'] },
   { role: 'deputy_b', accent: 'deputy-b', short: ['审席 B', 'Deputy B'], title: ['审席 B · 安全落地', 'Deputy B · Risk'], hint: ['独立盲审 + 安全回滚挑刺 + 指纹表决', 'Blind review + risk audit + sha256_16 vote'] },
   { role: 'blade', accent: 'blade', short: ['第 4 屏', '4th Blade'], title: ['第 4 刀刃 · 冷眼专席', '4th Blade'], hint: ['左侧下分屏专席，直击高难架构与安全前提', 'Left-bottom specialist blade for critical tasks'] }
+];
+
+const SOLO_CARDS = [
+  {
+    icon: 'zap',
+    title: ['快速代码实现与模块化重构', 'Fast Code Implementation & Refactor'],
+    prompt: ['请直接针对以下需求给出高内聚低耦合、清晰可直接落地的实现方案与代码：', 'Provide a modular, production-ready implementation for the following requirement:']
+  },
+  {
+    icon: 'search',
+    title: ['本地工程快速检索与排障', 'Fast Local Codebase Search & Debug'],
+    prompt: ['请在当前绑定的项目目录中快速定位相关模块，梳理解释核心逻辑并排查潜在缺陷：', 'Locate the relevant module in this workspace, trace its core flow, and identify potential bugs:']
+  },
+  {
+    icon: 'shield',
+    title: ['单兵技术方案与边界自检', 'Focused Design & Edge-Case Check'],
+    prompt: ['请审视我接下来的技术思路，直接指出性能瓶颈、异常边界遗漏与更优解法：', 'Review my design approach below and surface performance bottlenecks, missed edge cases, and cleaner alternatives:']
+  }
 ];
 
 const WORKFLOW_CARDS = [
@@ -255,6 +273,21 @@ export function createWorkbench(ctx) {
   const btnBlade = el('button', 'seg-btn blade-toggle', icon('layers'), el('span', '', ['+1 第4屏', '+1 Blade']));
   btnBlade.type = 'button';
 
+  const btnNewWin = el('a', 'tool-btn new-win-btn', icon('external'), el('span', '', ['新开窗', 'New Tab']));
+  btnNewWin.target = '_blank';
+  btnNewWin.rel = 'noopener';
+  btnNewWin.href = buildNewTabHref('trio');
+  localize(btnNewWin, 'title', [
+    '在浏览器新标签页打开独立并行窗口（继承当前单屏/三屏模式，快捷键 Control+T / ⌃T）',
+    'Open an independent parallel workbench tab (inherits Solo/Trio mode, Control+T / ⌃T)'
+  ]);
+  window.addEventListener('keydown', e => {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
+      e.preventDefault();
+      window.open(buildNewTabHref(mode), '_blank', 'noopener');
+    }
+  });
+
   function syncBusToCtx() {
     ctx.envelopes = currentEnvelopes;
   }
@@ -360,6 +393,7 @@ export function createWorkbench(ctx) {
       railExpandBtn,
       el('div', 'mode-seg', btnSolo, btnTrio),
       btnBlade,
+      btnNewWin,
       lineup.button,
       lampPill,
       phaseBar,
@@ -521,7 +555,7 @@ export function createWorkbench(ctx) {
   function renderTargetPills() {
     const roles = activeRoles();
     const gears = [
-      { id: '', label: ['● 默认', '● Default'], tip: ['各席自动使用官方最佳默认档（AGY Neon 标准 · Grok 4.6 标准 · Codex Astra 深思），无需每次手选', 'Use each seat’s recommended default tier automatically'] },
+      { id: '', label: ['● 默认', '● Default'], tip: ['各席自动使用官方最佳默认档（AGY Neon 深思 · Grok 4.6 标准 · Codex Astra 深思），无需每次手选', 'Use each seat’s recommended default tier automatically'] },
       { id: 'low', label: ['⚡ 极速', '⚡ Fast'], tip: ['一键将当前所有席位统一切为 Low 极速档', 'Switch all active seats to Low fast tier'] },
       { id: 'medium', label: ['⚖ 标准', '⚖ Med'], tip: ['一键将当前所有席位统一切为 Medium 标准档', 'Switch all active seats to Medium balanced tier'] },
       { id: 'high', label: ['🧠 深思', '🧠 Deep'], tip: ['一键将当前所有席位统一切为 High 深思档', 'Switch all active seats to High deep-reasoning tier'] }
@@ -571,7 +605,9 @@ export function createWorkbench(ctx) {
     btnTrio.classList.toggle('active', mode === 'trio' || mode === 'quad');
     btnBlade.classList.toggle('active', mode === 'quad');
     btnBlade.hidden = mode === 'solo';
+    lineup.button.hidden = mode === 'solo';
     convergeBtn.hidden = mode === 'solo';
+    btnNewWin.href = buildNewTabHref(mode);
     for (const spec of SEAT_SPECS) {
       paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
       if (paneUI[spec.role].paneFoot) paneUI[spec.role].paneFoot.hidden = mode === 'solo';
@@ -579,6 +615,9 @@ export function createWorkbench(ctx) {
       paneUI[spec.role].zoomBtn.hidden = mode === 'solo';
     }
     if (!activeRoles().includes(focusedRole)) setFocusedPane('lead');
+    if (!currentThreadId && paneUI.lead?.stream && (paneUI.lead.stream.querySelector('.lead-welcome') || paneUI.lead.stream.querySelector('.solo-welcome'))) {
+      renderPaneEmpty('lead');
+    }
     syncGridColumns();
     renderTargetPills();
     updateLamp();
@@ -671,6 +710,40 @@ export function createWorkbench(ctx) {
     }
     const cliCount = ctx.models.filter(m => m.group === 'cli' && m.ready).length;
     const totalCount = ctx.models.filter(m => m.group !== 'simulated').length;
+    if (mode === 'solo') {
+      const curM = ctx.models.find(x => x.route === seatConfig.lead.route);
+      const curLabel = curM ? `${curM.label}${seatConfig.lead.model ? ' · ' + seatConfig.lead.model : ''}` : seatConfig.lead.route;
+      const soloCards = el('div', 'quick-chips');
+      for (const sc of SOLO_CARDS) {
+        const chip = el('button', 'quick-chip',
+          icon(sc.icon),
+          el('div', 'quick-chip-body',
+            el('strong', 'quick-chip-title', sc.title),
+            el('span', 'quick-chip-desc', sc.prompt)));
+        chip.type = 'button';
+        chip.onclick = () => {
+          inputEl.value = t(...sc.prompt);
+          autoGrow();
+          inputEl.focus();
+        };
+        soloCards.append(chip);
+      }
+      paneUI.lead.stream.replaceChildren(
+        el('div', 'solo-welcome',
+          el('div', 'welcome-pill',
+            icon('solo'),
+            el('span', '', [
+              `单屏专注模式 · 当前模型：${curLabel} · ⌘+/- 字号缩放 · ↑ 历史指令`,
+              `Solo Focus Mode · Active Model: ${curLabel} · ⌘+/- Zoom · ↑ History`
+            ])),
+          el('h2', 'welcome-heading', ['单屏专注工作台 · 快速问答与单兵编码', 'Solo Focus Workbench · Fast Q&A & Coding']),
+          el('p', 'pane-empty-hint', [
+            '直连单一模型极速响应，零多席开销；需要跨厂交叉盲审与五步定盘时，点击顶部「⊞ 一窗三屏」即可无缝切换。',
+            'Direct single-model low-latency stream; switch to "⊞ 3-Pane Trio" anytime for cross-vendor blind review & convergence.'
+          ]),
+          soloCards));
+      return;
+    }
     const heroImg = Object.assign(el('img', 'hero-prism'), { src: '/hero.jpg', alt: '' });
     const cards = el('div', 'quick-chips');
     for (const wf of WORKFLOW_CARDS) {
@@ -795,7 +868,7 @@ export function createWorkbench(ctx) {
         onRevert: old => { seatConfig[spec.role] = old; syncControls(); updateLamp(); },
         onEnvelope: env => { currentEnvelopes.push(env); syncBusToCtx(); }
       });
-      if (ok && !currentThreadId && paneUI.lead?.stream.querySelector('.lead-welcome')) renderPaneEmpty('lead');
+      if (ok && !currentThreadId && (paneUI.lead?.stream.querySelector('.lead-welcome') || paneUI.lead?.stream.querySelector('.solo-welcome'))) renderPaneEmpty('lead');
     };
     modelSel.onchange = async () => {
       const prevCfg = { ...seatConfig[spec.role] };
@@ -814,7 +887,7 @@ export function createWorkbench(ctx) {
         onRevert: old => { seatConfig[spec.role] = old; syncControls(); updateLamp(); },
         onEnvelope: env => { currentEnvelopes.push(env); syncBusToCtx(); }
       });
-      if (ok && !currentThreadId && paneUI.lead?.stream.querySelector('.lead-welcome')) renderPaneEmpty('lead');
+      if (ok && !currentThreadId && (paneUI.lead?.stream.querySelector('.lead-welcome') || paneUI.lead?.stream.querySelector('.solo-welcome'))) renderPaneEmpty('lead');
     };
     effortSel.onchange = () => {
       if (masterStreaming || uiState.busy) return;
@@ -1400,6 +1473,7 @@ export function createWorkbench(ctx) {
     try {
       await apiStream('/stream', {
         thread_id: tid,
+        worktree: ctx.workspace?.path || '',
         prompt: promptText,
         mode,
         pipeline,
@@ -1865,5 +1939,6 @@ export function createWorkbench(ctx) {
     if (!m.ready) ctx.drawer.open('models', m.name);
   }
 
+    if (initialLaunchMode) applyMode(initialLaunchMode);
   return { newThread, loadThread, refreshModels, applyMode, runDemo, runCrossExam, runSynthesis, runSeal, exportMarkdown, setLeadRoute };
 }

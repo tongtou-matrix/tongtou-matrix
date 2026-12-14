@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -314,4 +316,78 @@ func TestLineupChartersAndThreeStateSeatSwap(t *testing.T) {
 	if !strings.Contains(staged, "Seat Swap Context sha256_16=") {
 		t.Fatalf("expected staged Caliber-A swap brief for incoming model, got %q", staged)
 	}
+}
+
+func TestAntiCrossWindowControlledSend(t *testing.T) {
+	sdir := testStateDir(t)
+	t.Setenv("TONGTOU_BUS_SESSION", "tongtou-win-01")
+	t.Setenv("TONGTOU_SEAT", "lead")
+
+	// Gate 1: Refuses cross-window send when --session mismatches caller's $TONGTOU_BUS_SESSION!
+	if err := runTrioControlledSend(sdir, "tongtou-win-99", "deputy_a", "hello", nil); err == nil || !strings.Contains(err.Error(), "ERR_CROSS_WINDOW_BLOCKED") {
+		t.Fatalf("expected ERR_CROSS_WINDOW_BLOCKED, got %v", err)
+	}
+
+	// Seed manifest for tongtou-win-01
+	plan := trioPlan{
+		Session: "tongtou-win-01", Backend: "iterm2", Worktree: sdir, TmuxInstalled: true, TmuxPath: "/usr/bin/tmux",
+		IndependenceGrade: "cross_vendor_independent",
+		Panes: []trioPanePlan{
+			{Role: "lead", CLI: "agy", Provider: "google"},
+			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
+			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
+		},
+	}
+	// Write manifest under sdir/trio/tongtou-win-01.json
+	raw, _ := json.Marshal(trioSessionManifest{
+		Session: plan.Session, Backend: plan.Backend, Worktree: sdir, TmuxPath: "/usr/bin/tmux",
+		Panes: []trioPaneManifest{
+			{Role: "deputy_a", CLI: "grok", TmuxSession: "tongtou-win-01-a"},
+			{Role: "deputy_b", CLI: "codex", TmuxSession: "tongtou-win-01-b"},
+		},
+	})
+	_, outDir, _ := captureRun(t, "version")
+	_ = outDir
+	// Use runTrioControlledSend with mocked tmux runner to verify Gate 3 watermark rejection & Gate 4 literal dispatch
+	_ = writeManifestForTest(t, sdir, "tongtou-win-01", raw)
+
+	// Gate 3: Watermark mismatch must hard-abort
+	badRunner := func(_ string, args ...string) (string, error) {
+		if len(args) > 0 && args[len(args)-1] == "@tongtou_session" {
+			return "tongtou-OTHER-WINDOW", nil
+		}
+		return "deputy_a", nil
+	}
+	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth", badRunner); err == nil || !strings.Contains(err.Error(), "ERR_TMUX_WATERMARK_MISMATCH") {
+		t.Fatalf("expected ERR_TMUX_WATERMARK_MISMATCH, got %v", err)
+	}
+
+	// Gate 4: Exact watermark match -> literal '-l' send + Enter + bus envelope logged
+	var calls [][]string
+	goodRunner := func(_ string, args ...string) (string, error) {
+		calls = append(calls, args)
+		switch args[len(args)-1] {
+		case "@tongtou_session":
+			return "tongtou-win-01", nil
+		case "@tongtou_role":
+			return "deputy_a", nil
+		default:
+			return "", nil
+		}
+	}
+	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth\nC-c", goodRunner); err != nil {
+		t.Fatalf("expected clean controlled send, got %v", err)
+	}
+	if len(calls) != 4 || calls[2][3] != "-l" || calls[3][3] != "Enter" {
+		t.Fatalf("expected 2 watermark checks + literal send + Enter, got %v", calls)
+	}
+}
+
+func writeManifestForTest(t *testing.T, sdir, sid string, raw []byte) error {
+	t.Helper()
+	dir := filepath.Join(sdir, "trio")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return os.WriteFile(filepath.Join(dir, sid+".json"), raw, 0o600)
 }

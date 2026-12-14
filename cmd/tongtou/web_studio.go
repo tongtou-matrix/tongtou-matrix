@@ -121,6 +121,26 @@ func (s *studioState) getWorkspace() string {
 	return s.workspace
 }
 
+func (s *studioState) resolveSafeWorktree(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return s.getWorkspace()
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return s.getWorkspace()
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return s.getWorkspace()
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() || withinDir(resolved, s.stateDir) || withinDir(s.stateDir, resolved) {
+		return s.getWorkspace()
+	}
+	return resolved
+}
+
 func (s *studioState) setWorkspace(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

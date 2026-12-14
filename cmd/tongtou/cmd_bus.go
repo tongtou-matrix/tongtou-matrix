@@ -310,11 +310,13 @@ func runBus(args []string) error {
 		fs := flag.NewFlagSet("bus quota-line", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		seat := fs.String("seat", "codex", "CLI seat name")
+		worktree := fs.String("worktree", "", "bound window worktree for ctx% isolation")
+		since := fs.Int64("since", 0, "window launch unix timestamp for ctx% isolation")
 		tmuxFmt := fs.Bool("tmux", false, "emit tmux color tags")
 		if fs.Parse(rest) != nil || fs.NArg() != 0 {
-			return errors.New("usage: tongtou bus quota-line --seat <codex|grok|agy> [--tmux]")
+			return errors.New("usage: tongtou bus quota-line --seat <codex|grok|agy> [--worktree DIR] [--since UNIX] [--tmux]")
 		}
-		fmt.Fprint(os.Stdout, renderTerminalQuotaLine(*seat, *tmuxFmt))
+		fmt.Fprint(os.Stdout, renderTerminalQuotaLineScoped(*seat, *worktree, *since, *tmuxFmt))
 		return nil
 	default:
 		return errors.New(busUsage)

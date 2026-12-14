@@ -1,6 +1,12 @@
 // A capability belongs to one loopback service. Only reuse it on a tab reload.
+const initialHashParams = new URLSearchParams(location.hash.slice(1));
+export const initialLaunchMode = (() => {
+  const m = (initialHashParams.get('mode') || '').toLowerCase();
+  return (m === 'solo' || m === 'trio' || m === 'quad') ? m : '';
+})();
+
 function readCapability() {
-  const supplied = new URLSearchParams(location.hash.slice(1)).get('token');
+  const supplied = initialHashParams.get('token');
   if (location.hash) history.replaceState(null, '', location.pathname);
   const key = 'tongtou.capability';
   try {
@@ -16,6 +22,14 @@ function readCapability() {
   return supplied;
 }
 const token = readCapability();
+
+export function buildNewTabHref(mode = 'trio') {
+  const cleanMode = (mode === 'solo' || mode === 'quad') ? mode : 'trio';
+  if (/^[a-f0-9]{64}$/.test(token || '')) {
+    return `${location.pathname}#token=${token}&mode=${cleanMode}`;
+  }
+  return `${location.pathname}#mode=${cleanMode}`;
+}
 
 const fallbackErrors = {
   400: ['请核对输入内容或参数格式。', 'Check your input and parameters.'],

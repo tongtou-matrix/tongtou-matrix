@@ -149,6 +149,7 @@ func readSafeWorkspaceFile(workDir, stateDir, rel string) (string, error) {
 }
 
 func (a *webApp) serveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
-	files := listWorkspaceFiles(r.Context(), a.studio.getWorkspace(), a.state.dir)
+	q := strings.TrimSpace(r.URL.Query().Get("worktree"))
+	files := listWorkspaceFiles(r.Context(), a.studio.resolveSafeWorktree(q), a.state.dir)
 	jsonReply(w, map[string]any{"files": files})
 }

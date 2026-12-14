@@ -393,6 +393,7 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		Route    string `json:"route"`
 		Model    string `json:"model,omitempty"`
 		Effort   string `json:"effort,omitempty"`
+		Worktree string `json:"worktree,omitempty"`
 		Locale   string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) || strings.TrimSpace(in.Prompt) == "" {
@@ -415,7 +416,7 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		_ = a.execSeatStream(ctx, seatExecSpec{
 			Role: "lead", Route: route, Model: in.Model, Effort: "low",
 			System: sys, Prompt: ask, Permission: "read_only",
-			WorkDir: a.studio.getWorkspace(), Locale: in.Locale,
+			WorkDir: a.studio.resolveSafeWorktree(in.Worktree), Locale: in.Locale,
 		}, func(chunk string, reasoning bool) {
 			if !reasoning && rawBuf.Len() < 8192 {
 				rawBuf.WriteString(chunk)

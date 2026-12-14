@@ -462,7 +462,7 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		System:     "You are the Lead synthesizer. Merge all seats into one crisp, decisive Markdown conclusion.",
 		Prompt:     b.String(),
 		Permission: "read_only",
-		WorkDir:    a.studio.getWorkspace(),
+		WorkDir:    a.studio.resolveSafeWorktree(th.Worktree),
 		Locale:     locale,
 	}, func(chunk string, reasoning bool) {
 		if !reasoning {

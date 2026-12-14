@@ -456,6 +456,6 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
-	a.runCrossExamAndVerdict(r.Context(), sse, th.ID, target.RunID, locale, a.studio.getWorkspace(), draftSeats, byRoute)
+	a.runCrossExamAndVerdict(r.Context(), sse, th.ID, target.RunID, locale, a.studio.resolveSafeWorktree(th.Worktree), draftSeats, byRoute)
 	sse.send("done", map[string]any{"ok": true, "thread_id": th.ID, "run_id": target.RunID})
 }

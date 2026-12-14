@@ -47,19 +47,30 @@ function renderBusDrawer(container, envelopes) {
 
 export function renderWorkspaceDrawer(container, ctx) {
   const ws = ctx.workspace || {};
+  const titleInput = el('input', 'input-sm');
+  titleInput.value = ctx.windowTitle || '';
+  localize(titleInput, 'placeholder', ['留空默认显示项目文件夹名，或填本窗专属任务名…', 'Optional custom name for this window/tab…']);
+  const saveTitleBtn = action(['设置窗口名', 'Set Name'], async () => {
+    ctx.setWindowTitle?.(titleInput.value);
+    notify(titleInput.value.trim()
+      ? [`本窗标题已设为：${titleInput.value.trim()}`, `Window title set to: ${titleInput.value.trim()}`]
+      : ['已恢复显示本窗绑定的项目目录名', 'Restored default project folder title']);
+  }, 'btn-ghost btn-sm', 'check');
+
   const pathInput = el('input', 'input-sm');
   pathInput.value = ws.path || '';
   localize(pathInput, 'placeholder', ['/path/to/your/project', '/path/to/your/project']);
 
-  const applyBtn = action(['切换目录', 'Switch'], async () => {
-    const updated = await api('/workspace', { path: pathInput.value.trim() });
+  const applyBtn = action(['仅本窗切换目录', 'Bind This Tab'], async () => {
+    const updated = await api('/workspace', { path: pathInput.value.trim(), tab_only: true });
     ctx.updateWorkspace(updated);
-    notify(['项目工作目录已更新', 'Workspace updated']);
+    notify(['本窗项目目录已独立绑定（不影响其他已开窗口）', 'Bound workspace for this tab independently']);
     renderWorkspaceDrawer(container, ctx);
   }, 'btn-primary btn-sm', 'folder');
 
   const refreshBtn = action(['刷新 Git', 'Refresh'], async () => {
-    const updated = await api('/workspace');
+    const q = ws.path ? '?worktree=' + encodeURIComponent(ws.path) : '';
+    const updated = await api('/workspace' + q);
     ctx.updateWorkspace(updated);
     renderWorkspaceDrawer(container, ctx);
   }, 'btn-ghost btn-sm', 'refresh');
@@ -116,8 +127,11 @@ export function renderWorkspaceDrawer(container, ctx) {
 
   container.replaceChildren(
     el('div', 'drawer-card stack-sm',
+      el('strong', '', ['本窗专属标题（多窗并行独立命名）', 'This Window’s Custom Title (Per-Tab Isolated)']),
+      el('div', 'key-form', titleInput, saveTitleBtn)),
+    el('div', 'drawer-card stack-sm',
       el('div', 'row spread',
-        el('strong', '', ['当前项目目录', 'Active Workspace']),
+        el('strong', '', ['本窗绑定项目目录（多窗互不干扰）', 'This Window’s Bound Project Folder']),
         ws.is_git ? el('span', 'branch-pill', icon('git'), ws.branch || 'HEAD') : null),
       el('div', 'key-form', pathInput, applyBtn, refreshBtn)),
     ws.is_git ? el('div', 'drawer-section stack-xs',
@@ -154,8 +168,9 @@ export function createDrawerController(ctx) {
       title.replaceChildren(el('span', '', ['模型与密钥中心', 'Models & Keys']));
       renderModelsDrawer(body, ctx, arg);
     } else if (kind === 'workspace') {
-      title.replaceChildren(el('span', '', ['项目工作区与 Git Diff', 'Workspace & Git Diff']));
-      const updated = await api('/workspace').catch(() => ctx.workspace);
+      title.replaceChildren(el('span', '', ['本窗项目目录与 Git Diff（每窗独立）', 'Per-Window Workspace & Git Diff']));
+      const q = ctx.workspace?.path ? '?worktree=' + encodeURIComponent(ctx.workspace.path) : '';
+      const updated = await api('/workspace' + q).catch(() => ctx.workspace);
       if (updated) ctx.updateWorkspace(updated);
       renderWorkspaceDrawer(body, ctx);
     } else if (kind === 'seal') {

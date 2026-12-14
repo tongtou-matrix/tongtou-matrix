@@ -141,12 +141,9 @@ func (s *studioState) resolveSafeWorktree(raw string) string {
 	return resolved
 }
 
-func (s *studioState) setWorkspace(raw string) (string, error) {
+func (s *studioState) validateWorkspacePath(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		s.mu.Lock()
-		s.workspace = ""
-		s.mu.Unlock()
 		return "", nil
 	}
 	if strings.HasPrefix(raw, "~/") {
@@ -168,6 +165,14 @@ func (s *studioState) setWorkspace(raw string) (string, error) {
 	}
 	if withinDir(resolved, s.stateDir) || withinDir(s.stateDir, resolved) {
 		return "", errors.New("workspace cannot overlap private tongtou state directory")
+	}
+	return resolved, nil
+}
+
+func (s *studioState) setWorkspace(raw string) (string, error) {
+	resolved, err := s.validateWorkspacePath(raw)
+	if err != nil {
+		return "", err
 	}
 	s.mu.Lock()
 	s.workspace = resolved
@@ -386,14 +391,28 @@ func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 }
 
 func (a *webApp) serveWorkspace(w http.ResponseWriter, r *http.Request) {
-	jsonReply(w, inspectWorkspaceGit(r.Context(), a.studio.getWorkspace()))
+	q := strings.TrimSpace(r.URL.Query().Get("worktree"))
+	jsonReply(w, inspectWorkspaceGit(r.Context(), a.studio.resolveSafeWorktree(q)))
 }
 
 func (a *webApp) serveSetWorkspace(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Path string `json:"path"`
+		Path    string `json:"path"`
+		TabOnly bool   `json:"tab_only,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.TabOnly {
+		dir, err := a.studio.validateWorkspacePath(in.Path)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if dir != "" && a.studio.getWorkspace() == "" {
+			_, _ = a.studio.setWorkspace(dir)
+		}
+		jsonReply(w, inspectWorkspaceGit(r.Context(), dir))
 		return
 	}
 	dir, err := a.studio.setWorkspace(in.Path)

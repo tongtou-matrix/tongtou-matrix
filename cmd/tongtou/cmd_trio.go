@@ -41,6 +41,7 @@ type trioPanePlan struct {
 
 type trioPlan struct {
 	Session           string         `json:"session"`
+	Title             string         `json:"title,omitempty"`
 	Backend           string         `json:"backend"` // "iterm2" | "tmux"
 	Worktree          string         `json:"worktree"`
 	TmuxInstalled     bool           `json:"tmux_installed"`
@@ -195,6 +196,7 @@ func runTrio(args []string) error {
 	depA := fs.String("deputy-a", "grok", "right-top reviewer CLI")
 	depB := fs.String("deputy-b", "codex", "right-bottom reviewer CLI")
 	worktree := fs.String("worktree", "", "project directory")
+	winTitle := fs.String("title", "", "custom terminal tab/window project title")
 	session := fs.String("session", "", "session name")
 	verifySID := fs.String("verify", "", "verify live readiness & division-of-labor of an active trio session")
 	sendMode := fs.Bool("send", false, "guarded cross-pane dispatch with anti-cross-window watermark verification")
@@ -226,6 +228,7 @@ func runTrio(args []string) error {
 	if err != nil {
 		return err
 	}
+	plan.Title = strings.TrimSpace(*winTitle)
 	contMode := *contLong || *contShort
 	reusedLive := false
 	if contMode {
@@ -390,8 +393,12 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
 
-	projTitle := filepath.Base(plan.Worktree)
+	projTitle := plan.Title
+	if projTitle == "" {
+		projTitle = filepath.Base(plan.Worktree)
+	}
 	if projTitle != "" && projTitle != "." && projTitle != "/" {
+		projTitle = strings.NewReplacer("\x1b", "", "\a", "", "\n", " ", "\r", " ").Replace(projTitle)
 		fmt.Fprintf(os.Stdout, "\033]1;%s · 三席\007\033]2;%s · Tongtou Trio\007", projTitle, projTitle)
 	}
 	leadPane := plan.Panes[0]

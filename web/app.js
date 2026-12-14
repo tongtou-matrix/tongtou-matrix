@@ -13,6 +13,8 @@ const THEMES = [
 
 const THEME_KEY = 'tongtou_theme_v1';
 const LAST_THREAD_KEY = 'tongtou_last_thread_v1';
+const TAB_WORKTREE_KEY = 'tongtou.tab_worktree';
+const TAB_TITLE_KEY = 'tongtou.tab_title';
 let currentThemeIdx = 0;
 let syncToolbarTheme = null;
 
@@ -98,9 +100,17 @@ async function start() {
     wb?.refreshModels();
   };
 
+  let savedTabWorktree = '';
+  let savedTabTitle = '';
+  try {
+    savedTabWorktree = sessionStorage.getItem(TAB_WORKTREE_KEY) || '';
+    savedTabTitle = sessionStorage.getItem(TAB_TITLE_KEY) || '';
+  } catch {}
+  const wsBootPath = savedTabWorktree ? '/workspace?worktree=' + encodeURIComponent(savedTabWorktree) : '/workspace';
+
   const [modelsResp, wsResp, threadsResp, historyResp, snapResp] = await Promise.all([
     api('/models'),
-    api('/workspace').catch(() => ({ path: '', is_git: false, files: [] })),
+    api(wsBootPath).catch(() => ({ path: '', is_git: false, files: [] })),
     api('/threads').catch(() => ({ threads: [] })),
     api('/history').catch(() => ({ packs: [], audit: { count: 0, valid: true } })),
     api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.4.0' }))
@@ -116,6 +126,15 @@ async function start() {
     keychainSupported: Boolean(modelsResp.keychain_supported),
     mcp: modelsResp.mcp || {},
     workspace: wsResp,
+    windowTitle: savedTabTitle,
+    setWindowTitle: title => {
+      ctx.windowTitle = (title || '').trim();
+      try {
+        if (ctx.windowTitle) sessionStorage.setItem(TAB_TITLE_KEY, ctx.windowTitle);
+        else sessionStorage.removeItem(TAB_TITLE_KEY);
+      } catch {}
+      wb?.syncProjectTitle?.();
+    },
     history: historyResp,
     drawer: null,
     cycleTheme,
@@ -130,6 +149,10 @@ async function start() {
     },
     updateWorkspace: next => {
       ctx.workspace = next;
+      try {
+        if (next?.path) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path);
+        else sessionStorage.removeItem(TAB_WORKTREE_KEY);
+      } catch {}
       renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
       wb?.syncProjectTitle?.();
     },

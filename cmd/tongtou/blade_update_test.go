@@ -139,3 +139,49 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 		t.Fatal("target binary was not atomically replaced with verified 0.7.0 payload")
 	}
 }
+
+func TestPerWindowIndependentWorkspaceIsolation(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dirA, "a_only.go"), []byte("package a\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dirB, "b_only.go"), []byte("package b\n"), 0o600)
+
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), dirA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.handler()
+
+	// Window 2 binds dirB with tab_only=true -> must NOT overwrite Window 1's dirA!
+	postReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/workspace",
+		strings.NewReader(`{"path":`+mustJSONString(dirB)+`,"tab_only":true}`))
+	postReq.Host = "127.0.0.1"
+	postReq.Header.Set("X-Tongtou-Token", app.token)
+	postReq.Header.Set("Content-Type", "application/json")
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postReq)
+	if postRec.Code != 200 || !strings.Contains(postRec.Body.String(), filepath.Base(dirB)) {
+		t.Fatalf("tab_only bind failed: %d %s", postRec.Code, postRec.Body.String())
+	}
+
+	// Window 1 default / scoped workspace & files must still be dirA (a_only.go), while Window 2 sees b_only.go!
+	checkFiles := func(wt string) string {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/workspace/files?worktree="+wt, nil)
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Tongtou-Token", app.token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if outA := checkFiles(dirA); !strings.Contains(outA, "a_only.go") || strings.Contains(outA, "b_only.go") {
+		t.Fatalf("Window 1 workspace leaked Window 2 files: %s", outA)
+	}
+	if outB := checkFiles(dirB); !strings.Contains(outB, "b_only.go") || strings.Contains(outB, "a_only.go") {
+		t.Fatalf("Window 2 workspace leaked Window 1 files: %s", outB)
+	}
+}
+
+func mustJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

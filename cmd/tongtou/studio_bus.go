@@ -284,7 +284,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		System:     roleSystemPrompt(in.ToRole, "trio", locale),
 		Prompt:     prompt.String(),
 		Permission: perm,
-		WorkDir:    a.studio.getWorkspace(),
+		WorkDir:    a.studio.resolveSafeWorktree(existingWorktree(a.studio.getThread(threadID))),
 		Locale:     locale,
 	}, func(chunk string, reasoning bool) {
 		const maxBytes = 2 << 20
@@ -337,6 +337,13 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff"})
 	sse.send("lifecycle", lc)
 	sse.send("done", map[string]any{"ok": true, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
+}
+
+func existingWorktree(th *studioThread) string {
+	if th == nil {
+		return ""
+	}
+	return th.Worktree
 }
 
 func (s *studioState) markThreadRun(threadID string, delta int) {

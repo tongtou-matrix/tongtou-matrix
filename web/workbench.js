@@ -245,10 +245,12 @@ export function createWorkbench(ctx) {
 
   function syncProjectTitle() {
     const wsName = ctx.workspace?.name || (ctx.workspace?.path ? ctx.workspace.path.split('/').pop() : '');
-    projTopText.textContent = wsName || t('未绑项目', 'No Folder');
+    const customName = (ctx.windowTitle || '').trim();
+    const displayLabel = customName ? (wsName ? `${customName} (${wsName})` : customName) : wsName;
+    projTopText.textContent = displayLabel || t('未绑项目', 'No Folder');
     const modeTag = mode === 'solo' ? t('单屏', 'Solo') : (mode === 'quad' ? t('四席', '4-Pane') : t('三席', '3-Pane'));
     const runPrefix = anySeatBusy() ? t('● 运行中 · ', '● Running · ') : '';
-    const projPart = wsName ? `${wsName} · ${modeTag}` : modeTag;
+    const projPart = displayLabel ? `${displayLabel} · ${modeTag}` : modeTag;
     document.title = `${runPrefix}${projPart} — Tongtou Matrix`;
   }
 
@@ -1173,7 +1175,8 @@ export function createWorkbench(ctx) {
   fileBtn.onclick = async e => {
     e.stopPropagation();
     if (!filePopover.hidden) { filePopover.hidden = true; return; }
-    const res = await api('/workspace/files').catch(() => ({ files: [] }));
+    const fq = ctx.workspace?.path ? '?worktree=' + encodeURIComponent(ctx.workspace.path) : '';
+    const res = await api('/workspace/files' + fq).catch(() => ({ files: [] }));
     cachedWorkspaceFiles = res.files || [];
     fileFilter.value = '';
     renderFileChoices();
@@ -1909,9 +1912,9 @@ export function createWorkbench(ctx) {
       paneUI[spec.role].stream.replaceChildren();
       paneUI[spec.role].lastText = '';
     }
-    // Restore exact bound project worktree & seat models recorded on this thread
+    // Restore exact bound project worktree & seat models recorded on this thread (scoped strictly to this tab!)
     if (thread.worktree && thread.worktree !== ctx.workspace?.path) {
-      api('/workspace', { path: thread.worktree }).then(ws => ctx.updateWorkspace(ws)).catch(() => {});
+      api('/workspace', { path: thread.worktree, tab_only: true }).then(ws => ctx.updateWorkspace(ws)).catch(() => {});
     }
     const latestSeats = {};
     for (const turn of thread.turns || []) {

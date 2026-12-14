@@ -151,8 +151,8 @@ export function createLineupController(ctx, hooks) {
         el('h3', '', ['一窗三屏 · 席位分工总表与黄金阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
         closeBtn),
       el('p', 'lineup-manifesto', [
-        '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板，多模型盲审交叉验证、高自动化归零闭环，大幅减少返工与额度浪费。',
-        'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots via cross-vendor blind review and automated zero-conflict convergence.'
+        '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板；多模型盲审交叉验证，层层抑制幻觉、动态校准方向不跑偏，高自动化归零闭环，大幅减少返工与额度浪费。',
+        'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots; cross-vendor blind review suppresses hallucinations and dynamically keeps execution on course, cutting rework and token waste.'
       ]),
       el('div', 'lineup-section-title', ['一、一键黄金阵容预设', '1. Golden Lineup Presets']),
       el('div', 'lineup-preset-list', ...presetCards),

@@ -187,7 +187,7 @@ func runTrioVerifyLive(session string, asJSON bool) error {
 		lineupTitle = "官方默认旗舰三席阵容（含默认分工表与五步工作流）"
 	}
 	fmt.Fprintf(os.Stdout, "Tongtou Matrix · 一窗三屏实机核验与分工表 [%s · %s]\n", m.Session, lineupTitle)
-	fmt.Fprintln(os.Stdout, "沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板，多模型盲审交叉验证、高自动化归零闭环")
+	fmt.Fprintln(os.Stdout, "沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板；多模型盲审交叉验证，层层抑制幻觉、动态校准方向不跑偏，高自动化归零闭环")
 	fmt.Fprintln(os.Stdout, "────────────────────────────────────────────────────────────────────────────────────────")
 	for _, c := range checks {
 		sessTag := "主窗直连"

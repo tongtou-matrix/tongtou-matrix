@@ -797,8 +797,8 @@ export function createWorkbench(ctx) {
           ])),
         el('h2', 'welcome-heading', ['一窗三屏 · 多人多向通信与交叉盲审工作台', '1-Window 3-Pane · Multi-Directional & Cross-Vendor Blind-Review IDE']),
         el('p', 'welcome-manifesto', [
-          '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板，多模型盲审交叉验证、高自动化归零闭环，大幅减少返工与额度浪费。',
-          'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots via cross-vendor blind review and automated zero-conflict convergence.'
+          '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板；多模型盲审交叉验证，层层抑制幻觉、动态校准方向不跑偏，高自动化归零闭环，大幅减少返工与额度浪费。',
+          'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots; cross-vendor blind review suppresses hallucinations and dynamically keeps execution on course, cutting rework and token waste.'
         ]),
         lineup.renderDivisionStrip(),
         cards));

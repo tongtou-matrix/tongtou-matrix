@@ -324,7 +324,7 @@ func parseOpenAISSEStream(body io.Reader, providerName string, emit deltaFunc) e
 		if json.Unmarshal([]byte(data), &chunk) != nil {
 			continue
 		}
-		if rawErr := bytes.TrimSpace(chunk.Error); len(rawErr) > 0 && string(rawErr) != "null" && string(rawErr) != `""` && string(rawErr) != "{}" {
+		if rawErr := bytes.TrimSpace(chunk.Error); len(rawErr) > 0 && string(rawErr) != "null" {
 			var errObj struct {
 				Message string `json:"message"`
 			}

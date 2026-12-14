@@ -294,10 +294,15 @@ func TestStaleSessionErrDoesNotMatchModelNotFoundAndSSEErrorWithoutMessageFails(
 		t.Fatal("conversation not found should trigger stale-session retry")
 	}
 
-	// Case 1: Only error frame without message -> must fail
-	s1 := "data: {\"error\":{\"code\":429,\"type\":\"rate_limit\"}}\n\ndata: [DONE]\n\n"
-	if err := parseOpenAISSEStream(strings.NewReader(s1), "deepseek", func(string, bool) {}); err == nil {
-		t.Fatal("expected error on headless SSE error frame")
+	// Case 1: Only error frame without message (including empty object {}) -> must fail
+	for _, frame := range []string{
+		"data: {\"error\":{\"code\":429,\"type\":\"rate_limit\"}}\n\ndata: [DONE]\n\n",
+		"data: {\"error\":{}}\n\ndata: [DONE]\n\n",
+		"data: {\"error\":\"\"}\n\ndata: [DONE]\n\n",
+	} {
+		if err := parseOpenAISSEStream(strings.NewReader(frame), "deepseek", func(string, bool) {}); err == nil {
+			t.Fatalf("expected error on SSE error frame %q", frame)
+		}
 	}
 	// Case 2: Partial content followed by string error frame -> must fail
 	s2 := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"error\":\"upstream_overloaded\"}\n\n"

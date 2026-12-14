@@ -18,19 +18,25 @@ import (
 
 func isSensitiveFileName(rel string) bool {
 	slashed := strings.ToLower(filepath.ToSlash(rel))
-	if slashed == ".git" || strings.HasPrefix(slashed, ".git/") || strings.Contains(slashed, "/.git/") {
-		return true
+	for _, seg := range []string{".git", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".tongtou"} {
+		if slashed == seg || strings.HasPrefix(slashed, seg+"/") || strings.Contains(slashed, "/"+seg+"/") {
+			return true
+		}
 	}
 	base := filepath.Base(slashed)
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
 	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"} {
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".keychain-db"} {
 		if strings.HasSuffix(base, ext) {
 			return true
 		}
 	}
-	for _, exact := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "credentials.json", "secrets.json", "rates.json"} {
+	for _, exact := range []string{
+		"id_rsa", "id_rsa.pub", "id_ed25519", "id_ed25519.pub", "id_ecdsa", "authorized_keys",
+		"credentials", "credentials.json", "secrets.json", "rates.json",
+		".npmrc", ".netrc", ".git-credentials", "web.token",
+	} {
 		if base == exact {
 			return true
 		}

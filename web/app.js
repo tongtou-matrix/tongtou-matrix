@@ -13,6 +13,7 @@ const THEMES = [
 
 const THEME_KEY = 'tongtou_theme_v1';
 const LAST_THREAD_KEY = 'tongtou_last_thread_v1';
+const TAB_THREAD_KEY = 'tongtou.tab_thread';
 const TAB_WORKTREE_KEY = 'tongtou.tab_worktree';
 const TAB_TITLE_KEY = 'tongtou.tab_title';
 let currentThemeIdx = 0;
@@ -232,7 +233,10 @@ async function start() {
 
   find('new-thread').onclick = () => {
     activeThreadId = '';
-    try { localStorage.setItem(LAST_THREAD_KEY, ''); } catch {}
+    try {
+      sessionStorage.setItem(TAB_THREAD_KEY, '');
+      localStorage.setItem(LAST_THREAD_KEY, '');
+    } catch {}
     wb.newThread();
     ctx.refreshThreads('');
   };
@@ -241,7 +245,10 @@ async function start() {
     try {
       const th = await api('/threads/get?id=' + encodeURIComponent(id));
       activeThreadId = id;
-      try { localStorage.setItem(LAST_THREAD_KEY, id); } catch {}
+      try {
+        sessionStorage.setItem(TAB_THREAD_KEY, id);
+        localStorage.setItem(LAST_THREAD_KEY, id);
+      } catch {}
       wb.loadThread(th);
       ctx.refreshThreads(id);
     } catch (err) {
@@ -254,7 +261,10 @@ async function start() {
       const res = await api('/threads/delete', { id });
       if (activeThreadId === id) {
         activeThreadId = '';
-        try { localStorage.setItem(LAST_THREAD_KEY, ''); } catch {}
+        try {
+          sessionStorage.setItem(TAB_THREAD_KEY, '');
+          localStorage.setItem(LAST_THREAD_KEY, '');
+        } catch {}
         wb.newThread();
       }
       renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
@@ -268,10 +278,13 @@ async function start() {
   setLanguage(snapResp.locale || 'zh-CN');
   wb.refreshModels();
 
-  // Auto-restore last active task across browser close / server restart (unless user clicked '⧉ 新开窗')
+  // Auto-restore per-tab thread first, falling back to last active task across browser close / server restart
   if (!isExplicitNewTab && initialThreads.length > 0) {
     let savedId = null;
-    try { savedId = localStorage.getItem(LAST_THREAD_KEY); } catch {}
+    try {
+      const tabId = sessionStorage.getItem(TAB_THREAD_KEY);
+      savedId = tabId !== null ? tabId : localStorage.getItem(LAST_THREAD_KEY);
+    } catch {}
     const targetId = savedId === null
       ? initialThreads[0].id
       : (savedId && initialThreads.some(x => x.id === savedId) ? savedId : '');

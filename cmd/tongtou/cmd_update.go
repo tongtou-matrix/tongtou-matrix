@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,13 +39,42 @@ type fetchedManifest struct {
 	origin   string
 }
 
+func isAllowedUpdateURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return errors.New("invalid update URL")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" && loopbackHost(u.Hostname()) {
+		return nil
+	}
+	return errors.New("update URL must use HTTPS")
+}
+
+func newUpdateHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 6 {
+				return errors.New("too many update redirects")
+			}
+			return isAllowedUpdateURL(req.URL.String())
+		},
+	}
+}
+
 func fetchSingleManifest(ctx context.Context, originLabel, urlStr string) (fetchedManifest, error) {
+	if err := isAllowedUpdateURL(urlStr); err != nil {
+		return fetchedManifest{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return fetchedManifest{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := newUpdateHTTPClient(8 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fetchedManifest{}, err
@@ -90,16 +120,36 @@ func raceFetchManifest(ctx context.Context, source, customURL string) (fetchedMa
 			fm, err := fetchSingleManifest(rctx, "github_global", defaultGlobalManifestURL)
 			ch <- res{fm, err}
 		}()
+		var best *fetchedManifest
 		var firstErr error
+		// Wait briefly for the second mirror as well so a faster stale mirror cannot mask a newer release
 		for i := 0; i < 2; i++ {
-			r := <-ch
-			if r.err == nil {
-				cancel()
-				return r.fm, nil
+			var r res
+			if best == nil {
+				r = <-ch
+			} else {
+				select {
+				case r = <-ch:
+				case <-time.After(1200 * time.Millisecond):
+					cancel()
+					return *best, nil
+				}
 			}
-			if firstErr == nil {
+			if r.err == nil {
+				if best == nil {
+					cp := r.fm
+					best = &cp
+				} else if compareSemVer3(r.fm.manifest.Version, best.manifest.Version) > 0 {
+					cp := r.fm
+					best = &cp
+				}
+			} else if firstErr == nil {
 				firstErr = r.err
 			}
+		}
+		cancel()
+		if best != nil {
+			return *best, nil
 		}
 		return fetchedManifest{}, fmt.Errorf("all update mirrors unreachable (tip: can also run 'npm i -g @tongtou/cli --registry=https://registry.npmmirror.com'): %v", firstErr)
 	default:
@@ -114,10 +164,14 @@ func downloadVerifiedPayload(ctx context.Context, art releaseArtifact, preferCN 
 	} else if art.CNURL != "" {
 		urls = []string{art.URL, art.CNURL}
 	}
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := newUpdateHTTPClient(90 * time.Second)
 	var lastErr error
 	for _, u := range urls {
 		if strings.TrimSpace(u) == "" {
+			continue
+		}
+		if err := isAllowedUpdateURL(u); err != nil {
+			lastErr = err
 			continue
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -141,7 +195,8 @@ func downloadVerifiedPayload(ctx context.Context, art releaseArtifact, preferCN 
 			continue
 		}
 		if derr := verifyArtifactDigest(raw, art.SHA256, art.Size); derr != nil {
-			return nil, u, derr
+			lastErr = derr
+			continue
 		}
 		return raw, u, nil
 	}

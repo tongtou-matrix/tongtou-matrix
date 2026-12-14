@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -204,5 +207,84 @@ func formatTerminalToolStep(workDir, tool string, params map[string]any) string 
 			return "● Ran " + tool + " (" + arg + ")"
 		}
 		return "● Ran " + tool
+	}
+}
+
+func looksLikeStaleSessionErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, kw := range []string{"session", "conversation", "resume", "thread", "not found", "no such", "expired", "invalid id"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func filteredCLIEnv(cliName string) []string {
+	allowedKey := map[string]string{
+		"claude": "ANTHROPIC_API_KEY",
+		"codex":  "OPENAI_API_KEY",
+		"grok":   "XAI_API_KEY",
+		"gemini": "GEMINI_API_KEY",
+		"agy":    "GEMINI_API_KEY",
+		"qwen":   "DASHSCOPE_API_KEY",
+		"kimi":   "MOONSHOT_API_KEY",
+	}[cliName]
+	blocked := map[string]bool{}
+	for _, p := range allStudioHTTPPresets() {
+		if p.APIKeyEnv != "" && !strings.EqualFold(p.APIKeyEnv, allowedKey) {
+			blocked[strings.ToUpper(p.APIKeyEnv)] = true
+		}
+	}
+	rawEnv := os.Environ()
+	out := make([]string, 0, len(rawEnv)+4)
+	for _, kv := range rawEnv {
+		eq := strings.IndexByte(kv, '=')
+		if eq > 0 && blocked[strings.ToUpper(kv[:eq])] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "GROK_LAYOUT_INNER=1", "NO_COLOR=1", "TERM=dumb")
+}
+
+func readBoundedNDJSONLines(r io.Reader, onLine func(string), onOversized func()) error {
+	const maxLineBytes = 4 << 20
+	br := bufio.NewReaderSize(r, 64<<10)
+	var lineBuf []byte
+	oversized := false
+	for {
+		frag, isPrefix, err := br.ReadLine()
+		if len(frag) > 0 && !oversized {
+			if len(lineBuf)+len(frag) > maxLineBytes {
+				oversized = true
+				lineBuf = lineBuf[:0]
+			} else {
+				lineBuf = append(lineBuf, frag...)
+			}
+		}
+		if !isPrefix && (len(frag) > 0 || len(lineBuf) > 0 || oversized) {
+			if oversized {
+				if onOversized != nil {
+					onOversized()
+				}
+				oversized = false
+			} else {
+				line := strings.TrimSpace(string(lineBuf))
+				lineBuf = lineBuf[:0]
+				if line != "" {
+					onLine(line)
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
 	}
 }

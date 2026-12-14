@@ -20,7 +20,8 @@ func validateConfinedGitPath(workDir, stateDir, rawRel string) (cleanRel, absTar
 		return "", "", errors.New("no workspace directory bound")
 	}
 	rel := filepath.ToSlash(strings.TrimSpace(rawRel))
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "-") || strings.ContainsRune(rel, 0) {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "-") ||
+		strings.ContainsRune(rel, 0) || strings.ContainsAny(rel, "*?[]:\\") {
 		return "", "", errors.New("invalid relative file path")
 	}
 	cleaned := filepath.Clean(filepath.FromSlash(rel))
@@ -28,16 +29,20 @@ func validateConfinedGitPath(workDir, stateDir, rawRel string) (cleanRel, absTar
 		return "", "", errors.New("path escapes workspace boundary")
 	}
 	slashClean := filepath.ToSlash(cleaned)
-	if slashClean == ".git" || strings.HasPrefix(slashClean, ".git/") {
+	lowerSlash := strings.ToLower(slashClean)
+	if lowerSlash == ".git" || strings.HasPrefix(lowerSlash, ".git/") || strings.Contains(lowerSlash, "/.git/") {
 		return "", "", errors.New("refusing to modify .git metadata")
 	}
-	target := filepath.Join(workDir, cleaned)
-	if !withinDir(target, workDir) || withinDir(target, stateDir) {
+	workReal := workDir
+	if wr, werr := filepath.EvalSymlinks(workDir); werr == nil {
+		workReal = wr
+	}
+	target := filepath.Join(workReal, cleaned)
+	if !withinDir(target, workReal) || withinDir(target, stateDir) {
 		return "", "", errors.New("target outside confined workspace")
 	}
-	// Verify parent directory resolves inside workDir (blocks symlink directory escape)
 	parentReal, perr := filepath.EvalSymlinks(filepath.Dir(target))
-	if perr == nil && !withinDir(parentReal, workDir) {
+	if perr != nil || !withinDir(parentReal, workReal) {
 		return "", "", errors.New("symlink parent escapes workspace")
 	}
 	if st, lerr := os.Lstat(target); lerr == nil {
@@ -51,52 +56,61 @@ func validateConfinedGitPath(workDir, stateDir, rawRel string) (cleanRel, absTar
 	return slashClean, target, nil
 }
 
-func revertSingleGitFile(ctx context.Context, workDir, stateDir, rawRel string) error {
+func revertSingleGitFile(ctx context.Context, workDir, stateDir, rawRel string) (string, error) {
 	cleanRel, absTarget, err := validateConfinedGitPath(workDir, stateDir, rawRel)
 	if err != nil {
-		return err
+		return "", err
 	}
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	gitEnv := append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
 
-	// Inspect git status for this exact confined path
-	stCmd := exec.CommandContext(tctx, "git", "status", "--porcelain=v1", "--", cleanRel)
+	stCmd := exec.CommandContext(tctx, "git", "--literal-pathspecs", "status", "--porcelain=v1", "--", cleanRel)
 	stCmd.Dir = workDir
+	stCmd.Env = gitEnv
 	var stOut bytes.Buffer
 	stCmd.Stdout = &stOut
 	if err := stCmd.Run(); err != nil {
-		return errors.New("workspace is not an active Git repository")
+		return "", errors.New("workspace is not an active Git repository")
 	}
-	line := strings.TrimRight(stOut.String(), "\r\n")
-	if strings.TrimSpace(line) == "" {
-		return errors.New("file has no uncommitted changes")
+	trimmedOut := strings.TrimRight(stOut.String(), "\r\n")
+	if strings.TrimSpace(trimmedOut) == "" {
+		return "", errors.New("file has no uncommitted changes")
 	}
+	if strings.Contains(trimmedOut, "\n") {
+		return "", errors.New("refusing ambiguous multi-file status match")
+	}
+	line := trimmedOut
 	code := ""
 	if len(line) >= 2 {
 		code = line[:2]
 	}
 	if code == "??" {
-		// Untracked regular file inside confined worktree (already verified non-symlink, non-dir above)
+		st, lerr := os.Lstat(absTarget)
+		if lerr != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return "", errors.New("refusing to discard non-regular file")
+		}
 		if err := os.Remove(absTarget); err != nil {
-			return errors.New("failed to discard untracked file")
+			return "", errors.New("failed to discard untracked file")
 		}
-		return nil
+		return cleanRel, nil
 	}
-	// If staged newly added ('A '), unstage & remove cleanly; otherwise restore from HEAD
 	if strings.HasPrefix(code, "A") {
-		rmCmd := exec.CommandContext(tctx, "git", "rm", "-f", "--", cleanRel)
+		rmCmd := exec.CommandContext(tctx, "git", "--literal-pathspecs", "rm", "-f", "--", cleanRel)
 		rmCmd.Dir = workDir
+		rmCmd.Env = gitEnv
 		if err := rmCmd.Run(); err != nil {
-			return errors.New("failed to unstage newly added file")
+			return "", errors.New("failed to unstage newly added file")
 		}
-		return nil
+		return cleanRel, nil
 	}
-	coCmd := exec.CommandContext(tctx, "git", "checkout", "HEAD", "--", cleanRel)
+	coCmd := exec.CommandContext(tctx, "git", "--literal-pathspecs", "checkout", "HEAD", "--", cleanRel)
 	coCmd.Dir = workDir
+	coCmd.Env = gitEnv
 	if err := coCmd.Run(); err != nil {
-		return errors.New("git checkout HEAD restore failed")
+		return "", errors.New("git checkout HEAD restore failed")
 	}
-	return nil
+	return cleanRel, nil
 }
 
 func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
@@ -112,13 +126,14 @@ func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workDir := a.studio.resolveSafeWorktree(in.Worktree)
-	if err := revertSingleGitFile(r.Context(), workDir, a.state.dir, in.Path); err != nil {
+	cleanRel, err := revertSingleGitFile(r.Context(), workDir, a.state.dir, in.Path)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if a.state != nil && a.state.audit != nil {
 		rec := observe.TaskRecord{TaskID: "git-revert", StageID: "revert", State: "complete", LeadSeat: "user"}
-		_, _ = a.state.audit.Append(rec, "studio.git_revert", "tongtou", fmt.Sprintf("worktree=%s path=%s", filepath.Base(workDir), in.Path))
+		_, _ = a.state.audit.Append(rec, "studio.git_revert", "tongtou", fmt.Sprintf("worktree=%s path=%s", filepath.Base(workDir), cleanRel))
 	}
 	jsonReply(w, inspectWorkspaceGit(r.Context(), workDir))
 }

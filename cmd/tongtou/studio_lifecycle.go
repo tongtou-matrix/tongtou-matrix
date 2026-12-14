@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os/exec"
@@ -461,6 +462,7 @@ func (s *studioState) initThreadSteps(threadID, prompt string, steps []taskStepI
 			th.UpdatedAt = now
 			s.saveThreadsLocked()
 			cp := *th
+			cp.CLISessions = maps.Clone(th.CLISessions)
 			return &cp, *cloneLifecycle(th.Lifecycle)
 		}
 	}
@@ -487,5 +489,6 @@ func (s *studioState) initThreadSteps(threadID, prompt string, steps []taskStepI
 	}
 	s.saveThreadsLocked()
 	cp := *th
+	cp.CLISessions = maps.Clone(th.CLISessions)
 	return &cp, *cloneLifecycle(lc)
 }

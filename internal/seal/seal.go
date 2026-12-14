@@ -14,7 +14,7 @@ import (
 const MaxArtifactBytes = 1024 * 1024 // 1 MiB cap matching hash_seal.py
 
 var (
-	evasionRe = regexp.MustCompile(`求同存异|保留意见|另行请示|待用户(?:决定|选择)|请魔尊(?:选择|定夺)|方案[甲乙丙]|选项\s*[ABC123]|二选一|分歧(?:暂|仍)存`)
+	evasionRe = regexp.MustCompile(`求同存异|保留意见|另行请示|待用户(?:决定|选择)|交由用户(?:选择|拍板|定夺)|方案[甲乙丙]|选项\s*[ABC123]|二选一|分歧(?:暂|仍)存`)
 )
 
 // Result contains verified double-hash digests for a sealed artifact.

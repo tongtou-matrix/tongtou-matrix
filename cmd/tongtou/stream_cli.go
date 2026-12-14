@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -70,11 +69,18 @@ func resolveAGYModelSlug(model, effort string) string {
 
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 	if spec.SessionID != "" {
-		err := runStreamCLIOnce(ctx, name, spec, emit)
-		if err == nil || ctx.Err() != nil {
+		emittedAny := false
+		wrappedEmit := func(chunk string, reasoning bool) {
+			if chunk != "" {
+				emittedAny = true
+			}
+			emit(chunk, reasoning)
+		}
+		err := runStreamCLIOnce(ctx, name, spec, wrappedEmit)
+		if err == nil || ctx.Err() != nil || emittedAny || !looksLikeStaleSessionErr(err) {
 			return err
 		}
-		// Self-heal if a cached CLI session ID expired or was compacted
+		// Self-heal only when zero bytes/tools were emitted and the CLI rejected an expired session ID
 		spec.SessionID = ""
 	}
 	return runStreamCLIOnce(ctx, name, spec, emit)
@@ -109,6 +115,9 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	var args []string
 	jsonMode := true
 	writable := spec.Permission == "workspace"
+	if writable && strings.TrimSpace(spec.WorkDir) == "" {
+		return errors.New("workspace write mode requires a bound project directory")
+	}
 	switch name {
 	case "agy":
 		args = []string{
@@ -205,7 +214,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.WorkDir != "" {
 		cmd.Dir = spec.WorkDir
 	}
-	cmd.Env = append(os.Environ(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "GROK_LAYOUT_INNER=1", "NO_COLOR=1", "TERM=dumb")
+	cmd.Env = filteredCLIEnv(name)
 	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -229,49 +238,49 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		emit(chunk, reasoning)
 	}
 
+	var readErr error
 	if jsonMode {
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 64<<10), 2<<20)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
+		readErr = readBoundedNDJSONLines(stdout, func(line string) {
 			if line[0] != '{' {
-				// Non-JSON diagnostic line; ignore warnings unless nothing else arrives.
-				continue
+				return
 			}
 			parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
-		}
+		}, func() {
+			wrapEmit("○ [Skipped oversized CLI JSON frame >4 MiB]\n", true)
+		})
 	} else {
-		buf := make([]byte, 1024)
+		buf := make([]byte, 4096)
 		for {
 			n, rerr := stdout.Read(buf)
 			if n > 0 {
 				wrapEmit(stripANSI(string(buf[:n])), false)
 			}
 			if rerr != nil {
+				if rerr != io.EOF {
+					readErr = rerr
+				}
 				break
 			}
 		}
 	}
+	_, _ = io.Copy(io.Discard, stdout)
 
 	waitErr := cmd.Wait()
-	if waitErr != nil {
+	if waitErr != nil || readErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderr.String())))
-		if msg == "" {
+		if msg == "" && waitErr != nil {
 			msg = waitErr.Error()
+		}
+		if msg == "" && readErr != nil {
+			msg = readErr.Error()
 		}
 		if len(msg) > 320 {
 			msg = msg[:320] + "…"
 		}
-		if !emittedText {
-			return fmt.Errorf("%s exited with error: %s", name, msg)
-		}
-		emit("\n\n> ["+name+" warning: "+msg+"]", false)
+		return fmt.Errorf("%s exited with error: %s", name, msg)
 	}
 	return nil
 }

@@ -2,7 +2,7 @@ import { copy, el, t } from './api.js';
 
 // Safe DOM-only Markdown renderer (zero innerHTML, zero external dependencies).
 function appendInline(parent, text) {
-  const regex = /(\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
+  const regex = /(\[[^\]\n]{1,240}\]\([^)\s]{1,1024}\)|\*\*[^*\n]{1,600}\*\*|`[^`\n]{1,600}`|\*[^*\n]{1,400}\*)/g;
   let last = 0;
   let match;
   while ((match = regex.exec(text)) !== null) {
@@ -14,9 +14,10 @@ function appendInline(parent, text) {
       const splitIdx = token.indexOf('](');
       const label = token.slice(1, splitIdx);
       const url = token.slice(splitIdx + 2, -1);
-      if (url.startsWith('https://') || url.startsWith('http://')) {
+      if (/^https?:\/\//i.test(url)) {
         const a = el('a', 'md-link', label);
         a.href = url;
+        a.title = url;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
         parent.append(a);

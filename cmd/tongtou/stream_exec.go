@@ -212,12 +212,20 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 	if !preset.LocalLoopback && !strings.HasPrefix(endpoint, "https://") {
 		return errors.New("remote provider must use HTTPS")
 	}
+	scrubOut := func(txt string) string {
+		if preset.LocalLoopback {
+			return a.studio.scrubLocalText(txt)
+		}
+		return a.studio.scrubText(txt)
+	}
 	msgs := make([]chatMessage, 0, len(spec.History)+2)
 	if spec.System != "" {
-		msgs = append(msgs, chatMessage{Role: "system", Content: spec.System})
+		msgs = append(msgs, chatMessage{Role: "system", Content: scrubOut(spec.System)})
 	}
-	msgs = append(msgs, spec.History...)
-	msgs = append(msgs, chatMessage{Role: "user", Content: spec.Prompt})
+	for _, h := range spec.History {
+		msgs = append(msgs, chatMessage{Role: h.Role, Content: scrubOut(h.Content)})
+	}
+	msgs = append(msgs, chatMessage{Role: "user", Content: scrubOut(spec.Prompt)})
 
 	reqMap := map[string]any{
 		"model":    model,
@@ -302,6 +310,9 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 			continue
 		}
 		var chunk struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
 			Choices []struct {
 				Delta struct {
 					Content          string `json:"content"`
@@ -309,7 +320,13 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 				} `json:"delta"`
 			} `json:"choices"`
 		}
-		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			continue
+		}
+		if chunk.Error != nil && strings.TrimSpace(chunk.Error.Message) != "" {
+			return fmt.Errorf("%s stream error: %s", preset.Name, redact.RedactCrashText(chunk.Error.Message))
+		}
+		if len(chunk.Choices) == 0 {
 			continue
 		}
 		if r := chunk.Choices[0].Delta.ReasoningContent; r != "" {

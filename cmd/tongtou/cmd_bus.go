@@ -90,12 +90,38 @@ func readBusRecords(busPath string, forSeat string, afterSeq int) ([]busRecord, 
 	return out, maxSeq, nil
 }
 
+func acquireBusLock(busPath string) (func(), error) {
+	lockPath := busPath + ".lock"
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_ = lf.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if st, serr := os.Lstat(lockPath); serr == nil && time.Since(st.ModTime()) > 5*time.Second {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("timed out acquiring bus ledger lock")
+		}
+		time.Sleep(12 * time.Millisecond)
+	}
+}
+
 func appendBusEnvelope(busPath string, env protocol.Envelope) (busRecord, error) {
 	cleanSum := redact.RedactCrashText(env.Summary)
 	env.Summary = sanitizeEnvelopeSummary(cleanSum)
 	if err := env.Validate(); err != nil {
 		return busRecord{}, fmt.Errorf("invalid protocol envelope: %w", err)
 	}
+	unlock, lerr := acquireBusLock(busPath)
+	if lerr != nil {
+		return busRecord{}, lerr
+	}
+	defer unlock()
+
 	_, maxSeq, err := readBusRecords(busPath, "", 0)
 	if err != nil {
 		return busRecord{}, err

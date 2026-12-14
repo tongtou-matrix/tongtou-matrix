@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -415,6 +416,7 @@ func (s *studioState) getThread(id string) *studioThread {
 	for _, th := range s.threads {
 		if th.ID == id {
 			cp := *th
+			cp.CLISessions = maps.Clone(th.CLISessions)
 			cp.Lifecycle = cloneLifecycle(th.Lifecycle)
 			cp.Turns = make([]threadTurn, len(th.Turns))
 			for i, t := range th.Turns {

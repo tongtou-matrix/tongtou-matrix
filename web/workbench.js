@@ -981,6 +981,12 @@ export function createWorkbench(ctx) {
       paneHistIdx = -1;
       growPaneInput();
     });
+    const clearPaneInput = () => {
+      paneInput.value = '';
+      paneInput.style.height = '30px';
+      paneInput.style.overflowY = 'hidden';
+      paneHistIdx = -1;
+    };
     const sendDirectToPane = async () => {
       if (uiState.busy) {
         uiState.stopOnlyThisSeat();
@@ -991,20 +997,26 @@ export function createWorkbench(ctx) {
         paneInput.focus();
         return;
       }
-      paneInput.value = '';
-      paneInput.style.height = '30px';
-      paneInput.style.overflowY = 'hidden';
-      paneHistIdx = -1;
       if (await tryHandleLocalCommand(txt, spec.role)) {
+        clearPaneInput();
         return;
       }
       const dispatch = resolvePaneTeamDispatch(spec.role, txt);
-      if (dispatch.teamBroadcast) {
+      const conflict = dispatch.seats.find(s => paneUI[s.role]?.busy);
+      if ((dispatch.teamBroadcast && masterStreaming) || conflict) {
+        const sp = conflict ? SEAT_SPECS.find(x => x.role === conflict.role) : null;
         notify([
-          '已联动三席并行取证 + 多向交叉互审定盘',
-          'Coordinating all active seats with multi-directional cross-review'
-        ]);
-        startStream(txt, dispatch.seats, dispatch.pipeline, { fromPane: false });
+          `${sp?.short[0] || '目标席位'} 正在运行中，请等它完成或先点 ⏹ 停止（输入内容已为你保留）`,
+          `${sp?.short[1] || 'Target seat'} is busy; wait or stop it first (your input is preserved)`
+        ], true);
+        return;
+      }
+      clearPaneInput();
+      if (dispatch.teamBroadcast) {
+        notify(dispatch.pipeline === 'converge'
+          ? ['已联动三席并行取证 + 多向交叉互审定盘', 'Coordinating all active seats with multi-directional cross-review']
+          : ['已联动三席并行盲审', 'Dispatching across active seats in parallel']);
+        startStream(txt, dispatch.seats, dispatch.pipeline, { fromPane: false, fromTeamPane: true });
         return;
       }
       if (dispatch.delegatedNote) {
@@ -1131,7 +1143,7 @@ export function createWorkbench(ctx) {
   });
 
   function pushCommandHistory(promptText) {
-    const clean = promptText.trim();
+    const clean = promptText.trim().replace(/\b(?:sk-[a-z0-9_-]{8,}|xai-[a-z0-9_-]{8,}|AIza[a-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9_]{8,}|Bearer\s+\S+)\b/gi, '[REDACTED]');
     if (!clean) return;
     if (cmdHistory[cmdHistory.length - 1] !== clean) {
       cmdHistory.push(clean);
@@ -1459,15 +1471,20 @@ export function createWorkbench(ctx) {
     if (lower === 'clear' || lower === '/clear' || lower === '/cls' || trimmed === '清屏') {
       if (fromRole && mode !== 'solo') {
         const sp = SEAT_SPECS.find(s => s.role === fromRole);
+        if (currentThreadId) {
+          try {
+            const res = await api('/threads/clear-seat', { thread_id: currentThreadId, role: fromRole });
+            if (res?.lifecycle) lifecycle.update(res.lifecycle);
+            refreshQuotas();
+          } catch (err) {
+            notify(err.translations || err.message || ['清屏请求失败，请重试', 'Clear failed; retry'], true);
+            return true;
+          }
+        }
         paneUI[fromRole].lastText = '';
         paneUI[fromRole].statusBadge.textContent = '';
         paneUI[fromRole].statusBadge.className = 'pane-timer';
         renderPaneEmpty(fromRole);
-        if (currentThreadId) {
-          const res = await api('/threads/clear-seat', { thread_id: currentThreadId, role: fromRole }).catch(() => null);
-          if (res?.lifecycle) lifecycle.update(res.lifecycle);
-          refreshQuotas();
-        }
         notify([`已清空 ${sp?.short[0] || fromRole} 屏幕与上下文（0 Token）`, `Cleared ${sp?.short[1] || fromRole} pane & context (0 tokens)`]);
       } else {
         newThread();
@@ -1501,7 +1518,7 @@ export function createWorkbench(ctx) {
     if (mode === 'solo') {
       return { seats: single, pipeline: 'blind', teamBroadcast: false };
     }
-    const teamWideRe = /(你们三|你们仨|咱们三|三席|三人|三方|三个席位|全员|大家一起|一起帮|共同审|联合审|协同审|@全部|@all)/i;
+    const teamWideRe = /(你们三(?:个|位|人|席)?|你们仨|咱们三(?:个|位|人|席)?|三(?:席|位|屏)(?:一起|共同|联合|协同)|大家一起|一起帮我|(?:共同|联合|协同)(?:审查|盲审|评审|讨论)|all\s+(?:3|three)\s+seats|(?:^|\s)@(?:全部|all)(?=\s|$|[，,。.!！?？]))/i;
     if (teamWideRe.test(text)) {
       const allRoles = activeRoles();
       return {
@@ -1513,21 +1530,26 @@ export function createWorkbench(ctx) {
     const roles = activeRoles();
     const matchedPeers = new Set();
     const routeTag = r => (seatConfig[r]?.route || '').split(':')[1] || '';
+    const hasWordTag = (hay, tag) => {
+      if (!tag) return false;
+      const esc = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^a-z0-9_-])@?${esc}(?=$|[^a-z0-9_-])`, 'i').test(hay);
+    };
     for (const r of roles) {
       if (r === fromRole) continue;
       const rTag = routeTag(r).toLowerCase();
-      if (r === 'deputy_a' && (/(审席\s*a|副席\s*a|右上席|@deputy_a)/i.test(text) || (rTag && text.toLowerCase().includes(rTag)))) {
+      if (r === 'deputy_a' && (/(审席\s*a|副席\s*a|右上席|@deputy_a)/i.test(text) || hasWordTag(text, rTag))) {
         matchedPeers.add('deputy_a');
       }
-      if (r === 'deputy_b' && (/(审席\s*b|副席\s*b|右下席|@deputy_b)/i.test(text) || (rTag && text.toLowerCase().includes(rTag)))) {
+      if (r === 'deputy_b' && (/(审席\s*b|副席\s*b|右下席|@deputy_b)/i.test(text) || hasWordTag(text, rTag))) {
         matchedPeers.add('deputy_b');
       }
       if (r === 'blade' && /(第\s*4\s*[屏席刃]|四屏|@blade)/i.test(text)) {
         matchedPeers.add('blade');
       }
     }
-    const askDelegateRe = /(请你?让|让|请|叫|通知|派|联合|带着|协同|会同|和|与|@)/i;
-    if (matchedPeers.size >= 2 && askDelegateRe.test(text)) {
+    const explicitDelegateRe = /(请你?让|请让|麻烦让|通知|派发?给|联合|带着|协同|会同|(?:^|\s)@[a-z\u4e00-\u9fa5])/i;
+    if (matchedPeers.size >= 2 && explicitDelegateRe.test(text)) {
       const runRoles = Array.from(new Set([fromRole, ...matchedPeers]));
       return {
         seats: seatPayloadForRoles(runRoles),
@@ -1535,7 +1557,7 @@ export function createWorkbench(ctx) {
         teamBroadcast: true
       };
     }
-    if (matchedPeers.size === 1 && /^(@|请你?让|让|请让|叫|派)/.test(text.trim())) {
+    if (matchedPeers.size === 1 && /^(?:@[a-z\u4e00-\u9fa5]|请你?让|请让|麻烦让|通知|派发?给)/i.test(text.trim())) {
       const targetPeer = Array.from(matchedPeers)[0];
       const sp = SEAT_SPECS.find(s => s.role === targetPeer);
       return {
@@ -1550,7 +1572,7 @@ export function createWorkbench(ctx) {
 
   async function startStream(promptOverride = '', seatsOverride = null, pipelineOverride = '', opts = {}) {
     const fromPane = Boolean(opts.fromPane);
-    if (!fromPane && masterStreaming) {
+    if (!fromPane && !opts.fromTeamPane && masterStreaming) {
       masterAbortCtrl?.abort();
       return;
     }

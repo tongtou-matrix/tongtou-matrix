@@ -24,14 +24,32 @@ func isForbiddenBrowsePath(cand, stateDir string) bool {
 		return true
 	}
 	clean := filepath.Clean(cand)
+	if rc, rerr := filepath.EvalSymlinks(clean); rerr == nil {
+		clean = filepath.Clean(rc)
+	}
 	if stateDir != "" {
 		sc := filepath.Clean(stateDir)
-		if clean == sc || strings.HasPrefix(clean, sc+string(filepath.Separator)) {
-			return true
+		if rsc, serr := filepath.EvalSymlinks(sc); serr == nil {
+			sc = filepath.Clean(rsc)
+		}
+		if clean == sc || strings.HasPrefix(clean, sc+string(filepath.Separator)) || strings.HasPrefix(sc, clean+string(filepath.Separator)) {
+			// Note: home itself can contain stateDir (~/.tongtou), so allow listing home in browse while refusing binding home as workspace
+			if home, herr := os.UserHomeDir(); herr != nil || (clean != filepath.Clean(home)) {
+				if clean == sc || strings.HasPrefix(clean, sc+string(filepath.Separator)) {
+					return true
+				}
+			} else if clean == sc {
+				return true
+			}
 		}
 	}
 	lower := strings.ToLower(filepath.ToSlash(clean))
-	for _, seg := range []string{"/.ssh", "/.aws", "/.gnupg", "/.tongtou", "/.config/tongtou", "/library/keychains"} {
+	for _, seg := range []string{
+		"/.ssh", "/.aws", "/.gnupg", "/.kube", "/.docker",
+		"/.tongtou", "/.config/tongtou", "/.config/gcloud",
+		"/.gemini", "/.codex", "/.grok", "/.claude",
+		"/library/keychains",
+	} {
 		if strings.HasSuffix(lower, seg) || strings.Contains(lower, seg+"/") {
 			return true
 		}
@@ -52,12 +70,20 @@ func (a *webApp) serveWorkspaceBrowse(w http.ResponseWriter, r *http.Request) {
 		base = home
 	}
 	absBase, err := filepath.Abs(base)
-	if err != nil || isForbiddenBrowsePath(absBase, a.state.dir) {
-		absBase = home
+	if err != nil {
+		http.Error(w, "invalid directory", http.StatusBadRequest)
+		return
 	}
-	if realBase, rerr := filepath.EvalSymlinks(absBase); rerr == nil && !isForbiddenBrowsePath(realBase, a.state.dir) {
-		absBase = realBase
+	realBase, rerr := filepath.EvalSymlinks(absBase)
+	if rerr != nil {
+		http.Error(w, "directory not accessible", http.StatusBadRequest)
+		return
 	}
+	if isForbiddenBrowsePath(absBase, a.state.dir) || isForbiddenBrowsePath(realBase, a.state.dir) {
+		http.Error(w, "refusing to browse protected credential directory", http.StatusForbidden)
+		return
+	}
+	absBase = realBase
 	st, err := os.Stat(absBase)
 	if err != nil || !st.IsDir() {
 		http.Error(w, "directory not accessible", http.StatusBadRequest)

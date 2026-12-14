@@ -38,8 +38,10 @@ type studioState struct {
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
-	if realState, err := filepath.EvalSymlinks(stateDir); err == nil && realState != "" {
-		stateDir = realState
+	if stateDir != "" {
+		if realState, err := filepath.EvalSymlinks(stateDir); err == nil && realState != "" {
+			stateDir = realState
+		}
 	}
 	ws := worktree
 	if ws == "" {
@@ -121,6 +123,18 @@ func (s *studioState) getWorkspace() string {
 	return s.workspace
 }
 
+func isHomeRootDir(resolved string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	cleanHome := filepath.Clean(home)
+	if rh, rerr := filepath.EvalSymlinks(cleanHome); rerr == nil {
+		cleanHome = filepath.Clean(rh)
+	}
+	return filepath.Clean(resolved) == cleanHome
+}
+
 func (s *studioState) resolveSafeWorktree(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -135,7 +149,8 @@ func (s *studioState) resolveSafeWorktree(raw string) string {
 		return s.getWorkspace()
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() || withinDir(resolved, s.stateDir) || withinDir(s.stateDir, resolved) {
+	if err != nil || !info.IsDir() || isHomeRootDir(resolved) || isForbiddenBrowsePath(resolved, s.stateDir) ||
+		withinDir(resolved, s.stateDir) || withinDir(s.stateDir, resolved) {
 		return s.getWorkspace()
 	}
 	return resolved
@@ -146,9 +161,13 @@ func (s *studioState) validateWorkspacePath(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	if strings.HasPrefix(raw, "~/") {
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
-			raw = filepath.Join(home, raw[2:])
+			if raw == "~" {
+				raw = home
+			} else {
+				raw = filepath.Join(home, raw[2:])
+			}
 		}
 	}
 	abs, err := filepath.Abs(raw)
@@ -163,8 +182,11 @@ func (s *studioState) validateWorkspacePath(raw string) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", errors.New("workspace must be a directory")
 	}
-	if withinDir(resolved, s.stateDir) || withinDir(s.stateDir, resolved) {
-		return "", errors.New("workspace cannot overlap private tongtou state directory")
+	if isHomeRootDir(resolved) {
+		return "", errors.New("refusing to bind user home root directory directly; select a specific project subfolder")
+	}
+	if isForbiddenBrowsePath(resolved, s.stateDir) || withinDir(resolved, s.stateDir) || withinDir(s.stateDir, resolved) {
+		return "", errors.New("workspace cannot overlap private credential or tongtou state directory")
 	}
 	return resolved, nil
 }

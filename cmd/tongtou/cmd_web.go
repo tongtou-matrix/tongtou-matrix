@@ -117,7 +117,10 @@ func (a *webApp) authorized(w http.ResponseWriter, r *http.Request) bool {
 			provided = strings.TrimPrefix(value, prefix)
 		}
 	}
-	if len(provided) != len(a.token) || subtle.ConstantTimeCompare([]byte(provided), []byte(a.token)) != 1 {
+	var provBuf, tokBuf [64]byte
+	copy(provBuf[:], provided)
+	copy(tokBuf[:], a.token)
+	if len(provided) != 64 || len(a.token) != 64 || subtle.ConstantTimeCompare(provBuf[:], tokBuf[:]) != 1 {
 		http.Error(w, "capability token required", http.StatusUnauthorized)
 		return false
 	}
@@ -317,15 +320,31 @@ func loadOrSaveWebToken(stateDir, fallback string) string {
 		return fallback
 	}
 	p := filepath.Join(stateDir, "web.token")
-	if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 && info.Mode().Perm()&0077 == 0 {
-		if raw, err := os.ReadFile(p); err == nil {
-			tok := strings.TrimSpace(string(raw))
-			if len(tok) == 64 && hexDigest.MatchString(tok) {
-				return tok
+	if info, err := os.Lstat(p); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fallback
+		}
+		if info.Mode().Perm()&0077 == 0 {
+			if raw, err := os.ReadFile(p); err == nil {
+				tok := strings.TrimSpace(string(raw))
+				if len(tok) == 64 && hexDigest.MatchString(tok) {
+					return tok
+				}
 			}
 		}
 	}
-	_ = os.WriteFile(p, []byte(fallback+"\n"), 0600)
+	if tmp, err := os.CreateTemp(stateDir, ".web-token-*.tmp"); err == nil {
+		tmpName := tmp.Name()
+		_ = tmp.Chmod(0600)
+		_, werr := tmp.WriteString(fallback + "\n")
+		serr := tmp.Sync()
+		cerr := tmp.Close()
+		if werr == nil && serr == nil && cerr == nil {
+			_ = os.Rename(tmpName, p)
+		} else {
+			_ = os.Remove(tmpName)
+		}
+	}
 	return fallback
 }
 

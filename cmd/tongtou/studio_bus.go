@@ -363,10 +363,10 @@ func (s *studioState) markThreadRun(threadID string, delta int) {
 func (s *studioState) hasActiveRun(threadID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if len(s.seatCancels) > 0 {
-		return true
+	if threadID != "" {
+		return s.activeThreadRuns[threadID] > 0
 	}
-	return threadID != "" && s.activeThreadRuns[threadID] > 0
+	return len(s.seatCancels) > 0 || len(s.activeThreadRuns) > 0
 }
 
 func (s *studioState) consumeSwapBrief(threadID, role string) string {

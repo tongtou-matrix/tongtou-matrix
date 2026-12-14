@@ -229,3 +229,89 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 		t.Fatal("semantic evasion phrase must not pass zero-blocker gate")
 	}
 }
+
+func TestLineupChartersAndThreeStateSeatSwap(t *testing.T) {
+	if got := capabilityAwarePermission("workspace", "api:deepseek", 1, 0, "deputy_b"); got != "read_only" {
+		t.Fatalf("cloud API must never receive workspace write permission, got %q", got)
+	}
+	if got := capabilityAwarePermission("workspace", "cli:codex", 1, 0, "deputy_b"); got != "workspace" {
+		t.Fatalf("single-seat CLI handoff should receive workspace write permission, got %q", got)
+	}
+
+	// Verify Lead coordinator brief injection across different Lead CLIs
+	agyArgs, pre := trioLeadArgsWithBrief("agy", []string{"--model", "gemini-4-neon-high"}, "team-brief", false)
+	if pre || len(agyArgs) != 4 || agyArgs[2] != "--prompt-interactive" {
+		t.Fatalf("unexpected agy brief args: %v", agyArgs)
+	}
+	claudeArgs, pre := trioLeadArgsWithBrief("claude", []string{"--model", "sonnet"}, "team-brief", false)
+	if pre || claudeArgs[len(claudeArgs)-1] != "team-brief" {
+		t.Fatalf("unexpected claude brief args: %v", claudeArgs)
+	}
+	_, preQwen := trioLeadArgsWithBrief("qwen", []string{"-m", "qwen3-coder-plus"}, "team-brief", false)
+	if !preQwen {
+		t.Fatal("expected prePrintVerify=true for qwen CLI")
+	}
+
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.handler()
+	lReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/lineup", nil)
+	lReq.Host = "127.0.0.1"
+	lReq.Header.Set("X-Tongtou-Token", app.token)
+	lRec := httptest.NewRecorder()
+	handler.ServeHTTP(lRec, lReq)
+	if lRec.Code != 200 || !strings.Contains(lRec.Body.String(), "flagship_default") || !strings.Contains(lRec.Body.String(), "sha256_16") {
+		t.Fatalf("lineup endpoint failed: %d %s", lRec.Code, lRec.Body.String())
+	}
+
+	// Seed an active thread with 1 turn
+	thID := "th-swapgate001"
+	app.studio.upsertTurn(thID, "trio", threadTurn{
+		ID: "turn-1", RunID: "run-1", Prompt: "Audit auth token boundary", Mode: "trio",
+		Seats: []threadSeatTurn{{Role: "lead", Route: "cli:agy", Label: "AGY", Output: "Initial auth design"}},
+	})
+
+	callSwap := func(payload map[string]any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/seat/swap", bytes.NewReader(b))
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Tongtou-Token", app.token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// State 1: Active run in progress -> 409 Conflict hard lock!
+	app.studio.markThreadRun(thID, 1)
+	lockedRec := callSwap(map[string]any{
+		"thread_id": thID, "role": "deputy_a", "from_route": "cli:grok", "to_route": "api:deepseek",
+	})
+	app.studio.markThreadRun(thID, -1)
+	if lockedRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict while thread is running, got %d: %s", lockedRec.Code, lockedRec.Body.String())
+	}
+
+	// State 2: Idle same-vendor tier shift -> seamless session continuity
+	tierRec := callSwap(map[string]any{
+		"thread_id": thID, "role": "lead", "from_route": "cli:agy", "from_model": "gemini-4-neon",
+		"to_route": "cli:agy", "to_model": "gemini-4-carbon",
+	})
+	if tierRec.Code != 200 || !strings.Contains(tierRec.Body.String(), "same_vendor_tier") {
+		t.Fatalf("expected same_vendor_tier swap, got %d: %s", tierRec.Code, tierRec.Body.String())
+	}
+
+	// State 3: Idle cross-vendor mid-thread replacement -> stages sha256_16 handoff brief + SEAT_SWAP envelope
+	crossRec := callSwap(map[string]any{
+		"thread_id": thID, "role": "deputy_a", "from_route": "cli:grok", "to_route": "api:deepseek",
+	})
+	if crossRec.Code != 200 || !strings.Contains(crossRec.Body.String(), "cross_vendor_handoff") {
+		t.Fatalf("expected cross_vendor_handoff swap, got %d: %s", crossRec.Code, crossRec.Body.String())
+	}
+	staged := app.studio.consumeSwapBrief(thID, "deputy_a")
+	if !strings.Contains(staged, "Seat Swap Context sha256_16=") {
+		t.Fatalf("expected staged Caliber-A swap brief for incoming model, got %q", staged)
+	}
+}

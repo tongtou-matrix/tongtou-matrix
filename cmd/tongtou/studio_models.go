@@ -37,12 +37,16 @@ type studioModel struct {
 	Variants       []studioModelVariant `json:"variants,omitempty"`
 	Host           string               `json:"host,omitempty"`
 	APIKeyEnv      string               `json:"api_key_env,omitempty"`
-	Installed      bool                 `json:"installed"`
-	KeyConfigured  bool                 `json:"key_configured"`
-	KeySource      string               `json:"key_source,omitempty"`
-	Ready          bool                 `json:"ready"`
-	InstallCommand string               `json:"install_command,omitempty"`
-	InstallURL     string               `json:"install_url,omitempty"`
+	Installed        bool                 `json:"installed"`
+	KeyConfigured    bool                 `json:"key_configured"`
+	KeySource        string               `json:"key_source,omitempty"`
+	Ready            bool                 `json:"ready"`
+	HasLocalTools    bool                 `json:"has_local_tools"`
+	RecommendedRoles []string             `json:"recommended_roles,omitempty"`
+	RoleTagZH        string               `json:"role_tag_zh,omitempty"`
+	RoleTagEN        string               `json:"role_tag_en,omitempty"`
+	InstallCommand   string               `json:"install_command,omitempty"`
+	InstallURL       string               `json:"install_url,omitempty"`
 }
 
 func makeEfforts(def string, ids ...string) []studioEffortOpt {
@@ -390,7 +394,8 @@ func (s *studioState) models() []studioModel {
 		out = append(out, studioModel{
 			Route: "cli:" + dc.name, Name: dc.name, Label: c.label, Group: "cli",
 			Provider: dc.provider, Vendor: c.vendor, DefaultModel: defModel,
-			ActiveModel: defModel, ModelChoices: variantIDs(c.variants), Variants: c.variants,
+			ActiveModel: defModel, DefaultEffort: c.variants[0].DefaultEffort,
+			ModelChoices: variantIDs(c.variants), Variants: c.variants,
 			Installed: installed, KeyConfigured: installed, KeySource: src,
 			Ready: installed, InstallCommand: dc.command, InstallURL: dc.url,
 		})
@@ -447,5 +452,8 @@ func (s *studioState) models() []studioModel {
 		ActiveModel: "offline", Variants: []studioModelVariant{{ID: "offline", Label: "Offline Simulator", Default: true}},
 		Installed: true, KeyConfigured: true, KeySource: "local", Ready: true,
 	})
+	for i := range out {
+		annotateModelCapabilities(&out[i])
+	}
 	return out
 }

@@ -140,10 +140,50 @@ func renderTerminalQuotaLine(seat string, tmuxStyled bool) string {
 		}
 		return "● | AGY Gemini 4 Neon"
 
-	default:
-		if tmuxStyled {
-			return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#38bdf8]%s 就绪", strings.ToUpper(seat))
+	case "claude":
+		toks := readLatestClaudeLiveTokens()
+		pct := min(100, (toks*100)/200000)
+		kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
+		if !tmuxStyled {
+			return fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
 		}
-		return fmt.Sprintf("● | %s 就绪", strings.ToUpper(seat))
+		col := tmuxPctColor(pct)
+		return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩", col, pct, kStr)
+
+	default:
+		label := strings.ToUpper(seat)
+		if tmuxStyled {
+			return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx 就绪 #[fg=#475569]│ #[fg=#38bdf8]%s 官方 CLI 直连", label)
+		}
+		return fmt.Sprintf("● | ctx 就绪 | %s 官方 CLI 直连", label)
 	}
+}
+
+func readLatestClaudeLiveTokens() int {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return 1500
+	}
+	root := filepath.Join(home, ".claude", "projects")
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() {
+		return 1500
+	}
+	var newestSize int64
+	var newestMod time.Time
+	cutoff := time.Now().Add(-24 * time.Hour)
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		if st, serr := d.Info(); serr == nil && st.ModTime().After(cutoff) && st.ModTime().After(newestMod) {
+			newestMod = st.ModTime()
+			newestSize = st.Size()
+		}
+		return nil
+	})
+	if newestSize == 0 {
+		return 1500
+	}
+	return min(200000, max(1500, int((newestSize+7)/8)))
 }

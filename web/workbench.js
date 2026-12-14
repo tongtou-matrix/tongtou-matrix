@@ -1,5 +1,6 @@
 import { api, apiStream, el, icon, localize, notify, receipt, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
+import { createLineupController, roleFitBadge } from './lineup.js';
 import { renderMarkdown } from './markdown.js';
 
 const SEAT_SPECS = [
@@ -311,11 +312,55 @@ export function createWorkbench(ctx) {
     onRefreshThreads: id => ctx.refreshThreads(id)
   });
 
+  const lineup = createLineupController(ctx, {
+    getSeatConfig: () => seatConfig,
+    applyPreset: async seats => {
+      if (anySeatBusy()) return;
+      const hasHistory = Boolean(currentThreadId && currentThreadObj?.turns?.length);
+      for (const st of seats) {
+        if (!seatConfig[st.role]) continue;
+        const prevCfg = { ...seatConfig[st.role] };
+        const nextCfg = { route: st.route, model: st.model || '', effort: st.effort || '' };
+        seatConfig[st.role] = nextCfg;
+        paneUI[st.role]?.syncControls();
+        if (hasHistory && prevCfg.route !== nextCfg.route) {
+          await lineup.handleSwap({
+            role: st.role, prevCfg, nextCfg: seatConfig[st.role],
+            threadId: currentThreadId, hasHistory, isBusy: false,
+            permission, activeSeats: activeSeatPayload(),
+            onRevert: old => { seatConfig[st.role] = old; paneUI[st.role]?.syncControls(); },
+            onEnvelope: env => { currentEnvelopes.push(env); syncBusToCtx(); }
+          });
+        }
+      }
+      lineup.syncButtonLabel();
+      updateLamp();
+      if (!currentThreadId && paneUI.lead?.stream.querySelector('.lead-welcome')) renderPaneEmpty('lead');
+    }
+  });
+
+  function syncSeatLockStates() {
+    const anyBusy = anySeatBusy();
+    lineup.setLocked(anyBusy);
+    btnSolo.disabled = masterStreaming;
+    btnTrio.disabled = masterStreaming;
+    btnBlade.disabled = masterStreaming;
+    for (const spec of SEAT_SPECS) {
+      const ui = paneUI[spec.role];
+      if (!ui) continue;
+      const lockPane = masterStreaming || ui.busy;
+      ui.routeSel.disabled = lockPane;
+      ui.modelSel.disabled = lockPane;
+      ui.effortSel.disabled = lockPane;
+    }
+  }
+
   toolbarEl.replaceChildren(
     el('div', 'toolbar-left',
       railExpandBtn,
       el('div', 'mode-seg', btnSolo, btnTrio),
       btnBlade,
+      lineup.button,
       lampPill,
       phaseBar,
       lifecycle.pill),
@@ -543,7 +588,7 @@ export function createWorkbench(ctx) {
   btnTrio.onclick = () => applyMode(mode === 'quad' ? 'quad' : 'trio');
   btnBlade.onclick = () => applyMode(mode === 'quad' ? 'trio' : 'quad');
 
-  function populateSelect(selectEl, currentRoute) {
+  function populateSelect(selectEl, currentRoute, role = '') {
     selectEl.replaceChildren();
     const groups = [
       ['cli', ['⚡ 本机官方 CLI（免配 Key · 直接复用登录订阅）', '⚡ Official Local CLIs (Zero API Key)']],
@@ -561,12 +606,13 @@ export function createWorkbench(ctx) {
         const opt = document.createElement('option');
         opt.value = m.route;
         const mark = m.ready ? '● ' : '○ ';
+        const fit = roleFitBadge(m, role);
         const note = m.ready
           ? ''
           : (m.group === 'cli'
             ? t(' (未安装)', ' (install)')
             : (m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)')));
-        opt.textContent = `${mark}${m.label}${note}`;
+        opt.textContent = `${mark}${m.label}${fit}${note}`;
         if (m.route === currentRoute) opt.selected = true;
         og.append(opt);
       }
@@ -659,10 +705,7 @@ export function createWorkbench(ctx) {
             `${cliCount} Local CLIs Ready · ${totalCount} Models · ⌘+/- Pane Zoom · ↑ History`
           ])),
         el('h2', 'welcome-heading', ['一窗三屏 · 多人多向通信与口径 A 定盘工作台', '1-Window 3-Pane Multi-Directional Convergence IDE']),
-        el('p', 'pane-empty-hint', [
-          '全席支持广播与点对点信封转交（pkg/protocol v1）+ 口径 A sha256_16 全员签批：',
-          'Broadcast & point-to-point protocol.Envelope bus + Caliber-A sha256_16 sign-off:'
-        ]),
+        lineup.renderDivisionStrip(),
         cards));
   }
 
@@ -726,7 +769,7 @@ export function createWorkbench(ctx) {
 
     const syncControls = () => {
       const cur = seatConfig[spec.role];
-      populateSelect(routeSel, cur.route);
+      populateSelect(routeSel, cur.route, spec.role);
       const synced = populateVariantsAndEfforts(modelSel, effortSel, cur.route, cur.model, cur.effort);
       cur.model = synced.model;
       cur.effort = synced.effort;
@@ -734,23 +777,47 @@ export function createWorkbench(ctx) {
       setupBtn.hidden = !m || m.ready;
       setupBtn.onclick = () => ctx.drawer.open('models', m?.name || '');
       renderPaneQuota(spec.role);
+      lineup.syncButtonLabel();
     };
 
-    routeSel.onchange = () => {
+    routeSel.onchange = async () => {
+      const prevCfg = { ...seatConfig[spec.role] };
       const m = ctx.models.find(x => x.route === routeSel.value);
       seatConfig[spec.role] = { route: routeSel.value, ...defaultVariantFor(m) };
       syncControls();
       updateLamp();
+      const ok = await lineup.handleSwap({
+        role: spec.role, prevCfg, nextCfg: seatConfig[spec.role],
+        threadId: currentThreadId,
+        hasHistory: Boolean(currentThreadId && currentThreadObj?.turns?.length),
+        isBusy: masterStreaming || uiState.busy,
+        permission, activeSeats: activeSeatPayload(),
+        onRevert: old => { seatConfig[spec.role] = old; syncControls(); updateLamp(); },
+        onEnvelope: env => { currentEnvelopes.push(env); syncBusToCtx(); }
+      });
+      if (ok && !currentThreadId && paneUI.lead?.stream.querySelector('.lead-welcome')) renderPaneEmpty('lead');
     };
-    modelSel.onchange = () => {
+    modelSel.onchange = async () => {
+      const prevCfg = { ...seatConfig[spec.role] };
       const m = ctx.models.find(x => x.route === seatConfig[spec.role].route);
       const v = (m?.variants || []).find(x => x.id === modelSel.value);
       seatConfig[spec.role].model = modelSel.value;
       seatConfig[spec.role].effort = v?.default_effort || '';
       syncControls();
       updateLamp();
+      const ok = await lineup.handleSwap({
+        role: spec.role, prevCfg, nextCfg: seatConfig[spec.role],
+        threadId: currentThreadId,
+        hasHistory: Boolean(currentThreadId && currentThreadObj?.turns?.length),
+        isBusy: masterStreaming || uiState.busy,
+        permission, activeSeats: activeSeatPayload(),
+        onRevert: old => { seatConfig[spec.role] = old; syncControls(); updateLamp(); },
+        onEnvelope: env => { currentEnvelopes.push(env); syncBusToCtx(); }
+      });
+      if (ok && !currentThreadId && paneUI.lead?.stream.querySelector('.lead-welcome')) renderPaneEmpty('lead');
     };
     effortSel.onchange = () => {
+      if (masterStreaming || uiState.busy) return;
       seatConfig[spec.role].effort = effortSel.value;
       speedPreset = '';
       renderTargetPills();
@@ -766,6 +833,7 @@ export function createWorkbench(ctx) {
         stopSeatBtn.hidden = !active;
         paneSendBtn.classList.toggle('is-stop', active);
         paneSendBtn.replaceChildren(icon(active ? 'stop' : 'send'));
+        syncSeatLockStates();
       },
       async stopOnlyThisSeat() {
         const rid = uiState.activeRunId || lastRunId;
@@ -1049,7 +1117,7 @@ export function createWorkbench(ctx) {
         el('div', 'composer-chips', convergeBtn, lifecycle.decomposeBtn, fileBtn, diffBtn, permBtn, redactBtn, demoChip, shieldNotice),
         sendBtn)));
 
-  rootEl.replaceChildren(lifecycle.stepBar, stage, composerBar);
+  rootEl.replaceChildren(lifecycle.stepBar, stage, composerBar, lineup.backdrop);
   applyMode('trio');
 
   function countDistinctPaneReplies() {
@@ -1159,6 +1227,7 @@ export function createWorkbench(ctx) {
       sendBtn.classList.remove('is-stop');
       sendBtn.replaceChildren(icon('send'), el('span', '', ['全员发送', 'Send']));
     }
+    syncSeatLockStates();
   }
 
   function ensureStreamContainer(role) {

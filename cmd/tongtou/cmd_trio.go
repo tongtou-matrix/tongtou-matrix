@@ -16,13 +16,14 @@ import (
 	"time"
 )
 
-const trioUsage = `usage: tongtou trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--worktree DIR] [--session NAME] [--dry-run] [--json]
+const trioUsage = `usage: tongtou trio [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--worktree DIR] [--session NAME] [--dry-run] [--json]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
-  - Left pane (52%):         Lead seat (default: agy --model gemini-4-neon-high --effort high, 60% auto-compact)
-  - Right-Top pane (48%):    Architecture Reviewer A (default: grok -m grok-4.6 --effort medium + live ctx/300k bar)
-  - Right-Bottom pane (48%): Security Reviewer B (default: codex -m gpt-6.3-astra high --no-alt-screen + live weekly quota bar)
-Ordinary CLI commands remain single-seat and non-blocking; only 'tongtou trio' splits a terminal.`
+  - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
+      Left pane (52%):         Lead Coordinator (default: agy Gemini 4 Neon · high — decomposition, bus orchestration, sha256_16 synthesis, 60% compact)
+      Right-Top pane (48%):    Architecture Reviewer A (default: grok 4.6 · medium — blind critique, edge-case challenge, 300k watermark)
+      Right-Bottom pane (48%): Code & Security Reviewer B (default: codex GPT-6.3-Astra · high — surgical coding, race/security audit, /new reset)
+  - Built-in startup check: injects dynamic team brief into Lead (use --raw for blank start) and supports 'tongtou trio --verify <session>'.`
 
 var (
 	validTrioSessionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$`)
@@ -235,10 +236,21 @@ func runTrio(args []string) error {
 	depB := fs.String("deputy-b", "codex", "right-bottom reviewer CLI")
 	worktree := fs.String("worktree", "", "project directory")
 	session := fs.String("session", "", "session name")
+	verifySID := fs.String("verify", "", "verify live readiness & division-of-labor of an active trio session")
+	pick := fs.Bool("pick", false, "interactively choose trio seats before opening")
+	rawMode := fs.Bool("raw", false, "open blank CLIs without injecting the coordinator team brief")
 	dryRun := fs.Bool("dry-run", false, "verify binaries and print layout plan without splitting")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New(trioUsage)
+	}
+	if strings.TrimSpace(*verifySID) != "" {
+		return runTrioVerifyLive(strings.TrimSpace(*verifySID), *asJSON)
+	}
+	if *pick && interactiveTerminal(os.Stdin) && interactiveTerminal(os.Stdout) {
+		if l, a, b, perr := interactivePickTrioSeats(*lead, *depA, *depB); perr == nil {
+			*lead, *depA, *depB = l, a, b
+		}
 	}
 
 	plan, err := buildTrioPlan(*backend, *session, *worktree, *lead, *depA, *depB)
@@ -258,26 +270,33 @@ func runTrio(args []string) error {
 		return nil
 	}
 
+	// If any requested CLI is missing on an interactive terminal, offer the universal lineup picker automatically!
+	if !*pick && interactiveTerminal(os.Stdin) && interactiveTerminal(os.Stdout) {
+		missing := false
+		for _, p := range plan.Panes {
+			if !p.Installed {
+				missing = true
+			}
+		}
+		if missing {
+			if l, a, b, perr := interactivePickTrioSeats(*lead, *depA, *depB); perr == nil {
+				if p2, err2 := buildTrioPlan(*backend, plan.Session, *worktree, l, a, b); err2 == nil {
+					plan = p2
+				}
+			}
+		}
+	}
+
 	for _, p := range plan.Panes {
 		if !p.Installed {
-			return fmt.Errorf("missing CLI %q for %s; install manually (%s) or choose another CLI flag", p.CLI, p.Role, p.InstallCommand)
+			return fmt.Errorf("missing CLI %q for %s; install manually (%s) or run 'tongtou trio --pick' to choose installed CLIs", p.CLI, p.Role, p.InstallCommand)
 		}
 	}
 
 	if plan.Backend == "iterm2" {
-		return launchITerm2NativeTrio(plan)
+		return launchITerm2NativeTrio(plan, *rawMode)
 	}
-	return launchTmuxTrio(plan)
-}
-
-func selfBinaryPath() string {
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		if realExe, rerr := filepath.EvalSymlinks(exe); rerr == nil && realExe != "" {
-			return realExe
-		}
-		return exe
-	}
-	return "tongtou"
+	return launchTmuxTrio(plan, *rawMode)
 }
 
 // preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a deputy seat
@@ -310,24 +329,26 @@ func preparePerSeatQuotaTmux(tmuxPath, subSession, worktree string, pane trioPan
 	return nil
 }
 
-func launchITerm2NativeTrio(plan trioPlan) error {
+func launchITerm2NativeTrio(plan trioPlan, rawMode bool) error {
 	uuid := detectITermSessionUUID()
 	if uuid == "" {
 		return errors.New("native iTerm2 session not detected; open a fresh iTerm2 tab or pass --backend tmux")
 	}
-	// When tmux is installed, wrap each right-side native iTerm2 pane in its own 1-pane tmux session
-	// so Grok and Codex ALSO get a live bottom quota display bar while keeping per-pane ⌘+/- font zoom!
 	var rightTopExec, rightBotExec string
 	var subSessions []string
-	if plan.TmuxInstalled && plan.TmuxPath != "" && !strings.ContainsAny(plan.TmuxPath, " \"'") {
+	subMap := map[string]string{}
+	canTmux := plan.TmuxInstalled && plan.TmuxPath != "" && !strings.ContainsAny(plan.TmuxPath, " \"'")
+	if canTmux {
 		sessA := plan.Session + "-a"
 		sessB := plan.Session + "-b"
 		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessA, plan.Worktree, plan.Panes[1]); err == nil {
 			subSessions = append(subSessions, sessA)
+			subMap["deputy_a"] = sessA
 			rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
 		}
 		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessB, plan.Worktree, plan.Panes[2]); err == nil {
 			subSessions = append(subSessions, sessB)
+			subMap["deputy_b"] = sessB
 			rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
 		}
 	}
@@ -340,8 +361,6 @@ func launchITerm2NativeTrio(plan trioPlan) error {
 	cmdRightTop := appleScriptEscape(rightTopExec)
 	cmdRightBot := appleScriptEscape(rightBotExec)
 
-	// Strictly match ONLY the exact iTerm2 session UUID where 'tongtou trio' was typed,
-	// and refuse if that tab already has >1 panes so existing multi-pane tabs are NEVER touched!
 	script := fmt.Sprintf(`tell application "iTerm2"
 	repeat with w in windows
 		repeat with t in tabs of w
@@ -380,28 +399,52 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
 
-	// Run Lead seat directly in the current left native pane with its explicit default model & effort!
-	leadBin := plan.Panes[0].BinaryPath
-	leadArgs, _ := trioSeatDefaultArgs(plan.Panes[0].CLI)
-	cmd := exec.Command(leadBin, leadArgs...)
+	leadPane := plan.Panes[0]
+	if leadPane.CLI != "agy" && canTmux {
+		subMap["lead"] = plan.Session + "-lead"
+	}
+	_ = saveTrioManifest(plan, subMap)
+	brief := buildTrioLeadBrief(plan, subMap)
+	baseArgs, _ := trioSeatDefaultArgs(leadPane.CLI)
+	leadArgs, prePrint := trioLeadArgsWithBrief(leadPane.CLI, baseArgs, brief, rawMode)
+	if prePrint {
+		_ = runTrioVerifyLive(plan.Session, false)
+	}
+	// If Lead is not AGY (which renders its own native statusLine), wrap Lead in a 1-pane tmux session
+	// so ANY Lead model (Claude / Codex / Grok / Qwen / Kimi) ALSO gets a live bottom quota display bar!
+	if sessLead := subMap["lead"]; sessLead != "" {
+		leadPane.Command = fmt.Sprintf("env TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
+			shellSingleQuote(plan.Session), formatShellArgs(leadPane.CLI, leadArgs))
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, sessLead, plan.Worktree, leadPane); err == nil {
+			att := exec.Command(plan.TmuxPath, "attach-session", "-t", sessLead)
+			att.Stdin, att.Stdout, att.Stderr = os.Stdin, os.Stdout, os.Stderr
+			return att.Run()
+		}
+	}
+	cmd := exec.Command(leadPane.BinaryPath, leadArgs...)
 	cmd.Dir = plan.Worktree
 	cmd.Env = append(os.Environ(),
 		"AGY_CLI_AUTO_COMPACT_OVERRIDE=60%",
 		"TONGTOU_BUS_SESSION="+plan.Session,
 		"TONGTOU_SEAT=lead",
 	)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }
 
-func launchTmuxTrio(plan trioPlan) error {
+func launchTmuxTrio(plan trioPlan, rawMode bool) error {
 	if !plan.TmuxInstalled {
 		return errors.New("tmux is required for --backend tmux (install via: brew install tmux, or use 'tongtou web --open')")
 	}
-	// Capture immutable #{pane_id} (%N) and use '-l 48%' / '-l 50%' so tmux 3.4+/3.6+ and custom base-index=1 always work!
-	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree, plan.Panes[0].Command).CombinedOutput()
+	_ = saveTrioManifest(plan, nil)
+	leadCmd := plan.Panes[0].Command
+	if !rawMode {
+		baseArgs, _ := trioSeatDefaultArgs(plan.Panes[0].CLI)
+		leadArgs, _ := trioLeadArgsWithBrief(plan.Panes[0].CLI, baseArgs, buildTrioLeadBrief(plan, nil), false)
+		leadCmd = fmt.Sprintf("env AGY_CLI_AUTO_COMPACT_OVERRIDE=60%% TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
+			shellSingleQuote(plan.Session), formatShellArgs(plan.Panes[0].CLI, leadArgs))
+	}
+	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree, leadCmd).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tmux new-session failed: %s", strings.TrimSpace(string(newOut)))
 	}

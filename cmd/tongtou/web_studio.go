@@ -30,9 +30,11 @@ type studioState struct {
 	usage           map[string]providerRuntimeUsage
 	vault           keyVaultBackend
 	threads         []*studioThread
-	pendingSessions map[string]string
-	streamSem       chan struct{}
-	seatCancels     map[string]context.CancelFunc
+	pendingSessions  map[string]string
+	streamSem        chan struct{}
+	seatCancels      map[string]context.CancelFunc
+	activeThreadRuns map[string]int
+	swapBriefs       map[string]string
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
@@ -55,9 +57,11 @@ func newStudioState(worktree, stateDir string) *studioState {
 		workspace:       ws,
 		creds:           make(map[string]sessionCred),
 		usage:           make(map[string]providerRuntimeUsage),
-		pendingSessions: make(map[string]string),
-		streamSem:       make(chan struct{}, 4),
-		seatCancels:     make(map[string]context.CancelFunc),
+		pendingSessions:  make(map[string]string),
+		streamSem:        make(chan struct{}, 4),
+		seatCancels:      make(map[string]context.CancelFunc),
+		activeThreadRuns: make(map[string]int),
+		swapBriefs:       make(map[string]string),
 	}
 	st.loadThreadsFromDisk()
 	return st
@@ -239,6 +243,8 @@ func (s *studioState) clearKey(name string) {
 
 func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/models", a.serveModels)
+	mux.HandleFunc("GET /api/v1/lineup", a.serveLineup)
+	mux.HandleFunc("POST /api/v1/seat/swap", a.serveSeatSwap)
 	mux.HandleFunc("GET /api/v1/quotas", a.serveQuotas)
 	mux.HandleFunc("POST /api/v1/session/keys", a.serveSetSessionKey)
 	mux.HandleFunc("DELETE /api/v1/session/keys", a.serveClearSessionKey)
@@ -263,6 +269,7 @@ func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
 	snippets, _ := a.mcpSnippets()
 	jsonReply(w, map[string]any{
 		"models":             a.studio.models(),
+		"lineup":             a.studio.lineupCatalog(),
 		"workspace":          a.studio.getWorkspace(),
 		"keychain_supported": a.studio.keychainSupported(),
 		"mcp":                snippets,

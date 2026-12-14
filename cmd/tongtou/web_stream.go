@@ -150,6 +150,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
 		threadID = "th-" + rand.Text()[:12]
 	}
+	a.studio.markThreadRun(threadID, 1)
+	defer a.studio.markThreadRun(threadID, -1)
+	flagshipTrio := isDefaultFlagshipTrio(in.Seats)
 	mode := in.Mode
 	if mode == "" {
 		if len(in.Seats) == 1 {
@@ -231,8 +234,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				a.studio.clearSeatCancel(runID, seat.Role)
 			}()
 			started := time.Now()
-			effPerm := seatEffectivePermission(in.Permission, len(in.Seats), i, seat.Role)
-			seatPrompt := prependLifecycleContext(existingTh, seat.Role, outboundPrompt)
+			effPerm := capabilityAwarePermission(in.Permission, seat.Route, len(in.Seats), i, seat.Role)
+			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(existingTh, seat.Role, outboundPrompt)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm})
 			var outBuf, reasonBuf strings.Builder
 			err := a.execSeatStream(seatCtx, seatExecSpec{
@@ -241,7 +244,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				Route:      seat.Route,
 				Model:      mdl,
 				Effort:     eff,
-				System:     roleSystemPrompt(seat.Role, mode, locale),
+				System:     roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
 				Prompt:     seatPrompt,
 				History:    priorByRole[seat.Role],
 				Permission: effPerm,

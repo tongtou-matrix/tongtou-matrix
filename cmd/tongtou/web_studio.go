@@ -272,6 +272,7 @@ func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/security/panic-wipe", a.servePanicWipeKeys)
 	mux.HandleFunc("GET /api/v1/workspace", a.serveWorkspace)
 	mux.HandleFunc("POST /api/v1/workspace", a.serveSetWorkspace)
+	mux.HandleFunc("POST /api/v1/workspace/revert", a.serveWorkspaceRevert)
 	mux.HandleFunc("GET /api/v1/workspace/files", a.serveWorkspaceFiles)
 	mux.HandleFunc("GET /api/v1/threads", a.serveThreads)
 	mux.HandleFunc("GET /api/v1/threads/get", a.serveThreadGet)

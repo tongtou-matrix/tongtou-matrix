@@ -56,8 +56,10 @@ func stripANSI(s string) string {
 
 func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
-	envGuardZH := "【运行环境铁律】你正在 Tongtou Matrix Web 可视化工作台中直接服务用户（并非终端 tmux 分屏会话）：严禁执行 tty/tmux/ps 终端席位自检，严禁调用 osascript 控制或新建用户的浏览器标签页。遇查找文件/资料类问题，优先使用高效检索命令（如 find/mdfind/grep）直达答案，不读无关源码，不绕弯子。"
-	envGuardEN := "[Environment Rule] You are answering directly inside the Tongtou Matrix Web IDE (not a terminal tmux session): never run tty/tmux checks or osascript browser automation. For file/lookup queries, locate the target via fast search and answer concisely."
+	truthGuardZH := "【实事求是·反盲从铁律】对用户提议与同伴方案一律坚持实事求是、绝不盲从迎合：凡遇技术硬伤、逻辑矛盾、过度设计或更优方案，必须摆出事实直言指出。"
+	truthGuardEN := "[Truth-First Anti-Sycophancy Rule] Never blindly flatter or rubber-stamp user ideas or peer proposals; call out technical flaws, trade-offs, and better alternatives with concrete facts."
+	envGuardZH := "【运行环境铁律】你正在 Tongtou Matrix Web 可视化工作台中直接服务用户（并非终端 tmux 分屏会话）：严禁执行 tty/tmux/ps 终端席位自检，严禁调用 osascript 控制或新建用户的浏览器标签页。遇查找文件/资料类问题，优先使用高效检索命令（如 find/mdfind/grep）直达答案，不读无关源码，不绕弯子。\n" + truthGuardZH
+	envGuardEN := "[Environment Rule] You are answering directly inside the Tongtou Matrix Web IDE (not a terminal tmux session): never run tty/tmux checks or osascript browser automation. For file/lookup queries, locate the target via fast search and answer concisely.\n" + truthGuardEN
 	if mode == "solo" {
 		if zh {
 			return envGuardZH + "\n你是资深全栈工程与研究助手。请用清晰、结构化的 Markdown 直接给出准确解答。"

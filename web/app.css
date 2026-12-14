@@ -1852,6 +1852,43 @@ html, body {
 }
 .lineup-rules-box p { margin: 5px 0 0; white-space: pre-line; line-height: 1.5; color: var(--muted); }
 .new-win-btn { text-decoration: none; }
+.proj-top-btn {
+  max-width: 190px;
+  font-weight: 600;
+}
+.proj-top-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.welcome-manifesto, .lineup-manifesto {
+  margin: -2px 0 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.diff-file-row.spread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.min-zero { min-width: 0; }
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-revert-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.diff-revert-btn.is-armed {
+  border-color: rgba(244, 63, 94, 0.65);
+  color: #f43f5e;
+  font-weight: 600;
+}
 .solo-welcome {
   max-width: 660px;
   margin: 48px auto 24px;

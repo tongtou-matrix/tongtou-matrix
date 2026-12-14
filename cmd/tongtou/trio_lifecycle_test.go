@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -390,4 +391,56 @@ func writeManifestForTest(t *testing.T, sdir, sid string, raw []byte) error {
 		t.Fatal(err)
 	}
 	return os.WriteFile(filepath.Join(dir, sid+".json"), raw, 0o600)
+}
+
+func TestGitFileRevertConfinement(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	target := filepath.Join(repo, "hello.txt")
+	_ = os.WriteFile(target, []byte("clean-v1\n"), 0o600)
+	runGit("add", "hello.txt")
+	runGit("commit", "-m", "init")
+
+	// Modify file, then revert via HTTP endpoint
+	_ = os.WriteFile(target, []byte("dirty-v2\n"), 0o600)
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.handler()
+	callRevert := func(relPath string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(map[string]string{"worktree": repo, "path": relPath})
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/workspace/revert", bytes.NewReader(b))
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Tongtou-Token", app.token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	// Traversal & option-injection paths must be rejected
+	for _, bad := range []string{"../outside.txt", "/etc/passwd", "-f", ".git/config"} {
+		if rec := callRevert(bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unsafe path %q, got %d", bad, rec.Code)
+		}
+	}
+	if rec := callRevert("hello.txt"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 reverting hello.txt, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != "clean-v1\n" {
+		t.Fatalf("expected file restored to clean-v1, got %q", string(got))
+	}
 }

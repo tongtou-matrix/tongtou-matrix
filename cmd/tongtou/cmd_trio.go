@@ -292,10 +292,16 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 	leftFmt := fmt.Sprintf("#(%s bus quota-line --tmux --seat %s --worktree %s --since %s)",
 		selfQ, shellSingleQuote(pane.CLI), shellSingleQuote(worktree), since)
 	rightFmt := fmt.Sprintf("#[fg=#94a3b8]%s ", modeBadge)
+	projName := filepath.Base(worktree)
+	if projName == "" || projName == "." || projName == "/" {
+		projName = "tongtou"
+	}
 	opts := [][2]string{
 		{"@tongtou_session", parentSession},
 		{"@tongtou_role", pane.Role},
 		{"@tongtou_worktree", worktree},
+		{"set-titles", "on"},
+		{"set-titles-string", projName + " · " + modeBadge},
 		{"status", "on"},
 		{"status-position", "bottom"},
 		{"status-interval", "10"},
@@ -384,6 +390,10 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
 
+	projTitle := filepath.Base(plan.Worktree)
+	if projTitle != "" && projTitle != "." && projTitle != "/" {
+		fmt.Fprintf(os.Stdout, "\033]1;%s · 三席\007\033]2;%s · Tongtou Trio\007", projTitle, projTitle)
+	}
 	leadPane := plan.Panes[0]
 	if leadPane.CLI != "agy" && canTmux {
 		subMap["lead"] = plan.Session + "-lead"

@@ -74,9 +74,43 @@ export function renderWorkspaceDrawer(container, ctx) {
     fileList.append(el('p', 'muted small', ['工作区暂无未提交变更。', 'No modified files.']));
   } else {
     for (const f of files) {
-      fileList.append(el('div', 'diff-file-row',
-        el('code', 'git-code', f.status || 'M'),
-        el('span', 'mono-xs', f.path)));
+      let armTimer = null;
+      let armed = false;
+      const revBtn = el('button', 'btn-ghost btn-xs diff-revert-btn', ['↩ 撤销修改', '↩ Discard']);
+      revBtn.type = 'button';
+      localize(revBtn, 'title', ['一键撤销该文件的未提交修改，恢复到上次提交原状', 'Discard uncommitted edits on this file and restore HEAD']);
+      revBtn.onclick = async () => {
+        if (!armed) {
+          armed = true;
+          revBtn.classList.add('is-armed');
+          revBtn.replaceChildren(el('span', '', ['确认撤销?', 'Confirm?']));
+          armTimer = setTimeout(() => {
+            armed = false;
+            revBtn.classList.remove('is-armed');
+            revBtn.replaceChildren(el('span', '', ['↩ 撤销修改', '↩ Discard']));
+          }, 3800);
+          return;
+        }
+        clearTimeout(armTimer);
+        revBtn.disabled = true;
+        try {
+          const updated = await api('/workspace/revert', { worktree: ws.path || '', path: f.path });
+          ctx.updateWorkspace(updated);
+          notify([`已撤销修改并恢复原状：${f.path}`, `Reverted changes on: ${f.path}`]);
+          renderWorkspaceDrawer(container, ctx);
+        } catch (err) {
+          armed = false;
+          revBtn.disabled = false;
+          revBtn.classList.remove('is-armed');
+          revBtn.replaceChildren(el('span', '', ['↩ 撤销修改', '↩ Discard']));
+          notify(err.translations || err.message, true);
+        }
+      };
+      fileList.append(el('div', 'diff-file-row spread',
+        el('div', 'row-sm min-zero',
+          el('code', 'git-code', f.status || 'M'),
+          el('span', 'mono-xs truncate', f.path)),
+        revBtn));
     }
   }
 

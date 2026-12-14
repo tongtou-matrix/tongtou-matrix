@@ -237,6 +237,21 @@ export function createWorkbench(ctx) {
   localize(railExpandBtn, 'title', ['展开左侧边栏 (⌘B)', 'Expand left sidebar (⌘B)']);
   railExpandBtn.onclick = () => document.getElementById('shell').classList.toggle('rail-collapsed');
 
+  const projTopText = el('span', 'proj-top-name');
+  const btnProjTop = el('button', 'tool-btn proj-top-btn', icon('folder'), projTopText);
+  btnProjTop.type = 'button';
+  localize(btnProjTop, 'title', ['当前绑定项目目录（点击切换目录或查看 Git 改动）', 'Active project folder (click to switch or inspect Git diff)']);
+  btnProjTop.onclick = () => ctx.drawer.open('workspace');
+
+  function syncProjectTitle() {
+    const wsName = ctx.workspace?.name || (ctx.workspace?.path ? ctx.workspace.path.split('/').pop() : '');
+    projTopText.textContent = wsName || t('未绑项目', 'No Folder');
+    const modeTag = mode === 'solo' ? t('单屏', 'Solo') : (mode === 'quad' ? t('四席', '4-Pane') : t('三席', '3-Pane'));
+    const runPrefix = anySeatBusy() ? t('● 运行中 · ', '● Running · ') : '';
+    const projPart = wsName ? `${wsName} · ${modeTag}` : modeTag;
+    document.title = `${runPrefix}${projPart} — Tongtou Matrix`;
+  }
+
   const lampDot = el('span', 'lamp-dot');
   const lampText = el('span', 'lamp-text');
   const lampPill = el('div', 'lamp-pill', lampDot, lampText);
@@ -386,11 +401,13 @@ export function createWorkbench(ctx) {
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
     }
+    syncProjectTitle();
   }
 
   toolbarEl.replaceChildren(
     el('div', 'toolbar-left',
       railExpandBtn,
+      btnProjTop,
       el('div', 'mode-seg', btnSolo, btnTrio),
       btnBlade,
       btnNewWin,
@@ -621,6 +638,7 @@ export function createWorkbench(ctx) {
     syncGridColumns();
     renderTargetPills();
     updateLamp();
+    syncProjectTitle();
   }
 
   btnSolo.onclick = () => applyMode('solo');
@@ -778,6 +796,10 @@ export function createWorkbench(ctx) {
             `${cliCount} Local CLIs Ready · ${totalCount} Models · ⌘+/- Pane Zoom · ↑ History`
           ])),
         el('h2', 'welcome-heading', ['一窗三屏 · 多人多向通信与口径 A 定盘工作台', '1-Window 3-Pane Multi-Directional Convergence IDE']),
+        el('p', 'welcome-manifesto', [
+          '以跨厂系统性协同制衡，弥补单一大模型的认知盲区与能力短板 —— 实事求是 · 严禁盲从 · 异源盲审 · 分歧归零',
+          'System-level cross-vendor governance that overcomes single-model blind spots — truth-first, zero sycophancy, converged proof'
+        ]),
         lineup.renderDivisionStrip(),
         cards));
   }
@@ -1922,12 +1944,13 @@ export function createWorkbench(ctx) {
   function refreshModels() {
     for (const spec of SEAT_SPECS) {
       paneUI[spec.role].syncControls();
-      if (!currentThreadId && (paneUI[spec.role].stream.querySelector('.pane-empty') || paneUI[spec.role].stream.querySelector('.lead-welcome'))) {
+      if (!currentThreadId && (paneUI[spec.role].stream.querySelector('.pane-empty') || paneUI[spec.role].stream.querySelector('.lead-welcome') || paneUI[spec.role].stream.querySelector('.solo-welcome'))) {
         renderPaneEmpty(spec.role);
       }
     }
     renderTargetPills();
     updateLamp();
+    syncProjectTitle();
   }
 
   function setLeadRoute(route) {
@@ -1939,6 +1962,7 @@ export function createWorkbench(ctx) {
     if (!m.ready) ctx.drawer.open('models', m.name);
   }
 
-    if (initialLaunchMode) applyMode(initialLaunchMode);
-  return { newThread, loadThread, refreshModels, applyMode, runDemo, runCrossExam, runSynthesis, runSeal, exportMarkdown, setLeadRoute };
+  syncProjectTitle();
+  if (initialLaunchMode) applyMode(initialLaunchMode);
+  return { newThread, loadThread, refreshModels, applyMode, runDemo, runCrossExam, runSynthesis, runSeal, exportMarkdown, setLeadRoute, syncProjectTitle };
 }

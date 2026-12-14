@@ -130,6 +130,7 @@ async function start() {
     updateWorkspace: next => {
       ctx.workspace = next;
       renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
+      wb?.syncProjectTitle?.();
     },
     refreshHistory: async () => {
       ctx.history = await api('/history').catch(() => ctx.history);

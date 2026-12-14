@@ -91,10 +91,10 @@ var cliCatalog = map[string]struct {
 		vendor: "Google",
 		variants: []studioModelVariant{
 			{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Default: true, DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
-			{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
+			{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high")},
 			{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh")},
-			{ID: "orchestrator", Label: "Orchestrator"},
-			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "max")},
+			{ID: "gemini-pro-orchestrator", Label: "Orchestrator"},
+			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 		},
 	},
@@ -102,7 +102,7 @@ var cliCatalog = map[string]struct {
 		label:  "Claude (AGY 内置额度)",
 		vendor: "Anthropic · AGY",
 		variants: []studioModelVariant{
-			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5 (AGY 内置)", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "max")},
+			{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5 (AGY 内置)", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 			{ID: "claude-opus-5-5", Label: "Claude Opus 5.5 (AGY 内置)", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 		},
 	},

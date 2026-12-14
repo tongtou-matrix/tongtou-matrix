@@ -1,7 +1,7 @@
 import { api, apiStream, buildNewTabHref, el, icon, initialLaunchMode, localize, notify, receipt, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
 import { createLineupController, roleFitBadge } from './lineup.js';
-import { renderMarkdown } from './markdown.js';
+import { renderMarkdown, renderReasonTrace } from './markdown.js';
 
 const SEAT_SPECS = [
   { role: 'lead', accent: 'lead', short: ['主写席', 'Lead'], title: ['主写席 · Lead', 'Lead'], hint: ['牵头设计、多向辩论与口径 A 归零综合', 'Primary plan, debate & Caliber-A synthesis'] },
@@ -848,8 +848,8 @@ export function createWorkbench(ctx) {
     const paneInput = el('textarea', 'pane-direct-input');
     paneInput.rows = 1;
     localize(paneInput, 'placeholder', [
-      `发给 ${spec.short[0]}（Enter 发送，⇧Enter 换行）…`,
-      `Message ${spec.short[1]} (Enter to send)…`
+      `单独发给 ${spec.short[0]}（三屏齐发请用最底部总控栏，Enter 发送）…`,
+      `Direct to ${spec.short[1]} (use bottom bar for all 3 seats)…`
     ]);
     const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
     paneSendBtn.type = 'button';
@@ -1297,12 +1297,10 @@ export function createWorkbench(ctx) {
         delta: ev => {
           if (ev.reasoning) {
             blk.reasoning += ev.chunk;
-            blk.reasonWrap.hidden = false;
-            if (!blk.raw) blk.reasonWrap.open = true;
-            blk.reasonBody.textContent = blk.reasoning;
+            renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: true });
           } else {
-            if (!blk.raw && blk.reasonWrap.open) blk.reasonWrap.open = false;
             blk.raw += ev.chunk;
+            renderReasonTrace(blk, { hasAnswer: true, isLive: true });
             renderMarkdown(blk.mdBody, blk.raw);
           }
           paneUI[toRole].stream.scrollTop = paneUI[toRole].stream.scrollHeight;
@@ -1368,9 +1366,8 @@ export function createWorkbench(ctx) {
   function createAssistantBlock(role, label, variant = '') {
     const box = ensureStreamContainer(role);
     const reasonBody = el('div', 'reason-body');
-    const reasonWrap = el('details', 'reason-box',
-      el('summary', '', ['思考与执行轨迹', 'Thinking & Tool Trace']),
-      reasonBody);
+    const reasonSummary = el('summary', '', ['执行与思考轨迹', 'Terminal & Thought Trace']);
+    const reasonWrap = el('details', 'reason-box', reasonSummary, reasonBody);
     reasonWrap.hidden = true;
     const mdBody = el('div', 'md-body is-streaming');
 
@@ -1387,7 +1384,8 @@ export function createWorkbench(ctx) {
       handoffSel.append(opt);
     }
 
-    const blkState = { block: null, reasonWrap, reasonBody, mdBody, raw: '', reasoning: '' };
+    const blkState = { block: null, reasonWrap, reasonBody, mdBody, raw: '', reasoning: '', userToggledReason: false };
+    reasonSummary.addEventListener('click', () => { blkState.userToggledReason = true; });
     handoffSel.onchange = () => {
       const dest = handoffSel.value;
       handoffSel.value = '';
@@ -1568,12 +1566,10 @@ export function createWorkbench(ctx) {
           if (!blk) return;
           if (ev.reasoning) {
             blk.reasoning += ev.chunk;
-            blk.reasonWrap.hidden = false;
-            if (!blk.raw) blk.reasonWrap.open = true;
-            blk.reasonBody.textContent = blk.reasoning;
+            renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: true });
           } else {
-            if (!blk.raw && blk.reasonWrap.open) blk.reasonWrap.open = false;
             blk.raw += ev.chunk;
+            renderReasonTrace(blk, { hasAnswer: true, isLive: true });
             renderMarkdown(blk.mdBody, blk.raw);
           }
           paneUI[ev.role].stream.scrollTop = paneUI[ev.role].stream.scrollHeight;
@@ -1585,6 +1581,7 @@ export function createWorkbench(ctx) {
           if (!ui || !blk) return;
           ui.setBusy(false);
           blk.mdBody.classList.remove('is-streaming');
+          if (blk.reasoning) renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: false });
           const sec = ((ev.elapsed_ms || 0) / 1000).toFixed(1) + 's';
           if (ev.status === 'error') {
             ui.statusBadge.className = 'pane-timer is-err';
@@ -1673,10 +1670,10 @@ export function createWorkbench(ctx) {
           if (!blk) return;
           if (ev.reasoning) {
             blk.reasoning += ev.chunk;
-            blk.reasonWrap.hidden = false;
-            blk.reasonBody.textContent = blk.reasoning;
+            renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: true });
           } else {
             blk.raw += ev.chunk;
+            renderReasonTrace(blk, { hasAnswer: true, isLive: true });
             renderMarkdown(blk.mdBody, blk.raw);
           }
           paneUI[ev.role].stream.scrollTop = paneUI[ev.role].stream.scrollHeight;
@@ -1945,8 +1942,8 @@ export function createWorkbench(ctx) {
         const blk = createAssistantBlock(s.role, `${s.label || s.route} · ${s.model || ''}${effLabel}`);
         blk.mdBody.classList.remove('is-streaming');
         if (s.reasoning) {
-          blk.reasonWrap.hidden = false;
-          blk.reasonBody.textContent = s.reasoning;
+          blk.reasoning = s.reasoning;
+          renderReasonTrace(blk, { hasAnswer: Boolean(s.output), isLive: false });
         }
         renderMarkdown(blk.mdBody, s.output || '');
         if (s.error) blk.mdBody.append(el('div', 'pane-error', s.error));

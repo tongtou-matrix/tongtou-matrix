@@ -878,13 +878,58 @@ html, body {
   font-size: 0.89em;
   color: var(--text-muted);
 }
-.reason-box summary { cursor: pointer; font-weight: 500; color: var(--text-soft); }
+.reason-box summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-soft);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
 .reason-body {
   margin-top: 6px;
-  white-space: pre-wrap;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   font-family: var(--font-mono);
   font-size: 0.94em;
   line-height: 1.5;
+}
+.trace-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  word-break: break-word;
+}
+.trace-dot {
+  flex-shrink: 0;
+  font-size: 0.88em;
+  line-height: 1;
+}
+.trace-dot.is-ok {
+  color: var(--good);
+  text-shadow: 0 0 6px var(--good-bg);
+}
+.trace-dot.is-thought {
+  color: var(--text-muted);
+}
+.trace-verb {
+  font-weight: 700;
+  color: var(--warn);
+  flex-shrink: 0;
+}
+.trace-rest {
+  color: var(--text);
+  opacity: 0.9;
+}
+.trace-thought-text {
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+.trace-prose {
+  white-space: pre-wrap;
+  color: var(--text-muted);
+  padding: 2px 0;
 }
 
 .md-body {

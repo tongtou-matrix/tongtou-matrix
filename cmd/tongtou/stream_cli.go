@@ -120,12 +120,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	}
 	switch name {
 	case "agy":
-		args = []string{
-			"-p", fullPrompt,
-			"--output-format", "stream-json",
-			"--disable-slash-commands",
-			"--settings", agySettingsJSON(writable),
-		}
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
 		if writable {
 			args = append(args, "--mode", "accept-edits")
 		}
@@ -390,17 +385,25 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		noteUsage(ev.Usage.InputTokens+ev.Usage.CacheReadTokens, ev.Usage.OutputTokens)
 		switch ev.Type {
 		case "thought":
-			emit(ev.Data, true)
+			if ev.Data != "" {
+				*emittedThought = !strings.HasSuffix(ev.Data, "\n")
+				emit(ev.Data, true)
+			}
 		case "tool_call", "tool_use", "tool":
+			prefix := ""
+			if *emittedThought {
+				prefix = "\n"
+				*emittedThought = false
+			}
 			tName := firstNonEmpty(ev.ToolName, ev.ToolSnake, ev.Name)
 			params := ev.RawInput
 			if len(params) == 0 {
 				params = ev.Args
 			}
 			if tName != "" {
-				emit(formatTerminalToolStep(workDir, tName, params)+"\n", true)
+				emit(prefix+formatTerminalToolStep(workDir, tName, params)+"\n", true)
 			} else if strings.TrimSpace(ev.Data) != "" {
-				emit("● Ran ("+cleanWorkspaceDisplayArg(workDir, ev.Data)+")\n", true)
+				emit(prefix+"● Ran ("+cleanWorkspaceDisplayArg(workDir, ev.Data)+")\n", true)
 			}
 		case "text":
 			emit(ev.Data, false)

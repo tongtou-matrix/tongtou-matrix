@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +283,35 @@ func TestTrioSendRefusesLeadingSlashAndBangEscapes(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "TUI command escape") {
 			t.Fatalf("expected refusal for %q, got %v", bad, err)
 		}
+	}
+}
+
+func TestStaleSessionErrDoesNotMatchModelNotFoundAndSSEErrorWithoutMessageFails(t *testing.T) {
+	if looksLikeStaleSessionErr(errors.New("model gpt-99 not found")) {
+		t.Fatal("model not found must not trigger stale-session retry")
+	}
+	if !looksLikeStaleSessionErr(errors.New("conversation 123456 not found")) {
+		t.Fatal("conversation not found should trigger stale-session retry")
+	}
+
+	// Case 1: Only error frame without message -> must fail
+	s1 := "data: {\"error\":{\"code\":429,\"type\":\"rate_limit\"}}\n\ndata: [DONE]\n\n"
+	if err := parseOpenAISSEStream(strings.NewReader(s1), "deepseek", func(string, bool) {}); err == nil {
+		t.Fatal("expected error on headless SSE error frame")
+	}
+	// Case 2: Partial content followed by string error frame -> must fail
+	s2 := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"error\":\"upstream_overloaded\"}\n\n"
+	if err := parseOpenAISSEStream(strings.NewReader(s2), "deepseek", func(string, bool) {}); err == nil {
+		t.Fatal("expected error when SSE emits partial content then error frame")
+	}
+	// Case 3: Normal stream with trailing usage metadata frame (choices: []) -> must succeed
+	var got strings.Builder
+	s3 := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"total_tokens\":12}}\n\ndata: [DONE]\n\n"
+	if err := parseOpenAISSEStream(strings.NewReader(s3), "deepseek", func(c string, r bool) {
+		if !r {
+			got.WriteString(c)
+		}
+	}); err != nil || got.String() != "ok" {
+		t.Fatalf("expected clean stream ok, got %q err=%v", got.String(), err)
 	}
 }

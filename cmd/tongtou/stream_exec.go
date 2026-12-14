@@ -297,8 +297,11 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 		}
 		return errors.New("empty provider response")
 	}
+	return parseOpenAISSEStream(resp.Body, preset.Name, emit)
+}
 
-	scanner := bufio.NewScanner(resp.Body)
+func parseOpenAISSEStream(body io.Reader, providerName string, emit deltaFunc) error {
+	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -310,9 +313,7 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 			continue
 		}
 		var chunk struct {
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
+			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Delta struct {
 					Content          string `json:"content"`
@@ -323,8 +324,15 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 		if json.Unmarshal([]byte(data), &chunk) != nil {
 			continue
 		}
-		if chunk.Error != nil && strings.TrimSpace(chunk.Error.Message) != "" {
-			return fmt.Errorf("%s stream error: %s", preset.Name, redact.RedactCrashText(chunk.Error.Message))
+		if rawErr := bytes.TrimSpace(chunk.Error); len(rawErr) > 0 && string(rawErr) != "null" && string(rawErr) != `""` && string(rawErr) != "{}" {
+			var errObj struct {
+				Message string `json:"message"`
+			}
+			msg := string(rawErr)
+			if json.Unmarshal(rawErr, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
+				msg = errObj.Message
+			}
+			return fmt.Errorf("%s stream error: %s", providerName, redact.RedactCrashText(msg))
 		}
 		if len(chunk.Choices) == 0 {
 			continue

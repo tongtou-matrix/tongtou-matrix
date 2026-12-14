@@ -300,9 +300,14 @@ func runBus(args []string) error {
 			}
 		}
 		if *asJSON {
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{"sha256_16": sha16, "evasions": evasions, "clean": len(evasions) == 0})
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"sha256_16":     sha16,
+				"declared_path": "/tongtou/verdict/bus-verdict.md",
+				"evasions":      evasions,
+				"clean":         len(evasions) == 0,
+			})
 		}
-		fmt.Fprintf(os.Stdout, "sha256_16: %s (evasions=%d)\n", sha16, len(evasions))
+		fmt.Fprintf(os.Stdout, "sha256_16: %s (declared_path=/tongtou/verdict/bus-verdict.md, evasions=%d)\n", sha16, len(evasions))
 		return nil
 
 	case "status":

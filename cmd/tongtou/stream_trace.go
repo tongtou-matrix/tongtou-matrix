@@ -215,8 +215,18 @@ func looksLikeStaleSessionErr(err error) bool {
 		return false
 	}
 	lower := strings.ToLower(err.Error())
-	for _, kw := range []string{"session", "conversation", "resume", "thread", "not found", "no such", "expired", "invalid id"} {
-		if strings.Contains(lower, kw) {
+	hasSessionNoun := false
+	for _, noun := range []string{"session", "conversation", "resume", "thread"} {
+		if strings.Contains(lower, noun) {
+			hasSessionNoun = true
+			break
+		}
+	}
+	if !hasSessionNoun {
+		return false
+	}
+	for _, pred := range []string{"not found", "no such", "expired", "invalid", "unknown", "does not exist", "missing"} {
+		if strings.Contains(lower, pred) {
 			return true
 		}
 	}

@@ -21,12 +21,24 @@
 
 ## Highlights
 
-- **1-Window 3-Pane Cross-Vendor Cockpit**: Mirror an ergonomic terminal split in your browser — Left Lead pane (`52%` full height) paired with Right-Top Architecture Reviewer and Right-Bottom Security Reviewer, plus an on-demand **`+1 4th Challenger Blade` (2×2 left top/bottom split)**, draggable split ratio, per-pane font zoom (`⌘+` / `⌘-`), single-pane zoom (`⤢`), `@seat` follow-ups, `⇄` point-to-point handoffs, 3 studio themes, and a `⌘K` Command Palette.
-- **5-Step Auto Cross-Examination, Sign-Off & Seal**: Move beyond isolated side-by-side chats. Run **`① Plan (Blind Drafts) → ② Review (Peer Critique) → ③ Converge (sha256_16 Synthesis) → ④ Verify (All-Seat ACCEPT Vote) → ⑤ Seal (Ed25519 Proof)`** in a continuous real-time SSE stream.
-- **Zero-Friction Local CLIs (Warm Session Continuity) + 10 Built-in APIs**: Drive already-authenticated official local CLIs (`agy`, `claude`, `grok`, `codex`, `gemini`) with 3-level Vendor → Model → Effort selectors and automatic native session resume (95%+ prompt cache hit on Turn 2+), or enable built-in global & domestic providers (`DeepSeek`, `Qwen`, `Kimi`, `GLM`, `MiniMax`, `Doubao`, `OpenAI`, `xAI Grok`, `Google Gemini`, and zero-key local `Ollama`) in session memory.
-- **Live Git Diff & Confinement-Safe `@File` Context**: Inspect your active repository's branch and uncommitted diff inside the slide-over drawer, or attach workspace files (`@File`) with automatic symlink refusal and `.env`/private-key exclusion.
-- **Automatic Redaction & Local Ed25519 Proof Seals**: Mask credentials and host paths before egress, keep session API keys strictly in server RAM, persist threads locally (`0600`) alongside a SHA-256 hash-chained audit ledger (`~/.tongtou`), and stamp key conclusions into offline-verifiable Ed25519 evidence packs.
-- **Read-Only Local MCP Server**: Expose local redaction, audit chain inspection, and evidence pack verification over stdio to Claude Code, Codex CLI, and Cursor in one click.
+- **1-Window 3-Pane & Extension Workbench (`web` · `trio` · `blade`)**: Run the browser workbench on fixed loopback `127.0.0.1:17788` (`tongtou web`), launch a native macOS iTerm2 / `tmux` 3-pane workspace (`tongtou trio`), or invoke the on-demand 4th Extension Blade (`tongtou blade`). Supports draggable split ratios, per-pane `⌘+` / `⌘-` / `⌘0` zoom scaling both transcript content and bottom quota bars, single-pane zoom (`⤢`), `@seat` follow-ups, `⇄` point-to-point handoffs, 3 themes, and a `⌘K` Command Palette.
+- **Built-in 5-Step Convergence Switch**: Toggle **`5-Step`** in the Lead input bar to run **`① Plan (Blind Drafts) → ② Review (Peer Critique) → ③ Converge (up to 3 bounded renegotiation rounds) → ④ Verify (unanimous ACCEPT blockers=0 on matching Caliber-A sha256_16) → ⑤ Seal & Slice Reset`** over a live SSE stream.
+- **Non-Destructive Context Hygiene & Cache Timers**: `/clear` inserts a **non-destructive soft-reset divider** — resetting model context at 0 tokens while keeping prior scrollback history visible for review. Claude panes track a **5-minute prompt-cache TTL countdown** (amber warning at `3:20` before `5:00` expiry); Lead auto-compacts at 60%, Grok tracks a 300k watermark, and Codex tracks a 3× cached-token advisory with post-slice reset.
+- **Zero-Friction Local CLIs + 10 Built-in APIs**: Drive authenticated official local CLIs (`agy`, `claude`, `grok`, `codex`, `gemini`) with 3-level Vendor → Model → Effort selectors and warm native session continuity, or enable global & domestic APIs (`DeepSeek`, `Qwen`, `Kimi`, `GLM`, `MiniMax`, `Doubao`, `OpenAI`, `xAI Grok`, `Google Gemini`, and zero-key local `Ollama`) in session memory.
+- **Live Git Diff & Confinement-Safe `@File` Context**: Inspect branch status and uncommitted diffs in the slide-over drawer, or attach workspace files (`@File`) with symlink refusal and `.env`/private-key exclusion.
+- **Automatic Redaction, Local Ed25519 Seals & Read-Only MCP**: Scrub secrets and host paths before egress, keep session keys in server RAM only, persist `0600` threads and a SHA-256 hash-chained audit ledger in `~/.tongtou`, seal offline-verifiable Ed25519 packs, and expose read-only stdio MCP tools to Claude Code, Codex CLI, and Cursor.
+
+## Default Flagship Charter & Universal 3-Seat Mode
+
+| Pane | Default Seat | Division of Labor & Context Guardrails |
+| --- | --- | --- |
+| **Left Lead** | `AGY` · `Gemini 4 Neon High` *(upgradeable to `Carbon High`)* | Overall coordination, task decomposition, **Frontend UI/interaction/visual lead** (strict single-writer mutex), Caliber-A `sha256_16` synthesis, 60% auto-compact. |
+| **Right-Top Critic A** | `Grok 4.7 · medium` *(one-click `high`/`xhigh` upgrade; `grok-4.6` fallback)* | Architecture & protocol boundary blind review, cross-examination voting, 300k watermark. |
+| **Right-Bottom Builder/Critic B** | `Codex` · `GPT-6.3-Astra High` | **Backend core algorithms, concurrency boundaries & adversarial security verification** (strict single-writer handoff), race tests, 3× cached-token advisory & post-slice reset. |
+| **Left-Bottom Extension Blade** | `Claude Sonnet 5.5` / `Opus 5.5` | Dormant by default; on-demand top-level Plan & cold-eye release audit (5-min prompt-cache TTL countdown, amber alert at `3:20`). |
+
+- **Universal Custom 3-Seat Mode**: Swap in any 3 distinct vendors (local CLI or API) and Tongtou Matrix automatically assigns position- and capability-aware roles plus the full 5-step convergence workflow — zero user scripting required.
+- **`grok` CLI Compatibility Tip**: If an older local `grok` CLI reports `grok-4.7` unavailable, run `grok update` or pick `grok-4.6` in the pane model dropdown.
 
 ## Quick Start (60 Seconds)
 
@@ -69,8 +81,12 @@ tongtou transcript status
 
 | Command | Purpose | Exit `0` / `1` |
 | --- | --- | --- |
-| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Start loopback 1-Window 3-Pane visual workbench (default `127.0.0.1:17788`) | Server clean exit / bind or arg error |
-| `tongtou trio [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | Launch interactive 3-pane `tmux` terminal workspace (fail-closed check) | Session exit / missing `tmux` or CLI |
+| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Start loopback 1-Window 3-Pane workbench (fixed `127.0.0.1:17788`, 5-Step convergence) | Server clean exit / bind or arg error |
+| `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | Launch native macOS iTerm2 or `tmux` 3-pane workspace (fail-closed self-check) | Session exit / missing backend or CLI |
+| `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | Zero-token multi-directional `pkg/protocol.Envelope` bus & Caliber-A `sha256_16` sealer | Bus op succeeded / invalid session or arg |
+| `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] "<brief>"` | Direct `A ↔ B ↔ C` live mesh bridge inside Web multi-pane sessions | Dispatched / inactive session or arg error |
+| `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | Invoke on-demand 4th Extension Blade (Claude Sonnet/Opus 5.5 slim-feed specialist) | Verdict written / route or feed error |
+| `tongtou update [--check] [--source auto\|global\|cn] [--json]` | Dual-origin (Global + China mirror) Ed25519-verified atomic self-upgrade | Up to date or upgraded / verify failed |
 | `tongtou demo [--json]` | Run 4 offline positive & tamper-rejection proofs | All 4 checks hold / check failed |
 | `tongtou seats [--json]` | Discover 5 official CLIs and 10 API/local presets | Discovery printed / usage error |
 | `tongtou pack --artifact FILE --out DIR [--worktree DIR]` | Sign a local V2 evidence pack and print verify command | Pack sealed / unsafe path or secret |

@@ -20,7 +20,7 @@ Visual Workbench (Loopback Browser IDE):
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--dry-run]
-                            Launch a 3-pane workspace (native iTerm2 split on macOS iTerm2, or tmux 3.4+/3.6+)
+                            Launch a 3-pane workspace (native iTerm2 or tmux; default AGY + Grok 4.7 medium + Codex)
   bus <send|read|wait|seal|status> [--session SID] ...
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
   peer [--to all|lead|deputy_a|deputy_b|blade] "<message or neutral brief>"

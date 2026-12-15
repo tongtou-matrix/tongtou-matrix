@@ -25,8 +25,8 @@ export function renderGuideDrawer(container, ctx = null) {
       el('span', 'small', ['初次体验？免配任何密钥即可离线观看三席盲审与封存演示：', 'First time here? Preview 3-seat blind review & sealing offline:']),
       demoBtn),
     el('p', 'drawer-lead', [
-      'Tongtou Matrix 单文件同时内置「一窗三屏可视化工作台 (tongtou web，默认固定 127.0.0.1:17788)」与「终端一窗三屏 (tongtou trio) + 12 项 CLI 工具」，操作直觉与 iTerm2 一窗三屏完全一致：单屏独立聊天与三人小组多向盲审天然集成在同一界面。',
-      'Tongtou Matrix ships both the 1-Window 3-Pane browser IDE (127.0.0.1:17788) and terminal CLI (`tongtou trio`), integrating independent per-pane chat and 3-seat blind-review workflows in one clean view.'
+      'Tongtou Matrix 单文件内置「一窗三屏可视化工作台 (tongtou web · 固定 127.0.0.1:17788)」与「原生 iTerm2 / tmux 终端三屏 (tongtou trio) + 扩展刀刃 (tongtou blade)」。旗舰默认：左 AGY（统筹/前端）+ 右上 Grok 4.7 · medium（架构盲审，旧 CLI 可选 grok-4.6）+ 右下 Codex（后端/攻防），支持任意 3 厂自动适配。',
+      'Tongtou Matrix ships the 1-Window 3-Pane browser workbench (127.0.0.1:17788), native iTerm2/tmux CLI (`tongtou trio`), and 4th blade (`tongtou blade`). Flagship default: Left AGY (Lead/Frontend) + Right-Top Grok 4.7 · medium (Arch Critic; grok-4.6 fallback) + Right-Bottom Codex (Backend/Security); any 3 distinct vendors auto-adapt.'
     ]),
     el('div', 'drawer-section stack-sm',
       el('h3', '', ['极简操作：单聊与三人小组协同天然合一', 'Unified Direct Chat & 3-Seat Team Workflow']),
@@ -35,15 +35,16 @@ export function renderGuideDrawer(container, ctx = null) {
         ['直接在左屏、右上或右下分屏底部的 `❯` 输入框打字回车，就只跟这一席单独对话，其他两屏完全安静不耗额度；三屏可同时各自跑不同问题，互不卡死。',
          'Type in any pane’s `❯` prompt bar to talk strictly 1-on-1 with that model without disturbing or locking the other panes.']),
       stepCard('2',
-        ['一句话唤醒三席互通、独立盲审与工作流归零', 'Zero-Switch A ↔ B ↔ C Mesh & Blind Review'],
-        ['直接对主写席（或任意席）说“你和他俩打个招呼”或“你牵头带着他俩推进/审查这个任务”，底座自动通过 `tongtou peer` 零开关直通队友分屏：先发无选项中立题面让队友背靠背独立盲审，再当轮交叉核对直至分歧归零。',
-         'Ask Lead (or any seat) to greet teammates or lead a 3-seat review/task: `tongtou peer` lights up teammate panes live for zero-spoiler blind review and same-turn conflict resolution.']),
+        ['5步定盘开关 & 一句话唤醒三席盲审归零', '5-Step Convergence Switch & A ↔ B ↔ C Mesh'],
+        ['点左屏输入栏「5步定盘」开关，一键走完盲写 → 互审 → 最多 3 轮有界续商 → 全席 sha256_16 一致 ACCEPT blockers=0 → 封存；或直接自然语言指示主写席，通过 `tongtou peer` 零开关直通队友分屏。',
+         'Toggle `5-Step` in the Lead input bar for blind draft → cross-exam → up to 3 bounded renegotiation rounds → unanimous sha256_16 ACCEPT blockers=0 → reset; or simply instruct Lead in plain language via `tongtou peer`.']),
       stepCard('3',
-        ['+1 第 4 屏 Claude 刀刃 · 按步清屏省额度', '+1 4th Claude Blade · Slice Context Hygiene'],
-        ['点顶部“+1 第4屏”按需唤起 Claude（严格区分 AGY 内置 Claude 与官方独立订阅 Claude）做顶层 Plan 或发版安全终审；任意分屏输入 `/clear` 即可 0 Token 秒清该屏上下文。',
-         'Toggle `+1 Blade` on demand for top-level Claude Plans or cold-eye audits; type `/clear` in any pane for an instant 0-token context reset.'])),
+        ['+1 第 4 屏 Claude 刀刃 · 无损软重置与缓存计时', '+1 4th Claude Blade · Soft-Reset Dividers & Cache TTL'],
+        ['点顶部“+1 第4屏”按需唤起 Claude（内置 5 分钟提示缓存 TTL 倒计时，3:20 琥珀预警）做顶层 Plan 或发版安全终审；任意分屏输入 `/clear` 插入无损软重置分隔线，0 Token 重置模型上下文并完整保留历史回看。',
+         'Toggle `+1 Blade` on demand for Claude Plans or release audits (tracks 5-min prompt-cache TTL with 3:20 amber alert); type `/clear` in any pane for a non-destructive soft-reset divider that clears model context while keeping scrollback history visible.'])),
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['顶栏与分屏按钮速查', 'Toolbar & Pane Controls']),
+      btnRow(['5步定盘（左屏输入栏）', '5-Step (Lead Input)'], ['切换整套 5 步收敛定盘（盲写 → 互审 → 有界续商 → sha256_16 全票签批 → 收口重置）', 'Toggle full 5-step convergence (blind draft → cross-exam → bounded renegotiation → sha256_16 vote → reset)']),
       btnRow(['📁 项目名 (含改动数)', '📁 Project (Dirty Count)'], ['点击可视化浏览绑定本窗项目目录、查看实时 Git Diff 或一键撤销单文件修改', 'Pick project folder visually, inspect live Git diff, or discard file edits']),
       btnRow(['✎ 可写 / 🔒 只读', '✎ Writable / 🔒 Read-Only'], ['控制是否允许本机 CLI 修改项目文件（多席并发盲审时自动锁定单写手防撞车；云端出站永久自动脱敏密钥）', 'Toggle workspace file edits (peer blind reviews always run read-only; cloud outbound secrets are always scrubbed)']),
       btnRow(['🧩 大任务分步', '🧩 Decompose'], ['将复杂大工程拆分为 3–5 个顺序子步骤逐刀收口推进，自动清屏副席防额度膨胀', 'Decompose large tasks into 3–5 sequential slices with automatic deputy resets']),
@@ -55,16 +56,19 @@ export function renderGuideDrawer(container, ctx = null) {
       kbdRow(['control', 'T'], ['在浏览器新标签页打开独立并行窗口（继承当前单屏/三屏模式）', 'Open an independent parallel workbench tab']),
       kbdRow(['⌘', '/'], ['随时打开 / 关闭本快速指南抽屉', 'Toggle this Quick Guide drawer']),
       kbdRow(['⌘', 'B'], ['折叠 / 重新展开左侧边栏（折叠后左上角亦会出现“侧栏”按钮）', 'Collapse / Expand left sidebar']),
-      kbdRow(['⌘', '+ / - / 0'], ['单独缩放当前鼠标点击席位面板的字体大小（⌘0 复位）', 'Zoom font size of the focused pane (⌘0 reset)']),
+      kbdRow(['⌘', '+ / - / 0'], ['按分屏独立缩放对话内容与底部额度条（⌘0 复位）', 'Per-pane zoom scaling both content and bottom quota bar (⌘0 reset)']),
       kbdRow(['↑ / ↓'], ['在当前分屏输入框调出上一条 / 下一条历史指令', 'Recall previous / next command in the active pane input']),
-      kbdRow(['Enter'], ['向当前所在分屏发送指令（Shift+Enter 换行；输 /clear 秒清本屏）', 'Send prompt to the focused pane (Shift+Enter for newline; /clear resets pane)']),
+      kbdRow(['Enter'], ['向当前分屏发送指令（Shift+Enter 换行；`/clear` 插入软重置分隔线，清空上下文并保留历史）', 'Send to focused pane (Shift+Enter newline; `/clear` soft-resets context while keeping history)']),
       kbdRow(['Esc'], ['退出单席放大精读 / 关闭抽屉或命令面板', 'Unzoom pane / Close drawer or palette'])),
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['配套终端 CLI 常用命令（同一个 tongtou 二进制）', 'Companion Terminal CLI Commands']),
       el('pre', 'code-block small',
-        'tongtou --help                        # 查看全部 13 项 CLI 子命令说明\n' +
+        'tongtou --help                        # 查看全部 CLI 子命令说明\n' +
         'tongtou web --open --locale zh-CN     # 启动本机 17788 可视化一窗三屏\n' +
-        'tongtou trio                          # 启动终端 tmux 版一窗三屏 (AGY+Grok+Codex)\n' +
+        'tongtou trio                          # 启动原生 iTerm2/tmux 三屏 (AGY + Grok 4.7 medium + Codex)\n' +
+        'tongtou blade --mode audit --diff     # 按需唤起第 4 屏 Claude 浓缩冷眼审计\n' +
+        'tongtou bus status                    # 检查多向 pkg/protocol.Envelope 通信总线\n' +
+        'tongtou update --check                # 双源 Ed25519 验签自升级检查\n' +
         'tongtou demo                          # 60 秒离线四项密码学与防自审自证\n' +
         'tongtou seats                         # 只读扫描本机 5 大 CLI 与 10 大 API 预设\n' +
         'tongtou redact --file note.txt        # 终端脱敏过滤密钥与本机私有路径\n' +

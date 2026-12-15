@@ -478,8 +478,8 @@ export function buildSeatPane(spec, deps) {
     }
     if (isClearCommandText(txt)) {
       if (uiState.busy) await uiState.stopOnlyThisSeat();
-      await runner.tryHandleLocalCommand(txt, spec.role);
       clearPaneInput();
+      await runner.tryHandleLocalCommand(txt, spec.role);
       return;
     }
     const useConverge = spec.role === 'lead' && state.mode !== 'solo' && Boolean(state.convergeMode);

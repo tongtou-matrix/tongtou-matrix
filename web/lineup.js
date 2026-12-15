@@ -62,10 +62,13 @@ export function createLineupController(ctx, hooks) {
       return (m?.label || cur.route || role).replace(/\s*\([^)]*\)\s*/g, '').trim();
     };
     const summary = flagship
-      ? ['默认三席：AGY 统筹/前端 · Grok 4.7 架构复审 · Codex 后端/攻防', 'Default Trio: AGY Lead/Frontend · Grok 4.7 Arch Review · Codex Backend/Sec']
+      ? [
+          '默认阵容：AGY 统筹/前端 · Grok 4.7 架构复审 · Codex 后端/安全 ＋ 扩展屏 AGY 内置 Claude 规划/终审',
+          'Default Lineup: AGY Lead/Frontend · Grok 4.7 Architecture · Codex Backend/Security + Ext. AGY Built-in Claude Plan/Audit'
+        ]
       : [
-          `当前三席：${shortLabel('lead')} 统筹/前端 · ${shortLabel('deputy_a')} 架构复审 · ${shortLabel('deputy_b')} 后端/攻防`,
-          `Active Trio: ${shortLabel('lead')} Lead/Frontend · ${shortLabel('deputy_a')} Arch · ${shortLabel('deputy_b')} Backend/Sec`
+          `当前阵容：${shortLabel('lead')} 统筹 · ${shortLabel('deputy_a')} 架构复审 · ${shortLabel('deputy_b')} 工程/安全 ＋ 扩展屏 ${shortLabel('blade')} 规划/终审`,
+          `Active Lineup: ${shortLabel('lead')} Lead · ${shortLabel('deputy_a')} Architecture · ${shortLabel('deputy_b')} Engineering/Sec + Ext. ${shortLabel('blade')} Plan/Audit`
         ];
     const more = el('button', 'duty-more-btn', ['查看分工 ›', 'View Duties ›']);
     more.type = 'button';

@@ -1874,8 +1874,9 @@ html, body {
   flex-wrap: wrap;
   gap: 8px;
   margin: 2px auto 10px;
-  padding: 5px 12px;
-  border-radius: 999px;
+  padding: 6px 14px;
+  border-radius: 14px;
+  max-width: 100%;
   border: 1px solid var(--border);
   background: var(--bg-elev);
   font-size: 0.87em;

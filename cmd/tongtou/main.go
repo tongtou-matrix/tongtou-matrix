@@ -126,6 +126,8 @@ func run(args []string) int {
 		err = runBus(args[1:])
 	case "blade":
 		err = runBlade(args[1:])
+	case "peer":
+		err = runPeerCLI(args[1:])
 	case "update":
 		err = runUpdate(args[1:])
 	default:

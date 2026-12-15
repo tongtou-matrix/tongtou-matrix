@@ -147,11 +147,12 @@ function gradeMeta(grade, activeSeats, models) {
     return { cls: 'is-demo', text: ['离线演示', 'Offline Demo'] };
   }
   if (grade === 'cross_vendor_independent') {
-    const suffix = vendors.length ? ` · ${vendors.join(' / ')}` : '';
-    return { cls: 'is-good', text: [`${activeSeats.length} 厂独立交叉审` + suffix, `${activeSeats.length} Vendors Independent` + suffix] };
+    const tip = vendors.length ? `${activeSeats.length} 厂独立盲审 · ${vendors.join(' / ')}` : `${activeSeats.length} 厂独立盲审`;
+    const tipEN = vendors.length ? `${activeSeats.length} Vendors Independent · ${vendors.join(' / ')}` : `${activeSeats.length} Vendors Independent`;
+    return { cls: 'is-good', text: [`${activeSeats.length} 厂独立`, `${activeSeats.length} Vendors`], tip: [tip, tipEN] };
   }
   if (grade === 'same_vendor_warning') {
-    return { cls: 'is-warn', text: ['同厂复核 · 建议换不同厂商', 'Same Vendor · Mix providers'] };
+    return { cls: 'is-warn', text: ['同厂告警', 'Same Vendor'], tip: ['同厂复核 · 建议切换不同厂商防自审', 'Same Vendor · Mix providers to avoid self-review'] };
   }
   return { cls: 'is-warn', text: ['多席辅助', 'Assisted Multi-Seat'] };
 }
@@ -334,14 +335,6 @@ export function createWorkbench(ctx) {
   localize(btnGit, 'title', ['查看或切换当前项目目录与未提交 Git 代码差异', 'Inspect active workspace and uncommitted Git diff']);
   btnGit.onclick = () => ctx.drawer.open('workspace');
 
-  const btnThemeTop = el('button', 'tool-btn');
-  btnThemeTop.type = 'button';
-  localize(btnThemeTop, 'title', ['切换屏幕颜色主题（黑曜暗色 / 极简亮色 / 护眼莫兰迪）', 'Switch color theme (Obsidian / Daylight / Morandi)']);
-  btnThemeTop.onclick = () => ctx.cycleTheme?.();
-  ctx.onThemeSync?.(cur => {
-    btnThemeTop.replaceChildren(icon(cur.icon), el('span', '', cur.name));
-  });
-
   const btnCmdK = el('button', 'tool-btn cmdk-btn', icon('search'), el('kbd', 'kbd-inline', '⌘K'));
   btnCmdK.type = 'button';
   localize(btnCmdK, 'title', ['全局命令面板 (⌘K)', 'Command Palette (⌘K)']);
@@ -415,9 +408,8 @@ export function createWorkbench(ctx) {
       btnNewWin,
       lineup.button,
       lampPill,
-      phaseBar,
-      lifecycle.pill),
-    el('div', 'toolbar-right', btnCross, btnSynth, btnSeal, btnExport, btnGit, btnThemeTop, btnCmdK, btnHelp)
+      phaseBar),
+    el('div', 'toolbar-right', btnCross, btnSeal, btnExport, btnGit, btnCmdK, btnHelp)
   );
 
   function updateLamp(gradeOverride = '') {
@@ -426,6 +418,7 @@ export function createWorkbench(ctx) {
     const info = gradeMeta(g, allActive, ctx.models);
     lampPill.className = 'lamp-pill ' + info.cls;
     lampText.replaceChildren(el('span', '', info.text));
+    if (info.tip) localize(lampPill, 'title', info.tip);
   }
 
   // --- Stage & Draggable Resizer ---
@@ -1518,7 +1511,12 @@ export function createWorkbench(ctx) {
     if (mode === 'solo') {
       return { seats: single, pipeline: 'blind', teamBroadcast: false };
     }
-    const teamWideRe = /(你们三(?:个|位|人|席)?|你们仨|咱们三(?:个|位|人|席)?|三(?:席|位|屏)(?:一起|共同|联合|协同)|大家一起|一起帮我|(?:共同|联合|协同)(?:审查|盲审|评审|讨论)|all\s+(?:3|three)\s+seats|(?:^|\s)@(?:全部|all)(?=\s|$|[，,。.!！?？]))/i;
+    // When Lead is a local agentic CLI (cli:agy / cli:claude / cli:grok / cli:codex),
+    // Lead holds the live 'tongtou peer' bridge and coordinates right-hand blind reviews or teammate greetings directly!
+    if (fromRole === 'lead' && (seatConfig.lead?.route || '').startsWith('cli:')) {
+      return { seats: single, pipeline: 'blind', teamBroadcast: false };
+    }
+    const teamWideRe = /(你们三(?:个|位|人|席)?|你们仨|咱们三(?:个|位|人|席)?|你和(?:他俩|他们俩|他们)|三(?:席|位|屏)(?:一起|共同|联合|协同)|大家一起|一起帮我|(?:共同|联合|协同)(?:审查|盲审|评审|讨论)|all\s+(?:3|three)\s+seats|(?:^|\s)@(?:全部|all)(?=\s|$|[，,。.!！?？]))/i;
     if (teamWideRe.test(text)) {
       const allRoles = activeRoles();
       return {
@@ -1660,6 +1658,15 @@ export function createWorkbench(ctx) {
 
     const cleanupTimers = () => Object.values(timers).forEach(clearInterval);
 
+    const peerSeats = (seats.length === 1 && mode !== 'solo')
+      ? activeRoles().filter(r => r !== seats[0].role).map(r => ({
+          role: r,
+          route: seatConfig[r].route,
+          model: seatConfig[r].model || '',
+          effort: seatConfig[r].effort || ''
+        }))
+      : [];
+
     try {
       await apiStream('/stream', {
         thread_id: tid,
@@ -1672,7 +1679,8 @@ export function createWorkbench(ctx) {
         attach_diff: attachDiff,
         files: filesToSend,
         locale: document.documentElement.lang,
-        seats
+        seats,
+        peer_seats: peerSeats
       }, {
         meta: info => {
           currentThreadId = info.thread_id || currentThreadId;
@@ -1705,6 +1713,10 @@ export function createWorkbench(ctx) {
             startSeatBlock(ev.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique');
           } else if (ev.phase === 'verdict') {
             startSeatBlock('lead', t('第三阶 · 口径 A 无异议综合定盘', 'Phase 3 · Caliber-A Synthesis'), 'is-synthesis');
+          } else if (ev.phase === 'peer' && paneUI[ev.role]) {
+            if (ev.prompt) appendUserBubble(ev.role, ev.prompt);
+            const effTag = ev.effort ? ` (${ev.effort})` : '';
+            startSeatBlock(ev.role, `${ev.label || ev.route} · ${ev.model || ''}${effTag}`);
           }
         },
         delta: ev => {
@@ -1768,10 +1780,10 @@ export function createWorkbench(ctx) {
       if (err?.name !== 'AbortError') notify(err.translations || err.message, true);
     } finally {
       cleanupTimers();
-      for (const st of seats) {
-        if (paneUI[st.role]) {
-          paneUI[st.role].soloAbort = null;
-          paneUI[st.role].setBusy(false);
+      for (const r of new Set([...seats.map(s => s.role), ...Object.keys(blocks)])) {
+        if (paneUI[r]) {
+          paneUI[r].soloAbort = null;
+          paneUI[r].setBusy(false);
         }
       }
       for (const blk of Object.values(blocks)) blk.mdBody.classList.remove('is-streaming');

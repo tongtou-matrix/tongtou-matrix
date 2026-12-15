@@ -431,8 +431,7 @@ html, body {
   background: var(--bg-pane);
   color: var(--text-soft);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 .lamp-dot {
   width: 7px;

@@ -26,12 +26,13 @@ import (
 )
 
 type webApp struct {
-	state    *localState
-	worktree string
-	runs     *runSession
-	studio   *studioState
-	token    string
-	locale   string
+	state      *localState
+	worktree   string
+	runs       *runSession
+	studio     *studioState
+	token      string
+	locale     string
+	listenAddr string
 }
 
 func loopbackHost(host string) bool {
@@ -187,6 +188,12 @@ func (a *webApp) handler() http.Handler {
 		}
 		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			static.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/api/v1/peer/dispatch" {
+			w.Header().Set("Cache-Control", "no-store")
+			r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+			a.servePeerDispatch(w, r)
 			return
 		}
 
@@ -407,6 +414,7 @@ func runWeb(args []string) error {
 }
 
 func serveWorkbench(app *webApp, listener net.Listener) error {
+	app.listenAddr = listener.Addr().String()
 	server := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 func TestResolveAGYModelSlugNoEffortConflict(t *testing.T) {
@@ -318,5 +323,73 @@ func TestStaleSessionErrDoesNotMatchModelNotFoundAndSSEErrorWithoutMessageFails(
 		}
 	}); err != nil || got.String() != "ok" {
 		t.Fatalf("expected clean stream ok, got %q err=%v", got.String(), err)
+	}
+}
+
+func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
+	stateDir := testStateDir(t)
+	workDir := t.TempDir()
+	app, err := newConfiguredWebApp("zh-CN", stateDir, workDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.listenAddr = "127.0.0.1:17788"
+
+	sseRec := httptest.NewRecorder()
+	sse := &sseWriter{w: sseRec, flush: sseRec}
+	byRoute := map[string]studioModel{}
+	for _, m := range app.studio.models() {
+		byRoute[m.Route] = m
+	}
+	reqSpec := streamRequest{
+		Mode:   "trio",
+		Prompt: "Say hello to peers",
+		Seats:  []streamSeatReq{{Role: "lead", Route: "cli:agy"}},
+		PeerSeats: []streamSeatReq{
+			{Role: "deputy_a", Route: "sim:offline"},
+			{Role: "deputy_b", Route: "sim:offline"},
+		},
+	}
+	bridge := app.maybeOpenLeadPeerBridge(context.Background(), sse, "th-peertest01", "run-peer01", "zh-CN", workDir, reqSpec, byRoute, map[string][]chatMessage{})
+	if bridge == nil {
+		t.Fatal("expected non-nil peerBridge for cli:agy lead")
+	}
+	defer app.closeLeadPeerBridge(bridge)
+
+	// 1. Unauthorized token must get 401
+	unauthReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","task":"hi"}`))
+	unauthReq.Host = "127.0.0.1:17788"
+	unauthW := httptest.NewRecorder()
+	app.handler().ServeHTTP(unauthW, unauthReq)
+	if unauthW.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bridge token, got %d", unauthW.Code)
+	}
+
+	// 2. Browser Origin header must be blocked (403)
+	origReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","task":"hi"}`))
+	origReq.Host = "127.0.0.1:17788"
+	origReq.Header.Set("Origin", "http://127.0.0.1:17788")
+	origReq.Header.Set("X-Tongtou-Peer-Token", bridge.secret)
+	origW := httptest.NewRecorder()
+	app.handler().ServeHTTP(origW, origReq)
+	if origW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when browser Origin present, got %d", origW.Code)
+	}
+
+	// 3. Valid CLI peer dispatch runs deputy_a & deputy_b live over SSE and merges results
+	validReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","mode":"blind","task":"Check architecture"}`))
+	validReq.Host = "127.0.0.1:17788"
+	validReq.Header.Set("X-Tongtou-Peer-Token", bridge.secret)
+	validW := httptest.NewRecorder()
+	app.handler().ServeHTTP(validW, validReq)
+	if validW.Code != http.StatusOK {
+		t.Fatalf("peer dispatch failed: %d %s", validW.Code, validW.Body.String())
+	}
+	mergedSeats, mergedEnvs := bridge.mergeIntoTurn([]threadSeatTurn{{Role: "lead", Status: "done"}}, []protocol.Envelope{})
+	if len(mergedSeats) != 3 || len(mergedEnvs) < 4 {
+		t.Fatalf("expected 3 merged seats and >=4 envelopes, got seats=%d envs=%d", len(mergedSeats), len(mergedEnvs))
+	}
+	if !strings.Contains(sseRec.Body.String(), `"phase":"peer"`) {
+		t.Fatalf("expected live SSE peer phase events, got %s", sseRec.Body.String()[:min(300, sseRec.Body.Len())])
 	}
 }

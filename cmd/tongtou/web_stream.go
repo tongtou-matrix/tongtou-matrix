@@ -34,6 +34,7 @@ type streamRequest struct {
 	Files      []string        `json:"files,omitempty"`
 	Locale     string          `json:"locale,omitempty"`
 	Seats      []streamSeatReq `json:"seats"`
+	PeerSeats  []streamSeatReq `json:"peer_seats,omitempty"`
 }
 
 type sseWriter struct {
@@ -216,6 +217,10 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		sse.send("envelope", env)
 	}
 
+	peerBridge := a.maybeOpenLeadPeerBridge(r.Context(), sse, threadID, runID, locale, workDir, in, byRoute, priorByRole)
+	if peerBridge != nil {
+		defer a.closeLeadPeerBridge(peerBridge)
+	}
 	results := make([]threadSeatTurn, len(in.Seats))
 	var wg sync.WaitGroup
 	for i, seat := range in.Seats {
@@ -238,20 +243,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm})
 			var outBuf, reasonBuf strings.Builder
 			reportedTokens := 0
-			err := a.execSeatStream(seatCtx, seatExecSpec{
-				ThreadID:   threadID,
-				Role:       seat.Role,
-				Route:      seat.Route,
-				Model:      mdl,
-				Effort:     eff,
+			execSpec := seatExecSpec{
+				ThreadID: threadID, Role: seat.Role, Route: seat.Route, Model: mdl, Effort: eff,
 				OnUsage:    func(inTok, outTok int) { reportedTokens = max(reportedTokens, inTok+outTok) },
 				System:     roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
-				Prompt:     seatPrompt,
-				History:    priorByRole[seat.Role],
-				Permission: effPerm,
-				WorkDir:    workDir,
-				Locale:     locale,
-			}, func(chunk string, reasoning bool) {
+				Prompt:     seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
+			}
+			peerBridge.augmentLeadSpec(a.listenAddr, &execSpec)
+			err := a.execSeatStream(seatCtx, execSpec, func(chunk string, reasoning bool) {
 				const maxSeatBytes = 2 << 20
 				if reasoning {
 					if reasonBuf.Len() < maxSeatBytes {
@@ -276,18 +275,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			results[i] = threadSeatTurn{
-				Role:      seat.Role,
-				Route:     seat.Route,
-				Label:     m.Label,
-				Model:     mdl,
-				Effort:    eff,
-				Provider:  m.Provider,
-				Status:    status,
-				Reasoning: reasonBuf.String(),
-				Output:    outBuf.String(),
-				Error:     errMsg,
-				ElapsedMS: elapsed,
-				Tokens:    reportedTokens,
+				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
+				Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed, Tokens: reportedTokens,
 			}
 			if status == "done" && outBuf.Len() > 0 {
 				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", outBuf.String()); ok {
@@ -303,6 +292,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
+	results, initEnvelopes = peerBridge.mergeIntoTurn(results, initEnvelopes)
 
 	complete := true
 	for _, sr := range results {

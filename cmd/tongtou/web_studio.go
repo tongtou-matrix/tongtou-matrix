@@ -35,6 +35,7 @@ type studioState struct {
 	seatCancels      map[string]context.CancelFunc
 	activeThreadRuns map[string]int
 	swapBriefs       map[string]string
+	peerBridges      map[string]*peerBridgeSession
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
@@ -64,6 +65,7 @@ func newStudioState(worktree, stateDir string) *studioState {
 		seatCancels:      make(map[string]context.CancelFunc),
 		activeThreadRuns: make(map[string]int),
 		swapBriefs:       make(map[string]string),
+		peerBridges:      make(map[string]*peerBridgeSession),
 	}
 	st.loadThreadsFromDisk()
 	return st

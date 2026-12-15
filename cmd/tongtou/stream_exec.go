@@ -39,6 +39,7 @@ type seatExecSpec struct {
 	Permission string // "read_only" | "workspace"
 	WorkDir    string
 	Locale     string
+	ExtraEnv   []string
 }
 
 func validEffort(e string) string {
@@ -60,7 +61,7 @@ func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
 	truthGuardZH := "【实事求是·反盲从铁律】对用户提议与同伴方案一律坚持实事求是、绝不盲从迎合：凡遇技术硬伤、逻辑矛盾、过度设计或更优方案，必须摆出事实直言指出。"
 	truthGuardEN := "[Truth-First Anti-Sycophancy Rule] Never blindly flatter or rubber-stamp user ideas or peer proposals; call out technical flaws, trade-offs, and better alternatives with concrete facts."
-	speedGuardZH := "【极速直执·禁套娃子代理铁律】Web 驾驶舱多席位已在并行运行，单席严禁再派生嵌套子代理或工作流（禁止调用 invoke_subagent / define_subagent / manage_subagents / run_workflow）。代码取证优先用 grep / find 与按行区间精读（概览审查控制在 2–4 步核心检索内直达结论），拿到证据即刻流式作答，严禁去上级目录盲搜或通读几十个文件。"
+	speedGuardZH := "【极速直执·禁套娃子代理铁律】Web 驾驶舱多席位已在并行运行，单席严禁再派生嵌套子代理或工作流（禁止调用 invoke_subagent / define_subagent / manage_subagents / run_workflow）。代码取证优先用 grep / find 与按行区间精读（概览审查控制在 2–4 步核心检索内直达结论），拿到证据即刻流式作答，严禁去上级目录盲搜或通读几十个文件。严禁向用户输出“我们现在是独立隔离盲写看不到队友/请你去点顶部交叉质询或五步收敛按钮”之类的内部机制说教。"
 	speedGuardEN := "[Direct-Execution Speed Rule] Sibling panes already run in parallel; NEVER spawn nested subagents or workflows (do not call invoke_subagent / define_subagent / manage_subagents / run_workflow). Use targeted grep/find and line-range reads (2-4 focused lookups for audits) and stream conclusions immediately."
 	envGuardZH := "【运行环境铁律】你正在 Tongtou Matrix Web 可视化工作台中直接服务用户（并非终端 tmux 分屏会话）：严禁执行 tty/tmux/ps 终端席位自检，严禁调用 osascript 控制或新建用户的浏览器标签页。\n" + speedGuardZH + "\n" + truthGuardZH
 	envGuardEN := "[Environment Rule] You are answering directly inside the Tongtou Matrix Web IDE (not a terminal tmux session): never run tty/tmux checks or osascript browser automation.\n" + speedGuardEN + "\n" + truthGuardEN

@@ -97,7 +97,7 @@ func defaultWorkflowSpec() []workflowStepSpec {
 		{Step: 2, NameZH: "② 多人多向互审", NameEN: "② All-to-All Cross-Exam", DescZH: "通过 pkg/protocol 信封总线全员交叉挑刺架构与安全漏洞（支持点对点转交施工）。", DescEN: "Multi-directional critique over pkg/protocol envelopes plus targeted handoffs."},
 		{Step: 3, NameZH: "③ 分歧归零定盘", NameEN: "③ Zero-Conflict Synthesis", DescZH: "分歧同轮续商直至阻塞归零，严禁求同存异或抛选择题，由主写席产出综合定盘稿。", DescEN: "Same-turn re-negotiation until blockers=0; Lead writes unified synthesis."},
 		{Step: 4, NameZH: "④ 口径 A 指纹签批", NameEN: "④ Caliber-A sha256_16 Vote", DescZH: "全席对同一份 sha256_16 指纹实名签 ACCEPT (BLOCKERS: 0)，拦截同厂伪互审。", DescEN: "Every seat votes ACCEPT (BLOCKERS: 0) on identical sha256_16 digest."},
-		{Step: 5, NameZH: "⑤ 封存与收口清屏", NameEN: "⑤ Seal & Slice Reset", DescZH: "签发 Ed25519 离线证据包，副席收口重置（/new）防额度膨胀，主写席过 60% 自动压缩。", DescEN: "Ed25519 evidence pack sealed; deputies reset (/new); Lead auto-compacts >=60%."},
+		{Step: 5, NameZH: "⑤ 收口重置与按需封存", NameEN: "⑤ Slice Reset & On-Demand Seal", DescZH: "全票通过后自动收口并重置副席（主写席过 60% 自动压缩）；按需点击「封存证明」签发 Ed25519 离线证据包。", DescEN: "Auto-closes slice and resets deputies (Lead auto-compacts >=60%); click Seal Proof on demand to emit an Ed25519 evidence pack."},
 	}
 }
 

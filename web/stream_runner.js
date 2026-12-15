@@ -12,19 +12,18 @@ export function createStreamRunner(deps) {
   } = deps;
 
   function abortAllStreams() {
-    if (state.activeMasterRun) {
-      state.activeMasterRun.ctrl.abort();
-      state.activeMasterRun = null;
-    }
+    if (state.activeMasterRun) { state.activeMasterRun.ctrl.abort(); state.activeMasterRun = null; }
     state.masterAbortCtrl = null;
     state.masterStreaming = false;
-    for (const spec of SEAT_SPECS) {
-      if (state.paneUI[spec.role]?.busy) state.paneUI[spec.role].stopOnlyThisSeat();
-    }
+    for (const spec of SEAT_SPECS) if (state.paneUI[spec.role]?.busy) state.paneUI[spec.role].stopOnlyThisSeat();
   }
 
   let snapshotSeq = 0;
   const clearingSeats = new Map();
+  let pendingEvictionResync = null;
+  const markPendingEvictionResync = (tid, gen) => {
+    if (tid && gen === state.threadGeneration && tid === state.currentThreadId) pendingEvictionResync = { threadId: tid, gen };
+  };
 
   function paneReplayHooks() {
     return {
@@ -43,8 +42,13 @@ export function createStreamRunner(deps) {
     const prevLen = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0, opts.expectedCount || 0);
     const hasRun = !opts.runId || (snap.turns || []).some(turn => turn.run_id === opts.runId);
     const shrank = snapLen < prevLen;
-    if ((opts.forceResync || (shrank && opts.allowEvictionResync)) && hasRun) {
-      if (opts.hasOtherBusy?.()) return 'superseded';
+    const deferredMatch = pendingEvictionResync?.threadId === expectedThreadId && pendingEvictionResync?.gen === expectedGen;
+    if ((opts.forceRender || opts.forceResync || deferredMatch || (shrank && opts.allowEvictionResync)) && hasRun) {
+      if (opts.hasOtherBusy?.()) {
+        markPendingEvictionResync(expectedThreadId, expectedGen);
+        return 'superseded';
+      }
+      if (deferredMatch) pendingEvictionResync = null;
       applyThreadPanes(snap, state, paneReplayHooks());
       return 'synced';
     }
@@ -56,13 +60,19 @@ export function createStreamRunner(deps) {
 
   const anySeatRunning = () => SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy)) || Boolean(state.activeMasterRun) || state.masterStreaming;
 
+  async function flushPendingEvictionResync() {
+    if (anySeatRunning() || !pendingEvictionResync) return;
+    const p = pendingEvictionResync;
+    if (p.threadId !== state.currentThreadId || p.gen !== state.threadGeneration) { pendingEvictionResync = null; return; }
+    await syncAuthoritativeThread(p.gen, p.threadId, { forceRender: true, hasOtherBusy: anySeatRunning });
+  }
+
   async function syncAfterStepClosed(tid, expectedGen, roles, rIdx, threadOverride = null) {
     const prevCount = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
     const evicted = typeof rIdx === 'number' && rIdx < prevCount;
     if (evicted && tid) {
-      const status = anySeatRunning()
-        ? 'superseded'
-        : await syncAuthoritativeThread(expectedGen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning });
+      if (anySeatRunning()) { markPendingEvictionResync(tid, expectedGen); return; }
+      const status = await syncAuthoritativeThread(expectedGen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning });
       if (status === 'synced' || status === 'superseded') return;
       if (expectedGen !== state.threadGeneration || tid !== state.currentThreadId) return;
     } else if (expectedGen !== state.threadGeneration || (tid && tid !== state.currentThreadId)) {
@@ -77,6 +87,7 @@ export function createStreamRunner(deps) {
     ctx.invalidateNav?.();
     state.threadGeneration++;
     clearingSeats.clear();
+    pendingEvictionResync = null;
     state.activeWsSwitchSeq = 0;
     state.worktreeRestoreFailed = '';
     state.workspaceSwitching = false;
@@ -145,16 +156,21 @@ export function createStreamRunner(deps) {
         }
         let resyncStatus = 'skipped';
         if (evicted && tid) {
-          resyncStatus = anySeatRunning()
-            ? 'superseded'
-            : await syncAuthoritativeThread(gen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning });
-          if (resyncStatus === 'superseded') return true;
+          if (anySeatRunning()) {
+            markPendingEvictionResync(tid, gen);
+            resyncStatus = 'deferred';
+          } else {
+            resyncStatus = await syncAuthoritativeThread(gen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning });
+            if (resyncStatus === 'superseded') return true;
+          }
         }
         if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
         state.paneUI[targetRole].lastText = '';
         state.paneUI[targetRole].statusBadge.textContent = '';
         state.paneUI[targetRole].statusBadge.className = 'pane-timer';
-        if (resyncStatus !== 'synced') appendContextResetDivider(state.paneUI, targetRole, resetTurnIdx, { appendOnly: evicted });
+        if (resyncStatus !== 'synced' && resyncStatus !== 'deferred') {
+          appendContextResetDivider(state.paneUI, targetRole, resetTurnIdx, { appendOnly: evicted });
+        }
         notify([`已重置 ${sp?.short[0] || targetRole} 上下文（以上历史保留仅供回看，0 Token）`, `Reset ${sp?.short[1] || targetRole} context (history kept for review, 0 tokens)`]);
         return true;
       } finally {
@@ -214,10 +230,7 @@ export function createStreamRunner(deps) {
       return;
     }
 
-    const unready = seats.find(s => {
-      const m = ctx.models.find(x => x.route === s.route);
-      return m && !m.ready;
-    });
+    const unready = seats.find(s => { const m = ctx.models.find(x => x.route === s.route); return m && !m.ready; });
     if (unready) {
       const m = ctx.models.find(x => x.route === unready.route);
       opts.restoreOnEarlyFail?.();
@@ -249,20 +262,13 @@ export function createStreamRunner(deps) {
     let lastVoteInfo = null;
     let evictedDuringTurn = false;
 
-    const resolveEntry = ev => {
-      if (ev?.exec_id && execEntries.has(ev.exec_id)) {
-        return execEntries.get(ev.exec_id);
-      }
-      return activeExecByRole[ev?.role] || null;
-    };
+    const resolveEntry = ev => (ev?.exec_id && execEntries.has(ev.exec_id)) ? execEntries.get(ev.exec_id) : (activeExecByRole[ev?.role] || null);
 
     const startSeatBlock = (role, label = '', variant = '', isPrimaryCaller = false, execId = '') => {
       const ui = state.paneUI[role];
       if (!ui) return false;
       const curActive = activeExecByRole[role];
-      if (!isPrimaryCaller && ui.busy && ui.ownerToken !== curActive?.tok) {
-        return false;
-      }
+      if (!isPrimaryCaller && ui.busy && ui.ownerToken !== curActive?.tok) return false;
       if (curActive?.timer) clearInterval(curActive.timer);
       const tok = ++state.execTokenSeq;
       const blk = createAssistantBlock(state.paneUI, role, label, variant, turnIdx);
@@ -272,12 +278,8 @@ export function createStreamRunner(deps) {
       ui.statusBadge.textContent = '0.0s';
       ui.claimBusy(tok, thisRunId, isPrimaryCaller && seats.length === 1 ? localAbort : null, execId);
       const timer = setInterval(() => {
-        if (ui.ownerToken !== tok) {
-          clearInterval(timer);
-          return;
-        }
-        const s = ((performance.now() - t0) / 1000).toFixed(1);
-        ui.statusBadge.textContent = s + 's';
+        if (ui.ownerToken !== tok) { clearInterval(timer); return; }
+        ui.statusBadge.textContent = ((performance.now() - t0) / 1000).toFixed(1) + 's';
       }, 100);
       const entry = { role, tok, blk, timer, execId };
       activeExecByRole[role] = entry;
@@ -297,10 +299,7 @@ export function createStreamRunner(deps) {
 
     const peerSeats = (seats.length === 1 && state.mode !== 'solo')
       ? activeRoles().filter(r => r !== seats[0].role && !state.paneUI[r]?.busy).map(r => ({
-          role: r,
-          route: state.seatConfig[r].route,
-          model: state.seatConfig[r].model || '',
-          effort: state.seatConfig[r].effort || ''
+          role: r, route: state.seatConfig[r].route, model: state.seatConfig[r].model || '', effort: state.seatConfig[r].effort || ''
         }))
       : [];
 
@@ -308,18 +307,9 @@ export function createStreamRunner(deps) {
 
     try {
       await apiStream('/stream', {
-        thread_id: tid,
-        worktree: ctx.workspace?.path || '',
-        prompt: promptText,
-        mode: state.mode,
-        pipeline,
-        permission: effectivePerm,
-        redact: true,
-        attach_diff: false,
-        files: filesToSend,
-        locale: document.documentElement.lang,
-        seats,
-        peer_seats: peerSeats
+        thread_id: tid, worktree: ctx.workspace?.path || '', prompt: promptText,
+        mode: state.mode, pipeline, permission: effectivePerm, redact: true, attach_diff: false,
+        files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats
       }, {
         meta: info => {
           if (gen !== state.threadGeneration) return;
@@ -527,6 +517,7 @@ export function createStreamRunner(deps) {
         state.masterAbortCtrl = null;
         syncSeatLockStates();
       }
+      await flushPendingEvictionResync();
     }
   }
 
@@ -570,6 +561,7 @@ export function createStreamRunner(deps) {
   async function loadThread(thread) {
     const gen = ++state.threadGeneration;
     clearingSeats.clear();
+    pendingEvictionResync = null;
     abortAllStreams();
     state.currentThreadId = thread.id;
     state.currentThreadObj = thread;

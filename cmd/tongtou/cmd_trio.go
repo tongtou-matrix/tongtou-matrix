@@ -276,10 +276,14 @@ func runTrio(args []string) error {
 	return launchTmuxTrio(plan, *rawMode || contMode)
 }
 
-// preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a deputy seat
-// with immutable @tongtou_session watermarks and a live 10-second bottom quota status bar.
-func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan) error {
-	out, err := exec.Command(tmuxPath, "new-session", "-d", "-s", subSession, "-c", worktree, pane.Command).CombinedOutput()
+// preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a seat with
+// immutable @tongtou_session watermarks and a live 10-second bottom quota status bar.
+func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan, deferLaunch bool) error {
+	args := []string{"new-session", "-d", "-s", subSession, "-c", worktree}
+	if !deferLaunch {
+		args = append(args, pane.Command)
+	}
+	out, err := exec.Command(tmuxPath, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tmux seat %s init failed: %s", pane.Role, strings.TrimSpace(string(out)))
 	}
@@ -324,24 +328,24 @@ func launchITerm2NativeTrio(plan trioPlan, rawMode, contMode, reusedLive bool) e
 	}
 	var rightTopExec, rightBotExec string
 	var subSessions []string
+	var deferredSeats []trioDeferredSeat
 	subMap := map[string]string{}
 	canTmux := plan.TmuxInstalled && plan.TmuxPath != "" && !strings.ContainsAny(plan.TmuxPath, " \"'")
 	if canTmux {
-		sessA := plan.Session + "-a"
-		sessB := plan.Session + "-b"
+		sessA, sessB := plan.Session+"-a", plan.Session+"-b"
 		if reusedLive {
 			subMap["deputy_a"], subMap["deputy_b"] = sessA, sessB
 			rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
 			rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
 		} else {
-			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessA, plan.Worktree, plan.Panes[1]); err == nil {
-				subSessions = append(subSessions, sessA)
-				subMap["deputy_a"] = sessA
+			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessA, plan.Worktree, plan.Panes[1], true); err == nil {
+				subSessions, subMap["deputy_a"] = append(subSessions, sessA), sessA
+				deferredSeats = append(deferredSeats, trioDeferredSeat{Session: sessA, Command: plan.Panes[1].Command})
 				rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
 			}
-			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessB, plan.Worktree, plan.Panes[2]); err == nil {
-				subSessions = append(subSessions, sessB)
-				subMap["deputy_b"] = sessB
+			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessB, plan.Worktree, plan.Panes[2], true); err == nil {
+				subSessions, subMap["deputy_b"] = append(subSessions, sessB), sessB
+				deferredSeats = append(deferredSeats, trioDeferredSeat{Session: sessB, Command: plan.Panes[2].Command})
 				rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
 			}
 		}
@@ -392,6 +396,7 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		}
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
+	waitAndLaunchTmuxSeats(plan.TmuxPath, deferredSeats)
 
 	projTitle := plan.Title
 	if projTitle == "" {
@@ -411,19 +416,18 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 	if contMode {
 		leadArgs = trioSeatContinueArgs(leadPane.CLI)
 	} else {
-		brief := buildTrioLeadBrief(plan, subMap)
 		baseArgs, _ := trioSeatDefaultArgs(leadPane.CLI)
-		leadArgs, prePrint = trioLeadArgsWithBrief(leadPane.CLI, baseArgs, brief, rawMode)
+		leadArgs, prePrint = trioLeadArgsWithBrief(leadPane.CLI, baseArgs, buildTrioLeadBrief(plan, subMap), rawMode)
 	}
 	if prePrint {
 		_ = runTrioVerifyLive(plan.Session, false)
 	}
-	// If Lead is not AGY (which renders its own native statusLine), wrap Lead in a 1-pane tmux session
-	// so ANY Lead model (Claude / Codex / Grok / Qwen / Kimi) ALSO gets a live bottom quota display bar!
+	// Wrap non-AGY Lead in a 1-pane tmux session for a live bottom quota bar.
 	if sessLead := subMap["lead"]; sessLead != "" {
 		leadPane.Command = fmt.Sprintf("env TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
 			shellSingleQuote(plan.Session), formatShellArgs(leadPane.CLI, leadArgs))
-		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessLead, plan.Worktree, leadPane); err == nil {
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessLead, plan.Worktree, leadPane, true); err == nil {
+			go waitAndLaunchTmuxSeats(plan.TmuxPath, []trioDeferredSeat{{Session: sessLead, Command: leadPane.Command}})
 			att := exec.Command(plan.TmuxPath, "attach-session", "-t", sessLead)
 			att.Stdin, att.Stdout, att.Stderr = os.Stdin, os.Stdout, os.Stderr
 			return att.Run()
@@ -431,11 +435,7 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 	}
 	cmd := exec.Command(leadPane.BinaryPath, leadArgs...)
 	cmd.Dir = plan.Worktree
-	cmd.Env = append(os.Environ(),
-		"AGY_CLI_AUTO_COMPACT_OVERRIDE=60%",
-		"TONGTOU_BUS_SESSION="+plan.Session,
-		"TONGTOU_SEAT=lead",
-	)
+	cmd.Env = append(os.Environ(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "TONGTOU_BUS_SESSION="+plan.Session, "TONGTOU_SEAT=lead")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

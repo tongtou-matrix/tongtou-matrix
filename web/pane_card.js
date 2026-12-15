@@ -198,7 +198,9 @@ export function buildSeatPane(spec, deps) {
     const m = ctx.models.find(x => x.route === cur.route);
     const v = (m?.variants || []).find(x => x.id === cur.model);
     const modelLabel = v?.label || cur.model || m?.label || cur.route;
-    paneModeTag.textContent = cur.effort ? `${modelLabel} · ${cur.effort}` : modelLabel;
+    const modeLabel = cur.effort ? `${modelLabel} · ${cur.effort}` : modelLabel;
+    paneModeTag.textContent = modeLabel;
+    paneModeTag.title = modeLabel;
   };
 
   const syncControls = () => {

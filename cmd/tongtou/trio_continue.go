@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -92,4 +93,62 @@ func findLatestWorktreeManifest(stateDirOverride, worktree string) *trioSessionM
 		}
 	}
 	return best
+}
+
+type trioDeferredSeat struct {
+	Session string
+	Command string
+}
+
+// waitAndLaunchTmuxSeats waits until an interactive client (iTerm2 split) has attached
+// and the login shell prompt is ready before starting each seat CLI inside the shell.
+// This prevents inline TUI CLIs (notably `codex --no-alt-screen`) from hitting cursor-position
+// / resize races during iTerm2 attach and ensures panes never vanish if a CLI exits.
+func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) {
+	if tmuxPath == "" || len(seats) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, seat := range seats {
+		if seat.Session == "" || strings.TrimSpace(seat.Command) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(s trioDeferredSeat) {
+			defer wg.Done()
+			attachDeadline := time.Now().Add(6 * time.Second)
+			for time.Now().Before(attachDeadline) {
+				out, err := exec.Command(tmuxPath, "list-clients", "-t", s.Session).Output()
+				if err == nil && strings.TrimSpace(string(out)) != "" {
+					break
+				}
+				time.Sleep(120 * time.Millisecond)
+			}
+			promptDeadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(promptDeadline) {
+				capOut, err := exec.Command(tmuxPath, "capture-pane", "-p", "-t", s.Session).Output()
+				if err == nil && shellPromptReady(string(capOut)) {
+					break
+				}
+				time.Sleep(120 * time.Millisecond)
+			}
+			_ = exec.Command(tmuxPath, "send-keys", "-l", "-t", s.Session, "clear && "+s.Command).Run()
+			_ = exec.Command(tmuxPath, "send-keys", "-t", s.Session, "Enter").Run()
+		}(seat)
+	}
+	wg.Wait()
+}
+
+func shellPromptReady(paneText string) bool {
+	for _, line := range strings.Split(paneText, "\n") {
+		trimmed := strings.TrimRight(line, " \t\r")
+		if trimmed == "" {
+			continue
+		}
+		last := trimmed[len(trimmed)-1]
+		if last == '%' || last == '$' || last == '#' || strings.HasSuffix(trimmed, "❯") || strings.HasSuffix(trimmed, "➜") {
+			return true
+		}
+	}
+	return false
 }

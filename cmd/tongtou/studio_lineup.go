@@ -54,39 +54,39 @@ func defaultRoleCharters() []seatRoleCharter {
 	return []seatRoleCharter{
 		{
 			Role: "lead", PositionZH: "左席", PositionEN: "Left Pane",
-			TitleZH: "牵头统帅 · Lead", TitleEN: "Lead Coordinator",
+			TitleZH: "牵头统帅 · 前端主写 · Lead", TitleEN: "Lead Coordinator · Frontend Writer",
 			DefaultRoute: "cli:agy", DefaultModel: "gemini-4-neon", DefaultEffort: "high",
-			DefaultDutyZH:   "AGY 六边形战士牵头：总控拆解刀序、召集多向总线对读、消解分歧签发口径 A sha256_16 定盘综合稿、60% 自动压缩管家（疑难攻坚可同厂升档 Carbon High）。",
-			DefaultDutyEN:   "AGY all-rounder Lead: task decomposition, multi-directional bus orchestration, Caliber-A sha256_16 converged synthesis, 60% auto-compact.",
-			UniversalDutyZH: "全局统筹与分步拆解、召集多向交叉质询、汇总消解全部分歧并产出口径 A sha256_16 定盘综合稿。",
-			UniversalDutyEN: "Task decomposition, multi-directional orchestration, conflict resolution, and Caliber-A sha256_16 synthesis.",
+			DefaultDutyZH:   "AGY 统筹拆步与前端交互/视觉主写（严格单写手互斥）：召集多向总线对读、消解分歧签发口径 A sha256_16 定盘综合稿、60% 自动压缩（疑难攻坚可同厂升档 Carbon High）。",
+			DefaultDutyEN:   "AGY Lead Coordinator & Frontend UI/UX Single-Writer (strict mutex): task decomposition, multi-directional bus orchestration, Caliber-A sha256_16 synthesis, 60% auto-compact.",
+			UniversalDutyZH: "全局统筹与分步拆解、前端交互主写（严格单写手互斥）、召集多向交叉质询、汇总消解全部分歧并产出口径 A sha256_16 定盘综合稿。",
+			UniversalDutyEN: "Task decomposition, frontend single-writer edits, multi-directional orchestration, conflict resolution, and Caliber-A sha256_16 synthesis.",
 		},
 		{
 			Role: "deputy_a", PositionZH: "右上席", PositionEN: "Right-Top Pane",
 			TitleZH: "架构与边界复审 · 审席 A", TitleEN: "Architecture & Boundary · Critic A",
-			DefaultRoute: "cli:grok", DefaultModel: "grok-4.6", DefaultEffort: "medium",
-			DefaultDutyZH:   "Grok 4.6 架构复审官：独立首轮盲审、专挑架构缺陷/协议边界漏洞与过度设计、跨席交叉质询与签票、300k 上下文清屏水位管控。",
-			DefaultDutyEN:   "Grok 4.6 Architecture Reviewer: blind Round-1 critique, protocol/edge-case scrutiny, cross-examination & voting, 300k context watermark.",
-			UniversalDutyZH: "异源跨厂独立盲审，重点挑出架构缺陷、协议边界遗漏与过度设计，开展交叉质询并投 ACCEPT/CONTEST 票。",
-			UniversalDutyEN: "Cross-vendor blind architecture critique, protocol boundary checks, cross-examination, and ACCEPT/CONTEST voting.",
+			DefaultRoute: "cli:grok", DefaultModel: "grok-4.7", DefaultEffort: "medium",
+			DefaultDutyZH:   "Grok 4.7 (medium) 架构与边界复审官：独立盲审、挑架构与协议漏洞、交叉质询签票、300k 水位管控（无论谁主写均参与异源双审）。",
+			DefaultDutyEN:   "Grok 4.7 (medium) Architecture & Boundary Reviewer: independent blind review, architecture/protocol flaw hunting, cross-examination & voting, 300k context watermark (always joins cross-vendor dual review).",
+			UniversalDutyZH: "异源跨厂独立盲审，重点挑出架构缺陷、协议边界漏洞与过度设计，开展交叉质询并投 ACCEPT/CONTEST 票（无论谁主写均参与异源双审）。",
+			UniversalDutyEN: "Cross-vendor blind architecture critique, protocol boundary checks, cross-examination, and ACCEPT/CONTEST voting across every slice.",
 		},
 		{
 			Role: "deputy_b", PositionZH: "右下席", PositionEN: "Right-Bottom Pane",
-			TitleZH: "编码施工与安全把关 · 审席 B", TitleEN: "Code Builder & Security · Reviewer B",
+			TitleZH: "后端主写与攻防复审 · 审席 B", TitleEN: "Backend Writer & Security Critic · Reviewer B",
 			DefaultRoute: "cli:codex", DefaultModel: "gpt-6.3-astra", DefaultEffort: "high",
-			DefaultDutyZH:   "Codex Astra 6.3 编码与安全官：按落盘任务书精准编码落地（支持单写手令牌移交）、单测与竞态/安全边界穿透审查、单步收口 /new 清屏防滚雪球。",
-			DefaultDutyEN:   "Codex Astra 6.3 Builder & Security: surgical code implementation on handoff, race/security boundary audit, post-slice /new reset.",
-			UniversalDutyZH: "具备本机 CLI 工具时可接棒单写手精准编码并做安全/竞态穿透审查；若配置为纯云端 API 则自动锁定为纯代码与安全审查军师。",
-			UniversalDutyEN: "Surgical coding + security audit when backed by a local CLI; automatically locked to advisory code/security review when backed by a cloud API.",
+			DefaultDutyZH:   "Codex GPT-6.3-Astra (high) 后端底层算法/竞态边界主写（接棒单写手互斥施工）与冷眼攻防安全复审、单测竞态穿透、3× 缓存基线与收口重置（前端改动时双审挑刺，后端主写时由 AGY + Grok 双审）。",
+			DefaultDutyEN:   "Codex GPT-6.3-Astra (high) Backend Core/Race Single-Writer (mutex handoff) & cold-eye security/race reviewer, 3x cache baseline & post-slice reset (co-reviews frontend edits; AGY + Grok dual-review backend writes).",
+			UniversalDutyZH: "具备本机 CLI 工具时可接棒后端底层算法/竞态边界单写手施工并做冷眼攻防安全与单测竞态穿透审查；若配置为纯云端 API 则自动锁定为纯代码与安全审查军师。",
+			UniversalDutyEN: "Backend core/race single-writer + cold-eye security/race audit when backed by a local CLI; locked to advisory code/security review when backed by a cloud API.",
 		},
 		{
 			Role: "blade", PositionZH: "左上下第 4 屏", PositionEN: "4th Challenger Pane",
-			TitleZH: "顶层 Plan 与冷眼刀刃 · 第 4 屏", TitleEN: "Top-Level Plan & Cold-Eye Blade",
+			TitleZH: "冷眼刀刃 · 第 4 屏", TitleEN: "Cold-Eye Blade · 4th Pane",
 			DefaultRoute: "cli:agy-claude", DefaultModel: "claude-sonnet-5-5", DefaultEffort: "medium",
-			DefaultDutyZH:   "Claude 好钢用在刀刃专席（默认复用 AGY 内置 Sonnet 5.5 / 顶层 Opus 5.5）：仅在正式顶层 Plan 首稿、疑难架构卡壳与发版安全终审时唤起，喂浓缩上下文一枪成稿。",
-			DefaultDutyEN:   "Claude surgical blade (AGY built-in Sonnet/Opus 5.5): invoked on demand for top-level Plans, hard architectural deadlocks, and final release security sign-off.",
-			UniversalDutyZH: "平时休眠省额度；仅在顶层 Plan 首稿、跨层架构难题与发版前冷眼安全终审时按需开启。",
-			UniversalDutyEN: "Dormant by default to save quota; invoked on demand for top-level Plans and final cold-eye security audits.",
+			DefaultDutyZH:   "Claude Sonnet 5.5 / Opus 5.5 冷眼刀刃（默认复用 AGY 内置额度）：顶层 Plan 首稿、极端疑难架构与发版安全终审按需唤起，喂浓缩上下文一枪成稿。",
+			DefaultDutyEN:   "Claude Sonnet 5.5 / Opus 5.5 Cold-Eye Blade (AGY built-in quota): invoked on demand for top-level Plans, extreme architecture deadlocks, and final release security sign-off.",
+			UniversalDutyZH: "平时休眠省额度；仅在顶层 Plan 首稿、极端疑难架构与发版安全终审时按需唤起。",
+			UniversalDutyEN: "Dormant by default to save quota; invoked on demand for top-level Plans, extreme architecture deadlocks, and final release security sign-off.",
 		},
 	}
 }
@@ -106,16 +106,16 @@ func annotateModelCapabilities(m *studioModel) {
 	switch m.Route {
 	case "cli:agy":
 		m.RecommendedRoles = []string{"lead"}
-		m.RoleTagZH, m.RoleTagEN = "★ 默认左席统帅", "★ Default Lead"
+		m.RoleTagZH, m.RoleTagEN = "★ 默认左席统筹/前端", "★ Default Lead/Frontend"
 	case "cli:grok", "api:xai":
 		m.RecommendedRoles = []string{"deputy_a"}
-		m.RoleTagZH, m.RoleTagEN = "★ 默认右上架构审", "★ Default Arch Critic"
+		m.RoleTagZH, m.RoleTagEN = "★ 默认右上架构复审", "★ Default Arch Critic"
 	case "cli:codex", "api:openai":
 		m.RecommendedRoles = []string{"deputy_b", "lead"}
-		m.RoleTagZH, m.RoleTagEN = "★ 默认右下编码/安全", "★ Default Code/Sec"
+		m.RoleTagZH, m.RoleTagEN = "★ 默认右下后端/攻防", "★ Default Backend/Sec"
 	case "cli:agy-claude":
 		m.RecommendedRoles = []string{"blade", "deputy_a"}
-		m.RoleTagZH, m.RoleTagEN = "★ 默认第4屏Plan/刀刃", "★ Default 4th Blade"
+		m.RoleTagZH, m.RoleTagEN = "★ 默认第4屏冷眼刀刃", "★ Default 4th Blade"
 	case "cli:claude", "api:anthropic":
 		m.RecommendedRoles = []string{"blade", "lead", "deputy_b"}
 		m.RoleTagZH, m.RoleTagEN = "★ Plan/统帅/编码", "★ Plan/Lead/Code"
@@ -156,13 +156,13 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 		ID:      "flagship_default",
 		BadgeZH: "🏆 官方默认旗舰三席（AGY + Grok + Codex）",
 		BadgeEN: "🏆 Default Flagship Trio (AGY + Grok + Codex)",
-		DescZH:  "内置默认三席位置、各自分工表与五步/分步收口工作流：左 AGY 统帅 + 右上 Grok 架构复审 + 右下 Codex 编码安全 + 第4屏内置 Claude 刀刃。",
-		DescEN:  "Canonical Trio positions, division of labor, and 5-step workflow: Left AGY Lead + Right-Top Grok Arch + Right-Bottom Codex Code/Sec + 4th Blade Claude.",
+		DescZH:  "内置默认三席位置、前后端单写手互斥分工表与五步工作流：左 AGY 统筹/前端主写 + 右上 Grok 4.7 架构复审 + 右下 Codex 后端/攻防 + 第4屏 Claude 冷眼刀刃。",
+		DescEN:  "Canonical Trio positions, frontend/backend single-writer charter, and 5-step workflow: Left AGY Lead/Frontend + Right-Top Grok 4.7 Arch + Right-Bottom Codex Backend/Sec + 4th Blade Claude.",
 		Default: true,
 		Ready:   isReady("cli:agy", "cli:grok", "cli:codex"),
 		Seats: []lineupPresetSeat{
 			{Role: "lead", Route: "cli:agy", Model: "gemini-4-neon", Effort: "high"},
-			{Role: "deputy_a", Route: "cli:grok", Model: "grok-4.6", Effort: "medium"},
+			{Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7", Effort: "medium"},
 			{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra", Effort: "high"},
 			{Role: "blade", Route: "cli:agy-claude", Model: "claude-sonnet-5-5", Effort: "medium"},
 		},

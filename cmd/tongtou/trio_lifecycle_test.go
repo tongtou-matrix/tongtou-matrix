@@ -29,7 +29,7 @@ func TestTrioDryRunAndHelp(t *testing.T) {
 	}
 	if !strings.Contains(plan.Panes[0].Command, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%") ||
 		!strings.Contains(plan.Panes[0].Command, "gemini-4-neon-high --effort high") ||
-		!strings.Contains(plan.Panes[1].Command, "grok-4.6 --effort medium") ||
+		!strings.Contains(plan.Panes[1].Command, "grok-4.7 --effort medium") ||
 		!strings.Contains(plan.Panes[2].Command, "gpt-6.3-astra") ||
 		!strings.Contains(plan.Panes[2].Command, "--no-alt-screen") {
 		t.Fatalf("unexpected pane commands: %+v", plan.Panes)
@@ -265,7 +265,7 @@ func TestLineupChartersAndThreeStateSeatSwap(t *testing.T) {
 	lReq.Header.Set("X-Tongtou-Token", app.token)
 	lRec := httptest.NewRecorder()
 	handler.ServeHTTP(lRec, lReq)
-	if lRec.Code != 200 || !strings.Contains(lRec.Body.String(), "flagship_default") || !strings.Contains(lRec.Body.String(), "sha256_16") {
+	if lRec.Code != 200 || !strings.Contains(lRec.Body.String(), "flagship_default") || !strings.Contains(lRec.Body.String(), "grok-4.7") || !strings.Contains(lRec.Body.String(), "sha256_16") {
 		t.Fatalf("lineup endpoint failed: %d %s", lRec.Code, lRec.Body.String())
 	}
 

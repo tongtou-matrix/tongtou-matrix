@@ -62,10 +62,10 @@ export function createLineupController(ctx, hooks) {
       return (m?.label || cur.route || role).replace(/\s*\([^)]*\)\s*/g, '').trim();
     };
     const summary = flagship
-      ? ['默认三席：AGY 统帅 · Grok 架构复审 · Codex 编码安全', 'Default Trio: AGY Lead · Grok Arch Review · Codex Code & Sec']
+      ? ['默认三席：AGY 统筹/前端 · Grok 4.7 架构复审 · Codex 后端/攻防', 'Default Trio: AGY Lead/Frontend · Grok 4.7 Arch Review · Codex Backend/Sec']
       : [
-          `当前三席：${shortLabel('lead')} 统帅 · ${shortLabel('deputy_a')} 架构复审 · ${shortLabel('deputy_b')} 编码安全`,
-          `Active Trio: ${shortLabel('lead')} Lead · ${shortLabel('deputy_a')} Arch · ${shortLabel('deputy_b')} Code & Sec`
+          `当前三席：${shortLabel('lead')} 统筹/前端 · ${shortLabel('deputy_a')} 架构复审 · ${shortLabel('deputy_b')} 后端/攻防`,
+          `Active Trio: ${shortLabel('lead')} Lead/Frontend · ${shortLabel('deputy_a')} Arch · ${shortLabel('deputy_b')} Backend/Sec`
         ];
     const more = el('button', 'duty-more-btn', ['查看分工 ›', 'View Duties ›']);
     more.type = 'button';

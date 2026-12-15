@@ -148,6 +148,13 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			if spec.Model == "" || spec.Model == "default" {
 				spec.Model = "claude-sonnet-5-5"
 			}
+		} else if cliBin == "grok" {
+			if spec.Model == "" || spec.Model == "default" {
+				spec.Model = "grok-4.7"
+			}
+			if spec.Effort == "" {
+				spec.Effort = "medium"
+			}
 		}
 		if spec.ThreadID != "" {
 			if spec.SessionID == "" {

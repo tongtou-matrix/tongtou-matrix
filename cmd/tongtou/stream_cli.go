@@ -83,7 +83,7 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 		if model != "" {
 			args = append(args, "-m", model)
 		}
-		if effort == "low" || effort == "medium" || effort == "high" {
+		if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
 			args = append(args, "--reasoning-effort", effort)
 		}
 		if spec.WorkDir != "" {

@@ -160,9 +160,9 @@ func TestReadOnlyCLIArgsEliminateShellGlobs(t *testing.T) {
 	exe := selfBinaryPath()
 	// 1. Downstream peer read_only (no TONGTOU_PEER_CAP): shell tools strictly disallowed across Grok & Claude!
 	roPeerSpec := seatExecSpec{Permission: "read_only"}
-	grokRO, _ := buildCLIInvocationArgs("grok", roPeerSpec, "prompt", "", "grok-4.6", "medium")
+	grokRO, _ := buildCLIInvocationArgs("grok", roPeerSpec, "prompt", "", "grok-4.7", "xhigh")
 	grokJoined := strings.Join(grokRO, " ")
-	if !strings.Contains(grokJoined, "run_terminal_command") || strings.Contains(grokJoined, "*tongtou*") || strings.Contains(grokJoined, "git diff*") {
+	if !strings.Contains(grokJoined, "run_terminal_command") || !strings.Contains(grokJoined, "--reasoning-effort xhigh") || strings.Contains(grokJoined, "*tongtou*") || strings.Contains(grokJoined, "git diff*") {
 		t.Fatalf("grok strict read-only must disallow run_terminal_command and contain zero wildcards: %s", grokJoined)
 	}
 	claudeRO, _ := buildCLIInvocationArgs("claude", roPeerSpec, "prompt", "", "sonnet", "medium")
@@ -176,7 +176,7 @@ func TestReadOnlyCLIArgsEliminateShellGlobs(t *testing.T) {
 		Permission: "read_only",
 		ExtraEnv:   []string{"TONGTOU_PEER_CAP=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 	}
-	grokCaller, _ := buildCLIInvocationArgs("grok", roCallerSpec, "prompt", "", "grok-4.6", "medium")
+	grokCaller, _ := buildCLIInvocationArgs("grok", roCallerSpec, "prompt", "", "grok-4.7", "medium")
 	grokCallerStr := strings.Join(grokCaller, " ")
 	if !strings.Contains(grokCallerStr, "run_terminal_command") || strings.Contains(grokCallerStr, "Bash(") {
 		t.Fatalf("grok read-only must disallow run_terminal_command even with peer cap: %s", grokCallerStr)

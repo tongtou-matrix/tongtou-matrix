@@ -110,8 +110,8 @@ var cliCatalog = map[string]struct {
 		label:  "Grok CLI",
 		vendor: "xAI",
 		variants: []studioModelVariant{
-			{ID: "grok-4.6", Label: "Grok 4.6", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
-			{ID: "grok-4.7", Label: "Grok 4.7", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high")},
+			{ID: "grok-4.7", Label: "Grok 4.7", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "xhigh")},
+			{ID: "grok-4.6", Label: "Grok 4.6", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 			{ID: "grok-4.7-build-fast", Label: "Grok 4.7 Fast", DefaultEffort: "low", Efforts: makeEfforts("low", "low", "medium")},
 			{ID: "grok-4.5", Label: "Grok 4.5", DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high")},
 		},

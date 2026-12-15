@@ -1,10 +1,10 @@
 import { el, icon, t } from './api.js';
 
 export const SEAT_SPECS = [
-  { role: 'lead', accent: 'lead', short: ['主写席', 'Lead'], title: ['主写席 · Lead', 'Lead'], hint: ['单聊直答 + 牵头联动三席盲审定盘', 'Direct chat + lead 3-seat blind review & convergence'] },
-  { role: 'deputy_a', accent: 'deputy-a', short: ['审席 A', 'Deputy A'], title: ['审席 A · 架构边界', 'Deputy A · Arch'], hint: ['可单独直聊，亦可接主写席直通盲审与质询', 'Direct chat or live peer blind review & critique'] },
-  { role: 'deputy_b', accent: 'deputy-b', short: ['审席 B', 'Deputy B'], title: ['审席 B · 编码安全', 'Deputy B · Code & Sec'], hint: ['可单独直聊写码，亦可接跨席盲审与安全核验', 'Direct coding chat or live peer blind review & audit'] },
-  { role: 'blade', accent: 'blade', short: ['第 4 屏', '4th Blade'], title: ['第 4 刀刃 · 冷眼专席', '4th Blade'], hint: ['顶层 Plan 与发版前冷眼安全终审专席', 'Top-level architecture plan & cold-eye release blade'] }
+  { role: 'lead', accent: 'lead', short: ['主写席', 'Lead'], title: ['主写席 · 统筹/前端', 'Lead · Frontend'], hint: ['单聊直答 + 统筹拆步/前端主写与三席盲审定盘', 'Direct chat + lead coordination, frontend edits & 3-seat convergence'] },
+  { role: 'deputy_a', accent: 'deputy-a', short: ['审席 A', 'Deputy A'], title: ['审席 A · 架构复审', 'Deputy A · Arch'], hint: ['可单独直聊，亦可独立盲审挑架构与协议漏洞', 'Direct chat or independent architecture & protocol blind review'] },
+  { role: 'deputy_b', accent: 'deputy-b', short: ['审席 B', 'Deputy B'], title: ['审席 B · 后端/攻防', 'Deputy B · Backend & Sec'], hint: ['可单独直聊写后端核心，亦可接冷眼攻防与竞态复审', 'Direct backend coding or cold-eye security & race audit'] },
+  { role: 'blade', accent: 'blade', short: ['第 4 屏', '4th Blade'], title: ['第 4 屏 · 冷眼刀刃', '4th Blade'], hint: ['顶层 Plan 首稿、极端疑难架构与发版安全终审按需唤起', 'On-demand top-level Plan, hard architecture & release security blade'] }
 ];
 
 const SOLO_CARDS = [

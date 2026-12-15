@@ -36,23 +36,23 @@ type trioSessionManifest struct {
 func trioSeatDutySummary(role, cli string, flagship bool) (posZH, dutyZH string) {
 	switch role {
 	case "lead":
-		posZH = "左席 (牵头统帅)"
+		posZH = "左席 (统筹/前端)"
 		if flagship {
-			return posZH, "AGY 六边形统帅：全局拆步 / 召集总线对读 / 口径A定盘 / 60%自动压缩"
+			return posZH, "AGY 统筹拆步与前端交互/视觉主写（严格单写手互斥）/ 召集多向总线对读 / 口径A sha256_16 定盘 / 60%自动压缩"
 		}
-		return posZH, fmt.Sprintf("%s 牵头统帅：全局拆步 / 召集多向对读 / 口径A sha256_16 定盘", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 牵头统帅：全局拆步 / 前端主写 / 召集多向对读 / 口径A sha256_16 定盘", strings.ToUpper(cli))
 	case "deputy_a":
 		posZH = "右上 (架构复审A)"
 		if flagship {
-			return posZH, "Grok 架构复审官：独立盲审 / 挑架构与协议边界漏洞 / 交叉质询 / 300k线"
+			return posZH, "Grok 4.7 (medium) 架构与边界复审官：独立盲审 / 挑架构与协议漏洞 / 交叉质询签票 / 300k水位管控（全程异源双审）"
 		}
 		return posZH, fmt.Sprintf("%s 架构复审官：异源独立盲审 / 挑架构协议漏洞 / 交叉质询投票", strings.ToUpper(cli))
 	default:
-		posZH = "右下 (编码安全B)"
+		posZH = "右下 (后端/攻防B)"
 		if flagship {
-			return posZH, "Codex 编码与安全官：精准编码施工 / 单测竞态与安全穿透 / 收口 /new 清屏"
+			return posZH, "Codex 后端底层算法/竞态边界主写（单写手接棒）与冷眼攻防安全复审 / 单测竞态穿透 / 3×缓存基线与收口重置"
 		}
-		return posZH, fmt.Sprintf("%s 编码与安全官：精准代码落地 / 竞态与安全边界审查 / 收口清屏", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 后端主写与攻防官：后端核心落地 / 竞态与安全边界审查 / 收口清屏", strings.ToUpper(cli))
 	}
 }
 
@@ -280,7 +280,7 @@ func interactivePickTrioSeats(curLead, curA, curB string) (string, string, strin
 		autoLead, autoA, autoB = installed[0], installed[1], installed[2]
 	}
 	fmt.Fprintln(os.Stdout, "\n╭─ Tongtou Matrix · 一窗三屏席位阵容选择 ────────────────────────────────────╮")
-	fmt.Fprintf(os.Stdout, "│ [1] 🏆 官方默认旗舰三席：左 agy (统帅) + 右上 grok (架构审) + 右下 codex (编码安全) [默认回车]\n")
+	fmt.Fprintf(os.Stdout, "│ [1] 🏆 官方默认旗舰三席：左 agy (统筹/前端) + 右上 grok 4.7 (架构复审) + 右下 codex (后端/攻防) [默认回车]\n")
 	fmt.Fprintf(os.Stdout, "│ [2] ⚡ 本机已装就绪组合：左 %s + 右上 %s + 右下 %s (本机已装: %s)\n", autoLead, autoA, autoB, strings.Join(installed, ", "))
 	fmt.Fprintln(os.Stdout, "│ [3] ⚙️ 自定义逐席输入（支持 agy / grok / codex / claude / gemini / qwen / kimi 任意组合）")
 	fmt.Fprintln(os.Stdout, "╰────────────────────────────────────────────────────────────────────────────╯")

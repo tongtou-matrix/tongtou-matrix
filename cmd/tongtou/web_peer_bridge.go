@@ -247,19 +247,15 @@ func (a *webApp) lookupPeerBridge(provided string) *peerBridgeSession {
 	return sess
 }
 
+var roleShortZHMap = map[string]string{
+	"lead": "主写席", "deputy_a": "审席 A", "deputy_b": "审席 B", "blade": "第 4 屏",
+}
+
 func roleShortZH(role string) string {
-	switch role {
-	case "lead":
-		return "主写席"
-	case "deputy_a":
-		return "审席 A"
-	case "deputy_b":
-		return "审席 B"
-	case "blade":
-		return "第 4 屏"
-	default:
-		return role
+	if s, ok := roleShortZHMap[role]; ok {
+		return s
 	}
+	return role
 }
 
 func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawTask string) ([]peerDispatchReply, int, error) {
@@ -363,10 +359,13 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			peerCtx, cancelPeer := context.WithCancel(baseCtx)
 			stopForward := context.AfterFunc(reqCtx, cancelPeer)
 			a.studio.registerSeatCancel(execID, seat.Role, cancelPeer)
+			cancelCleared := false
 			defer func() {
 				stopForward()
 				cancelPeer()
-				a.studio.clearSeatCancel(execID, seat.Role)
+				if !cancelCleared {
+					a.studio.clearSeatCancel(execID, seat.Role)
+				}
 			}()
 
 			started := time.Now()
@@ -403,9 +402,11 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				}
 				sess.sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "peer", "exec_id": execID})
 			})
+			cancelCleared = true
+			peerStopped := !a.studio.clearSeatCancel(execID, seat.Role) || peerCtx.Err() != nil || reqCtx.Err() != nil || baseCtx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if peerCtx.Err() != nil {
+			if peerStopped {
 				status = "stopped"
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(err.Error())

@@ -11,43 +11,6 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
-func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) string {
-	var b strings.Builder
-	if locale == "zh-CN" {
-		b.WriteString("进入【第三阶·主席无异议综合定盘】。各席一轮草案与二轮多向质询已在下方完整附上（无需重复调用工具扫全仓），请彻底消解所有分歧（严禁抛选择题或写“求同存异”），直接输出结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n")
-		b.WriteString("- **一、最终一致决议（Verdict）**\n- **二、已消解的分歧与采纳修正**\n- **三、可执行与验证清单（Checklist）**\n\n")
-		b.WriteString("【原始任务】\n")
-	} else {
-		b.WriteString("Enter [Phase 3 · Zero-Conflict Converged Synthesis]. Merge all Round-1 proposals and Round-2 multi-directional critiques, resolve every conflict without punting choices back to the user, and produce the unified Consensus Verdict:\n")
-		b.WriteString("- **1. Final Converged Decision**\n- **2. Resolved Conflicts & Adopted Fixes**\n- **3. Step-by-Step Execution & Verification Checklist**\n\n")
-		b.WriteString("[Original Task]\n")
-	}
-	b.WriteString(task + "\n\n")
-	for _, s := range seats {
-		if s.Output == "" {
-			continue
-		}
-		b.WriteString("### [Round 1] " + s.Role + " (" + s.Label + ")\n")
-		out := s.Output
-		if len(out) > 2000 {
-			out = truncateUTF8(out, 2000) + "\n…"
-		}
-		b.WriteString(out + "\n\n")
-	}
-	for _, c := range critiques {
-		if c.Output == "" {
-			continue
-		}
-		b.WriteString("### [Round 2 Multi-Seat Critique] " + c.Role + " (" + c.Label + ")\n")
-		out := c.Output
-		if len(out) > 2000 {
-			out = truncateUTF8(out, 2000) + "\n…"
-		}
-		b.WriteString(out + "\n\n")
-	}
-	return b.String()
-}
-
 // runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (Lead sha256_16 synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
 func (a *webApp) runCrossExamAndVerdict(
 	ctx context.Context,
@@ -57,23 +20,16 @@ func (a *webApp) runCrossExamAndVerdict(
 	byRoute map[string]studioModel,
 	ownerOpt ...string,
 ) (bool, error) {
-	curSeq := a.studio.snapshotClearSeqs(threadID)
-	var unCleared []threadSeatTurn
-	for _, st := range draftSeats {
-		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= curSeq[st.Role] {
-			unCleared = append(unCleared, st)
-		}
-	}
-	draftSeats = ensureLeadFirstConsolidated(unCleared)
-	if len(draftSeats) < 2 || ctx.Err() != nil {
-		return false, nil
-	}
 	ownerID := ""
 	if len(ownerOpt) > 0 {
 		ownerID = ownerOpt[0]
 	}
 	if ownerID == "" {
 		ownerID = "cx-" + rand.Text()[:12]
+	}
+	draftSeats = ensureLeadFirstConsolidated(draftSeats)
+	if len(draftSeats) < 2 || ctx.Err() != nil {
+		return false, nil
 	}
 	newlyAcquired, ok := a.studio.acquireMissingSeatRuns(threadID, ownerID, draftSeats)
 	if !ok {
@@ -84,6 +40,34 @@ func (a *webApp) runCrossExamAndVerdict(
 			a.studio.releaseSeatRun(threadID, rName, ownerID)
 		}
 	}()
+	// Re-read thread AFTER acquiring seat locks so any prior close-step or /clear invalidates stale pre-lock drafts.
+	freshTh := a.studio.getThread(threadID)
+	if freshTh == nil || ctx.Err() != nil {
+		return false, nil
+	}
+	freshTarget, freshDrafts := collectThreadMultiSeatDrafts(freshTh, runID)
+	if freshTarget == nil || len(freshDrafts) < 2 {
+		return false, nil
+	}
+	if freshTarget.Converged || (freshTh.Lifecycle != nil && runID != "" && freshTh.Lifecycle.LastClosedRunID == runID) {
+		return false, nil
+	}
+	curSeq := a.studio.snapshotClearSeqs(threadID)
+	var unCleared []threadSeatTurn
+	for _, st := range freshDrafts {
+		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= curSeq[st.Role] {
+			unCleared = append(unCleared, st)
+		}
+	}
+	draftSeats = ensureLeadFirstConsolidated(unCleared)
+	if len(draftSeats) < 2 || ctx.Err() != nil {
+		return false, nil
+	}
+	extraAcquired, extraOK := a.studio.acquireMissingSeatRuns(threadID, ownerID, draftSeats)
+	if !extraOK {
+		return false, nil
+	}
+	newlyAcquired = append(newlyAcquired, extraAcquired...)
 	instID := runID + ":" + rand.Text()[:6]
 	task := a.findTurnPrompt(threadID, runID)
 
@@ -406,14 +390,18 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thread not found", 404)
 		return
 	}
-	target, draftSeats := collectThreadMultiSeatDrafts(th, in.RunID)
-	if target == nil || len(draftSeats) < 2 {
+	preSlices := 0
+	if th.Lifecycle != nil {
+		preSlices = th.Lifecycle.SlicesClosed
+	}
+	preTarget, preDrafts := collectThreadMultiSeatDrafts(th, in.RunID)
+	if preTarget == nil || len(preDrafts) < 2 {
 		http.Error(w, "multi-seat turn required for cross-examination", 400)
 		return
 	}
 	cxOwner := "cx-" + rand.Text()[:12]
 	var acquired []string
-	for _, st := range draftSeats {
+	for _, st := range preDrafts {
 		if !a.studio.tryAcquireSeatRun(th.ID, st.Role, cxOwner) {
 			for _, rName := range acquired {
 				a.studio.releaseSeatRun(th.ID, rName, cxOwner)
@@ -428,6 +416,34 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 			a.studio.releaseSeatRun(th.ID, rName, cxOwner)
 		}
 	}()
+	a.studio.markThreadRun(th.ID, 1)
+	defer a.studio.markThreadRun(th.ID, -1)
+	// Re-read thread AFTER acquiring seat locks & active-run guard so concurrent close-step invalidates stale drafts.
+	freshTh := a.studio.getThread(th.ID)
+	if freshTh == nil || len(freshTh.Turns) == 0 {
+		http.Error(w, "thread not found", 404)
+		return
+	}
+	freshSlices := 0
+	if freshTh.Lifecycle != nil {
+		freshSlices = freshTh.Lifecycle.SlicesClosed
+	}
+	if freshSlices != preSlices {
+		http.Error(w, "step version changed before lock acquisition", http.StatusConflict)
+		return
+	}
+	target, draftSeats := collectThreadMultiSeatDrafts(freshTh, preTarget.RunID)
+	if target == nil || len(draftSeats) < 2 {
+		http.Error(w, "multi-seat turn invalidated by step closure or clear", http.StatusConflict)
+		return
+	}
+	extra, extraOK := a.studio.acquireMissingSeatRuns(freshTh.ID, cxOwner, draftSeats)
+	if !extraOK {
+		http.Error(w, "seat is currently busy", http.StatusConflict)
+		return
+	}
+	acquired = append(acquired, extra...)
+	th = freshTh
 	flush, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unavailable", 500)
@@ -440,8 +456,6 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many concurrent streams; stop or wait for active runs", 429)
 		return
 	}
-	a.studio.markThreadRun(th.ID, 1)
-	defer a.studio.markThreadRun(th.ID, -1)
 	locale := in.Locale
 	if locale == "" {
 		locale = a.locale

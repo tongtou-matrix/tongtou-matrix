@@ -273,7 +273,7 @@ export function buildSeatPane(spec, deps) {
       'Toggle full 5-step convergence on submit (Blind Draft → Cross-Exam → Multi-Round Re-Negotiation → sha256_16 Sign-Off → Reset)'
     ]);
     convergeBtn.onclick = () => {
-      if (state.activeMasterRun || state.masterStreaming || state.workspaceSwitching) return;
+      if (state.activeMasterRun || state.masterStreaming || state.workspaceSwitching || state.closingStep) return;
       state.convergeMode = !state.convergeMode;
       convergeBtn.classList.toggle('is-on', state.convergeMode);
       convergeBtn.setAttribute('aria-pressed', state.convergeMode ? 'true' : 'false');
@@ -469,8 +469,10 @@ export function buildSeatPane(spec, deps) {
       paneInput.focus();
       return;
     }
-    if (state.workspaceSwitching) {
-      notify(['正在同步当前会话的项目工作区目录，请稍候…', 'Syncing session project directory, please wait…'], true);
+    if (state.workspaceSwitching || state.closingStep) {
+      notify(state.closingStep
+        ? ['正在收口清屏并保存本步交接单，请稍候再发送…', 'Closing step and resetting contexts, please wait…']
+        : ['正在同步当前会话的项目工作区目录，请稍候…', 'Syncing session project directory, please wait…'], true);
       return;
     }
     if (isClearCommandText(txt)) {

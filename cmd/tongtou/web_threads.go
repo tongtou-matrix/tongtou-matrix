@@ -15,17 +15,17 @@ import (
 )
 
 type threadSeatTurn struct {
-	Role       string `json:"role"`
-	Route      string `json:"route"`
-	Label      string `json:"label"`
-	Model      string `json:"model"`
-	Effort     string `json:"effort,omitempty"`
-	Provider   string `json:"provider"`
-	Prompt     string `json:"prompt,omitempty"`
-	Status     string `json:"status"` // "done" | "error" | "stopped"
-	Reasoning  string `json:"reasoning,omitempty"`
-	Output     string `json:"output"`
-	Error      string `json:"error,omitempty"`
+	Role            string `json:"role"`
+	Route           string `json:"route"`
+	Label           string `json:"label"`
+	Model           string `json:"model"`
+	Effort          string `json:"effort,omitempty"`
+	Provider        string `json:"provider"`
+	Prompt          string `json:"prompt,omitempty"`
+	Status          string `json:"status"` // "done" | "error" | "stopped"
+	Reasoning       string `json:"reasoning,omitempty"`
+	Output          string `json:"output"`
+	Error           string `json:"error,omitempty"`
 	ElapsedMS       int64  `json:"elapsed_ms"`
 	Tokens          int    `json:"tokens,omitempty"`
 	CachedTokens    int    `json:"cached_tokens,omitempty"`
@@ -295,8 +295,12 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			}
 			next := promoteThreadToFront(s.threads, i, &thCopy)
 			saveErr := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, turn.RunID)
-			cp := thCopy
-			return &cp, saveErr
+			if saveErr == nil {
+				if committed := s.findThreadLocked(orig.ID); committed != nil {
+					return cloneStudioThread(committed), nil
+				}
+			}
+			return cloneStudioThread(&thCopy), saveErr
 		}
 	}
 	id := threadID
@@ -327,9 +331,11 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		for _, k := range claimedKeys {
 			delete(s.pendingSessions, k)
 		}
+		if committed := s.findThreadLocked(th.ID); committed != nil {
+			return cloneStudioThread(committed), nil
+		}
 	}
-	cp := *th
-	return &cp, saveErr
+	return cloneStudioThread(th), saveErr
 }
 
 func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) error {
@@ -425,12 +431,12 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 		thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 		clearRoleSessionsLocked(&thCopy, role)
+		turnCount := len(thCopy.Turns)
+		appendResetMarker(&thCopy, role, turnCount)
 		if thCopy.ClearedTurnIdx == nil {
 			thCopy.ClearedTurnIdx = make(map[string]int)
 		}
-		turnCount := len(thCopy.Turns)
 		thCopy.ClearedTurnIdx[role] = turnCount
-		appendResetMarker(&thCopy, role, turnCount)
 		if thCopy.ClearSeq == nil {
 			thCopy.ClearSeq = make(map[string]uint64)
 		}
@@ -462,7 +468,8 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 			return *newDefaultLifecycle(), 0, err
 		}
 		clearEphemeralLocked()
-		return *cloneLifecycle(thCopy.Lifecycle), turnCount, nil
+		actualLC, actualIdx := s.committedClearResultLocked(orig.ID, role, turnCount, *cloneLifecycle(thCopy.Lifecycle))
+		return actualLC, actualIdx, nil
 	}
 	clearEphemeralLocked()
 	return *newDefaultLifecycle(), 0, nil
@@ -473,23 +480,7 @@ func (s *studioState) getThread(id string) *studioThread {
 	defer s.mu.RUnlock()
 	for _, th := range s.threads {
 		if th.ID == id {
-			cp := *th
-			cp.CLISessions = maps.Clone(th.CLISessions)
-			cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
-			cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
-			cp.ClearSeq = maps.Clone(th.ClearSeq)
-			cp.Lifecycle = cloneLifecycle(th.Lifecycle)
-			cp.Turns = make([]threadTurn, len(th.Turns))
-			for i, t := range th.Turns {
-				t.Seats = append([]threadSeatTurn(nil), t.Seats...)
-				t.ConvergeSeats = append([]threadSeatTurn(nil), t.ConvergeSeats...)
-				t.Critiques = append([]threadSeatTurn(nil), t.Critiques...)
-				t.Votes = append([]seatVoteRecord(nil), t.Votes...)
-				t.Envelopes = append([]protocol.Envelope(nil), t.Envelopes...)
-				t.Files = append([]string(nil), t.Files...)
-				cp.Turns[i] = t
-			}
-			return &cp
+			return cloneStudioThread(th)
 		}
 	}
 	return nil

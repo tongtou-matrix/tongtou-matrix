@@ -11,7 +11,8 @@ export function createLifecycleController({
   onRunStep,
   onRefreshThreads,
   onLifecycleChange,
-  onStepClosed
+  onStepClosed,
+  onClosingChange
 }) {
   let state = null;
   let closingStep = false;
@@ -58,8 +59,9 @@ export function createLifecycleController({
       const runStepBtn = el('button', 'tool-btn is-accent', icon('play'),
         el('span', '', [`执行第 ${active.index} 步`, `Run Step ${active.index}`]));
       runStepBtn.type = 'button';
+      runStepBtn.disabled = closingStep;
       runStepBtn.onclick = () => {
-        if (isStreaming()) return;
+        if (closingStep || isStreaming()) return;
         const stepPrompt = t(
           `【分步任务 第 ${active.index}/${steps.length} 步 — ${active.title}】\n目标与验收标准：${active.objective}`,
           `[Step ${active.index}/${steps.length} — ${active.title}]\nObjective & acceptance: ${active.objective}`
@@ -105,6 +107,7 @@ export function createLifecycleController({
     const genAtStart = getGeneration ? getGeneration() : 0;
     const expectedSlices = state?.slices_closed || 0;
     closingStep = true;
+    onClosingChange?.(true);
     renderStepBar();
     try {
       const res = await api('/lifecycle/close-step', {
@@ -123,6 +126,7 @@ export function createLifecycleController({
       notify(err.translations || err.message, true);
     } finally {
       closingStep = false;
+      onClosingChange?.(false);
       renderStepBar();
     }
   }
@@ -177,5 +181,5 @@ export function createLifecycleController({
     onLifecycleChange?.(null);
   }
 
-  return { stepBar, decomposeBtn, update, reset, closeCurrentStep };
+  return { stepBar, decomposeBtn, update, reset, closeCurrentStep, isClosingStep: () => closingStep };
 }

@@ -177,3 +177,40 @@ func (a *webApp) runBoundedRenegotiation(
 	}
 	return st, false, nil
 }
+
+func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) string {
+	var b strings.Builder
+	if locale == "zh-CN" {
+		b.WriteString("进入【第三阶·主席无异议综合定盘】。各席一轮草案与二轮多向质询已在下方完整附上（无需重复调用工具扫全仓），请彻底消解所有分歧（严禁抛选择题或写“求同存异”），直接输出结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n")
+		b.WriteString("- **一、最终一致决议（Verdict）**\n- **二、已消解的分歧与采纳修正**\n- **三、可执行与验证清单（Checklist）**\n\n")
+		b.WriteString("【原始任务】\n")
+	} else {
+		b.WriteString("Enter [Phase 3 · Zero-Conflict Converged Synthesis]. Merge all Round-1 proposals and Round-2 multi-directional critiques, resolve every conflict without punting choices back to the user, and produce the unified Consensus Verdict:\n")
+		b.WriteString("- **1. Final Converged Decision**\n- **2. Resolved Conflicts & Adopted Fixes**\n- **3. Step-by-Step Execution & Verification Checklist**\n\n")
+		b.WriteString("[Original Task]\n")
+	}
+	b.WriteString(task + "\n\n")
+	for _, s := range seats {
+		if s.Output == "" {
+			continue
+		}
+		b.WriteString("### [Round 1] " + s.Role + " (" + s.Label + ")\n")
+		out := s.Output
+		if len(out) > 2000 {
+			out = truncateUTF8(out, 2000) + "\n…"
+		}
+		b.WriteString(out + "\n\n")
+	}
+	for _, c := range critiques {
+		if c.Output == "" {
+			continue
+		}
+		b.WriteString("### [Round 2 Multi-Seat Critique] " + c.Role + " (" + c.Label + ")\n")
+		out := c.Output
+		if len(out) > 2000 {
+			out = truncateUTF8(out, 2000) + "\n…"
+		}
+		b.WriteString(out + "\n\n")
+	}
+	return b.String()
+}

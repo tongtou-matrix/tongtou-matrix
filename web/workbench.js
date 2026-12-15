@@ -35,6 +35,8 @@ export function createWorkbench(ctx) {
     activeMasterRun: null,
     masterRunSeq: 0,
     workspaceSwitching: false,
+    closingStep: false,
+    knownTurnCount: 0,
     seatConfig: pickDefaults(ctx.models),
     quotaMap: {},
     lifecycle: null,
@@ -50,10 +52,11 @@ export function createWorkbench(ctx) {
   };
 
   let streamRunner = null;
+  let lifecycle = null;
   const filePicker = createFilePickerController({ ctx, rootEl, state });
 
   function anySeatBusy() {
-    return Boolean(state.activeMasterRun) || state.masterStreaming || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
+    return Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
   }
 
   function ensureThreadId() {
@@ -213,7 +216,7 @@ export function createWorkbench(ctx) {
   localize(btnHelp, 'title', ['快速指南、离线演示与快捷键 (⌘/)', 'Quick Guide, Offline Demo & Shortcuts (⌘/)']);
   btnHelp.onclick = () => ctx.drawer.open('guide');
 
-  const lifecycle = createLifecycleController({
+  lifecycle = createLifecycleController({
     getThreadId: () => state.currentThreadId,
     setThreadId: id => { state.currentThreadId = id; },
     getGeneration: () => state.threadGeneration,
@@ -231,9 +234,14 @@ export function createWorkbench(ctx) {
       if (lc && typeof lc.lead_pct === 'number') state.leadCtxPct = lc.lead_pct;
       for (const spec of SEAT_SPECS) renderPaneQuotaForRole({ role: spec.role, state });
     },
+    onClosingChange: v => {
+      state.closingStep = Boolean(v);
+      syncSeatLockStates();
+    },
     onStepClosed: (lc, resetRoles, resetTurnIdx) => {
       const roles = resetRoles?.length ? resetRoles : ['deputy_a', 'deputy_b', 'blade'];
       const rIdx = resetTurnIdx || lc?.last_reset_turn_idx || 0;
+      if (rIdx > 0) state.knownTurnCount = Math.max(state.knownTurnCount || 0, rIdx);
       for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx);
       refreshQuotas();
     }
@@ -267,8 +275,9 @@ export function createWorkbench(ctx) {
   });
 
   function syncSeatLockStates() {
+    const closing = Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.());
     const anyBusy = anySeatBusy() || state.workspaceSwitching;
-    const masterBusy = Boolean(state.activeMasterRun) || state.masterStreaming;
+    const masterBusy = Boolean(state.activeMasterRun) || state.masterStreaming || closing;
     lineup.setLocked(anyBusy);
     btnSolo.disabled = anyBusy;
     btnTrio.disabled = anyBusy;
@@ -281,9 +290,9 @@ export function createWorkbench(ctx) {
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
       if (ui.convergeBtn) ui.convergeBtn.disabled = anyBusy;
-      ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed);
+      ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
     }
-    lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed);
+    lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
     syncProjectTitle();
   }
 

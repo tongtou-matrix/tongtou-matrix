@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 var (
@@ -34,13 +36,54 @@ func (s *studioState) isThreadAnySeatBusy(threadID string) bool {
 	return false
 }
 
+func cloneStudioThread(th *studioThread) *studioThread {
+	if th == nil {
+		return nil
+	}
+	cp := *th
+	cp.CLISessions = maps.Clone(th.CLISessions)
+	cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
+	cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
+	cp.ClearSeq = maps.Clone(th.ClearSeq)
+	cp.Lifecycle = cloneLifecycle(th.Lifecycle)
+	if th.Turns != nil {
+		cp.Turns = make([]threadTurn, len(th.Turns))
+		for i, t := range th.Turns {
+			if t.Seats != nil {
+				t.Seats = append([]threadSeatTurn{}, t.Seats...)
+			}
+			if t.ConvergeSeats != nil {
+				t.ConvergeSeats = append([]threadSeatTurn{}, t.ConvergeSeats...)
+			}
+			if t.Critiques != nil {
+				t.Critiques = append([]threadSeatTurn{}, t.Critiques...)
+			}
+			if t.Votes != nil {
+				t.Votes = append([]seatVoteRecord{}, t.Votes...)
+			}
+			if t.Envelopes != nil {
+				t.Envelopes = append([]protocol.Envelope{}, t.Envelopes...)
+			}
+			if t.Files != nil {
+				t.Files = append([]string{}, t.Files...)
+			}
+			cp.Turns[i] = t
+		}
+	}
+	return &cp
+}
+
 func cloneResetMarkers(src map[string][]int) map[string][]int {
-	if len(src) == 0 {
+	if src == nil {
 		return nil
 	}
 	out := make(map[string][]int, len(src))
 	for k, v := range src {
-		out[k] = append([]int(nil), v...)
+		if v != nil {
+			cp := make([]int, len(v))
+			copy(cp, v)
+			out[k] = cp
+		}
 	}
 	return out
 }
@@ -53,7 +96,13 @@ func appendResetMarker(th *studioThread, role string, turnIdx int) {
 		th.ResetMarkers = make(map[string][]int)
 	}
 	arr := th.ResetMarkers[role]
+	if len(arr) == 0 && th.ClearedTurnIdx != nil {
+		if legacyCut := th.ClearedTurnIdx[role]; legacyCut > 0 && legacyCut < turnIdx {
+			arr = []int{legacyCut}
+		}
+	}
 	if len(arr) > 0 && arr[len(arr)-1] == turnIdx {
+		th.ResetMarkers[role] = arr
 		return
 	}
 	th.ResetMarkers[role] = append(arr, turnIdx)
@@ -84,6 +133,117 @@ func shiftResetMarkersOnEvict(src map[string][]int, evictedIdx int) map[string][
 	return out
 }
 
+func promoteThreadToFront(threads []*studioThread, idx int, updated *studioThread) []*studioThread {
+	next := make([]*studioThread, len(threads))
+	next[0] = updated
+	copy(next[1:idx+1], threads[0:idx])
+	copy(next[idx+1:], threads[idx+1:])
+	return next
+}
+
+func evictOldestOtherThread(candidate []*studioThread, keepThreadID string) ([]*studioThread, bool) {
+	for j := len(candidate) - 1; j >= 0; j-- {
+		if keepThreadID == "" || candidate[j].ID != keepThreadID {
+			out := make([]*studioThread, 0, len(candidate)-1)
+			out = append(out, candidate[:j]...)
+			out = append(out, candidate[j+1:]...)
+			return out, true
+		}
+	}
+	return candidate, false
+}
+
+func evictOldestOtherTurn(th *studioThread, keepRunID string) (*studioThread, bool) {
+	for k := 0; k < len(th.Turns); k++ {
+		if keepRunID == "" || th.Turns[k].RunID != keepRunID {
+			thCopy := *th
+			thCopy.Turns = make([]threadTurn, 0, len(th.Turns)-1)
+			thCopy.Turns = append(thCopy.Turns, th.Turns[:k]...)
+			thCopy.Turns = append(thCopy.Turns, th.Turns[k+1:]...)
+			thCopy.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
+			for rName, cut := range thCopy.ClearedTurnIdx {
+				if cut > k {
+					thCopy.ClearedTurnIdx[rName] = cut - 1
+				}
+			}
+			thCopy.ResetMarkers = shiftResetMarkersOnEvict(th.ResetMarkers, k)
+			thCopy.Lifecycle = cloneLifecycle(th.Lifecycle)
+			if thCopy.Lifecycle != nil {
+				if thCopy.Lifecycle.HandoffTurnIdx > k {
+					thCopy.Lifecycle.HandoffTurnIdx--
+				}
+				if thCopy.Lifecycle.LastResetTurnIdx > k {
+					thCopy.Lifecycle.LastResetTurnIdx--
+				}
+			}
+			return &thCopy, true
+		}
+	}
+	return nil, false
+}
+
+func verifyTargetRetainedInThreads(threads []*studioThread, keepThreadID, keepRunID string) bool {
+	if keepThreadID == "" {
+		return true
+	}
+	for _, th := range threads {
+		if th.ID != keepThreadID {
+			continue
+		}
+		if keepRunID == "" {
+			return true
+		}
+		for _, t := range th.Turns {
+			if t.RunID == keepRunID {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (s *studioState) findThreadLocked(id string) *studioThread {
+	for _, th := range s.threads {
+		if th.ID == id {
+			return th
+		}
+	}
+	return nil
+}
+
+func (s *studioState) committedClearResultLocked(id, role string, fallbackIdx int, fallbackLC threadLifecycle) (threadLifecycle, int) {
+	committed := s.findThreadLocked(id)
+	if committed == nil {
+		return fallbackLC, fallbackIdx
+	}
+	actualLC := fallbackLC
+	if committed.Lifecycle != nil {
+		actualLC = *cloneLifecycle(committed.Lifecycle)
+	}
+	actualIdx := len(committed.Turns)
+	if arr := committed.ResetMarkers[role]; len(arr) > 0 {
+		actualIdx = arr[len(arr)-1]
+	}
+	return actualLC, actualIdx
+}
+
+func (s *studioState) committedCloseResultLocked(id string, fallbackIdx int, fallbackLC threadLifecycle) (threadLifecycle, int) {
+	committed := s.findThreadLocked(id)
+	if committed == nil {
+		return fallbackLC, fallbackIdx
+	}
+	actualLC := fallbackLC
+	actualIdx := len(committed.Turns)
+	if committed.Lifecycle != nil {
+		actualLC = *cloneLifecycle(committed.Lifecycle)
+		if actualLC.LastResetTurnIdx > 0 || actualIdx == 0 {
+			actualIdx = actualLC.LastResetTurnIdx
+		}
+	}
+	return actualLC, actualIdx
+}
+
 func maxClaudeActiveUnix(m map[string]int64) int64 {
 	var mx int64
 	for _, ts := range m {
@@ -112,11 +272,11 @@ func participatingDeputyRoles(seats []threadSeatTurn) []string {
 func resetRoleOnCloseLocked(target *studioThread, lc *threadLifecycle, role string) {
 	clearRoleSessionsLocked(target, role)
 	if len(target.Turns) > 0 {
+		appendResetMarker(target, role, len(target.Turns))
 		if target.ClearedTurnIdx == nil {
 			target.ClearedTurnIdx = make(map[string]int)
 		}
 		target.ClearedTurnIdx[role] = len(target.Turns)
-		appendResetMarker(target, role, len(target.Turns))
 	}
 	if lc.ClaudeLastActive != nil {
 		delete(lc.ClaudeLastActive, role)
@@ -197,7 +357,11 @@ func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 		ExpectedSlicesClosed *int   `json:"expected_slices_closed,omitempty"`
 	}
 	if !readJSON(w, r, &in) || in.ThreadID == "" {
-		http.Error(w, "thread_id required", 400)
+		http.Error(w, "thread_id required", http.StatusBadRequest)
+		return
+	}
+	if in.ExpectedSlicesClosed == nil || *in.ExpectedSlicesClosed < 0 {
+		http.Error(w, "expected_slices_closed is required", http.StatusBadRequest)
 		return
 	}
 	lc, resetRoles, resetTurnIdx, err := a.studio.tryCloseSliceGovernanceGuarded(in.ThreadID, "", "", in.ForceCompact, in.ExpectedSlicesClosed)

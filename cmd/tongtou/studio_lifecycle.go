@@ -32,32 +32,32 @@ type taskStepItem struct {
 }
 
 type threadLifecycle struct {
-	LeadTokens           int             `json:"lead_tokens"`
-	LeadWindow           int             `json:"lead_window"`
-	LeadPct              int             `json:"lead_pct"`
-	LeadCompactions      int             `json:"lead_compactions"`
-	CompactedBrief       string          `json:"compacted_brief,omitempty"`
-	CompactedSHA16       string          `json:"compacted_sha256_16,omitempty"`
-	DeputyABase          int             `json:"deputy_a_base"`
-	DeputyATokens        int             `json:"deputy_a_tokens"`
-	DeputyACachedBase    int             `json:"deputy_a_cached_base,omitempty"`
-	DeputyACached        int             `json:"deputy_a_cached,omitempty"`
-	DeputyAMult          float64         `json:"deputy_a_mult"`
-	DeputyAClears        int             `json:"deputy_a_clears"`
-	DeputyAClearDue3x    bool            `json:"deputy_a_clear_due_3x,omitempty"`
-	DeputyBBase          int             `json:"deputy_b_base"`
-	DeputyBTokens        int             `json:"deputy_b_tokens"`
-	DeputyBCachedBase    int             `json:"deputy_b_cached_base,omitempty"`
-	DeputyBCached        int             `json:"deputy_b_cached,omitempty"`
-	DeputyBMult          float64         `json:"deputy_b_mult"`
-	DeputyBClears        int             `json:"deputy_b_clears"`
-	DeputyBClearDue3x    bool            `json:"deputy_b_clear_due_3x,omitempty"`
-	BladeBase            int             `json:"blade_base,omitempty"`
-	BladeTokens          int             `json:"blade_tokens,omitempty"`
-	BladeCachedBase      int             `json:"blade_cached_base,omitempty"`
-	BladeCached          int             `json:"blade_cached,omitempty"`
-	BladeMult            float64         `json:"blade_mult,omitempty"`
-	BladeClears          int             `json:"blade_clears,omitempty"`
+	LeadTokens           int              `json:"lead_tokens"`
+	LeadWindow           int              `json:"lead_window"`
+	LeadPct              int              `json:"lead_pct"`
+	LeadCompactions      int              `json:"lead_compactions"`
+	CompactedBrief       string           `json:"compacted_brief,omitempty"`
+	CompactedSHA16       string           `json:"compacted_sha256_16,omitempty"`
+	DeputyABase          int              `json:"deputy_a_base"`
+	DeputyATokens        int              `json:"deputy_a_tokens"`
+	DeputyACachedBase    int              `json:"deputy_a_cached_base,omitempty"`
+	DeputyACached        int              `json:"deputy_a_cached,omitempty"`
+	DeputyAMult          float64          `json:"deputy_a_mult"`
+	DeputyAClears        int              `json:"deputy_a_clears"`
+	DeputyAClearDue3x    bool             `json:"deputy_a_clear_due_3x,omitempty"`
+	DeputyBBase          int              `json:"deputy_b_base"`
+	DeputyBTokens        int              `json:"deputy_b_tokens"`
+	DeputyBCachedBase    int              `json:"deputy_b_cached_base,omitempty"`
+	DeputyBCached        int              `json:"deputy_b_cached,omitempty"`
+	DeputyBMult          float64          `json:"deputy_b_mult"`
+	DeputyBClears        int              `json:"deputy_b_clears"`
+	DeputyBClearDue3x    bool             `json:"deputy_b_clear_due_3x,omitempty"`
+	BladeBase            int              `json:"blade_base,omitempty"`
+	BladeTokens          int              `json:"blade_tokens,omitempty"`
+	BladeCachedBase      int              `json:"blade_cached_base,omitempty"`
+	BladeCached          int              `json:"blade_cached,omitempty"`
+	BladeMult            float64          `json:"blade_mult,omitempty"`
+	BladeClears          int              `json:"blade_clears,omitempty"`
 	BladeClearDue3x      bool             `json:"blade_clear_due_3x,omitempty"`
 	ClaudeLastActive     map[string]int64 `json:"claude_last_active,omitempty"`
 	ClaudeLastActiveUnix int64            `json:"claude_last_active_unix,omitempty"`
@@ -68,12 +68,12 @@ type threadLifecycle struct {
 	LastResetRoles       []string         `json:"last_reset_roles,omitempty"`
 	LastResetTurnIdx     int              `json:"last_reset_turn_idx,omitempty"`
 	LatestHandoffBrief   string           `json:"latest_handoff_brief,omitempty"`
-	LatestHandoffSHA16   string          `json:"latest_handoff_sha256_16,omitempty"`
-	HandoffTurnIdx       int             `json:"handoff_turn_idx,omitempty"`
-	HandoffCleared       map[string]bool `json:"handoff_cleared,omitempty"`
-	Steps                []taskStepItem  `json:"steps,omitempty"`
-	ActiveStep           int             `json:"active_step,omitempty"`
-	LastEvent            string          `json:"last_event,omitempty"`
+	LatestHandoffSHA16   string           `json:"latest_handoff_sha256_16,omitempty"`
+	HandoffTurnIdx       int              `json:"handoff_turn_idx,omitempty"`
+	HandoffCleared       map[string]bool  `json:"handoff_cleared,omitempty"`
+	Steps                []taskStepItem   `json:"steps,omitempty"`
+	ActiveStep           int              `json:"active_step,omitempty"`
+	LastEvent            string           `json:"last_event,omitempty"`
 }
 
 func newDefaultLifecycle() *threadLifecycle {
@@ -111,17 +111,15 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 	}
 	cp := *lc
 	ensureLifecycleDefaults(&cp)
-	if len(lc.Steps) > 0 {
-		cp.Steps = append([]taskStepItem(nil), lc.Steps...)
+	if lc.Steps != nil {
+		cp.Steps = make([]taskStepItem, len(lc.Steps))
+		copy(cp.Steps, lc.Steps)
 	}
-	if len(lc.HandoffCleared) > 0 {
-		cp.HandoffCleared = maps.Clone(lc.HandoffCleared)
-	}
-	if len(lc.ClaudeLastActive) > 0 {
-		cp.ClaudeLastActive = maps.Clone(lc.ClaudeLastActive)
-	}
-	if len(lc.LastResetRoles) > 0 {
-		cp.LastResetRoles = append([]string(nil), lc.LastResetRoles...)
+	cp.HandoffCleared = maps.Clone(lc.HandoffCleared)
+	cp.ClaudeLastActive = maps.Clone(lc.ClaudeLastActive)
+	if lc.LastResetRoles != nil {
+		cp.LastResetRoles = make([]string, len(lc.LastResetRoles))
+		copy(cp.LastResetRoles, lc.LastResetRoles)
 	}
 	return &cp
 }
@@ -198,7 +196,12 @@ func updateSeatWatermark(
 		*multPtr = round1(float64(*cachedPtr) / float64(denom))
 		return int64(*cachedPtr) >= int64(denom)*3
 	}
-	if sr.HasCachedTokens || (sr.Tokens > 0 && *cachedPtr > 0) {
+	if sr.HasCachedTokens {
+		*cachedPtr = 0
+		*multPtr = 0
+		return false
+	}
+	if sr.Tokens > 0 && *cachedPtr > 0 {
 		*cachedPtr = 0
 	}
 	*multPtr = round1(float64(*toksPtr) / float64(*basePtr))
@@ -381,6 +384,7 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			thCopy.CLISessions = maps.Clone(orig.CLISessions)
 			thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
 			thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
+			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 			resetRoles := []string{"deputy_a", "deputy_b", "blade"}
 			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
@@ -388,8 +392,9 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 				return *newDefaultLifecycle(), nil, 0, err
 			}
+			actualLC, actualIdx := s.committedCloseResultLocked(orig.ID, len(thCopy.Turns), lc)
 			backgroundCompactAGY(oldLeadSIDs)
-			return lc, resetRoles, len(thCopy.Turns), nil
+			return actualLC, resetRoles, actualIdx, nil
 		}
 	}
 	return *newDefaultLifecycle(), nil, 0, errTargetNotFound

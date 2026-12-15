@@ -32,6 +32,7 @@ export function createStreamRunner(deps) {
     if (!snap || expectedGen !== state.threadGeneration || expectedThreadId !== state.currentThreadId) return;
     if ((snap.turns?.length || 0) < (state.currentThreadObj?.turns?.length || 0)) return;
     state.currentThreadObj = snap;
+    state.knownTurnCount = Math.max(state.knownTurnCount || 0, snap.turns?.length || 0);
   }
 
   function newThread() {
@@ -45,6 +46,7 @@ export function createStreamRunner(deps) {
     syncSeatLockStates();
     state.currentThreadId = '';
     state.currentThreadObj = null;
+    state.knownTurnCount = 0;
     state.currentEnvelopes = [];
     state.lastRunId = '';
     state.sealedPacksByRun.clear();
@@ -74,13 +76,16 @@ export function createStreamRunner(deps) {
       const targetRole = fromRole || 'lead';
       const sp = SEAT_SPECS.find(s => s.role === targetRole);
       const tid = state.currentThreadId;
-      let resetTurnIdx = state.currentThreadObj?.turns?.length || 0;
+      let resetTurnIdx = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
       if (tid) {
         try {
           const res = await api('/threads/clear-seat', { thread_id: tid, role: targetRole });
           if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
           if (res?.lifecycle) lifecycle.update(res.lifecycle);
-          if (typeof res?.reset_turn_idx === 'number') resetTurnIdx = res.reset_turn_idx;
+          if (typeof res?.reset_turn_idx === 'number') {
+            resetTurnIdx = res.reset_turn_idx;
+            state.knownTurnCount = Math.max(state.knownTurnCount || 0, resetTurnIdx);
+          }
           refreshQuotas();
         } catch (err) {
           if (gen === state.threadGeneration) {
@@ -123,11 +128,13 @@ export function createStreamRunner(deps) {
     const fromPane = Boolean(opts.fromPane);
     const promptText = (promptTextRaw || '').trim();
     if (!promptText) return;
-    if (state.workspaceSwitching || state.worktreeRestoreFailed) {
+    if (state.workspaceSwitching || state.worktreeRestoreFailed || state.closingStep || lifecycle?.isClosingStep?.()) {
       opts.restoreOnEarlyFail?.();
-      notify(state.worktreeRestoreFailed
-        ? ['原会话项目目录不可用，请先在左上角重新绑定有效项目目录或新建会话', 'Original thread folder unavailable; rebind a valid folder or start a new thread']
-        : ['正在同步会话项目目录，请稍候再发送…', 'Syncing project workspace directory, please wait…'], true);
+      notify((state.closingStep || lifecycle?.isClosingStep?.())
+        ? ['正在收口清屏并保存本步交接单，请稍候再发送…', 'Closing step in progress, please wait…']
+        : (state.worktreeRestoreFailed
+          ? ['原会话项目目录不可用，请先在左上角重新绑定有效项目目录或新建会话', 'Original thread folder unavailable; rebind a valid folder or start a new thread']
+          : ['正在同步会话项目目录，请稍候再发送…', 'Syncing project workspace directory, please wait…']), true);
       return;
     }
 
@@ -170,7 +177,7 @@ export function createStreamRunner(deps) {
       syncSeatLockStates();
     }
 
-    const turnIdx = (state.currentThreadObj?.turns?.length || 0) + 1;
+    const turnIdx = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0) + 1;
     const activeExecByRole = {};
     const execEntries = new Map();
     const userBubbles = {};
@@ -400,6 +407,7 @@ export function createStreamRunner(deps) {
           }
           state.lastRunId = info.run_id || state.lastRunId;
           state.currentThreadId = info.thread_id || state.currentThreadId;
+          if (info.persisted !== false) state.knownTurnCount = Math.max(state.knownTurnCount || 0, turnIdx);
           if (info.independence_grade) updateLamp(info.independence_grade);
           if (info.lifecycle) lifecycle.update(info.lifecycle);
           btnSeal.hidden = false;
@@ -498,6 +506,7 @@ export function createStreamRunner(deps) {
     abortAllStreams();
     state.currentThreadId = thread.id;
     state.currentThreadObj = thread;
+    state.knownTurnCount = thread.turns?.length || 0;
     state.currentEnvelopes = [];
     state.lastRunId = '';
     state.sealedPacksByRun.clear();

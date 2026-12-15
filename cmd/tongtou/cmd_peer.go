@@ -102,71 +102,6 @@ func collectValidTurnSeats(th *studioThread, target *threadTurn) []threadSeatTur
 	return consolidateSeatsByRole(out)
 }
 
-func promoteThreadToFront(threads []*studioThread, idx int, updated *studioThread) []*studioThread {
-	next := make([]*studioThread, len(threads))
-	next[0] = updated
-	copy(next[1:idx+1], threads[0:idx])
-	copy(next[idx+1:], threads[idx+1:])
-	return next
-}
-
-func evictOldestOtherThread(candidate []*studioThread, keepThreadID string) ([]*studioThread, bool) {
-	for j := len(candidate) - 1; j >= 0; j-- {
-		if keepThreadID == "" || candidate[j].ID != keepThreadID {
-			out := make([]*studioThread, 0, len(candidate)-1)
-			out = append(out, candidate[:j]...)
-			out = append(out, candidate[j+1:]...)
-			return out, true
-		}
-	}
-	return candidate, false
-}
-
-func evictOldestOtherTurn(th *studioThread, keepRunID string) (*studioThread, bool) {
-	for k := 0; k < len(th.Turns); k++ {
-		if keepRunID == "" || th.Turns[k].RunID != keepRunID {
-			thCopy := *th
-			thCopy.Turns = make([]threadTurn, 0, len(th.Turns)-1)
-			thCopy.Turns = append(thCopy.Turns, th.Turns[:k]...)
-			thCopy.Turns = append(thCopy.Turns, th.Turns[k+1:]...)
-			thCopy.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
-			for rName, cut := range thCopy.ClearedTurnIdx {
-				if cut > k {
-					thCopy.ClearedTurnIdx[rName] = cut - 1
-				}
-			}
-			thCopy.ResetMarkers = shiftResetMarkersOnEvict(th.ResetMarkers, k)
-			thCopy.Lifecycle = cloneLifecycle(th.Lifecycle)
-			if thCopy.Lifecycle != nil && thCopy.Lifecycle.HandoffTurnIdx > k {
-				thCopy.Lifecycle.HandoffTurnIdx--
-			}
-			return &thCopy, true
-		}
-	}
-	return nil, false
-}
-
-func verifyTargetRetainedInThreads(threads []*studioThread, keepThreadID, keepRunID string) bool {
-	if keepThreadID == "" {
-		return true
-	}
-	for _, th := range threads {
-		if th.ID != keepThreadID {
-			continue
-		}
-		if keepRunID == "" {
-			return true
-		}
-		for _, t := range th.Turns {
-			if t.RunID == keepRunID {
-				return true
-			}
-		}
-		return false
-	}
-	return false
-}
-
 var errTargetNotFound = errors.New("target thread or turn not found")
 
 func (s *studioState) updateTurnAndSaveLocked(threadID, runID string, mutate func(*threadTurn) bool) error {
@@ -270,6 +205,9 @@ func (s *studioState) commitConvergenceOutcome(
 		if err := s.saveThreadsCandidateLockedWithTarget(next, threadID, runID); err != nil {
 			return false, *newDefaultLifecycle(), err
 		}
+		if committed := s.findThreadLocked(threadID); committed != nil && committed.Lifecycle != nil {
+			lc = *cloneLifecycle(committed.Lifecycle)
+		}
 		backgroundCompactAGY(oldLeadSIDs)
 		return converged, lc, nil
 	}
@@ -292,17 +230,9 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thread turn not found", 404)
 		return
 	}
-	target, synthSeats := collectThreadMultiSeatDrafts(th, in.RunID)
-	if target == nil {
-		http.Error(w, "run not found", 404)
-		return
-	}
-	if len(synthSeats) == 0 {
-		synthSeats = collectValidTurnSeats(th, target)
-	}
-	if len(synthSeats) == 0 {
-		http.Error(w, "no active un-cleared seat outputs available to synthesize", http.StatusConflict)
-		return
+	preSlices := 0
+	if th.Lifecycle != nil {
+		preSlices = th.Lifecycle.SlicesClosed
 	}
 	flush, ok := w.(http.Flusher)
 	if !ok {
@@ -316,12 +246,39 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many concurrent streams; stop or wait for active runs", 429)
 		return
 	}
-	synthOwner := fmt.Sprintf("synth-%s-%d", target.RunID, time.Now().UnixNano())
+	synthOwner := fmt.Sprintf("synth-%s-%d", in.RunID, time.Now().UnixNano())
 	if !a.studio.tryAcquireSeatRun(th.ID, "lead", synthOwner) {
 		http.Error(w, "lead seat is currently busy", 409)
 		return
 	}
 	defer a.studio.releaseSeatRun(th.ID, "lead", synthOwner)
+	a.studio.markThreadRun(th.ID, 1)
+	defer a.studio.markThreadRun(th.ID, -1)
+	th = a.studio.getThread(th.ID)
+	if th == nil || len(th.Turns) == 0 {
+		http.Error(w, "thread turn not found", 404)
+		return
+	}
+	freshSlices := 0
+	if th.Lifecycle != nil {
+		freshSlices = th.Lifecycle.SlicesClosed
+	}
+	if freshSlices != preSlices {
+		http.Error(w, "step version changed before lock acquisition", http.StatusConflict)
+		return
+	}
+	target, synthSeats := collectThreadMultiSeatDrafts(th, in.RunID)
+	if target == nil {
+		http.Error(w, "run not found", 404)
+		return
+	}
+	if len(synthSeats) == 0 {
+		synthSeats = collectValidTurnSeats(th, target)
+	}
+	if len(synthSeats) == 0 {
+		http.Error(w, "no active un-cleared seat outputs available to synthesize", http.StatusConflict)
+		return
+	}
 	route := in.Route
 	if route == "" && len(synthSeats) > 0 {
 		route = synthSeats[0].Route

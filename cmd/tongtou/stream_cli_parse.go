@@ -6,21 +6,160 @@ import (
 	"strings"
 )
 
-type claudeUsagePayload struct {
-	InputTokens         int `json:"input_tokens"`
-	CacheReadTokens     int `json:"cache_read_input_tokens"`
-	CacheCreationTokens int `json:"cache_creation_input_tokens"`
-	OutputTokens        int `json:"output_tokens"`
+const maxSafeTokenCount int64 = 1_000_000_000
+
+func safeTokenInt(v *int64) (int, bool, bool) {
+	if v == nil {
+		return 0, false, true
+	}
+	if *v < 0 || *v > maxSafeTokenCount {
+		return 0, false, false
+	}
+	return int(*v), true, true
 }
 
-func (u claudeUsagePayload) toSeatUsage() seatUsage {
-	inTotal := u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens
+func safeSumTokens(vals ...int) (int, bool) {
+	var total int64
+	for _, v := range vals {
+		if v < 0 || int64(v) > maxSafeTokenCount {
+			return 0, false
+		}
+		total += int64(v)
+		if total > maxSafeTokenCount {
+			return 0, false
+		}
+	}
+	return int(total), true
+}
+
+func parseClaudeUsageRaw(raw json.RawMessage) (seatUsage, bool) {
+	if len(raw) == 0 {
+		return seatUsage{}, false
+	}
+	var p struct {
+		InputTokens         *int64 `json:"input_tokens"`
+		CacheReadTokens     *int64 `json:"cache_read_input_tokens"`
+		CacheCreationTokens *int64 `json:"cache_creation_input_tokens"`
+		OutputTokens        *int64 `json:"output_tokens"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return seatUsage{}, false
+	}
+	inTok, hasIn, ok1 := safeTokenInt(p.InputTokens)
+	cRead, hasRead, ok2 := safeTokenInt(p.CacheReadTokens)
+	cCreate, hasCreate, ok3 := safeTokenInt(p.CacheCreationTokens)
+	outTok, hasOut, ok4 := safeTokenInt(p.OutputTokens)
+	if !ok1 || !ok2 || !ok3 || !ok4 || (!hasIn && !hasRead && !hasCreate && !hasOut) {
+		return seatUsage{}, false
+	}
+	inTotal, okSum := safeSumTokens(inTok, cRead, cCreate)
+	if !okSum {
+		return seatUsage{}, false
+	}
+	if _, okTot := safeSumTokens(inTotal, outTok); !okTot {
+		return seatUsage{}, false
+	}
 	return seatUsage{
 		InputTokens:         inTotal,
-		OutputTokens:        u.OutputTokens,
-		CachedTokens:        u.CacheReadTokens,
-		CacheCreationTokens: u.CacheCreationTokens,
+		OutputTokens:        outTok,
+		CachedTokens:        cRead,
+		HasCached:           hasRead,
+		CacheCreationTokens: cCreate,
+	}, true
+}
+
+func parseCodexUsageRaw(raw json.RawMessage) (seatUsage, bool) {
+	if len(raw) == 0 {
+		return seatUsage{}, false
 	}
+	var p struct {
+		InputTokens       *int64 `json:"input_tokens"`
+		CachedInputTokens *int64 `json:"cached_input_tokens"`
+		OutputTokens      *int64 `json:"output_tokens"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return seatUsage{}, false
+	}
+	inTok, hasIn, ok1 := safeTokenInt(p.InputTokens)
+	cRead, hasRead, ok2 := safeTokenInt(p.CachedInputTokens)
+	outTok, hasOut, ok3 := safeTokenInt(p.OutputTokens)
+	if !ok1 || !ok2 || !ok3 || (!hasIn && !hasRead && !hasOut) {
+		return seatUsage{}, false
+	}
+	if _, ok := safeSumTokens(inTok, outTok); !ok {
+		return seatUsage{}, false
+	}
+	return seatUsage{
+		InputTokens:  inTok,
+		OutputTokens: outTok,
+		CachedTokens: cRead,
+		HasCached:    hasRead,
+	}, true
+}
+
+func parseGrokUsageRaw(raw json.RawMessage) (seatUsage, bool) {
+	if len(raw) == 0 {
+		return seatUsage{}, false
+	}
+	var p struct {
+		InputTokens     *int64 `json:"input_tokens"`
+		CacheReadTokens *int64 `json:"cache_read_input_tokens"`
+		OutputTokens    *int64 `json:"output_tokens"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return seatUsage{}, false
+	}
+	inTok, hasIn, ok1 := safeTokenInt(p.InputTokens)
+	cRead, hasRead, ok2 := safeTokenInt(p.CacheReadTokens)
+	outTok, hasOut, ok3 := safeTokenInt(p.OutputTokens)
+	if !ok1 || !ok2 || !ok3 || (!hasIn && !hasRead && !hasOut) {
+		return seatUsage{}, false
+	}
+	inTotal, okSum := safeSumTokens(inTok, cRead)
+	if !okSum {
+		return seatUsage{}, false
+	}
+	if _, okTot := safeSumTokens(inTotal, outTok); !okTot {
+		return seatUsage{}, false
+	}
+	return seatUsage{
+		InputTokens:  inTotal,
+		OutputTokens: outTok,
+		CachedTokens: cRead,
+		HasCached:    hasRead,
+	}, true
+}
+
+func parseAGYUsageRaw(raw json.RawMessage) (seatUsage, int, bool) {
+	if len(raw) == 0 {
+		return seatUsage{}, 0, false
+	}
+	var p struct {
+		InputTokens     *int64 `json:"input_tokens"`
+		CacheReadTokens *int64 `json:"cache_read_tokens"`
+		OutputTokens    *int64 `json:"output_tokens"`
+		ThinkingTokens  *int64 `json:"thinking_tokens"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return seatUsage{}, 0, false
+	}
+	inTok, hasIn, ok1 := safeTokenInt(p.InputTokens)
+	cRead, hasRead, ok2 := safeTokenInt(p.CacheReadTokens)
+	outTok, hasOut, ok3 := safeTokenInt(p.OutputTokens)
+	thinkTok, _, ok4 := safeTokenInt(p.ThinkingTokens)
+	if !ok1 || !ok2 || !ok3 || !ok4 || (!hasIn && !hasRead && !hasOut) {
+		return seatUsage{}, thinkTok, false
+	}
+	inTotal := max(inTok, cRead)
+	if _, okTot := safeSumTokens(inTotal, outTok); !okTot {
+		return seatUsage{}, thinkTok, false
+	}
+	return seatUsage{
+		InputTokens:  inTotal,
+		OutputTokens: outTok,
+		CachedTokens: cRead,
+		HasCached:    hasRead,
+	}, thinkTok, true
 }
 
 func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), onUsage func(seatUsage), emit deltaFunc) {
@@ -29,8 +168,8 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			onSession(id)
 		}
 	}
-	noteUsage := func(u seatUsage) {
-		if onUsage != nil && (u.InputTokens > 0 || u.OutputTokens > 0 || u.CachedTokens > 0 || u.CacheCreationTokens > 0) {
+	noteUsage := func(u seatUsage, ok bool) {
+		if ok && onUsage != nil && (u.InputTokens > 0 || u.OutputTokens > 0 || u.CachedTokens > 0 || u.CacheCreationTokens > 0 || u.HasCached) {
 			onUsage(u)
 		}
 	}
@@ -40,31 +179,22 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			Event          string `json:"event"`
 			ConversationID string `json:"conversation_id"`
 			StepUpdate     struct {
-				ConversationID  string  `json:"conversation_id"`
-				State           string  `json:"state"`
-				StepType        string  `json:"step_type"`
-				TextDelta       string  `json:"text_delta"`
-				ThoughtDelta    string  `json:"thought_delta"`
-				ToolName        string  `json:"tool_name"`
-				DurationSeconds float64 `json:"duration_seconds"`
-				Usage           struct {
-					InputTokens     int `json:"input_tokens"`
-					CacheReadTokens int `json:"cache_read_tokens"`
-					OutputTokens    int `json:"output_tokens"`
-					ThinkingTokens  int `json:"thinking_tokens"`
-				} `json:"usage"`
-				ToolInfo struct {
+				ConversationID  string          `json:"conversation_id"`
+				State           string          `json:"state"`
+				StepType        string          `json:"step_type"`
+				TextDelta       string          `json:"text_delta"`
+				ThoughtDelta    string          `json:"thought_delta"`
+				ToolName        string          `json:"tool_name"`
+				DurationSeconds float64         `json:"duration_seconds"`
+				Usage           json.RawMessage `json:"usage"`
+				ToolInfo        struct {
 					Parameters map[string]any `json:"parameters"`
 				} `json:"tool_info"`
 			} `json:"step_update"`
 			Result struct {
-				ConversationID string `json:"conversation_id"`
-				Response       string `json:"response"`
-				Usage          struct {
-					InputTokens     int `json:"input_tokens"`
-					CacheReadTokens int `json:"cache_read_tokens"`
-					OutputTokens    int `json:"output_tokens"`
-				} `json:"usage"`
+				ConversationID string          `json:"conversation_id"`
+				Response       string          `json:"response"`
+				Usage          json.RawMessage `json:"usage"`
 			} `json:"result"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
@@ -78,18 +208,14 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteSession(ev.Result.ConversationID)
 		}
 		if ev.Event == "step_update" {
-			u := ev.StepUpdate.Usage
-			noteUsage(seatUsage{
-				InputTokens:  max(u.InputTokens, u.CacheReadTokens),
-				OutputTokens: u.OutputTokens,
-				CachedTokens: u.CacheReadTokens,
-			})
+			u, thinkTok, ok := parseAGYUsageRaw(ev.StepUpdate.Usage)
+			noteUsage(u, ok)
 			if ev.StepUpdate.ThoughtDelta != "" {
 				*emittedThought = true
 				emit(ev.StepUpdate.ThoughtDelta, true)
 			}
 			if ev.StepUpdate.StepType == "agent_response" && ev.StepUpdate.State == "DONE" &&
-				ev.StepUpdate.Usage.ThinkingTokens > 0 && ev.StepUpdate.TextDelta == "" && !*emittedThought {
+				thinkTok > 0 && ev.StepUpdate.TextDelta == "" && !*emittedThought {
 				dur := max(0.1, ev.StepUpdate.DurationSeconds)
 				emit(fmt.Sprintf("○ Thought for %.1fs\n", dur), true)
 			}
@@ -101,12 +227,8 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				emit(ev.StepUpdate.TextDelta, false)
 			}
 		} else if ev.Event == "result" {
-			ru := ev.Result.Usage
-			noteUsage(seatUsage{
-				InputTokens:  max(ru.InputTokens, ru.CacheReadTokens),
-				OutputTokens: ru.OutputTokens,
-				CachedTokens: ru.CacheReadTokens,
-			})
+			u, _, ok := parseAGYUsageRaw(ev.Result.Usage)
+			noteUsage(u, ok)
 			if !*emittedText && ev.Result.Response != "" {
 				emit(ev.Result.Response, false)
 			}
@@ -114,21 +236,17 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 
 	case "grok":
 		var ev struct {
-			Type      string         `json:"type"`
-			Status    string         `json:"status"`
-			Data      string         `json:"data"`
-			ToolName  string         `json:"toolName"`
-			ToolSnake string         `json:"tool_name"`
-			Name      string         `json:"name"`
-			RawInput  map[string]any `json:"rawInput"`
-			RawOutput map[string]any `json:"rawOutput"`
-			Args      map[string]any `json:"args"`
-			SessionID string         `json:"sessionId"`
-			Usage     struct {
-				InputTokens     int `json:"input_tokens"`
-				CacheReadTokens int `json:"cache_read_input_tokens"`
-				OutputTokens    int `json:"output_tokens"`
-			} `json:"usage"`
+			Type      string          `json:"type"`
+			Status    string          `json:"status"`
+			Data      string          `json:"data"`
+			ToolName  string          `json:"toolName"`
+			ToolSnake string          `json:"tool_name"`
+			Name      string          `json:"name"`
+			RawInput  map[string]any  `json:"rawInput"`
+			RawOutput map[string]any  `json:"rawOutput"`
+			Args      map[string]any  `json:"args"`
+			SessionID string          `json:"sessionId"`
+			Usage     json.RawMessage `json:"usage"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
@@ -136,11 +254,8 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		if ev.SessionID != "" {
 			noteSession(ev.SessionID)
 		}
-		noteUsage(seatUsage{
-			InputTokens:  ev.Usage.InputTokens + ev.Usage.CacheReadTokens,
-			OutputTokens: ev.Usage.OutputTokens,
-			CachedTokens: ev.Usage.CacheReadTokens,
-		})
+		u, ok := parseGrokUsageRaw(ev.Usage)
+		noteUsage(u, ok)
 		switch ev.Type {
 		case "thought":
 			if ev.Data != "" {
@@ -175,17 +290,17 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 
 	case "claude":
 		var ev struct {
-			Type      string             `json:"type"`
-			SessionID string             `json:"session_id"`
-			Usage     claudeUsagePayload `json:"usage"`
+			Type      string          `json:"type"`
+			SessionID string          `json:"session_id"`
+			Usage     json.RawMessage `json:"usage"`
 			Message   struct {
-				Usage claudeUsagePayload `json:"usage"`
+				Usage json.RawMessage `json:"usage"`
 			} `json:"message"`
 			Event struct {
-				Type         string             `json:"type"`
-				Usage        claudeUsagePayload `json:"usage"`
-				Message      struct {
-					Usage claudeUsagePayload `json:"usage"`
+				Type    string          `json:"type"`
+				Usage   json.RawMessage `json:"usage"`
+				Message struct {
+					Usage json.RawMessage `json:"usage"`
 				} `json:"message"`
 				ContentBlock struct {
 					Type  string         `json:"type"`
@@ -208,8 +323,10 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		}
 		switch ev.Type {
 		case "stream_event":
-			noteUsage(ev.Event.Message.Usage.toSeatUsage())
-			noteUsage(ev.Event.Usage.toSeatUsage())
+			u1, ok1 := parseClaudeUsageRaw(ev.Event.Message.Usage)
+			noteUsage(u1, ok1)
+			u2, ok2 := parseClaudeUsageRaw(ev.Event.Usage)
+			noteUsage(u2, ok2)
 			if ev.Event.Type == "content_block_start" && ev.Event.ContentBlock.Type == "tool_use" && ev.Event.ContentBlock.Name != "" {
 				emit(formatTerminalToolStep(workDir, ev.Event.ContentBlock.Name, ev.Event.ContentBlock.Input)+"\n", true)
 			}
@@ -222,11 +339,15 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				}
 			}
 		case "assistant":
-			noteUsage(ev.Message.Usage.toSeatUsage())
-			noteUsage(ev.Usage.toSeatUsage())
+			u1, ok1 := parseClaudeUsageRaw(ev.Message.Usage)
+			noteUsage(u1, ok1)
+			u2, ok2 := parseClaudeUsageRaw(ev.Usage)
+			noteUsage(u2, ok2)
 		case "result":
-			noteUsage(ev.Usage.toSeatUsage())
-			noteUsage(ev.Message.Usage.toSeatUsage())
+			u1, ok1 := parseClaudeUsageRaw(ev.Usage)
+			noteUsage(u1, ok1)
+			u2, ok2 := parseClaudeUsageRaw(ev.Message.Usage)
+			noteUsage(u2, ok2)
 			if !*emittedText && ev.Result != "" {
 				emit(ev.Result, false)
 			}
@@ -241,11 +362,7 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				Text    string `json:"text"`
 				Command string `json:"command"`
 			} `json:"item"`
-			Usage struct {
-				InputTokens       int `json:"input_tokens"`
-				CachedInputTokens int `json:"cached_input_tokens"`
-				OutputTokens      int `json:"output_tokens"`
-			} `json:"usage"`
+			Usage json.RawMessage `json:"usage"`
 		}
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			return
@@ -254,11 +371,8 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteSession(ev.ThreadID)
 		}
 		if ev.Type == "turn.completed" {
-			noteUsage(seatUsage{
-				InputTokens:  ev.Usage.InputTokens,
-				OutputTokens: ev.Usage.OutputTokens,
-				CachedTokens: ev.Usage.CachedInputTokens,
-			})
+			u, ok := parseCodexUsageRaw(ev.Usage)
+			noteUsage(u, ok)
 		}
 		if ev.Type == "item.started" && ev.Item.Type == "command_execution" && ev.Item.Command != "" {
 			emit(formatTerminalToolStep(workDir, "command_execution", map[string]any{"command": ev.Item.Command})+"\n", true)

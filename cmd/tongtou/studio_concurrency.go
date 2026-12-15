@@ -50,13 +50,15 @@ func (s *studioState) registerSeatCancel(cancelKey, role string, cancel context.
 	s.runMu.Unlock()
 }
 
-func (s *studioState) clearSeatCancel(cancelKey, role string) {
+func (s *studioState) clearSeatCancel(cancelKey, role string) bool {
 	if cancelKey == "" || role == "" {
-		return
+		return true
 	}
 	s.runMu.Lock()
+	_, active := s.seatCancels[cancelKey+":"+role]
 	delete(s.seatCancels, cancelKey+":"+role)
 	s.runMu.Unlock()
+	return active
 }
 
 func (s *studioState) cancelSeat(runID, role string) bool {
@@ -268,6 +270,7 @@ func (s *studioState) tryInitThreadSteps(threadID, workDir, prompt string, steps
 			}
 			thCopy.CLISessions = maps.Clone(orig.CLISessions)
 			thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
+			thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
 			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 			return &thCopy, *cloneLifecycle(thCopy.Lifecycle), nil
 		}
@@ -297,6 +300,7 @@ func (s *studioState) tryInitThreadSteps(threadID, workDir, prompt string, steps
 	cp := *th
 	cp.CLISessions = maps.Clone(th.CLISessions)
 	cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
+	cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
 	cp.ClearSeq = maps.Clone(th.ClearSeq)
 	return &cp, *cloneLifecycle(lc), nil
 }

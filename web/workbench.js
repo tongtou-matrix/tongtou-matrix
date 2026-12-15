@@ -32,6 +32,8 @@ export function createWorkbench(ctx) {
     lastRunId: '',
     masterStreaming: false,
     masterAbortCtrl: null,
+    activeMasterRun: null,
+    masterRunSeq: 0,
     workspaceSwitching: false,
     seatConfig: pickDefaults(ctx.models),
     quotaMap: {},
@@ -51,7 +53,7 @@ export function createWorkbench(ctx) {
   const filePicker = createFilePickerController({ ctx, rootEl, state });
 
   function anySeatBusy() {
-    return state.masterStreaming || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
+    return Boolean(state.activeMasterRun) || state.masterStreaming || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
   }
 
   function ensureThreadId() {
@@ -229,10 +231,10 @@ export function createWorkbench(ctx) {
       if (lc && typeof lc.lead_pct === 'number') state.leadCtxPct = lc.lead_pct;
       for (const spec of SEAT_SPECS) renderPaneQuotaForRole({ role: spec.role, state });
     },
-    onStepClosed: () => {
-      for (const r of ['deputy_a', 'deputy_b', 'blade']) {
-        appendContextResetDivider(state.paneUI, r);
-      }
+    onStepClosed: (lc, resetRoles, resetTurnIdx) => {
+      const roles = resetRoles?.length ? resetRoles : ['deputy_a', 'deputy_b', 'blade'];
+      const rIdx = resetTurnIdx || lc?.last_reset_turn_idx || 0;
+      for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx);
       refreshQuotas();
     }
   });
@@ -266,18 +268,19 @@ export function createWorkbench(ctx) {
 
   function syncSeatLockStates() {
     const anyBusy = anySeatBusy() || state.workspaceSwitching;
+    const masterBusy = Boolean(state.activeMasterRun) || state.masterStreaming;
     lineup.setLocked(anyBusy);
-    btnSolo.disabled = state.masterStreaming || state.workspaceSwitching;
-    btnTrio.disabled = state.masterStreaming || state.workspaceSwitching;
-    btnBlade.disabled = state.masterStreaming || state.workspaceSwitching;
+    btnSolo.disabled = anyBusy;
+    btnTrio.disabled = anyBusy;
+    btnBlade.disabled = anyBusy;
     for (const spec of SEAT_SPECS) {
       const ui = state.paneUI[spec.role];
       if (!ui) continue;
-      const lockPane = state.masterStreaming || state.workspaceSwitching || ui.busy;
+      const lockPane = masterBusy || state.workspaceSwitching || ui.busy;
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
-      if (ui.convergeBtn) ui.convergeBtn.disabled = state.masterStreaming || state.workspaceSwitching;
+      if (ui.convergeBtn) ui.convergeBtn.disabled = anyBusy;
       ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed);
     }
     lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed);
@@ -421,7 +424,11 @@ export function createWorkbench(ctx) {
     });
   }
 
-  function applyMode(nextMode) {
+  function applyMode(nextMode, opts = {}) {
+    if (!opts.force && (anySeatBusy() || state.workspaceSwitching)) {
+      notify(['任务运行中暂不可切换分屏布局，请等本轮完成或先停止', 'Cannot switch layout while a run is active; wait or stop first'], true);
+      return false;
+    }
     filePicker.closePopover();
     state.mode = nextMode;
     state.zoomedRole = '';
@@ -513,11 +520,12 @@ export function createWorkbench(ctx) {
   stage.append(splitter);
   rootEl.replaceChildren(lifecycle.stepBar, stage, filePicker.filePopover, lineup.backdrop);
   setFocusedPane('lead', true);
-  applyMode('trio');
+  applyMode('trio', { force: true });
   refreshQuotas();
   setInterval(refreshQuotas, 45000);
   setInterval(() => {
-    if (!state.lifecycle?.claude_last_active_unix) return;
+    const lc = state.lifecycle;
+    if (!lc?.claude_last_active_unix && !(lc?.claude_last_active && Object.keys(lc.claude_last_active).length)) return;
     for (const spec of SEAT_SPECS) renderPaneCacheChip({ role: spec.role, state });
   }, 1000);
 
@@ -556,7 +564,7 @@ export function createWorkbench(ctx) {
   }
 
   syncProjectTitle();
-  if (initialLaunchMode) applyMode(initialLaunchMode);
+  if (initialLaunchMode) applyMode(initialLaunchMode, { force: true });
 
   return {
     newThread: streamRunner.newThread,

@@ -128,13 +128,12 @@ func (a *webApp) runBoundedRenegotiation(
 			}
 			sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict", "exec_id": execID})
 		})
-		rCtxErr := rCtx.Err()
+		rStopped := !a.studio.clearSeatCancel(execID, "lead") || rCtx.Err() != nil || ctx.Err() != nil
 		cancelR()
-		a.studio.clearSeatCancel(execID, "lead")
 
-		if rErr != nil || strings.TrimSpace(revBuf.String()) == "" || ctx.Err() != nil {
+		if rStopped || rErr != nil || strings.TrimSpace(revBuf.String()) == "" {
 			rStatus, rMsg := "error", ""
-			if rCtxErr != nil || ctx.Err() != nil {
+			if rStopped {
 				rStatus = "stopped"
 			} else if rErr != nil {
 				rMsg = redact.RedactCrashText(rErr.Error())

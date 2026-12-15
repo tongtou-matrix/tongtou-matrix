@@ -11,7 +11,143 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
-var numberedStepRe = regexp.MustCompile(`^(?:Step\s*\d+|第\s*\d+\s*[步刀]|\d+[\.\)、])\s*[:：\-]?\s*(.+)$`)
+var (
+	numberedStepRe    = regexp.MustCompile(`^(?:Step\s*\d+|第\s*\d+\s*[步刀]|\d+[\.\)、])\s*[:：\-]?\s*(.+)$`)
+	errStaleCloseStep = errors.New("step already closed or lifecycle version changed")
+)
+
+func (s *studioState) isThreadAnySeatBusy(threadID string) bool {
+	if threadID == "" {
+		return false
+	}
+	prefix := threadID + "|"
+	s.runMu.RLock()
+	defer s.runMu.RUnlock()
+	if s.activeThreadRuns[threadID] > 0 {
+		return true
+	}
+	for k, owner := range s.busySeats {
+		if owner != "" && strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneResetMarkers(src map[string][]int) map[string][]int {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string][]int, len(src))
+	for k, v := range src {
+		out[k] = append([]int(nil), v...)
+	}
+	return out
+}
+
+func appendResetMarker(th *studioThread, role string, turnIdx int) {
+	if th == nil || role == "" || turnIdx <= 0 {
+		return
+	}
+	if th.ResetMarkers == nil {
+		th.ResetMarkers = make(map[string][]int)
+	}
+	arr := th.ResetMarkers[role]
+	if len(arr) > 0 && arr[len(arr)-1] == turnIdx {
+		return
+	}
+	th.ResetMarkers[role] = append(arr, turnIdx)
+}
+
+func shiftResetMarkersOnEvict(src map[string][]int, evictedIdx int) map[string][]int {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string][]int, len(src))
+	for role, arr := range src {
+		var kept []int
+		for _, m := range arr {
+			if m > evictedIdx {
+				m--
+			}
+			if m > 0 && (len(kept) == 0 || kept[len(kept)-1] != m) {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) > 0 {
+			out[role] = kept
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func maxClaudeActiveUnix(m map[string]int64) int64 {
+	var mx int64
+	for _, ts := range m {
+		if ts > mx {
+			mx = ts
+		}
+	}
+	return mx
+}
+
+func participatingDeputyRoles(seats []threadSeatTurn) []string {
+	seen := make(map[string]bool, 3)
+	var out []string
+	for _, st := range seats {
+		switch st.Role {
+		case "deputy_a", "deputy_b", "blade":
+			if !seen[st.Role] {
+				seen[st.Role] = true
+				out = append(out, st.Role)
+			}
+		}
+	}
+	return out
+}
+
+func resetRoleOnCloseLocked(target *studioThread, lc *threadLifecycle, role string) {
+	clearRoleSessionsLocked(target, role)
+	if len(target.Turns) > 0 {
+		if target.ClearedTurnIdx == nil {
+			target.ClearedTurnIdx = make(map[string]int)
+		}
+		target.ClearedTurnIdx[role] = len(target.Turns)
+		appendResetMarker(target, role, len(target.Turns))
+	}
+	if lc.ClaudeLastActive != nil {
+		delete(lc.ClaudeLastActive, role)
+	}
+	switch role {
+	case "deputy_a":
+		lc.DeputyABase = 0
+		lc.DeputyATokens = 0
+		lc.DeputyACachedBase = 0
+		lc.DeputyACached = 0
+		lc.DeputyAMult = 1.0
+		lc.DeputyAClearDue3x = false
+		lc.DeputyAClears++
+	case "deputy_b":
+		lc.DeputyBBase = 0
+		lc.DeputyBTokens = 0
+		lc.DeputyBCachedBase = 0
+		lc.DeputyBCached = 0
+		lc.DeputyBMult = 1.0
+		lc.DeputyBClearDue3x = false
+		lc.DeputyBClears++
+	case "blade":
+		lc.BladeBase = 0
+		lc.BladeTokens = 0
+		lc.BladeCachedBase = 0
+		lc.BladeCached = 0
+		lc.BladeMult = 1.0
+		lc.BladeClearDue3x = false
+		lc.BladeClears++
+	}
+}
 
 func parseDecomposedSteps(raw, fallbackPrompt string) []taskStepItem {
 	var items []taskStepItem
@@ -56,23 +192,34 @@ func parseDecomposedSteps(raw, fallbackPrompt string) []taskStepItem {
 
 func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID     string `json:"thread_id"`
-		ForceCompact bool   `json:"force_compact,omitempty"`
+		ThreadID             string `json:"thread_id"`
+		ForceCompact         bool   `json:"force_compact,omitempty"`
+		ExpectedSlicesClosed *int   `json:"expected_slices_closed,omitempty"`
 	}
 	if !readJSON(w, r, &in) || in.ThreadID == "" {
 		http.Error(w, "thread_id required", 400)
 		return
 	}
-	lc, err := a.studio.tryCloseSliceGovernance(in.ThreadID, "", "", in.ForceCompact)
+	lc, resetRoles, resetTurnIdx, err := a.studio.tryCloseSliceGovernanceGuarded(in.ThreadID, "", "", in.ForceCompact, in.ExpectedSlicesClosed)
 	if err != nil {
 		if errors.Is(err, errTargetNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
+		if errors.Is(err, errThreadBusy) || errors.Is(err, errStaleCloseStep) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, "failed to persist slice closure: "+redact.RedactCrashText(err.Error()), http.StatusInternalServerError)
 		return
 	}
-	jsonReply(w, map[string]any{"ok": true, "thread_id": in.ThreadID, "lifecycle": lc})
+	jsonReply(w, map[string]any{
+		"ok":             true,
+		"thread_id":      in.ThreadID,
+		"lifecycle":      lc,
+		"reset_roles":    resetRoles,
+		"reset_turn_idx": resetTurnIdx,
+	})
 }
 
 func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {

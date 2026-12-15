@@ -58,12 +58,16 @@ type threadLifecycle struct {
 	BladeCached          int             `json:"blade_cached,omitempty"`
 	BladeMult            float64         `json:"blade_mult,omitempty"`
 	BladeClears          int             `json:"blade_clears,omitempty"`
-	BladeClearDue3x      bool            `json:"blade_clear_due_3x,omitempty"`
-	ClaudeLastActiveUnix int64           `json:"claude_last_active_unix,omitempty"`
-	ClaudeCacheTTLSec    int             `json:"claude_cache_ttl_sec"`
-	ClaudeCacheWarnSec   int             `json:"claude_cache_warn_sec"`
-	SlicesClosed         int             `json:"slices_closed"`
-	LatestHandoffBrief   string          `json:"latest_handoff_brief,omitempty"`
+	BladeClearDue3x      bool             `json:"blade_clear_due_3x,omitempty"`
+	ClaudeLastActive     map[string]int64 `json:"claude_last_active,omitempty"`
+	ClaudeLastActiveUnix int64            `json:"claude_last_active_unix,omitempty"`
+	ClaudeCacheTTLSec    int              `json:"claude_cache_ttl_sec"`
+	ClaudeCacheWarnSec   int              `json:"claude_cache_warn_sec"`
+	SlicesClosed         int              `json:"slices_closed"`
+	LastClosedRunID      string           `json:"last_closed_run_id,omitempty"`
+	LastResetRoles       []string         `json:"last_reset_roles,omitempty"`
+	LastResetTurnIdx     int              `json:"last_reset_turn_idx,omitempty"`
+	LatestHandoffBrief   string           `json:"latest_handoff_brief,omitempty"`
 	LatestHandoffSHA16   string          `json:"latest_handoff_sha256_16,omitempty"`
 	HandoffTurnIdx       int             `json:"handoff_turn_idx,omitempty"`
 	HandoffCleared       map[string]bool `json:"handoff_cleared,omitempty"`
@@ -111,10 +115,13 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 		cp.Steps = append([]taskStepItem(nil), lc.Steps...)
 	}
 	if len(lc.HandoffCleared) > 0 {
-		cp.HandoffCleared = make(map[string]bool, len(lc.HandoffCleared))
-		for k, v := range lc.HandoffCleared {
-			cp.HandoffCleared[k] = v
-		}
+		cp.HandoffCleared = maps.Clone(lc.HandoffCleared)
+	}
+	if len(lc.ClaudeLastActive) > 0 {
+		cp.ClaudeLastActive = maps.Clone(lc.ClaudeLastActive)
+	}
+	if len(lc.LastResetRoles) > 0 {
+		cp.LastResetRoles = append([]string(nil), lc.LastResetRoles...)
 	}
 	return &cp
 }
@@ -165,18 +172,18 @@ func updateSeatWatermark(
 	effPrompt string,
 	basePtr, toksPtr, cachedBasePtr, cachedPtr *int,
 	multPtr *float64,
-) {
-	toks := sr.Tokens
-	if toks <= 0 {
-		toks = estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, *toksPtr == 0)
-	}
-	if *basePtr <= 0 {
-		*basePtr = max(1800, toks)
-	}
+) bool {
 	if sr.Tokens > 0 {
-		*toksPtr = max(*toksPtr, toks)
+		if *basePtr <= 0 {
+			*basePtr = max(1800, sr.Tokens)
+		}
+		*toksPtr = sr.Tokens
 	} else {
-		*toksPtr += toks
+		est := estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, *toksPtr == 0)
+		if *basePtr <= 0 {
+			*basePtr = max(1800, est)
+		}
+		*toksPtr += est
 	}
 	if sr.CachedTokens > 0 {
 		if *cachedBasePtr <= 0 || sr.CachedTokens < *cachedBasePtr {
@@ -189,9 +196,13 @@ func updateSeatWatermark(
 		}
 		denom := max(*cachedBasePtr, floor)
 		*multPtr = round1(float64(*cachedPtr) / float64(denom))
-		return
+		return int64(*cachedPtr) >= int64(denom)*3
+	}
+	if sr.HasCachedTokens || (sr.Tokens > 0 && *cachedPtr > 0) {
+		*cachedPtr = 0
 	}
 	*multPtr = round1(float64(*toksPtr) / float64(*basePtr))
+	return int64(*toksPtr) >= int64(*basePtr)*3
 }
 
 func clearRoleSessionsLocked(th *studioThread, rolePrefix string) []string {
@@ -236,22 +247,30 @@ func prependLifecycleContext(th *studioThread, role, prompt string) string {
 }
 
 func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, results []threadSeatTurn) threadLifecycle {
+	lc, _ := s.tryRecordTurnLifecycle(threadID, prompt, pipeline, results)
+	return lc
+}
+
+func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, results []threadSeatTurn) (threadLifecycle, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var target *studioThread
-	for _, th := range s.threads {
+	idx := -1
+	for i, th := range s.threads {
 		if th.ID == threadID {
-			target = th
+			idx = i
 			break
 		}
 	}
-	if target == nil {
-		return *newDefaultLifecycle()
+	if idx < 0 {
+		return *newDefaultLifecycle(), errTargetNotFound
 	}
-	if target.Lifecycle == nil {
-		target.Lifecycle = newDefaultLifecycle()
+	orig := s.threads[idx]
+	thCopy := *orig
+	thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
+	if thCopy.Lifecycle == nil {
+		thCopy.Lifecycle = newDefaultLifecycle()
 	}
-	lc := target.Lifecycle
+	lc := thCopy.Lifecycle
 	ensureLifecycleDefaults(lc)
 	nowUnix := time.Now().Unix()
 
@@ -260,7 +279,11 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 			continue
 		}
 		if isClaudeSeat(sr.Route, sr.Model) {
-			lc.ClaudeLastActiveUnix = nowUnix
+			if lc.ClaudeLastActive == nil {
+				lc.ClaudeLastActive = make(map[string]int64)
+			}
+			lc.ClaudeLastActive[sr.Role] = nowUnix
+			lc.ClaudeLastActiveUnix = maxClaudeActiveUnix(lc.ClaudeLastActive)
 		}
 		effPrompt := sr.Prompt
 		if effPrompt == "" {
@@ -269,25 +292,20 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 		switch sr.Role {
 		case "lead":
 			if sr.Tokens > 0 {
-				lc.LeadTokens = max(lc.LeadTokens, sr.Tokens)
+				lc.LeadTokens = sr.Tokens
 			} else {
 				lc.LeadTokens += estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, lc.LeadTokens == 0)
 			}
 			lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
 		case "deputy_a":
-			updateSeatWatermark(sr, effPrompt, &lc.DeputyABase, &lc.DeputyATokens, &lc.DeputyACachedBase, &lc.DeputyACached, &lc.DeputyAMult)
+			due := updateSeatWatermark(sr, effPrompt, &lc.DeputyABase, &lc.DeputyATokens, &lc.DeputyACachedBase, &lc.DeputyACached, &lc.DeputyAMult)
+			lc.DeputyAClearDue3x = due || lc.DeputyATokens >= deputyAbsoluteTokenLimit
 		case "deputy_b":
-			updateSeatWatermark(sr, effPrompt, &lc.DeputyBBase, &lc.DeputyBTokens, &lc.DeputyBCachedBase, &lc.DeputyBCached, &lc.DeputyBMult)
+			lc.DeputyBClearDue3x = updateSeatWatermark(sr, effPrompt, &lc.DeputyBBase, &lc.DeputyBTokens, &lc.DeputyBCachedBase, &lc.DeputyBCached, &lc.DeputyBMult)
 		case "blade":
-			updateSeatWatermark(sr, effPrompt, &lc.BladeBase, &lc.BladeTokens, &lc.BladeCachedBase, &lc.BladeCached, &lc.BladeMult)
+			lc.BladeClearDue3x = updateSeatWatermark(sr, effPrompt, &lc.BladeBase, &lc.BladeTokens, &lc.BladeCachedBase, &lc.BladeCached, &lc.BladeMult)
 		}
 	}
-
-	// Advisory 3x flags only: NEVER silently drop CLISessions mid-conversation!
-	// Sessions are cleanly reset only on explicit close-step / converged slice close / manual /clear.
-	lc.DeputyAClearDue3x = lc.DeputyAMult >= deputyBaselineMultLimit || lc.DeputyATokens >= deputyAbsoluteTokenLimit
-	lc.DeputyBClearDue3x = lc.DeputyBMult >= deputyBaselineMultLimit
-	lc.BladeClearDue3x = lc.BladeMult >= deputyBaselineMultLimit
 
 	var advisories []string
 	if lc.DeputyAClearDue3x {
@@ -302,8 +320,12 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 	if len(advisories) > 0 {
 		lc.LastEvent = strings.Join(advisories, "; ")
 	}
-	s.saveThreadsLocked()
-	return *cloneLifecycle(lc)
+	next := append([]*studioThread(nil), s.threads...)
+	next[idx] = &thCopy
+	if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
+		return *newDefaultLifecycle(), err
+	}
+	return *cloneLifecycle(lc), nil
 }
 
 func backgroundCompactAGY(sessionIDs []string) {
@@ -336,27 +358,44 @@ func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, fo
 }
 
 func (s *studioState) tryCloseSliceGovernance(threadID, synthesis, sha16 string, forceCompactLead bool) (threadLifecycle, error) {
+	lc, _, _, err := s.tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16, forceCompactLead, nil)
+	return lc, err
+}
+
+func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 string, forceCompactLead bool, expectedSlicesClosed *int) (threadLifecycle, []string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.isThreadAnySeatBusy(threadID) {
+		return *newDefaultLifecycle(), nil, 0, errThreadBusy
+	}
 	for i, orig := range s.threads {
 		if orig.ID == threadID {
+			curClosed := 0
+			if orig.Lifecycle != nil {
+				curClosed = orig.Lifecycle.SlicesClosed
+			}
+			if expectedSlicesClosed != nil && *expectedSlicesClosed != curClosed {
+				return *newDefaultLifecycle(), nil, 0, errStaleCloseStep
+			}
 			thCopy := *orig
 			thCopy.CLISessions = maps.Clone(orig.CLISessions)
 			thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
+			thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
-			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead)
+			resetRoles := []string{"deputy_a", "deputy_b", "blade"}
+			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
 			next := promoteThreadToFront(s.threads, i, &thCopy)
 			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
-				return *newDefaultLifecycle(), err
+				return *newDefaultLifecycle(), nil, 0, err
 			}
 			backgroundCompactAGY(oldLeadSIDs)
-			return lc, nil
+			return lc, resetRoles, len(thCopy.Turns), nil
 		}
 	}
-	return *newDefaultLifecycle(), errTargetNotFound
+	return *newDefaultLifecycle(), nil, 0, errTargetNotFound
 }
 
-func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool) ([]string, threadLifecycle) {
+func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle) {
 	if target.Lifecycle == nil {
 		target.Lifecycle = newDefaultLifecycle()
 	}
@@ -386,38 +425,17 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		lc.HandoffCleared = nil
 	}
 
-	// Mandatory post-slice /new clear for deputies & 4th blade
-	clearRoleSessionsLocked(target, "deputy_a")
-	clearRoleSessionsLocked(target, "deputy_b")
-	clearRoleSessionsLocked(target, "blade")
-	if len(target.Turns) > 0 {
-		if target.ClearedTurnIdx == nil {
-			target.ClearedTurnIdx = make(map[string]int)
-		}
-		target.ClearedTurnIdx["deputy_a"] = len(target.Turns)
-		target.ClearedTurnIdx["deputy_b"] = len(target.Turns)
-		target.ClearedTurnIdx["blade"] = len(target.Turns)
+	// Reset only the targeted non-lead roles (participating seats on auto-converge, or all deputies when idle)
+	for _, role := range resetRoles {
+		resetRoleOnCloseLocked(target, lc, role)
 	}
-	lc.DeputyATokens = 0
-	lc.DeputyACachedBase = 0
-	lc.DeputyACached = 0
-	lc.DeputyAMult = 1.0
-	lc.DeputyAClearDue3x = false
-	lc.DeputyBTokens = 0
-	lc.DeputyBCachedBase = 0
-	lc.DeputyBCached = 0
-	lc.DeputyBMult = 1.0
-	lc.DeputyBClearDue3x = false
-	lc.BladeTokens = 0
-	lc.BladeCachedBase = 0
-	lc.BladeCached = 0
-	lc.BladeMult = 1.0
-	lc.BladeClearDue3x = false
-	lc.DeputyAClears++
-	lc.DeputyBClears++
+	lc.LastResetRoles = append([]string(nil), resetRoles...)
+	lc.LastResetTurnIdx = len(target.Turns)
+	if runID != "" {
+		lc.LastClosedRunID = runID
+	}
 	lc.SlicesClosed++
 
-	// Advance decomposed multi-step tracker if active
 	if len(lc.Steps) > 0 {
 		advanced := false
 		for i := range lc.Steps {
@@ -446,11 +464,15 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		lc.CompactedBrief = compText
 		lc.CompactedSHA16 = cSha
 		oldLeadSIDs = clearRoleSessionsLocked(target, "lead")
+		if lc.ClaudeLastActive != nil {
+			delete(lc.ClaudeLastActive, "lead")
+		}
 		lc.LeadCompactions++
 		lc.LeadTokens = max(1200, (len(compText)+3)/4)
 		lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
 		eventMsg += fmt.Sprintf("; lead compacted (>=60%% -> %d%%)", lc.LeadPct)
 	}
+	lc.ClaudeLastActiveUnix = maxClaudeActiveUnix(lc.ClaudeLastActive)
 	lc.LastEvent = eventMsg
 	return oldLeadSIDs, *cloneLifecycle(lc)
 }

@@ -14,6 +14,7 @@ export function createLifecycleController({
   onStepClosed
 }) {
   let state = null;
+  let closingStep = false;
 
   const stepBar = el('div', 'step-decomp-bar');
   stepBar.hidden = true;
@@ -69,6 +70,7 @@ export function createLifecycleController({
       const closeStepBtn = el('button', 'tool-btn', icon('check'),
         el('span', '', ['收口清屏进下一步', 'Close & Reset Deputies']));
       closeStepBtn.type = 'button';
+      closeStepBtn.disabled = closingStep;
       localize(closeStepBtn, 'title', [
         '封印本步 sha256_16 交接单，给两个审席清屏重置(/new)，满 60% 自动压缩主写席并推进下一步',
         'Seal sha256_16 handoff, reset deputy sessions (/new), compact Lead if >=60%, and advance step'
@@ -93,6 +95,7 @@ export function createLifecycleController({
   }
 
   async function closeCurrentStep(forceCompact = false) {
+    if (closingStep) return;
     if (isStreaming()) {
       notify(['任务在途流式执行中，严禁中途清屏压缩；请等本轮完成后收口', 'Cannot clear/compact mid-stream; wait until idle'], true);
       return;
@@ -100,17 +103,27 @@ export function createLifecycleController({
     const tid = getThreadId();
     if (!tid) return;
     const genAtStart = getGeneration ? getGeneration() : 0;
+    const expectedSlices = state?.slices_closed || 0;
+    closingStep = true;
+    renderStepBar();
     try {
-      const res = await api('/lifecycle/close-step', { thread_id: tid, force_compact: forceCompact });
+      const res = await api('/lifecycle/close-step', {
+        thread_id: tid,
+        force_compact: forceCompact,
+        expected_slices_closed: expectedSlices
+      });
       if ((getGeneration && getGeneration() !== genAtStart) || getThreadId() !== tid) return;
       update(res.lifecycle);
-      onStepClosed?.(res.lifecycle);
+      onStepClosed?.(res.lifecycle, res.reset_roles, res.reset_turn_idx);
       notify([
         '已完成本步收口：审席上下文已重置（历史保留仅供回看），并挂载 sha256_16 交接纪要',
         'Step closed: deputy contexts reset (history kept for review) with sealed sha256_16 handoff'
       ]);
     } catch (err) {
       notify(err.translations || err.message, true);
+    } finally {
+      closingStep = false;
+      renderStepBar();
     }
   }
 

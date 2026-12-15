@@ -348,7 +348,7 @@ export function buildMarkdownReport(threadObj, mode, sealedPacksByRun) {
       lines.push(`### ${heading}${shaTag}`, ``, turn.synthesis, ``);
     }
     if (turn.votes?.length) {
-      lines.push(`### All-Seat Sign-Off Votes`, ``);
+      lines.push(turn.converged ? `### All-Seat Sign-Off Votes (Converged)` : `### All-Seat Sign-Off Votes (Unconverged)`, ``);
       for (const v of turn.votes) {
         lines.push(`- **${v.role}** (${v.label}): \`${v.verdict}\` · \`blockers=${v.blockers}\` · \`sha256_16=${v.sha256_16}\` — ${v.note || ''}`);
       }
@@ -378,16 +378,25 @@ export function replayThreadTurns(thread, state, hooks) {
   const { appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider, updateLamp, SEAT_SPECS } = hooks;
   const turns = thread.turns || [];
   const cutMap = thread.cleared_turn_idx || {};
+  const markersMap = thread.reset_markers || {};
+  const markerSets = {};
+  for (const spec of SEAT_SPECS) {
+    const arr = Array.isArray(markersMap[spec.role]) && markersMap[spec.role].length
+      ? markersMap[spec.role]
+      : (cutMap[spec.role] > 0 ? [cutMap[spec.role]] : []);
+    markerSets[spec.role] = new Set(arr);
+  }
   for (let idx = 0; idx < turns.length; idx++) {
     const turn = turns[idx];
+    const turnNum = idx + 1;
     state.lastRunId = turn.run_id;
     if (turn.pack_id && turn.run_id) state.sealedPacksByRun.set(turn.run_id, turn.pack_id);
     if (turn.prompt) pushHistoryEntry(state, turn.prompt);
     if (turn.envelopes?.length) state.currentEnvelopes.push(...turn.envelopes);
     for (const s of turn.seats || []) {
       if (!state.paneUI[s.role]) continue;
-      appendUserBubble(state.paneUI, s.role, s.prompt || turn.prompt, s.prompt ? [] : (turn.files || []));
-      const blk = createAssistantBlock(state.paneUI, s.role);
+      appendUserBubble(state.paneUI, s.role, s.prompt || turn.prompt, s.prompt ? [] : (turn.files || []), turnNum);
+      const blk = createAssistantBlock(state.paneUI, s.role, '', '', turnNum);
       blk.mdBody.classList.remove('is-streaming');
       if (s.reasoning) {
         blk.reasoning = s.reasoning;
@@ -407,24 +416,30 @@ export function replayThreadTurns(thread, state, hooks) {
     }
     for (const c of turn.critiques || []) {
       if (!state.paneUI[c.role]) continue;
-      const cb = createAssistantBlock(state.paneUI, c.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique');
+      const cb = createAssistantBlock(state.paneUI, c.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique', turnNum);
       cb.mdBody.classList.remove('is-streaming');
       renderMarkdown(cb.mdBody, c.output || '');
       if (c.error) cb.mdBody.append(el('div', 'pane-error', c.error));
       state.paneUI[c.role].lastText = c.output || state.paneUI[c.role].lastText;
     }
     if (turn.synthesis) {
-      const sb = createAssistantBlock(state.paneUI, 'lead', t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis'), 'is-synthesis');
+      const synthTitle = turn.converged === true
+        ? t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis')
+        : t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+      const sb = createAssistantBlock(state.paneUI, 'lead', synthTitle, 'is-synthesis', turnNum);
       sb.mdBody.classList.remove('is-streaming');
       renderMarkdown(sb.mdBody, turn.synthesis);
       state.paneUI.lead.lastText = turn.synthesis;
     }
     if (turn.synthesis_sha256_16 || turn.votes?.length) {
-      renderVoteStrip(state.paneUI, turn.synthesis_sha256_16, turn.votes || []);
+      renderVoteStrip(state.paneUI, turn.synthesis_sha256_16, turn.votes || [], {
+        converged: turn.converged === true,
+        persisted: true
+      });
     }
     updateLamp(turn.independence_grade || turn.grade);
     for (const spec of SEAT_SPECS) {
-      if (cutMap[spec.role] === idx + 1) appendContextResetDivider(state.paneUI, spec.role);
+      if (markerSets[spec.role]?.has(turnNum)) appendContextResetDivider(state.paneUI, spec.role, turnNum);
     }
   }
 }

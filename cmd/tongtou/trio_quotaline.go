@@ -59,7 +59,16 @@ func scanJSONLLines(path string, maxFileBytes int64, fn func(line string)) {
 		return
 	}
 	defer f.Close()
+	skipFirst := false
+	if st, serr := f.Stat(); serr == nil && maxFileBytes > 0 && st.Size() > maxFileBytes {
+		if _, seekErr := f.Seek(st.Size()-maxFileBytes, io.SeekStart); seekErr == nil {
+			skipFirst = true
+		}
+	}
 	r := bufio.NewReaderSize(io.LimitReader(f, maxFileBytes), 64<<10)
+	if skipFirst {
+		_, _ = r.ReadString('\n')
+	}
 	for {
 		line, err := r.ReadString('\n')
 		if len(line) > 0 {
@@ -83,44 +92,40 @@ func parseCodexSessionMetrics(path string) (ctxPct, ctxTokens, cachedLow, cached
 		var ev struct {
 			Payload struct {
 				Info *struct {
-					ModelContextWindow int `json:"model_context_window"`
-					LastTokenUsage     *struct {
-						InputTokens       int `json:"input_tokens"`
-						CachedInputTokens int `json:"cached_input_tokens"`
-					} `json:"last_token_usage"`
+					ModelContextWindow int             `json:"model_context_window"`
+					LastTokenUsage     json.RawMessage `json:"last_token_usage"`
 				} `json:"info"`
 			} `json:"payload"`
-			Usage *struct {
-				InputTokens       int `json:"input_tokens"`
-				CachedInputTokens int `json:"cached_input_tokens"`
-			} `json:"usage"`
+			Usage json.RawMessage `json:"usage"`
 		}
 		if json.Unmarshal([]byte(ln), &ev) != nil {
 			return
 		}
-		var inTok, cached int
-		if ev.Payload.Info != nil && ev.Payload.Info.LastTokenUsage != nil {
-			if ev.Payload.Info.ModelContextWindow > 0 {
+		var raw json.RawMessage
+		if ev.Payload.Info != nil && len(ev.Payload.Info.LastTokenUsage) > 0 {
+			if ev.Payload.Info.ModelContextWindow > 0 && int64(ev.Payload.Info.ModelContextWindow) <= maxSafeTokenCount {
 				win = ev.Payload.Info.ModelContextWindow
 			}
-			inTok = ev.Payload.Info.LastTokenUsage.InputTokens
-			cached = ev.Payload.Info.LastTokenUsage.CachedInputTokens
-		} else if ev.Usage != nil {
-			inTok = ev.Usage.InputTokens
-			cached = ev.Usage.CachedInputTokens
+			raw = ev.Payload.Info.LastTokenUsage
+		} else if len(ev.Usage) > 0 {
+			raw = ev.Usage
 		}
-		if inTok > 0 {
-			ctxTokens = inTok
+		u, ok := parseCodexUsageRaw(raw)
+		if !ok {
+			return
 		}
-		if cached > 0 {
-			if cachedLow == 0 || cached < cachedLow {
-				cachedLow = cached
+		if u.InputTokens > 0 {
+			ctxTokens = u.InputTokens
+		}
+		if u.HasCached {
+			cachedLatest = u.CachedTokens
+			if u.CachedTokens > 0 && (cachedLow == 0 || u.CachedTokens < cachedLow) {
+				cachedLow = u.CachedTokens
 			}
-			cachedLatest = cached
 		}
 	})
 	if ctxTokens > 0 && win > 0 {
-		ctxPct = min(100, (ctxTokens*100)/win)
+		ctxPct = min(100, int((int64(ctxTokens)*100)/int64(win)))
 	}
 	return ctxPct, ctxTokens, cachedLow, cachedLatest
 }
@@ -188,7 +193,7 @@ func renderTerminalQuotaLine(seat string, tmuxStyled bool) string {
 }
 
 func formatCodexQuotaLine(ctxPct, cachedLow, cachedLatest int, q *routeQuotaInfo, tmuxStyled bool) string {
-	warn3x := cachedLow > 0 && cachedLatest >= cachedLow*3
+	warn3x := cachedLow > 0 && cachedLatest > 0 && int64(cachedLatest) >= int64(cachedLow)*3
 	if !tmuxStyled {
 		base := fmt.Sprintf("● | ctx %d%% | Codex 就绪", ctxPct)
 		if q != nil {
@@ -216,9 +221,9 @@ func formatCodexQuotaLine(ctxPct, cachedLow, cachedLatest int, q *routeQuotaInfo
 }
 
 func formatClaudeQuotaLine(toks, cachedLow, cachedLatest int, tmuxStyled bool) string {
-	pct := min(100, (toks*100)/200000)
+	pct := min(100, int((int64(toks)*100)/200000))
 	kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
-	warn3x := cachedLatest > 0 && cachedLatest >= max(cachedLow, claudeCachedBaselineFloor)*3
+	warn3x := cachedLatest > 0 && int64(cachedLatest) >= int64(max(cachedLow, claudeCachedBaselineFloor))*3
 	if !tmuxStyled {
 		line := fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
 		if warn3x {
@@ -288,27 +293,29 @@ func parseClaudeSessionMetrics(path string, fileSize int64) (ctxTokens, cachedLo
 				return
 			}
 			var ev struct {
-				Usage   claudeUsagePayload `json:"usage"`
+				Usage   json.RawMessage `json:"usage"`
 				Message struct {
-					Usage claudeUsagePayload `json:"usage"`
+					Usage json.RawMessage `json:"usage"`
 				} `json:"message"`
 			}
 			if json.Unmarshal([]byte(ln), &ev) != nil {
 				return
 			}
-			u := ev.Message.Usage
-			if u.InputTokens == 0 && u.CacheReadTokens == 0 && u.CacheCreationTokens == 0 {
-				u = ev.Usage
+			u, ok := parseClaudeUsageRaw(ev.Message.Usage)
+			if !ok {
+				u, ok = parseClaudeUsageRaw(ev.Usage)
 			}
-			if u.CacheReadTokens > 0 {
-				if cachedLow == 0 || u.CacheReadTokens < cachedLow {
-					cachedLow = u.CacheReadTokens
+			if !ok {
+				return
+			}
+			if u.HasCached {
+				cachedLatest = u.CachedTokens
+				if u.CachedTokens > 0 && (cachedLow == 0 || u.CachedTokens < cachedLow) {
+					cachedLow = u.CachedTokens
 				}
-				cachedLatest = u.CacheReadTokens
 			}
-			tot := u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens
-			if tot > 0 {
-				ctxTokens = tot
+			if u.InputTokens > 0 {
+				ctxTokens = u.InputTokens
 			}
 		})
 	}

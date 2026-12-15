@@ -313,7 +313,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
-	reportedTokens, reportedCached := 0, 0
+	reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 	err := a.execSeatStream(hCtx, seatExecSpec{
 		ThreadID:   threadID,
 		Role:       in.ToRole,
@@ -321,8 +321,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		Model:      in.ToModel,
 		Effort:     in.ToEffort,
 		OnUsage: func(u seatUsage) {
-			reportedTokens = max(reportedTokens, u.InputTokens+u.OutputTokens)
-			reportedCached = max(reportedCached, u.CachedTokens)
+			applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 		},
 		System:     roleSystemPrompt(in.ToRole, "trio", locale),
 		Prompt:     prompt.String(),
@@ -340,14 +339,13 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 		sse.send("delta", map[string]any{"role": in.ToRole, "chunk": chunk, "reasoning": reasoning, "phase": "handoff", "exec_id": execID})
 	})
+	hStopped := !a.studio.clearSeatCancel(execID, in.ToRole) || hCtx.Err() != nil
 	elapsed := time.Since(started).Milliseconds()
 	status, errMsg := "done", ""
-	if err != nil {
-		if hCtx.Err() != nil {
-			status = "stopped"
-		} else {
-			status, errMsg = "error", redact.RedactCrashText(err.Error())
-		}
+	if hStopped {
+		status = "stopped"
+	} else if err != nil {
+		status, errMsg = "error", redact.RedactCrashText(err.Error())
 	}
 	if outBuf.Len() > 0 {
 		if replyEnv, ok := mintBusEnvelope(runID, "handoff-reply", in.ToRole, in.FromRole, "critique", outBuf.String()); ok {
@@ -358,7 +356,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	seatRes := []threadSeatTurn{{
 		Role: in.ToRole, Route: in.ToRoute, Label: mLabel, Model: in.ToModel, Effort: in.ToEffort,
 		Provider: mProv, Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(),
-		Error: errMsg, ElapsedMS: elapsed, Tokens: reportedTokens, CachedTokens: reportedCached, ClearEpoch: startClearSeq[in.ToRole],
+		Error: errMsg, ElapsedMS: elapsed, Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[in.ToRole],
 	}}
 	handoffTitle := "[⇄ " + in.FromRole + " → " + in.ToRole + "] " + truncateTitle(body)
 	complete := status == "done" && strings.TrimSpace(outBuf.String()) != ""
@@ -367,17 +365,29 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		Pipeline: "handoff", Grade: "assisted_review", CreatedAt: time.Now().UTC(),
 		Seats: seatRes, Envelopes: envs,
 	}, startClearSeq)
+	allPersisted := saveErr == nil
+	lc := *newDefaultLifecycle()
 	if saveErr != nil {
 		complete = false
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(saveErr.Error())})
+	} else {
+		var lcErr error
+		lc, lcErr = a.studio.tryRecordTurnLifecycle(th.ID, body, "handoff", seatRes)
+		if lcErr != nil {
+			allPersisted = false
+			complete = false
+			if cur := a.studio.getThread(th.ID); cur != nil && cur.Lifecycle != nil {
+				lc = *cur.Lifecycle
+			}
+			sse.send("error", map[string]string{"message": "lifecycle persistence failed: " + redact.RedactCrashText(lcErr.Error())})
+		}
 	}
-	lc := a.studio.recordTurnLifecycle(th.ID, body, "handoff", seatRes)
 	a.recordStreamAuditAndSeal(runID, handoffTitle, "assisted_review", complete, seatRes)
 	a.saveEncryptedWebTranscript(runID, handoffTitle, seatRes, complete)
 
 	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff", "exec_id": execID})
 	sse.send("lifecycle", lc)
-	sse.send("done", map[string]any{"ok": complete, "complete": complete, "persisted": saveErr == nil, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
+	sse.send("done", map[string]any{"ok": complete, "complete": complete, "persisted": allPersisted, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
 }
 
 func existingWorktree(th *studioThread) string {

@@ -17,7 +17,10 @@ export function isClaudeSeatConfig(cfg) {
 export function renderPaneCacheChip({ role, state }) {
   const ui = state.paneUI[role];
   if (!ui?.paneCacheChip) return;
-  const lastActive = state.lifecycle?.claude_last_active_unix || 0;
+  const perSeat = state.lifecycle?.claude_last_active;
+  const lastActive = perSeat
+    ? (perSeat[role] || 0)
+    : (state.lifecycle?.claude_last_active_unix || 0);
   if (!lastActive || !isClaudeSeatConfig(state.seatConfig[role])) {
     ui.paneCacheChip.hidden = true;
     return;
@@ -94,21 +97,31 @@ export function ensureStreamContainer(paneUI, role) {
   return box;
 }
 
-export function appendContextResetDivider(paneUI, role) {
+export function appendContextResetDivider(paneUI, role, afterTurnIdx = 0) {
   const box = paneUI[role]?.stream;
   if (!box || !box.children.length) return;
   if (box.querySelector('.pane-empty') || box.querySelector('.lead-welcome') || box.querySelector('.solo-welcome')) return;
-  if (box.lastElementChild?.classList.contains('context-reset-divider')) return;
+  const idx = Number(afterTurnIdx) || 0;
+  if (idx > 0 && box.querySelector(`.context-reset-divider[data-reset-turn-idx="${idx}"]`)) return;
   const divider = el('div', 'context-reset-divider',
     el('span', 'context-reset-label', [
       '── 上下文已重置（以上历史仅作回看，不再发给模型）──',
       '── Context reset (history above is for review only, not sent to model) ──'
     ]));
+  if (idx > 0) {
+    divider.dataset.resetTurnIdx = String(idx);
+    const later = Array.from(box.children).find(ch => Number(ch.dataset?.turnIdx || 0) > idx);
+    if (later) {
+      box.insertBefore(divider, later);
+      return;
+    }
+  }
+  if (box.lastElementChild?.classList.contains('context-reset-divider')) return;
   box.append(divider);
   box.scrollTop = box.scrollHeight;
 }
 
-export function appendUserBubble(paneUI, role, text, files = []) {
+export function appendUserBubble(paneUI, role, text, files = [], turnIdx = 0) {
   const box = ensureStreamContainer(paneUI, role);
   const fileRow = files.length
     ? el('div', 'msg-files', ...files.map(f => el('code', 'msg-file-tag', '@' + f)))
@@ -119,12 +132,13 @@ export function appendUserBubble(paneUI, role, text, files = []) {
     el('div', 'msg-user-text',
       el('span', 'msg-prompt-chevron', '❯ '),
       text));
+  if (turnIdx > 0) bubble.dataset.turnIdx = String(turnIdx);
   box.append(bubble);
   box.scrollTop = box.scrollHeight;
   return { bubble, fileRow };
 }
 
-export function createAssistantBlock(paneUI, role, label = '', variant = '') {
+export function createAssistantBlock(paneUI, role, label = '', variant = '', turnIdx = 0) {
   const box = ensureStreamContainer(paneUI, role);
   const reasonWrap = el('div', 'terminal-trace');
   reasonWrap.hidden = true;
@@ -132,31 +146,39 @@ export function createAssistantBlock(paneUI, role, label = '', variant = '') {
   const workedFoot = el('div', 'worked-foot');
   workedFoot.hidden = true;
 
-  const blkState = { block: null, reasonWrap, mdBody, workedFoot, raw: '', reasoning: '' };
+  const metaLabelEl = (variant && label) ? el('span', 'msg-label', label) : null;
+  const blkState = { block: null, metaLabelEl, reasonWrap, mdBody, workedFoot, raw: '', reasoning: '' };
   const cls = 'msg-assistant' + (variant ? ' ' + variant : '');
-  const metaHeader = (variant && label)
-    ? el('div', 'msg-meta', el('span', 'msg-label', label))
-    : null;
+  const metaHeader = metaLabelEl ? el('div', 'msg-meta', metaLabelEl) : null;
   const block = el('article', cls, metaHeader, reasonWrap, mdBody, workedFoot);
+  if (turnIdx > 0) block.dataset.turnIdx = String(turnIdx);
   blkState.block = block;
   box.append(block);
   box.scrollTop = box.scrollHeight;
   return blkState;
 }
 
-export function renderVoteStrip(paneUI, sha16, votes = []) {
+export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
   if (!sha16 && !votes.length) return;
   const existing = paneUI.lead.stream.querySelector('.vote-strip-latest');
   if (existing) existing.remove();
+  const evasions = Array.isArray(opts.evasions) ? opts.evasions : [];
   const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
-  const strip = el('div', 'seal-receipt vote-strip-latest ' + (allAccept ? 'is-ok' : ''),
+  const isConfirmedPass = opts.converged === true && opts.persisted !== false && evasions.length === 0 && allAccept;
+  let titleText = ['表决统计中 · 等待服务端确认', 'Tallying Votes · Awaiting Server Confirmation'];
+  if (isConfirmedPass) {
+    titleText = [`全席签批通过 (${votes.length}/${votes.length} ACCEPT · blockers=0)`, `All Seats Signed Off (${votes.length}/${votes.length} ACCEPT · blockers=0)`];
+  } else if (opts.persisted === false) {
+    titleText = ['未收敛 · 落盘失败', 'Unconverged · Persistence Failed'];
+  } else if (evasions.length > 0) {
+    titleText = [`未收敛 · 命中回避词 (${evasions.join(', ')})`, `Unconverged · Evasion phrase (${evasions.join(', ')})`];
+  } else if (opts.converged === false) {
+    titleText = ['未收敛 · 待续商', 'Unconverged · Pending Re-Negotiation'];
+  }
+  const strip = el('div', 'seal-receipt vote-strip-latest ' + (isConfirmedPass ? 'is-ok' : 'is-warn'),
     el('div', 'row spread wrap',
-      el('div', 'row-sm',
-        icon('shield'),
-        el('strong', '', allAccept
-          ? [`全席签批通过 (${votes.length}/${votes.length} ACCEPT · blockers=0)`, `All Seats Signed Off (${votes.length}/${votes.length} ACCEPT · blockers=0)`]
-          : ['多席表决回执', 'Multi-Seat Sign-Off Votes'])),
-      sha16 ? el('code', 'badge-pill good', `sha256_16: ${sha16}`) : null),
+      el('div', 'row-sm', icon('shield'), el('strong', '', titleText)),
+      sha16 ? el('code', 'badge-pill ' + (isConfirmedPass ? 'good' : 'warn'), `sha256_16: ${sha16}`) : null),
     el('div', 'row wrap', ...votes.map(v =>
       el('span', 'status-pill ' + (v.verdict === 'ACCEPT' && v.blockers === 0 ? 'is-ready' : 'is-bad'),
         el('span', 'dot'),
@@ -251,6 +273,7 @@ export function buildSeatPane(spec, deps) {
       'Toggle full 5-step convergence on submit (Blind Draft → Cross-Exam → Multi-Round Re-Negotiation → sha256_16 Sign-Off → Reset)'
     ]);
     convergeBtn.onclick = () => {
+      if (state.activeMasterRun || state.masterStreaming || state.workspaceSwitching) return;
       state.convergeMode = !state.convergeMode;
       convergeBtn.classList.toggle('is-on', state.convergeMode);
       convergeBtn.setAttribute('aria-pressed', state.convergeMode ? 'true' : 'false');
@@ -313,7 +336,7 @@ export function buildSeatPane(spec, deps) {
       role: spec.role, prevCfg, nextCfg: state.seatConfig[spec.role],
       threadId: state.currentThreadId,
       hasHistory: Boolean(state.currentThreadId && state.currentThreadObj?.turns?.length),
-      isBusy: state.masterStreaming || uiState.busy,
+      isBusy: Boolean(state.activeMasterRun) || state.masterStreaming || uiState.busy,
       permission: state.permission, activeSeats: activeSeatPayload(),
       onRevert: old => { state.seatConfig[spec.role] = old; syncControls(); updateLamp(); },
       onEnvelope: env => { state.currentEnvelopes.push(env); syncBusToCtx(); }
@@ -335,7 +358,7 @@ export function buildSeatPane(spec, deps) {
       role: spec.role, prevCfg, nextCfg: state.seatConfig[spec.role],
       threadId: state.currentThreadId,
       hasHistory: Boolean(state.currentThreadId && state.currentThreadObj?.turns?.length),
-      isBusy: state.masterStreaming || uiState.busy,
+      isBusy: Boolean(state.activeMasterRun) || state.masterStreaming || uiState.busy,
       permission: state.permission, activeSeats: activeSeatPayload(),
       onRevert: old => { state.seatConfig[spec.role] = old; syncControls(); updateLamp(); },
       onEnvelope: env => { state.currentEnvelopes.push(env); syncBusToCtx(); }
@@ -346,7 +369,7 @@ export function buildSeatPane(spec, deps) {
   };
 
   effortSel.onchange = () => {
-    if (state.masterStreaming || uiState.busy) return;
+    if (state.activeMasterRun || state.masterStreaming || uiState.busy) return;
     state.seatConfig[spec.role].effort = effortSel.value;
     updatePaneModeTag();
   };
@@ -456,10 +479,16 @@ export function buildSeatPane(spec, deps) {
       clearPaneInput();
       return;
     }
-    if (uiState.busy) {
+    const useConverge = spec.role === 'lead' && state.mode !== 'solo' && Boolean(state.convergeMode);
+    const masterLocked = Boolean(state.activeMasterRun && (useConverge || state.activeMasterRun.roles?.includes(spec.role)));
+    if (uiState.busy || masterLocked) {
       notify([
-        `${spec.short[0]} 正在运行中，可先点 ⏹ 停止或在其他空闲分屏提问（当前输入已为你保留）`,
-        `${spec.short[1]} is busy; click ⏹ to stop first or use an idle pane (your draft is preserved)`
+        masterLocked
+          ? '当前五步/多席流程仍在运行中，请等本轮完成或先停止（当前输入草稿已保留）'
+          : `${spec.short[0]} 正在运行中，可先点 ⏹ 停止或在其他空闲分屏提问（当前输入已为你保留）`,
+        masterLocked
+          ? 'A multi-seat turn is still in progress; wait or stop first (your draft is preserved)'
+          : `${spec.short[1]} is busy; click ⏹ to stop first or use an idle pane (your draft is preserved)`
       ], true);
       return;
     }
@@ -467,7 +496,6 @@ export function buildSeatPane(spec, deps) {
       clearPaneInput();
       return;
     }
-    const useConverge = spec.role === 'lead' && state.mode !== 'solo' && Boolean(state.convergeMode);
     if (!useConverge) {
       const seatCfg = state.seatConfig[spec.role];
       const m = ctx.models.find(x => x.route === seatCfg.route);

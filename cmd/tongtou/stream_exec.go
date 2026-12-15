@@ -21,7 +21,21 @@ type seatUsage struct {
 	InputTokens         int
 	OutputTokens        int
 	CachedTokens        int
+	HasCached           bool
 	CacheCreationTokens int
+}
+
+func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
+	if tot, ok := safeSumTokens(u.InputTokens, u.OutputTokens); ok && tot > 0 {
+		*tokens = max(*tokens, tot)
+	}
+	if u.HasCached {
+		*cached = u.CachedTokens
+		*hasCached = true
+	} else if u.CachedTokens > 0 {
+		*cached = max(*cached, u.CachedTokens)
+		*hasCached = true
+	}
 }
 
 type seatExecSpec struct {

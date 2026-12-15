@@ -82,9 +82,20 @@ func collectValidTurnSeats(th *studioThread, target *threadTurn) []threadSeatTur
 	if th == nil || target == nil {
 		return nil
 	}
+	targetIdx := -1
+	for i := len(th.Turns) - 1; i >= 0; i-- {
+		if (target.RunID != "" && th.Turns[i].RunID == target.RunID) || (target.ID != "" && th.Turns[i].ID == target.ID) {
+			targetIdx = i
+			break
+		}
+	}
 	var out []threadSeatTurn
 	for _, st := range target.Seats {
-		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] {
+		clearCut := 0
+		if th.ClearedTurnIdx != nil {
+			clearCut = th.ClearedTurnIdx[st.Role]
+		}
+		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] && (targetIdx < 0 || targetIdx >= clearCut) {
 			out = append(out, st)
 		}
 	}
@@ -124,6 +135,7 @@ func evictOldestOtherTurn(th *studioThread, keepRunID string) (*studioThread, bo
 					thCopy.ClearedTurnIdx[rName] = cut - 1
 				}
 			}
+			thCopy.ResetMarkers = shiftResetMarkersOnEvict(th.ResetMarkers, k)
 			thCopy.Lifecycle = cloneLifecycle(th.Lifecycle)
 			if thCopy.Lifecycle != nil && thCopy.Lifecycle.HandoffTurnIdx > k {
 				thCopy.Lifecycle.HandoffTurnIdx--
@@ -220,13 +232,16 @@ func (s *studioState) commitConvergenceOutcome(
 		thCopy := *orig
 		thCopy.CLISessions = maps.Clone(orig.CLISessions)
 		thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
+		thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
 		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 		thCopy.Turns = append([]threadTurn(nil), orig.Turns...)
 		found := false
 		converged := false
+		wasAlreadyConverged := false
 		for i := range thCopy.Turns {
 			if thCopy.Turns[i].RunID == runID {
 				found = true
+				wasAlreadyConverged = thCopy.Turns[i].Converged
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
@@ -243,8 +258,9 @@ func (s *studioState) commitConvergenceOutcome(
 		thCopy.UpdatedAt = time.Now().UTC()
 		var oldLeadSIDs []string
 		var lc threadLifecycle
-		if converged {
-			oldLeadSIDs, lc = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false)
+		alreadyClosed := wasAlreadyConverged || (thCopy.Lifecycle != nil && runID != "" && thCopy.Lifecycle.LastClosedRunID == runID)
+		if converged && !alreadyClosed {
+			oldLeadSIDs, lc = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false, participatingDeputyRoles(seats), runID)
 		} else if thCopy.Lifecycle != nil {
 			lc = *cloneLifecycle(thCopy.Lifecycle)
 		} else {

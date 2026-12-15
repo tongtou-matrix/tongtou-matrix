@@ -129,14 +129,13 @@ func (a *webApp) runCrossExamAndVerdict(
 				}
 				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "cross_exam", "exec_id": cxExecID})
 			})
+			cxStopped := !a.studio.clearSeatCancel(cxExecID, seat.Role) || cxCtx.Err() != nil || ctx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if err != nil {
-				if cxCtx.Err() != nil {
-					status = "stopped"
-				} else {
-					status, errMsg = "error", redact.RedactCrashText(err.Error())
-				}
+			if cxStopped {
+				status = "stopped"
+			} else if err != nil {
+				status, errMsg = "error", redact.RedactCrashText(err.Error())
 			}
 			critiques[i] = threadSeatTurn{
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: seat.Model, Effort: seat.Effort,
@@ -192,24 +191,22 @@ func (a *webApp) runCrossExamAndVerdict(
 		}
 		sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict", "exec_id": vExecID})
 	})
-	vCtxErr := vCtx.Err()
+	vStopped := !a.studio.clearSeatCancel(vExecID, "lead") || vCtx.Err() != nil || ctx.Err() != nil
 	cancelV()
-	a.studio.clearSeatCancel(vExecID, "lead")
 	elapsed := time.Since(started).Milliseconds()
 	status, errMsg := "done", ""
-	if err != nil {
-		if vCtxErr != nil {
-			status = "stopped"
-		} else {
-			status, errMsg = "error", redact.RedactCrashText(err.Error())
-		}
+	if vStopped {
+		status = "stopped"
+	} else if err != nil {
+		status, errMsg = "error", redact.RedactCrashText(err.Error())
 	}
 	synthesis := a.studio.scrubText(synthBuf.String())
-	sha16, evasions := sealCaliberASynthesis(runID, synthesis)
-	sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
-	if err != nil || status != "done" || strings.TrimSpace(synthesis) == "" || ctx.Err() != nil {
+	if vStopped || err != nil || status != "done" || strings.TrimSpace(synthesis) == "" {
+		sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
 		return false, nil
 	}
+	sha16, evasions := sealCaliberASynthesis(runID, synthesis)
+	sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
 	if serr := a.studio.setSynthesis(threadID, runID, synthesis); serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 		return false, serr
@@ -231,9 +228,15 @@ func (a *webApp) runCrossExamAndVerdict(
 		return false, renErr
 	}
 	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.sha16, st.evasions, st.votes, st.votesOK
-	sse.send("votes", map[string]any{"sha256_16": sha16, "votes": votes, "evasions": evasions})
 	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, sha16, evasions) && ctx.Err() == nil
 	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed)
+	sse.send("votes", map[string]any{
+		"sha256_16": sha16,
+		"votes":     votes,
+		"evasions":  evasions,
+		"converged": converged && saveErr == nil,
+		"persisted": saveErr == nil,
+	})
 	if saveErr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(saveErr.Error())})
 		return false, saveErr
@@ -291,10 +294,12 @@ func (a *webApp) pollSignOffVotes(
 					}
 				}
 			})
-			if vErr != nil || voteOverflow {
+			if vErr != nil || ctx.Err() != nil || voteOverflow {
 				execFailed[i] = true
 				note := "vote reply exceeded maximum length"
-				if vErr != nil {
+				if ctx.Err() != nil {
+					note = "vote canceled"
+				} else if vErr != nil {
 					note = redact.RedactCrashText(vErr.Error())
 				}
 				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
@@ -346,7 +351,11 @@ func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, 
 	}
 	var validTarget []threadSeatTurn
 	for _, st := range target.Seats {
-		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] {
+		clearCut := 0
+		if th.ClearedTurnIdx != nil {
+			clearCut = th.ClearedTurnIdx[st.Role]
+		}
+		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] && targetIdx >= clearCut {
 			validTarget = append(validTarget, st)
 		}
 	}
@@ -364,7 +373,11 @@ func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, 
 			continue
 		}
 		for _, st := range turn.Seats {
-			if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] {
+			clearCut := 0
+			if th.ClearedTurnIdx != nil {
+				clearCut = th.ClearedTurnIdx[st.Role]
+			}
+			if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] && idx >= clearCut {
 				latestByRole[st.Role] = st
 			}
 		}

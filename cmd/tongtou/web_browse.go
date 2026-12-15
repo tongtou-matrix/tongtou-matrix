@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 type browseDirEntry struct {
@@ -164,8 +166,12 @@ func (a *webApp) serveThreadClearSeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "seat is currently busy; stop it before clearing", http.StatusConflict)
 		return
 	}
-	lc := a.studio.clearSeatContext(tid, role)
-	jsonReply(w, map[string]any{"ok": true, "lifecycle": lc})
+	lc, resetTurnIdx, err := a.studio.tryClearSeatContext(tid, role)
+	if err != nil {
+		http.Error(w, "failed to persist seat clear: "+redact.RedactCrashText(err.Error()), http.StatusInternalServerError)
+		return
+	}
+	jsonReply(w, map[string]any{"ok": true, "lifecycle": lc, "reset_turn_idx": resetTurnIdx})
 }
 
 func allSeatsLocalRoute(seats []streamSeatReq) bool {

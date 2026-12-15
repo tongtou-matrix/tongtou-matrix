@@ -26,10 +26,11 @@ type threadSeatTurn struct {
 	Reasoning  string `json:"reasoning,omitempty"`
 	Output     string `json:"output"`
 	Error      string `json:"error,omitempty"`
-	ElapsedMS    int64  `json:"elapsed_ms"`
-	Tokens       int    `json:"tokens,omitempty"`
-	CachedTokens int    `json:"cached_tokens,omitempty"`
-	ClearEpoch   uint64 `json:"clear_epoch,omitempty"`
+	ElapsedMS       int64  `json:"elapsed_ms"`
+	Tokens          int    `json:"tokens,omitempty"`
+	CachedTokens    int    `json:"cached_tokens,omitempty"`
+	HasCachedTokens bool   `json:"has_cached_tokens,omitempty"`
+	ClearEpoch      uint64 `json:"clear_epoch,omitempty"`
 }
 
 type threadTurn struct {
@@ -64,6 +65,7 @@ type studioThread struct {
 	UpdatedAt      time.Time         `json:"updated_at"`
 	CLISessions    map[string]string `json:"cli_sessions,omitempty"`
 	ClearedTurnIdx map[string]int    `json:"cleared_turn_idx,omitempty"`
+	ResetMarkers   map[string][]int  `json:"reset_markers,omitempty"`
 	ClearSeq       map[string]uint64 `json:"clear_seq,omitempty"`
 	Lifecycle      *threadLifecycle  `json:"lifecycle,omitempty"`
 	Turns          []threadTurn      `json:"turns"`
@@ -381,11 +383,30 @@ func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) e
 }
 
 func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
+	lc, _, _ := s.tryClearSeatContext(threadID, role)
+	return lc
+}
+
+func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycle, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var nextSeq uint64
+	nextSeq := uint64(0)
 	if threadID != "" {
-		nextSeq = s.bumpClearSeqLocked(threadID, role)
+		nextSeq = s.currentClearSeqLocked(threadID, role) + 1
+	}
+	clearEphemeralLocked := func() {
+		if threadID == "" {
+			return
+		}
+		if s.threadClearSeq == nil {
+			s.threadClearSeq = make(map[string]map[string]uint64)
+		}
+		if s.threadClearSeq[threadID] == nil {
+			s.threadClearSeq[threadID] = make(map[string]uint64)
+		}
+		if nextSeq > s.threadClearSeq[threadID][role] {
+			s.threadClearSeq[threadID][role] = nextSeq
+		}
 		delete(s.swapBriefs, threadID+"|"+role)
 		for k := range s.pendingSessions {
 			if strings.HasPrefix(k, threadID+"|"+role+"|") {
@@ -393,58 +414,58 @@ func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 			}
 		}
 	}
-	for _, th := range s.threads {
-		if th.ID == threadID {
-			clearRoleSessionsLocked(th, role)
-			if th.ClearedTurnIdx == nil {
-				th.ClearedTurnIdx = make(map[string]int)
-			}
-			th.ClearedTurnIdx[role] = len(th.Turns)
-			if th.ClearSeq == nil {
-				th.ClearSeq = make(map[string]uint64)
-			}
-			th.ClearSeq[role] = nextSeq
-			if th.Lifecycle == nil {
-				th.Lifecycle = newDefaultLifecycle()
-			}
-			if th.Lifecycle.HandoffCleared == nil {
-				th.Lifecycle.HandoffCleared = make(map[string]bool)
-			}
-			th.Lifecycle.HandoffCleared[role] = true
-			switch role {
-			case "lead":
-				th.Lifecycle.LeadTokens = 0
-				th.Lifecycle.LeadPct = 0
-				th.Lifecycle.CompactedBrief = ""
-				th.Lifecycle.CompactedSHA16 = ""
-			case "deputy_a":
-				th.Lifecycle.DeputyATokens = 0
-				th.Lifecycle.DeputyACachedBase = 0
-				th.Lifecycle.DeputyACached = 0
-				th.Lifecycle.DeputyAMult = 1.0
-				th.Lifecycle.DeputyAClearDue3x = false
-				th.Lifecycle.DeputyAClears++
-			case "deputy_b":
-				th.Lifecycle.DeputyBTokens = 0
-				th.Lifecycle.DeputyBCachedBase = 0
-				th.Lifecycle.DeputyBCached = 0
-				th.Lifecycle.DeputyBMult = 1.0
-				th.Lifecycle.DeputyBClearDue3x = false
-				th.Lifecycle.DeputyBClears++
-			case "blade":
-				th.Lifecycle.BladeTokens = 0
-				th.Lifecycle.BladeCachedBase = 0
-				th.Lifecycle.BladeCached = 0
-				th.Lifecycle.BladeMult = 1.0
-				th.Lifecycle.BladeClearDue3x = false
-				th.Lifecycle.BladeClears++
-			}
-			th.Lifecycle.LastEvent = role + " manual clear (/clear)"
-			s.saveThreadsLocked()
-			return *cloneLifecycle(th.Lifecycle)
+	for idx, orig := range s.threads {
+		if orig.ID != threadID {
+			continue
 		}
+		thCopy := *orig
+		thCopy.CLISessions = maps.Clone(orig.CLISessions)
+		thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
+		thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
+		thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
+		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
+		clearRoleSessionsLocked(&thCopy, role)
+		if thCopy.ClearedTurnIdx == nil {
+			thCopy.ClearedTurnIdx = make(map[string]int)
+		}
+		turnCount := len(thCopy.Turns)
+		thCopy.ClearedTurnIdx[role] = turnCount
+		appendResetMarker(&thCopy, role, turnCount)
+		if thCopy.ClearSeq == nil {
+			thCopy.ClearSeq = make(map[string]uint64)
+		}
+		thCopy.ClearSeq[role] = nextSeq
+		if thCopy.Lifecycle == nil {
+			thCopy.Lifecycle = newDefaultLifecycle()
+		}
+		if thCopy.Lifecycle.HandoffCleared == nil {
+			thCopy.Lifecycle.HandoffCleared = make(map[string]bool)
+		}
+		thCopy.Lifecycle.HandoffCleared[role] = true
+		if thCopy.Lifecycle.ClaudeLastActive != nil {
+			delete(thCopy.Lifecycle.ClaudeLastActive, role)
+		}
+		thCopy.Lifecycle.ClaudeLastActiveUnix = maxClaudeActiveUnix(thCopy.Lifecycle.ClaudeLastActive)
+		switch role {
+		case "lead":
+			thCopy.Lifecycle.LeadTokens = 0
+			thCopy.Lifecycle.LeadPct = 0
+			thCopy.Lifecycle.CompactedBrief = ""
+			thCopy.Lifecycle.CompactedSHA16 = ""
+		case "deputy_a", "deputy_b", "blade":
+			resetRoleOnCloseLocked(&thCopy, thCopy.Lifecycle, role)
+		}
+		thCopy.Lifecycle.LastEvent = role + " manual clear (/clear)"
+		next := append([]*studioThread(nil), s.threads...)
+		next[idx] = &thCopy
+		if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
+			return *newDefaultLifecycle(), 0, err
+		}
+		clearEphemeralLocked()
+		return *cloneLifecycle(thCopy.Lifecycle), turnCount, nil
 	}
-	return *newDefaultLifecycle()
+	clearEphemeralLocked()
+	return *newDefaultLifecycle(), 0, nil
 }
 
 func (s *studioState) getThread(id string) *studioThread {
@@ -455,6 +476,7 @@ func (s *studioState) getThread(id string) *studioThread {
 			cp := *th
 			cp.CLISessions = maps.Clone(th.CLISessions)
 			cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
+			cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
 			cp.ClearSeq = maps.Clone(th.ClearSeq)
 			cp.Lifecycle = cloneLifecycle(th.Lifecycle)
 			cp.Turns = make([]threadTurn, len(th.Turns))

@@ -6,30 +6,17 @@ import { SEAT_SPECS } from './welcome.js';
 
 export function createStreamRunner(deps) {
   const {
-    ctx,
-    state,
-    lifecycle,
-    filePicker,
-    btnSeal,
-    btnExport,
-    activeRoles,
-    seatPayloadForRoles,
-    ensureThreadId,
-    applyMode,
-    renderPaneEmpty,
-    syncProjectTitle,
-    syncPermBtn,
-    syncSeatLockStates,
-    syncBusToCtx,
-    updateLamp,
-    refreshQuotas
+    ctx, state, lifecycle, filePicker, btnSeal, btnExport,
+    activeRoles, seatPayloadForRoles, ensureThreadId, applyMode, renderPaneEmpty,
+    syncProjectTitle, syncPermBtn, syncSeatLockStates, syncBusToCtx, updateLamp, refreshQuotas
   } = deps;
 
   function abortAllStreams() {
-    if (state.masterAbortCtrl) {
-      state.masterAbortCtrl.abort();
-      state.masterAbortCtrl = null;
+    if (state.activeMasterRun) {
+      state.activeMasterRun.ctrl.abort();
+      state.activeMasterRun = null;
     }
+    state.masterAbortCtrl = null;
     state.masterStreaming = false;
     for (const spec of SEAT_SPECS) {
       const ui = state.paneUI[spec.role];
@@ -84,31 +71,29 @@ export function createStreamRunner(deps) {
     const lower = trimmed.toLowerCase();
     const gen = state.threadGeneration;
     if (isClearCommandText(trimmed)) {
-      if (fromRole && state.mode !== 'solo') {
-        const sp = SEAT_SPECS.find(s => s.role === fromRole);
-        const tid = state.currentThreadId;
-        if (tid) {
-          try {
-            const res = await api('/threads/clear-seat', { thread_id: tid, role: fromRole });
-            if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
-            if (res?.lifecycle) lifecycle.update(res.lifecycle);
-            refreshQuotas();
-          } catch (err) {
-            if (gen === state.threadGeneration) {
-              notify(err.translations || err.message || ['清屏请求失败，请重试', 'Clear failed; retry'], true);
-            }
-            return true;
+      const targetRole = fromRole || 'lead';
+      const sp = SEAT_SPECS.find(s => s.role === targetRole);
+      const tid = state.currentThreadId;
+      let resetTurnIdx = state.currentThreadObj?.turns?.length || 0;
+      if (tid) {
+        try {
+          const res = await api('/threads/clear-seat', { thread_id: tid, role: targetRole });
+          if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
+          if (res?.lifecycle) lifecycle.update(res.lifecycle);
+          if (typeof res?.reset_turn_idx === 'number') resetTurnIdx = res.reset_turn_idx;
+          refreshQuotas();
+        } catch (err) {
+          if (gen === state.threadGeneration) {
+            notify(err.translations || err.message || ['清屏请求失败，请重试', 'Clear failed; retry'], true);
           }
+          return true;
         }
-        state.paneUI[fromRole].lastText = '';
-        state.paneUI[fromRole].statusBadge.textContent = '';
-        state.paneUI[fromRole].statusBadge.className = 'pane-timer';
-        appendContextResetDivider(state.paneUI, fromRole);
-        notify([`已重置 ${sp?.short[0] || fromRole} 上下文（以上历史保留仅供回看，0 Token）`, `Reset ${sp?.short[1] || fromRole} context (history kept for review, 0 tokens)`]);
-      } else {
-        newThread();
-        notify(['已清空全屏并开启新会话（0 Token）', 'Cleared screen & started fresh session (0 tokens)']);
       }
+      state.paneUI[targetRole].lastText = '';
+      state.paneUI[targetRole].statusBadge.textContent = '';
+      state.paneUI[targetRole].statusBadge.className = 'pane-timer';
+      appendContextResetDivider(state.paneUI, targetRole, resetTurnIdx);
+      notify([`已重置 ${sp?.short[0] || targetRole} 上下文（以上历史保留仅供回看，0 Token）`, `Reset ${sp?.short[1] || targetRole} context (history kept for review, 0 tokens)`]);
       return true;
     }
     if (lower === '/new' || lower === '/reset' || trimmed === '新会话' || trimmed === '重置会话') {
@@ -147,6 +132,11 @@ export function createStreamRunner(deps) {
     }
 
     const seats = seatsOverride || seatPayloadForRoles(['lead']);
+    if ((!fromPane && state.activeMasterRun) || (state.activeMasterRun && seats.some(s => state.activeMasterRun.roles?.includes(s.role)))) {
+      opts.restoreOnEarlyFail?.();
+      notify(['当前多席/五步流程仍在运行中，请等本轮完成后再发送（草稿已保留）', 'A multi-seat turn is already active; wait until finished (draft preserved)'], true);
+      return;
+    }
     const busyConflict = seats.find(s => state.paneUI[s.role]?.busy);
     if (busyConflict) {
       const sp = SEAT_SPECS.find(x => x.role === busyConflict.role);
@@ -172,17 +162,22 @@ export function createStreamRunner(deps) {
     const filesToSend = Array.isArray(opts.files) ? opts.files : [];
     const tid = ensureThreadId();
     const localAbort = new AbortController();
+    const masterRunId = !fromPane ? ++state.masterRunSeq : 0;
     if (!fromPane) {
+      state.activeMasterRun = { id: masterRunId, ctrl: localAbort, roles: seats.map(s => s.role) };
       state.masterAbortCtrl = localAbort;
       state.masterStreaming = true;
       syncSeatLockStates();
     }
 
+    const turnIdx = (state.currentThreadObj?.turns?.length || 0) + 1;
     const activeExecByRole = {};
     const execEntries = new Map();
     const userBubbles = {};
     let thisRunId = '';
     let gotMeta = false;
+    let lastVerdictBlk = null;
+    let lastVoteInfo = null;
 
     const resolveEntry = ev => {
       if (ev?.exec_id && execEntries.has(ev.exec_id)) {
@@ -200,7 +195,8 @@ export function createStreamRunner(deps) {
       }
       if (curActive?.timer) clearInterval(curActive.timer);
       const tok = ++state.execTokenSeq;
-      const blk = createAssistantBlock(state.paneUI, role, label, variant);
+      const blk = createAssistantBlock(state.paneUI, role, label, variant, turnIdx);
+      if (variant === 'is-synthesis') lastVerdictBlk = blk;
       const t0 = performance.now();
       ui.statusBadge.className = 'pane-timer is-live';
       ui.statusBadge.textContent = '0.0s';
@@ -220,7 +216,7 @@ export function createStreamRunner(deps) {
     };
 
     for (const st of seats) {
-      userBubbles[st.role] = appendUserBubble(state.paneUI, st.role, promptText, filesToSend);
+      userBubbles[st.role] = appendUserBubble(state.paneUI, st.role, promptText, filesToSend, turnIdx);
       startSeatBlock(st.role, '', '', true, '');
     }
 
@@ -297,12 +293,12 @@ export function createStreamRunner(deps) {
           } else if (ev.phase === 'verdict') {
             const vLabel = ev.round > 0
               ? t(`第三阶 · 续商修订 (${ev.round})`, `Phase 3 · Re-Negotiation (R${ev.round})`)
-              : t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis');
+              : t('第三阶 · 综合草案（待签批）', 'Phase 3 · Synthesis Draft (Pending Sign-Off)');
             startSeatBlock('lead', vLabel, 'is-synthesis', false, ev.exec_id || '');
           } else if (ev.phase === 'peer' && state.paneUI[ev.role]) {
             const cur = activeExecByRole[ev.role];
             if (state.paneUI[ev.role].busy && state.paneUI[ev.role].ownerToken !== cur?.tok) return;
-            if (ev.prompt) appendUserBubble(state.paneUI, ev.role, ev.prompt);
+            if (ev.prompt) appendUserBubble(state.paneUI, ev.role, ev.prompt, [], turnIdx);
             startSeatBlock(ev.role, '', '', false, ev.exec_id || '');
           } else if (ev.exec_id && activeExecByRole[ev.role] && !activeExecByRole[ev.role].execId) {
             const entry = activeExecByRole[ev.role];
@@ -361,20 +357,46 @@ export function createStreamRunner(deps) {
         },
         votes: info => {
           if (gen !== state.threadGeneration) return;
-          renderVoteStrip(state.paneUI, info.sha256_16, info.votes || []);
+          lastVoteInfo = info;
+          const evs = Array.isArray(info.evasions) ? info.evasions : [];
+          const votes = info.votes || [];
+          const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
+          const okPass = info.converged === true && info.persisted !== false && evs.length === 0 && allAccept;
+          renderVoteStrip(state.paneUI, info.sha256_16, votes, {
+            evasions: evs,
+            converged: info.converged === true,
+            persisted: info.persisted !== false
+          });
+          if (lastVerdictBlk?.metaLabelEl) {
+            lastVerdictBlk.metaLabelEl.textContent = okPass
+              ? t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis')
+              : t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+          }
         },
         lifecycle: lc => {
           if (gen !== state.threadGeneration) return;
           const prevSlices = state.lifecycle?.slices_closed || 0;
           lifecycle.update(lc);
           if ((lc?.slices_closed || 0) > prevSlices) {
-            for (const r of ['deputy_a', 'deputy_b', 'blade']) appendContextResetDivider(state.paneUI, r);
+            const roles = lc.last_reset_roles?.length ? lc.last_reset_roles : ['deputy_a', 'deputy_b', 'blade'];
+            const rIdx = lc.last_reset_turn_idx || turnIdx;
+            for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx);
           }
         },
         done: async info => {
           if (gen !== state.threadGeneration) return;
           if (info.persisted === false) {
             notify(['警告：本轮会话未能写入磁盘，重启后可能无法保留；请检查磁盘空间与权限', 'Warning: session persistence failed; turn may not survive reload'], true);
+          }
+          if (lastVoteInfo && (!info.complete || info.persisted === false)) {
+            renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
+              evasions: lastVoteInfo.evasions || [],
+              converged: false,
+              persisted: info.persisted !== false
+            });
+            if (lastVerdictBlk?.metaLabelEl) {
+              lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+            }
           }
           state.lastRunId = info.run_id || state.lastRunId;
           state.currentThreadId = info.thread_id || state.currentThreadId;
@@ -388,6 +410,14 @@ export function createStreamRunner(deps) {
         }
       }, localAbort.signal);
     } catch (err) {
+      if (lastVoteInfo && gen === state.threadGeneration) {
+        renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
+          evasions: lastVoteInfo.evasions || [], converged: false, persisted: true
+        });
+        if (lastVerdictBlk?.metaLabelEl) {
+          lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+        }
+      }
       if (err?.name !== 'AbortError') {
         if (!gotMeta && gen === state.threadGeneration) {
           for (const st of seats) {
@@ -417,7 +447,8 @@ export function createStreamRunner(deps) {
       for (const entry of Object.values(activeExecByRole)) {
         entry.blk.mdBody.classList.remove('is-streaming');
       }
-      if (!fromPane && state.masterAbortCtrl === localAbort) {
+      if (!fromPane && state.activeMasterRun?.id === masterRunId) {
+        state.activeMasterRun = null;
         state.masterStreaming = false;
         state.masterAbortCtrl = null;
         syncSeatLockStates();
@@ -453,7 +484,7 @@ export function createStreamRunner(deps) {
   }
 
   function runDemo() {
-    if (state.mode === 'solo') applyMode('trio');
+    if (state.mode === 'solo' && applyMode('trio') === false) return;
     const prompt = state.paneUI.lead?.paneInput?.value.trim() || t('审查我们的新产品上线方案、架构解耦与安全边界', 'Review our launch plan, modular decoupling, and security boundaries');
     startStream(prompt, [
       { role: 'lead', route: 'sim:offline', model: 'offline' },
@@ -471,7 +502,7 @@ export function createStreamRunner(deps) {
     state.lastRunId = '';
     state.sealedPacksByRun.clear();
     filePicker.clearAllPaneAttachments();
-    applyMode(thread.mode === 'solo' ? 'solo' : (thread.mode === 'quad' ? 'quad' : 'trio'));
+    applyMode(thread.mode === 'solo' ? 'solo' : (thread.mode === 'quad' ? 'quad' : 'trio'), { force: true });
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].stream.replaceChildren();
       state.paneUI[spec.role].lastText = '';
@@ -547,14 +578,5 @@ export function createStreamRunner(deps) {
     btnExport.hidden = !state.lastRunId;
   }
 
-  return {
-    abortAllStreams,
-    tryHandleLocalCommand,
-    startStream,
-    runSeal,
-    exportMarkdown,
-    runDemo,
-    newThread,
-    loadThread
-  };
+  return { abortAllStreams, tryHandleLocalCommand, startStream, runSeal, exportMarkdown, runDemo, newThread, loadThread };
 }

@@ -343,12 +343,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(lcTh, seat.Role, outboundPrompt)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
-			reportedTokens, reportedCached := 0, 0
+			reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 			execSpec := seatExecSpec{
 				ThreadID: threadID, Role: seat.Role, Route: seat.Route, Model: mdl, Effort: eff,
 				OnUsage: func(u seatUsage) {
-					reportedTokens = max(reportedTokens, u.InputTokens+u.OutputTokens)
-					reportedCached = max(reportedCached, u.CachedTokens)
+					applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 				},
 				System: roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
 				Prompt:  seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
@@ -367,21 +366,19 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				}
 				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "exec_id": execID})
 			})
+			seatStopped := !a.studio.clearSeatCancel(execID, seat.Role) || seatCtx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
-			status := "done"
-			errMsg := ""
-			if err != nil {
-				if seatCtx.Err() != nil {
-					status = "stopped"
-				} else {
-					status = "error"
-					errMsg = redact.RedactCrashText(err.Error())
-				}
+			status, errMsg := "done", ""
+			if seatStopped {
+				status = "stopped"
+			} else if err != nil {
+				status = "error"
+				errMsg = redact.RedactCrashText(err.Error())
 			}
 			results[i] = threadSeatTurn{
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
 				Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
-				Tokens: reportedTokens, CachedTokens: reportedCached, ClearEpoch: startClearSeq[seat.Role],
+				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[seat.Role],
 			}
 			if status == "done" && outBuf.Len() > 0 {
 				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", outBuf.String()); ok {
@@ -445,12 +442,23 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)
 	allPersisted := saveErr == nil
+	lc := *newDefaultLifecycle()
 	if saveErr != nil {
 		complete = false
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(saveErr.Error())})
+	} else {
+		var lcErr error
+		lc, lcErr = a.studio.tryRecordTurnLifecycle(th.ID, cleanPrompt, in.Pipeline, results)
+		if lcErr != nil {
+			allPersisted = false
+			complete = false
+			if cur := a.studio.getThread(th.ID); cur != nil && cur.Lifecycle != nil {
+				lc = *cur.Lifecycle
+			}
+			sse.send("error", map[string]string{"message": "lifecycle persistence failed: " + redact.RedactCrashText(lcErr.Error())})
+		}
 	}
-	lc := a.studio.recordTurnLifecycle(th.ID, cleanPrompt, in.Pipeline, results)
-	if saveErr == nil && in.Pipeline == "converge" && len(results) > 1 {
+	if allPersisted && in.Pipeline == "converge" && len(results) > 1 {
 		if !complete || r.Context().Err() != nil {
 			complete = false
 		} else {

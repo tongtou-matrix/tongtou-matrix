@@ -376,7 +376,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				"permission": "read_only", "prompt": displayBubble, "exec_id": execID,
 			})
 			var outBuf, reasonBuf strings.Builder
-			reportedTokens, reportedCached := 0, 0
+			reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 			err := a.execSeatStream(peerCtx, seatExecSpec{
 				ThreadID: sess.threadID,
 				Role:     seat.Role,
@@ -384,8 +384,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				Model:    mdl,
 				Effort:   eff,
 				OnUsage: func(u seatUsage) {
-					reportedTokens = max(reportedTokens, u.InputTokens+u.OutputTokens)
-					reportedCached = max(reportedCached, u.CachedTokens)
+					applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 				},
 				System:     roleSystemPromptForSeat(seat.Role, seat.Route, "trio", "read_only", sess.locale, true),
 				Prompt:     peerWrapper,
@@ -406,18 +405,16 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			})
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if err != nil {
-				if peerCtx.Err() != nil {
-					status = "stopped"
-				} else {
-					status, errMsg = "error", redact.RedactCrashText(err.Error())
-				}
+			if peerCtx.Err() != nil {
+				status = "stopped"
+			} else if err != nil {
+				status, errMsg = "error", redact.RedactCrashText(err.Error())
 			}
 			turnRec := threadSeatTurn{
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
 				Provider: m.Provider, Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
 				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
-				Tokens: reportedTokens, CachedTokens: reportedCached, ClearEpoch: curClearSeq,
+				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: curClearSeq,
 			}
 			recorded[i] = &turnRec
 			replies[i] = peerDispatchReply{

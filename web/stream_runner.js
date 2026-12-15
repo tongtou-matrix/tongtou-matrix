@@ -1,7 +1,7 @@
 import { api, apiStream, el, notify, receipt, t } from './api.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
-import { downloadMarkdownReport, isClearCommandText, pushHistoryEntry, replayThreadTurns } from './pane_helpers.js';
+import { applyThreadPanes, downloadMarkdownReport, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
 export function createStreamRunner(deps) {
@@ -26,13 +26,48 @@ export function createStreamRunner(deps) {
     }
   }
 
-  async function refreshCurrentThreadSnapshot(expectedGen, expectedThreadId) {
-    if (!expectedThreadId) return;
-    const snap = await api('/threads/get?id=' + encodeURIComponent(expectedThreadId)).catch(() => null);
-    if (!snap || expectedGen !== state.threadGeneration || expectedThreadId !== state.currentThreadId) return;
-    if ((snap.turns?.length || 0) < (state.currentThreadObj?.turns?.length || 0)) return;
+  let snapshotSeq = 0;
+
+  function paneReplayHooks() {
+    return {
+      appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider,
+      updateLamp, activeRoles, renderPaneEmpty, syncBusToCtx, lifecycle, btnSeal, btnExport, SEAT_SPECS
+    };
+  }
+
+  async function syncAuthoritativeThread(expectedGen, expectedThreadId, opts = {}) {
+    if (!expectedThreadId) return false;
+    const seq = ++snapshotSeq;
+    const snap = opts.thread || await api('/threads/get?id=' + encodeURIComponent(expectedThreadId)).catch(() => null);
+    if (!snap || seq !== snapshotSeq || expectedGen !== state.threadGeneration || expectedThreadId !== state.currentThreadId) return false;
+    const snapLen = snap.turns?.length || 0;
+    const prevLen = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0, opts.expectedCount || 0);
+    const hasRun = !opts.runId || (snap.turns || []).some(turn => turn.run_id === opts.runId);
+    const shrank = snapLen < prevLen;
+    if ((opts.forceResync || (shrank && opts.allowEvictionResync)) && hasRun && !opts.hasOtherBusy?.()) {
+      applyThreadPanes(snap, state, paneReplayHooks());
+      return true;
+    }
+    if (shrank || !hasRun) return false;
     state.currentThreadObj = snap;
-    state.knownTurnCount = Math.max(state.knownTurnCount || 0, snap.turns?.length || 0);
+    state.knownTurnCount = Math.max(state.knownTurnCount || 0, snapLen);
+    return true;
+  }
+
+  const anySeatRunning = () => SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy)) || Boolean(state.activeMasterRun) || state.masterStreaming;
+
+  async function syncAfterStepClosed(tid, expectedGen, roles, rIdx, threadOverride = null) {
+    const prevCount = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
+    const evicted = typeof rIdx === 'number' && rIdx < prevCount;
+    const synced = evicted && tid
+      ? await syncAuthoritativeThread(expectedGen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning })
+      : false;
+    if (expectedGen !== state.threadGeneration || (tid && tid !== state.currentThreadId)) return;
+    if (!synced) {
+      const idx = Number(rIdx) || 0;
+      if (!evicted && idx > 0) state.knownTurnCount = Math.max(state.knownTurnCount || 0, idx);
+      for (const r of roles) appendContextResetDivider(state.paneUI, r, idx, { appendOnly: evicted });
+    }
   }
 
   function newThread() {
@@ -76,15 +111,21 @@ export function createStreamRunner(deps) {
       const targetRole = fromRole || 'lead';
       const sp = SEAT_SPECS.find(s => s.role === targetRole);
       const tid = state.currentThreadId;
-      let resetTurnIdx = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
+      const prevCount = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
+      let resetTurnIdx = prevCount;
+      let evicted = false;
+      let threadOverride = null;
       if (tid) {
         try {
           const res = await api('/threads/clear-seat', { thread_id: tid, role: targetRole });
           if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
           if (res?.lifecycle) lifecycle.update(res.lifecycle);
+          if (res?.thread) threadOverride = res.thread;
           if (typeof res?.reset_turn_idx === 'number') {
             resetTurnIdx = res.reset_turn_idx;
-            state.knownTurnCount = Math.max(state.knownTurnCount || 0, resetTurnIdx);
+            const curCount = Math.max(prevCount, state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
+            evicted = resetTurnIdx < curCount;
+            if (!evicted) state.knownTurnCount = Math.max(state.knownTurnCount || 0, resetTurnIdx);
           }
           refreshQuotas();
         } catch (err) {
@@ -94,10 +135,14 @@ export function createStreamRunner(deps) {
           return true;
         }
       }
+      const synced = evicted && tid && !anySeatRunning()
+        ? await syncAuthoritativeThread(gen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning })
+        : false;
+      if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
       state.paneUI[targetRole].lastText = '';
       state.paneUI[targetRole].statusBadge.textContent = '';
       state.paneUI[targetRole].statusBadge.className = 'pane-timer';
-      appendContextResetDivider(state.paneUI, targetRole, resetTurnIdx);
+      if (!synced) appendContextResetDivider(state.paneUI, targetRole, resetTurnIdx, { appendOnly: resetTurnIdx < prevCount });
       notify([`已重置 ${sp?.short[0] || targetRole} 上下文（以上历史保留仅供回看，0 Token）`, `Reset ${sp?.short[1] || targetRole} context (history kept for review, 0 tokens)`]);
       return true;
     }
@@ -185,6 +230,7 @@ export function createStreamRunner(deps) {
     let gotMeta = false;
     let lastVerdictBlk = null;
     let lastVoteInfo = null;
+    let evictedDuringTurn = false;
 
     const resolveEntry = ev => {
       if (ev?.exec_id && execEntries.has(ev.exec_id)) {
@@ -386,8 +432,10 @@ export function createStreamRunner(deps) {
           lifecycle.update(lc);
           if ((lc?.slices_closed || 0) > prevSlices) {
             const roles = lc.last_reset_roles?.length ? lc.last_reset_roles : ['deputy_a', 'deputy_b', 'blade'];
-            const rIdx = lc.last_reset_turn_idx || turnIdx;
-            for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx);
+            const rIdx = typeof lc.last_reset_turn_idx === 'number' ? lc.last_reset_turn_idx : turnIdx;
+            const shrank = rIdx < Math.max(state.knownTurnCount || 0, turnIdx);
+            if (shrank) evictedDuringTurn = true;
+            for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx, { appendOnly: shrank });
           }
         },
         done: async info => {
@@ -412,7 +460,14 @@ export function createStreamRunner(deps) {
           if (info.lifecycle) lifecycle.update(info.lifecycle);
           btnSeal.hidden = false;
           btnExport.hidden = false;
-          await refreshCurrentThreadSnapshot(gen, state.currentThreadId);
+          const hasOtherBusy = () => SEAT_SPECS.some(s => state.paneUI[s.role]?.busy && activeExecByRole[s.role]?.tok !== state.paneUI[s.role]?.ownerToken);
+          await syncAuthoritativeThread(gen, state.currentThreadId, {
+            runId: info.run_id || '',
+            expectedCount: Math.max(state.knownTurnCount || 0, turnIdx),
+            allowEvictionResync: info.persisted !== false,
+            forceResync: evictedDuringTurn && info.persisted !== false,
+            hasOtherBusy
+          });
           refreshQuotas();
           ctx.refreshThreads(state.currentThreadId);
         }
@@ -519,73 +574,11 @@ export function createStreamRunner(deps) {
       state.paneUI[spec.role].statusBadge.textContent = '';
       state.paneUI[spec.role].statusBadge.className = 'pane-timer';
     }
-    const wSeq = ctx.nextWsSeq ? ctx.nextWsSeq() : 0;
-    const needRestore = Boolean(thread.worktree && (thread.worktree !== ctx.workspace?.path || ctx.workspace?.unavailable || state.worktreeRestoreFailed));
-    if (!thread.worktree && !ctx.workspace?.unavailable) state.worktreeRestoreFailed = '';
-    if (needRestore) {
-      state.activeWsSwitchSeq = wSeq;
-      state.workspaceSwitching = true;
-      syncSeatLockStates();
-      try {
-        const ws = await api('/workspace', { path: thread.worktree, tab_only: true, thread_id: thread.id });
-        if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return;
-        ctx.updateWorkspace(ws, { explicitRebind: true });
-      } catch (err) {
-        if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return;
-        state.worktreeRestoreFailed = thread.worktree;
-        if (state.permission === 'workspace') {
-          state.permission = 'read_only';
-          syncPermBtn?.();
-        }
-        notify([
-          `原会话项目目录 (${thread.worktree}) 无法访问，已锁止发送并切只读；请先在左上角重新绑定目录`,
-          `Original workspace (${thread.worktree}) unavailable; locked send & switched to Read-Only until rebound`
-        ], true);
-      } finally {
-        if (state.activeWsSwitchSeq === wSeq) {
-          state.activeWsSwitchSeq = 0;
-          state.workspaceSwitching = false;
-          syncSeatLockStates();
-        }
-      }
-    } else {
-      state.activeWsSwitchSeq = 0;
-      if (!thread.worktree && ctx.workspace?.unavailable) state.worktreeRestoreFailed = ctx.workspace.path || 'unavailable';
-      else state.worktreeRestoreFailed = '';
-      if (state.workspaceSwitching) state.workspaceSwitching = false;
-      syncSeatLockStates();
-    }
-    const latestSeats = {};
-    for (const turn of thread.turns || []) {
-      for (const s of turn.seats || []) {
-        if (s.role && s.route && s.route !== 'sim:offline') {
-          latestSeats[s.role] = s;
-        }
-      }
-    }
-    for (const [r, st] of Object.entries(latestSeats)) {
-      if (state.seatConfig[r] && ctx.models.some(m => m.route === st.route)) {
-        state.seatConfig[r] = { route: st.route, model: st.model || '', effort: st.effort || '' };
-        state.paneUI[r]?.syncControls();
-      }
-    }
-    replayThreadTurns(thread, state, {
-      appendUserBubble,
-      createAssistantBlock,
-      renderVoteStrip,
-      appendContextResetDivider,
-      updateLamp,
-      SEAT_SPECS
-    });
-    for (const r of activeRoles()) {
-      if (!state.paneUI[r].stream.children.length) renderPaneEmpty(r);
-    }
-    syncBusToCtx();
-    lifecycle.update(thread.lifecycle || null);
+    if (!(await restoreThreadWorkspace(thread, gen, state, ctx, { syncSeatLockStates, syncPermBtn }))) return;
+    restoreThreadSeats(thread, state, ctx);
+    applyThreadPanes(thread, state, paneReplayHooks(), { resetLifecycle: true });
     refreshQuotas();
-    btnSeal.hidden = !state.lastRunId;
-    btnExport.hidden = !state.lastRunId;
   }
 
-  return { abortAllStreams, tryHandleLocalCommand, startStream, runSeal, exportMarkdown, runDemo, newThread, loadThread };
+  return { abortAllStreams, tryHandleLocalCommand, startStream, runSeal, exportMarkdown, runDemo, newThread, loadThread, syncAfterStepClosed };
 }

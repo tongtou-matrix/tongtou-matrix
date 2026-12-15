@@ -97,18 +97,19 @@ export function ensureStreamContainer(paneUI, role) {
   return box;
 }
 
-export function appendContextResetDivider(paneUI, role, afterTurnIdx = 0) {
+export function appendContextResetDivider(paneUI, role, afterTurnIdx = 0, opts = {}) {
   const box = paneUI[role]?.stream;
   if (!box || !box.children.length) return;
   if (box.querySelector('.pane-empty') || box.querySelector('.lead-welcome') || box.querySelector('.solo-welcome')) return;
   const idx = Number(afterTurnIdx) || 0;
-  if (idx > 0 && box.querySelector(`.context-reset-divider[data-reset-turn-idx="${idx}"]`)) return;
+  const appendOnly = Boolean(opts.appendOnly);
+  if (idx > 0 && !appendOnly && box.querySelector(`.context-reset-divider[data-reset-turn-idx="${idx}"]`)) return;
   const divider = el('div', 'context-reset-divider',
     el('span', 'context-reset-label', [
       '── 上下文已重置（以上历史仅作回看，不再发给模型）──',
       '── Context reset (history above is for review only, not sent to model) ──'
     ]));
-  if (idx > 0) {
+  if (idx > 0 && !appendOnly) {
     divider.dataset.resetTurnIdx = String(idx);
     const later = Array.from(box.children).find(ch => Number(ch.dataset?.turnIdx || 0) > idx);
     if (later) {

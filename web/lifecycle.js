@@ -117,7 +117,7 @@ export function createLifecycleController({
       });
       if ((getGeneration && getGeneration() !== genAtStart) || getThreadId() !== tid) return;
       update(res.lifecycle);
-      onStepClosed?.(res.lifecycle, res.reset_roles, res.reset_turn_idx);
+      await onStepClosed?.(res.lifecycle, res.reset_roles, res.reset_turn_idx, { thread: res.thread || null, threadId: tid, gen: genAtStart });
       notify([
         '已完成本步收口：审席上下文已重置（历史保留仅供回看），并挂载 sha256_16 交接纪要',
         'Step closed: deputy contexts reset (history kept for review) with sealed sha256_16 handoff'

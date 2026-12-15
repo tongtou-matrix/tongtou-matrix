@@ -1,7 +1,7 @@
 import { api, buildNewTabHref, el, icon, initialLaunchMode, localize, notify, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
 import { createLineupController } from './lineup.js';
-import { appendContextResetDivider, buildSeatPane, renderPaneCacheChip, renderPaneQuotaForRole } from './pane_card.js';
+import { buildSeatPane, renderPaneCacheChip, renderPaneQuotaForRole } from './pane_card.js';
 import {
   computeClientGrade,
   createFilePickerController,
@@ -238,11 +238,10 @@ export function createWorkbench(ctx) {
       state.closingStep = Boolean(v);
       syncSeatLockStates();
     },
-    onStepClosed: (lc, resetRoles, resetTurnIdx) => {
+    onStepClosed: async (lc, resetRoles, resetTurnIdx, meta = {}) => {
       const roles = resetRoles?.length ? resetRoles : ['deputy_a', 'deputy_b', 'blade'];
-      const rIdx = resetTurnIdx || lc?.last_reset_turn_idx || 0;
-      if (rIdx > 0) state.knownTurnCount = Math.max(state.knownTurnCount || 0, rIdx);
-      for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx);
+      const rIdx = typeof resetTurnIdx === 'number' ? resetTurnIdx : lc?.last_reset_turn_idx;
+      await streamRunner.syncAfterStepClosed(meta.threadId || state.currentThreadId, meta.gen ?? state.threadGeneration, roles, rIdx, meta.thread || null);
       refreshQuotas();
     }
   });

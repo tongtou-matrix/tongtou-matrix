@@ -443,3 +443,86 @@ export function replayThreadTurns(thread, state, hooks) {
     }
   }
 }
+
+export function restoreThreadSeats(thread, state, ctx) {
+  const latestSeats = {};
+  for (const turn of thread.turns || []) {
+    for (const s of turn.seats || []) {
+      if (s.role && s.route && s.route !== 'sim:offline') latestSeats[s.role] = s;
+    }
+  }
+  for (const [r, st] of Object.entries(latestSeats)) {
+    if (state.seatConfig[r] && ctx.models.some(m => m.route === st.route)) {
+      state.seatConfig[r] = { route: st.route, model: st.model || '', effort: st.effort || '' };
+      state.paneUI[r]?.syncControls();
+    }
+  }
+}
+
+export async function restoreThreadWorkspace(thread, gen, state, ctx, { syncSeatLockStates, syncPermBtn }) {
+  const wSeq = ctx.nextWsSeq ? ctx.nextWsSeq() : 0;
+  const needRestore = Boolean(thread.worktree && (thread.worktree !== ctx.workspace?.path || ctx.workspace?.unavailable || state.worktreeRestoreFailed));
+  if (!thread.worktree && !ctx.workspace?.unavailable) state.worktreeRestoreFailed = '';
+  if (!needRestore) {
+    state.activeWsSwitchSeq = 0;
+    state.worktreeRestoreFailed = (!thread.worktree && ctx.workspace?.unavailable) ? (ctx.workspace.path || 'unavailable') : '';
+    if (state.workspaceSwitching) state.workspaceSwitching = false;
+    syncSeatLockStates();
+    return true;
+  }
+  state.activeWsSwitchSeq = wSeq;
+  state.workspaceSwitching = true;
+  syncSeatLockStates();
+  try {
+    const ws = await api('/workspace', { path: thread.worktree, tab_only: true, thread_id: thread.id });
+    if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return false;
+    ctx.updateWorkspace(ws, { explicitRebind: true });
+    return true;
+  } catch {
+    if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return false;
+    state.worktreeRestoreFailed = thread.worktree;
+    if (state.permission === 'workspace') {
+      state.permission = 'read_only';
+      syncPermBtn?.();
+    }
+    notify([
+      `原会话项目目录 (${thread.worktree}) 无法访问，已锁止发送并切只读；请先在左上角重新绑定目录`,
+      `Original workspace (${thread.worktree}) unavailable; locked send & switched to Read-Only until rebound`
+    ], true);
+    return true;
+  } finally {
+    if (state.activeWsSwitchSeq === wSeq) {
+      state.activeWsSwitchSeq = 0;
+      state.workspaceSwitching = false;
+      syncSeatLockStates();
+    }
+  }
+}
+
+export function applyThreadPanes(thread, state, hooks, opts = {}) {
+  const { activeRoles, renderPaneEmpty, syncBusToCtx, lifecycle, btnSeal, btnExport, SEAT_SPECS } = hooks;
+  state.currentThreadId = thread.id || state.currentThreadId;
+  state.currentThreadObj = thread;
+  state.knownTurnCount = thread.turns?.length || 0;
+  state.currentEnvelopes = [];
+  state.lastRunId = '';
+  state.sealedPacksByRun.clear();
+  for (const spec of SEAT_SPECS) {
+    const ui = state.paneUI[spec.role];
+    if (!ui) continue;
+    ui.stream.replaceChildren();
+    ui.lastText = '';
+    ui.lastCompletedRunId = '';
+    ui.statusBadge.textContent = '';
+    ui.statusBadge.className = 'pane-timer';
+  }
+  replayThreadTurns(thread, state, hooks);
+  for (const r of activeRoles()) {
+    if (state.paneUI[r] && !state.paneUI[r].stream.children.length) renderPaneEmpty(r);
+  }
+  syncBusToCtx();
+  if (opts.resetLifecycle) lifecycle.update(thread.lifecycle || null);
+  else if (thread.lifecycle) lifecycle.update(thread.lifecycle);
+  btnSeal.hidden = !state.lastRunId;
+  btnExport.hidden = !state.lastRunId;
+}

@@ -158,7 +158,13 @@ func (a *webApp) serveThreadClearSeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "role required", http.StatusBadRequest)
 		return
 	}
-	lc := a.studio.clearSeatContext(strings.TrimSpace(in.ThreadID), strings.TrimSpace(in.Role))
+	tid := strings.TrimSpace(in.ThreadID)
+	role := strings.TrimSpace(in.Role)
+	if a.studio.isSeatBusy(tid, role) {
+		http.Error(w, "seat is currently busy; stop it before clearing", http.StatusConflict)
+		return
+	}
+	lc := a.studio.clearSeatContext(tid, role)
 	jsonReply(w, map[string]any{"ok": true, "lifecycle": lc})
 }
 

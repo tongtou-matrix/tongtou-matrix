@@ -15,58 +15,6 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
-func resolveAGYModelSlug(model, effort string) string {
-	model = strings.TrimSpace(model)
-	effort = validEffort(effort)
-	if model == "" {
-		return ""
-	}
-	if model == "orchestrator" || strings.HasPrefix(model, "gemini-pro-orchestrator") {
-		if model == "orchestrator" {
-			return "gemini-pro-orchestrator"
-		}
-		return model
-	}
-	var embeddedEffort string
-	base := model
-	for _, sfx := range []string{"-xhigh", "-high", "-medium", "-low", "-max"} {
-		if strings.HasSuffix(model, sfx) {
-			base = strings.TrimSuffix(model, sfx)
-			embeddedEffort = strings.TrimPrefix(sfx, "-")
-			break
-		}
-	}
-	bases := map[string]string{
-		"gemini-4-neon":     "high",
-		"gemini-4-carbon":   "high",
-		"gemini-4-hydrogen": "high",
-		"claude-sonnet-5-5": "medium",
-		"claude-opus-5-5":   "medium",
-	}
-	if defEff, ok := bases[base]; ok {
-		eff := effort
-		if eff == "" {
-			eff = embeddedEffort
-		}
-		if eff == "" {
-			eff = defEff
-		}
-		supportsXHigh := base == "gemini-4-neon" || base == "gemini-4-hydrogen"
-		if eff == "max" {
-			if supportsXHigh {
-				eff = "xhigh"
-			} else {
-				eff = "high"
-			}
-		}
-		if eff == "xhigh" && !supportsXHigh {
-			eff = "high"
-		}
-		return base + "-" + eff
-	}
-	return model
-}
-
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 	if spec.SessionID != "" {
 		emittedAny := false
@@ -88,10 +36,128 @@ func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit delt
 
 var cliSessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$`)
 
+func hasPeerBridgeEnv(extra []string) bool {
+	for _, kv := range extra {
+		if strings.HasPrefix(kv, "TONGTOU_PEER_CAP=") {
+			return true
+		}
+	}
+	return false
+}
+
+func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID, model, effort string) ([]string, bool) {
+	var args []string
+	jsonMode := true
+	writable := spec.Permission == "workspace"
+	switch name {
+	case "agy":
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
+		if writable {
+			args = append(args, "--mode", "accept-edits")
+		} else {
+			args = append(args, "--sandbox")
+		}
+		if resumeID != "" {
+			args = append(args, "-r", resumeID)
+		}
+		resolved := resolveAGYModelSlug(model, effort)
+		if resolved != "" {
+			args = append(args, "--model", resolved)
+		}
+		if effort != "" && !agySlugHasEffort(resolved) {
+			args = append(args, "--effort", effort)
+		}
+	case "grok":
+		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--no-subagents", "--no-plan"}
+		if writable {
+			args = append(args, "--always-approve")
+		} else {
+			args = append(args,
+				"--permission-mode", "dontAsk",
+				"--disallowed-tools", "search_replace,write,run_terminal_command",
+				"--allow", "Read", "--allow", "Grep", "--allow", "Glob", "--allow", "LS",
+			)
+		}
+		if resumeID != "" {
+			args = append(args, "-r", resumeID)
+		}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+		if effort == "low" || effort == "medium" || effort == "high" {
+			args = append(args, "--reasoning-effort", effort)
+		}
+		if spec.WorkDir != "" {
+			args = append(args, "--cwd", spec.WorkDir)
+		}
+	case "claude":
+		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto"}
+		if writable {
+			args = append(args, "--permission-mode", "acceptEdits")
+		} else {
+			args = append(args,
+				"--permission-mode", "dontAsk",
+				"--allowedTools", "Read,Grep,Glob,LS",
+				"--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit",
+			)
+		}
+		if resumeID != "" {
+			args = append(args, "--resume", resumeID)
+		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
+		}
+	case "codex":
+		sandbox := "read-only"
+		if writable {
+			sandbox = "workspace-write"
+		}
+		commonCfg := []string{"-c", `approval_policy="never"`, "-c", `shell_environment_policy.inherit="all"`}
+		if writable {
+			commonCfg = append(commonCfg, "-c", `sandbox_workspace_write.network_access=true`)
+		}
+		if resumeID != "" {
+			args = append([]string{"exec", "resume", "--skip-git-repo-check", "--json", "-c", `sandbox_mode="` + sandbox + `"`}, commonCfg...)
+		} else {
+			args = append([]string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json"}, commonCfg...)
+		}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+		if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
+			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
+		}
+		if resumeID != "" {
+			args = append(args, "--", resumeID, fullPrompt)
+		} else {
+			args = append(args, "--", fullPrompt)
+		}
+	case "gemini", "qwen":
+		jsonMode = false
+		args = []string{"-p", fullPrompt}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+	case "kimi":
+		jsonMode = false
+		args = []string{"--prompt", fullPrompt}
+	}
+	return args, jsonMode
+}
+
 func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true, "qwen": true, "kimi": true}
 	if !allowed[name] {
 		return errors.New("unsupported CLI seat")
+	}
+	if spec.Permission == "workspace" && strings.TrimSpace(spec.WorkDir) == "" {
+		return errors.New("workspace write mode requires a bound project directory")
+	}
+	if spec.Permission != "workspace" && (name == "gemini" || name == "qwen" || name == "kimi") {
+		return fmt.Errorf("%s CLI lacks a verified read-only no-shell flag; switch to Writable mode or use AGY/Grok/Codex/Claude/API routes for strict read-only audit", name)
 	}
 	binPath, err := exec.LookPath(name)
 	if err != nil {
@@ -111,96 +177,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		return errors.New("invalid model name")
 	}
 	effort := validEffort(spec.Effort)
-
-	var args []string
-	jsonMode := true
-	writable := spec.Permission == "workspace"
-	if writable && strings.TrimSpace(spec.WorkDir) == "" {
-		return errors.New("workspace write mode requires a bound project directory")
-	}
-	switch name {
-	case "agy":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
-		if writable {
-			args = append(args, "--mode", "accept-edits")
-		}
-		if resumeID != "" {
-			args = append(args, "-r", resumeID)
-		}
-		resolved := resolveAGYModelSlug(model, effort)
-		if resolved != "" {
-			args = append(args, "--model", resolved)
-		}
-		if effort != "" && !agySlugHasEffort(resolved) {
-			args = append(args, "--effort", effort)
-		}
-	case "grok":
-		grokPerm := "plan"
-		if writable {
-			grokPerm = "acceptEdits"
-		}
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--no-subagents", "--permission-mode", grokPerm}
-		if resumeID != "" {
-			args = append(args, "-r", resumeID)
-		}
-		if model != "" {
-			args = append(args, "-m", model)
-		}
-		if effort == "low" || effort == "medium" || effort == "high" {
-			args = append(args, "--reasoning-effort", effort)
-		}
-		if spec.WorkDir != "" {
-			args = append(args, "--cwd", spec.WorkDir)
-		}
-	case "claude":
-		claudePerm := "plan"
-		if writable {
-			claudePerm = "acceptEdits"
-		}
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto", "--permission-mode", claudePerm}
-		if resumeID != "" {
-			args = append(args, "--resume", resumeID)
-		}
-		if model != "" {
-			args = append(args, "--model", model)
-		}
-		if effort != "" {
-			args = append(args, "--effort", effort)
-		}
-	case "codex":
-		sandbox := "read-only"
-		if writable {
-			sandbox = "workspace-write"
-		}
-		if resumeID != "" {
-			args = []string{"exec", "resume", "--skip-git-repo-check", "--json", "-c", `approval_policy="never"`, "-c", `sandbox_mode="` + sandbox + `"`}
-			if model != "" {
-				args = append(args, "-m", model)
-			}
-			if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
-				args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
-			}
-			args = append(args, "--", resumeID, fullPrompt)
-		} else {
-			args = []string{"exec", "--skip-git-repo-check", "--color", "never", "--sandbox", sandbox, "--json", "-c", `approval_policy="never"`}
-			if model != "" {
-				args = append(args, "-m", model)
-			}
-			if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
-				args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
-			}
-			args = append(args, "--", fullPrompt)
-		}
-	case "gemini", "qwen":
-		jsonMode = false
-		args = []string{"-p", fullPrompt}
-		if model != "" {
-			args = append(args, "-m", model)
-		}
-	case "kimi":
-		jsonMode = false
-		args = []string{"--prompt", fullPrompt}
-	}
+	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)
 
 	runCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
@@ -210,7 +187,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		cmd.Dir = spec.WorkDir
 	}
 	cmd.Env = append(filteredCLIEnv(name), spec.ExtraEnv...)
-	cmd.Stdin = nil
+	cmd.Stdin = strings.NewReader("")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -222,12 +199,14 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	}
 
 	emittedText := false
+	emittedAny := false
 	emittedThought := false
 	wrapEmit := func(chunk string, reasoning bool) {
 		if chunk == "" {
 			return
 		}
-		if !reasoning {
+		emittedAny = true
+		if !reasoning && strings.TrimSpace(chunk) != "" {
 			emittedText = true
 		}
 		emit(chunk, reasoning)
@@ -258,7 +237,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			}
 		}
 	}
-	_, _ = io.Copy(io.Discard, stdout)
+	_ = stdout.Close()
 
 	waitErr := cmd.Wait()
 	if waitErr != nil || readErr != nil {
@@ -272,10 +251,18 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if msg == "" && readErr != nil {
 			msg = readErr.Error()
 		}
-		if len(msg) > 320 {
-			msg = msg[:320] + "…"
-		}
+		msg = truncateUTF8(msg, 320)
 		return fmt.Errorf("%s exited with error: %s", name, msg)
+	}
+	if !emittedText {
+		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderr.String())))
+		if msg != "" {
+			return fmt.Errorf("%s produced no final answer text: %s", name, truncateUTF8(msg, 320))
+		}
+		if !emittedAny {
+			return fmt.Errorf("%s returned empty output", name)
+		}
+		return fmt.Errorf("%s produced no final answer text", name)
 	}
 	return nil
 }
@@ -363,11 +350,13 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 	case "grok":
 		var ev struct {
 			Type      string         `json:"type"`
+			Status    string         `json:"status"`
 			Data      string         `json:"data"`
 			ToolName  string         `json:"toolName"`
 			ToolSnake string         `json:"tool_name"`
 			Name      string         `json:"name"`
 			RawInput  map[string]any `json:"rawInput"`
+			RawOutput map[string]any `json:"rawOutput"`
 			Args      map[string]any `json:"args"`
 			SessionID string         `json:"sessionId"`
 			Usage     struct {
@@ -404,6 +393,12 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				emit(prefix+formatTerminalToolStep(workDir, tName, params)+"\n", true)
 			} else if strings.TrimSpace(ev.Data) != "" {
 				emit(prefix+"● Ran ("+cleanWorkspaceDisplayArg(workDir, ev.Data)+")\n", true)
+			}
+		case "tool_call_update":
+			if ev.Status == "completed" && len(ev.RawOutput) > 0 {
+				if cmdStr := strParam(ev.RawOutput, "command"); cmdStr != "" {
+					emit(formatTerminalToolStep(workDir, "run_terminal_command", map[string]any{"command": cmdStr})+"\n", true)
+				}
 			}
 		case "text":
 			emit(ev.Data, false)

@@ -22,8 +22,8 @@ export function createLineupController(ctx, hooks) {
   const button = el('button', 'seg-btn lineup-btn', icon('shield'), btnText);
   button.type = 'button';
   localize(button, 'title', [
-    '查看默认三席分工表、五步工作流或一键切换黄金阵容',
-    'Inspect Trio division-of-labor, 5-step workflow, or apply lineup presets'
+    '查看默认三席分工表、多向盲审工作流或一键切换黄金阵容',
+    'Inspect Trio division-of-labor, multi-seat blind review workflow, or apply lineup presets'
   ]);
 
   const backdrop = el('div', 'lineup-backdrop');
@@ -47,8 +47,8 @@ export function createLineupController(ctx, hooks) {
       button.title = t('任务运行中已硬件锁定席位模型，停稳后可切换阵容', 'Seats locked during active run; stop first to switch lineup');
     } else {
       localize(button, 'title', [
-        '查看默认三席分工表、五步工作流或一键切换黄金阵容',
-        'Inspect Trio division-of-labor, 5-step workflow, or apply lineup presets'
+        '查看默认三席分工表、多向盲审工作流或一键切换黄金阵容',
+        'Inspect Trio division-of-labor, multi-seat blind review workflow, or apply lineup presets'
       ]);
     }
   }
@@ -72,7 +72,7 @@ export function createLineupController(ctx, hooks) {
     });
     const hdr = el('div', 'duty-strip-head',
       el('span', 'duty-strip-badge', flagship
-        ? ['🏆 已启用默认三席位置 · 默认分工表 · 默认五步工作流', '🏆 Default Trio Positions · Division of Labor · 5-Step Workflow Active']
+        ? ['🏆 已启用默认三席位置 · 默认分工表 · 主写席牵头多向盲审工作流', '🏆 Default Trio Positions · Division of Labor · Lead-Driven Multi-Seat Mesh Active']
         : ['⚙️ 自定义三席阵容 · 岗位契约与防呆护栏生效中', '⚙️ Custom Trio Lineup · Standardized Role Contracts Active']),
       (() => {
         const more = el('button', 'duty-more-btn', ['查看完整四席分工与换模规矩 ›', 'Full Charter & Rules ›']);
@@ -137,7 +137,7 @@ export function createLineupController(ctx, hooks) {
     const ruleBox = el('div', 'lineup-rules-box',
       el('strong', '', ['三态换模防乱套门禁（可视化 + 终端通用）', '3-State Mid-Task Switching Gate']),
       el('p', 'xs', [
-        '🔴 运行吐字中 / 五步定盘在途：硬件级锁定下拉框，严禁在途换模型（防证据链与会话串号，需先点停止）；\n' +
+        '🔴 运行吐字中 / 多向互审在途：硬件级锁定下拉框，严禁在途换模型（防证据链与会话串号，需先点停止）；\n' +
         '🟢 回合空闲 · 同厂升降档（如 AGY Neon 升 Carbon）：随时可切，100% 继承上下文记忆；\n' +
         '🟡 回合空闲 · 跨厂应急换将（如某家额度耗尽换另一家）：自动重验异源防自审、预置 sha256_16 交接单防失忆，并记入防篡改审计账本。',
         '🔴 Active Streaming / Converge: Dropdowns hardware-locked; stop active turn first.\n' +
@@ -158,7 +158,7 @@ export function createLineupController(ctx, hooks) {
       el('div', 'lineup-preset-list', ...presetCards),
       el('div', 'lineup-section-title', ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor']),
       el('div', 'lineup-charter-list', ...charterRows),
-      el('div', 'lineup-section-title', ['三、默认五步闭环与换模规矩', '3. Default 5-Step Workflow & Switching Gate']),
+      el('div', 'lineup-section-title', ['三、多向盲审闭环与换模规矩', '3. Multi-Seat Blind Review & Switching Gate']),
       el('div', 'lineup-wf-list', ...wfItems),
       ruleBox
     );

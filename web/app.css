@@ -492,6 +492,7 @@ html, body {
 /* --- Workbench & TRUE 1-Window 3-Pane Stage --- */
 .workbench {
   flex: 1;
+  position: relative;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -505,7 +506,7 @@ html, body {
   min-height: 0;
   display: grid;
   gap: 8px;
-  padding: 8px 10px 6px;
+  padding: 8px 10px;
   overflow: hidden;
 }
 .stage[data-mode="solo"],
@@ -822,20 +823,32 @@ html, body {
   overflow: hidden;
 }
 
-/* --- Chat Messages & Markdown --- */
+/* --- Native CLI Terminal Prompts, Inline Activity Trace & Markdown --- */
 .msg-user {
-  align-self: flex-end;
-  max-width: 90%;
-  padding: 8px 12px;
-  border-radius: 11px 11px 3px 11px;
-  background: var(--bg-active);
-  border: 1px solid rgba(99, 102, 241, 0.28);
+  align-self: stretch;
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: 7px;
+  background: var(--bg-elev);
+  border-left: 2.5px solid var(--accent);
   color: var(--text);
   font-size: var(--pane-font, 13.5px);
   white-space: pre-wrap;
   word-break: break-word;
 }
-.msg-assistant { display: flex; flex-direction: column; gap: 6px; }
+.msg-user.is-peer-msg {
+  border-left-color: var(--good);
+}
+.msg-prompt-chevron {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent-bright);
+  user-select: none;
+}
+.msg-user.is-peer-msg .msg-prompt-chevron {
+  color: var(--good);
+}
+.msg-assistant { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 6px; }
 .msg-assistant.is-critique {
   padding: 10px 13px;
   border-radius: 10px;
@@ -869,29 +882,35 @@ html, body {
   color: var(--text-muted);
   letter-spacing: 0.02em;
 }
-.reason-box {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-code);
-  padding: 6px 10px;
-  font-size: 0.89em;
-  color: var(--text-muted);
-}
-.reason-box summary {
-  cursor: pointer;
-  font-weight: 500;
-  color: var(--text-soft);
-  user-select: none;
-  font-variant-numeric: tabular-nums;
-}
-.reason-body {
-  margin-top: 6px;
+.terminal-trace {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  padding: 2px 2px 3px;
   font-family: var(--font-mono);
-  font-size: 0.94em;
+  font-size: calc(var(--pane-font, 13.5px) * 0.88);
   line-height: 1.5;
+  color: var(--text-soft);
+}
+.thought-inline {
+  margin: 0;
+}
+.thought-inline-sum {
+  cursor: pointer;
+  color: var(--text-muted);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.thought-inline-sum:hover {
+  color: var(--text-soft);
+}
+.worked-foot {
+  font-family: var(--font-mono);
+  font-size: calc(var(--pane-font, 13.5px) * 0.81);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  opacity: 0.82;
+  padding-top: 2px;
 }
 .trace-row {
   display: flex;
@@ -1688,6 +1707,34 @@ html, body {
   color: var(--text-muted);
   opacity: 0.72;
   font-size: calc(var(--pane-font, 13.5px) * 0.89);
+}
+.pane-attached-bar {
+  padding: 5px 9px 0;
+}
+.pane-file-btn {
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-pane);
+  color: var(--text-muted);
+  font: 600 13px/1 var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pane-file-btn:hover,
+.pane-file-btn.is-on {
+  border-color: var(--accent);
+  color: var(--accent-bright);
+  background: var(--bg-active);
+}
+.tool-btn.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--warn);
 }
 .pane-direct-send {
   width: 30px;

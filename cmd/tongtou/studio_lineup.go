@@ -269,37 +269,17 @@ func isDefaultFlagshipTrio(seats []streamSeatReq) bool {
 	return hasAGY && hasGrok && hasCodex
 }
 
-func roleSystemPromptForSeat(role, route, mode, effPerm, locale string, flagship bool) string {
+func roleSystemPromptForSeat(role, route, mode, effPerm, locale string, _ bool) string {
 	base := roleSystemPrompt(role, mode, locale)
 	if mode == "solo" {
 		return base
 	}
-	zh := locale == "zh-CN"
 	hasCLI := strings.HasPrefix(route, "cli:")
-	if flagship {
-		switch role {
-		case "lead":
-			if zh {
-				return base + "\n【默认三席旗舰分工】你是左席 AGY 六边形牵头统帅，协同右上审席 A（Grok 4.6 架构与边界复审）与右下审席 B（Codex Astra 6.3 编码落地与安全把关），负责全局拆解、消解分歧并产出口径 A sha256_16 定盘结论。"
-			}
-		case "deputy_a":
-			if zh {
-				return base + "\n【默认三席旗舰分工】你是右上审席 A（Grok 4.6 架构复审官），专责独立盲审、挑出架构漏洞/协议边界缺陷与过度设计，严禁客套附和。"
-			}
-		case "deputy_b":
-			if zh {
-				return base + "\n【默认三席旗舰分工】你是右下审席 B（Codex Astra 6.3 编码与安全官），专责代码级实现推演、单测覆盖与竞态/安全边界穿透核验。"
-			}
-		case "blade":
-			if zh {
-				return base + "\n【默认第 4 屏刀刃分工】你是 Claude 顶层战略与冷眼终审专席（好钢用在刀刃），直击跨层架构盲点、安全不变量与发版阻塞项。"
-			}
+	if !hasCLI && effPerm == "read_only" {
+		if locale == "zh-CN" {
+			return base + "\n（注：本席通过云端 API 接入，无本机写文件工具；如需落地改文件可由本机 CLI 席位执行。）"
 		}
-	} else if !hasCLI && effPerm == "read_only" {
-		if zh {
-			return base + "\n【能力边界护栏】当前席位通过纯云端 API 接入（无本机文件写入工具），请专注于架构/代码审查推理与可直接复用的代码片段建议，本地落盘修改由具备本机 CLI 工具的席位执行。"
-		}
-		return base + "\n[Capability Guardrail] Connected via cloud API without local file-write tools; provide crisp architectural/code review and exact patch snippets."
+		return base + "\n(Note: Connected via cloud API without local file-write tools; provide review findings and exact code patches.)"
 	}
 	return base
 }

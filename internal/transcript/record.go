@@ -76,81 +76,95 @@ func (s *Store) decode(rec diskRecord) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if err = redact.VerifyCleanFinalBytes(b); err != nil {
-		return Record{}, err
-	}
 	var plain Record
 	if json.Unmarshal(b, &plain) != nil || plain.SessionID != rec.SessionID || plain.Seq != rec.Seq || plain.CreatedAtUnix != rec.CreatedAtUnix || plain.Mode != rec.Mode || plain.Incomplete != rec.Incomplete || plain.Encrypted != rec.Encrypted || (!rec.Encrypted && plain.Preview != rec.Preview) || (rec.Encrypted && rec.Preview != "") {
 		return Record{}, ErrCorruptTranscriptRecord
+	}
+	if err = redact.VerifyCleanFinalBytes(b); err != nil {
+		cleanBytes, rerr := redact.RedactFinalBytes(b)
+		if rerr != nil {
+			return Record{}, rerr
+		}
+		if rerr = redact.VerifyCleanFinalBytes(cleanBytes); rerr != nil {
+			return Record{}, rerr
+		}
+		if json.Unmarshal(cleanBytes, &plain) != nil {
+			return Record{}, redact.ErrRedactionFailed
+		}
 	}
 	return plain, nil
 }
 
 func (s *Store) Show(session string) ([]Record, error) {
-	rows, _, err := s.readSessions(session)
+	rows, _, _, err := s.readSessions(session, false)
 	return rows, err
 }
 
-func (s *Store) readSessions(session string) ([]Record, int64, error) {
+func (s *Store) readSessions(session string, quarantineUnredactable bool) ([]Record, int64, int, error) {
 	if session != "" && !validID(session) {
-		return nil, 0, fmt.Errorf("invalid session ID")
+		return nil, 0, 0, fmt.Errorf("invalid session ID")
 	}
 	fd, err := s.openDir(false)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
+		return nil, 0, 0, nil
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer closeDir(fd)
 	if _, err = s.readConfig(fd); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	sessions, err := openChildDir(fd, "sessions", false)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
+		return nil, 0, 0, nil
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer closeDir(sessions)
 	names, err := listNamesAt(sessions)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	sort.Strings(names)
 	var result []Record
 	var total int64
+	var quarantined int
 	for _, name := range names {
 		if !strings.HasSuffix(name, ".ndjson") {
 			continue
 		}
 		id := strings.TrimSuffix(name, ".ndjson")
 		if !validID(id) {
-			return nil, 0, ErrCorruptTranscriptRecord
+			return nil, 0, 0, ErrCorruptTranscriptRecord
 		}
 		if session != "" && session != id {
 			continue
 		}
 		data, err := readAt(sessions, name)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		total += int64(len(data))
 		disk, err := parseDisk(data)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		for _, d := range disk {
 			if d.SessionID != id {
-				return nil, 0, ErrCorruptTranscriptRecord
+				return nil, 0, 0, ErrCorruptTranscriptRecord
 			}
 			r, err := s.decode(d)
 			if err != nil {
-				return nil, 0, err
+				if quarantineUnredactable && errors.Is(err, redact.ErrRedactionFailed) {
+					quarantined++
+					continue
+				}
+				return nil, 0, 0, err
 			}
 			result = append(result, r)
 		}
 	}
-	return result, total, nil
+	return result, total, quarantined, nil
 }

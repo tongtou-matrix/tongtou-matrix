@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
@@ -43,6 +44,9 @@ func sanitizeEnvelopeSummary(raw string) string {
 }
 
 func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
@@ -201,22 +205,53 @@ func (a *webApp) saveEncryptedWebTranscript(runID, cleanPrompt string, seats []t
 // serveHandoff streams a point-to-point message from one seat directly to another seat (FromSeat -> ToSeat).
 func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID string `json:"thread_id"`
-		RunID    string `json:"run_id"`
-		FromRole string `json:"from_role"`
-		ToRole   string `json:"to_role"`
-		ToRoute  string `json:"to_route"`
-		ToModel  string `json:"to_model,omitempty"`
-		ToEffort string `json:"to_effort,omitempty"`
+		ThreadID   string `json:"thread_id"`
+		RunID      string `json:"run_id"`
+		FromRole   string `json:"from_role"`
+		ToRole     string `json:"to_role"`
+		ToRoute    string `json:"to_route"`
+		ToModel    string `json:"to_model,omitempty"`
+		ToEffort   string `json:"to_effort,omitempty"`
 		Content    string `json:"content"`
 		Note       string `json:"note,omitempty"`
+		Worktree   string `json:"worktree,omitempty"`
 		Permission string `json:"permission,omitempty"`
 		Locale     string `json:"locale,omitempty"`
 	}
-	if !readJSON(w, r, &in) || in.FromRole == "" || in.ToRole == "" || in.ToRoute == "" || strings.TrimSpace(in.Content) == "" {
+	if !readJSON(w, r, &in) || !validSeatRoleSet[in.FromRole] || !validSeatRoleSet[in.ToRole] || in.ToRoute == "" || strings.TrimSpace(in.Content) == "" {
 		http.Error(w, "invalid handoff parameters", 400)
 		return
 	}
+	var mLabel, mProv string
+	routeKnown := false
+	for _, m := range a.studio.models() {
+		if m.Route == in.ToRoute {
+			mLabel, mProv = m.Label, m.Provider
+			routeKnown = true
+			break
+		}
+	}
+	if !routeKnown {
+		http.Error(w, "unknown target model route", 400)
+		return
+	}
+	runID := "run-h-" + rand.Text()[:14]
+	threadID := strings.TrimSpace(in.ThreadID)
+	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
+		threadID = "th-" + rand.Text()[:12]
+	}
+	workDir, wCode, wErr := a.studio.resolveRequestWorktree(in.Worktree, threadID, in.Permission == "workspace")
+	if wErr != nil {
+		http.Error(w, wErr.Error(), wCode)
+		return
+	}
+	startClearSeq := a.studio.snapshotClearSeqs(threadID)
+	execID := runID + ":handoff:" + in.ToRole
+	if !a.studio.tryAcquireSeatRun(threadID, in.ToRole, execID) {
+		http.Error(w, "seat "+in.ToRole+" is currently busy", http.StatusConflict)
+		return
+	}
+	defer a.studio.releaseSeatRun(threadID, in.ToRole, execID)
 	flush, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unavailable", 500)
@@ -229,6 +264,8 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many concurrent streams", 429)
 		return
 	}
+	a.studio.markThreadRun(threadID, 1)
+	defer a.studio.markThreadRun(threadID, -1)
 
 	locale := in.Locale
 	if locale == "" {
@@ -238,15 +275,6 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
-
-	runID := strings.TrimSpace(in.RunID)
-	if runID == "" {
-		runID = "run-" + rand.Text()[:16]
-	}
-	threadID := strings.TrimSpace(in.ThreadID)
-	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
-		threadID = "th-" + rand.Text()[:12]
-	}
 	var envs []protocol.Envelope
 	if env, ok := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", in.Content); ok {
 		envs = append(envs, env)
@@ -264,18 +292,28 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	body := a.studio.scrubText(in.Content)
 	if len(body) > 6000 {
-		body = body[:6000] + "\n…"
+		body = truncateUTF8(body, 6000) + "\n…"
 	}
 	prompt.WriteString(body)
 
-	perm := "read_only"
-	if in.Permission == "workspace" {
-		perm = "workspace"
+	perm := capabilityAwarePermission("read_only", in.ToRoute, 1, 0, in.ToRole)
+	if in.Permission == "workspace" && workDir != "" {
+		cand := capabilityAwarePermission("workspace", in.ToRoute, 1, 0, in.ToRole)
+		if cand == "workspace" && a.studio.tryAcquireWorktreeWrite(workDir, execID) {
+			perm = "workspace"
+			defer a.studio.releaseWorktreeWrite(workDir, execID)
+		}
 	}
-	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm})
+	hCtx, cancelHandoff := context.WithCancel(r.Context())
+	a.studio.registerSeatCancel(execID, in.ToRole, cancelHandoff)
+	defer func() {
+		cancelHandoff()
+		a.studio.clearSeatCancel(execID, in.ToRole)
+	}()
+	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
-	err := a.execSeatStream(r.Context(), seatExecSpec{
+	err := a.execSeatStream(hCtx, seatExecSpec{
 		ThreadID:   threadID,
 		Role:       in.ToRole,
 		Route:      in.ToRoute,
@@ -284,7 +322,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		System:     roleSystemPrompt(in.ToRole, "trio", locale),
 		Prompt:     prompt.String(),
 		Permission: perm,
-		WorkDir:    a.studio.resolveSafeWorktree(existingWorktree(a.studio.getThread(threadID))),
+		WorkDir:    workDir,
 		Locale:     locale,
 	}, func(chunk string, reasoning bool) {
 		const maxBytes = 2 << 20
@@ -295,12 +333,12 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		} else if outBuf.Len() < maxBytes {
 			outBuf.WriteString(chunk)
 		}
-		sse.send("delta", map[string]any{"role": in.ToRole, "chunk": chunk, "reasoning": reasoning, "phase": "handoff"})
+		sse.send("delta", map[string]any{"role": in.ToRole, "chunk": chunk, "reasoning": reasoning, "phase": "handoff", "exec_id": execID})
 	})
 	elapsed := time.Since(started).Milliseconds()
 	status, errMsg := "done", ""
 	if err != nil {
-		if r.Context().Err() != nil {
+		if hCtx.Err() != nil {
 			status = "stopped"
 		} else {
 			status, errMsg = "error", redact.RedactCrashText(err.Error())
@@ -312,31 +350,29 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 			sse.send("envelope", replyEnv)
 		}
 	}
-	var mLabel, mProv string
-	for _, m := range a.studio.models() {
-		if m.Route == in.ToRoute {
-			mLabel, mProv = m.Label, m.Provider
-			break
-		}
-	}
 	seatRes := []threadSeatTurn{{
 		Role: in.ToRole, Route: in.ToRoute, Label: mLabel, Model: in.ToModel, Effort: in.ToEffort,
 		Provider: mProv, Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(),
-		Error: errMsg, ElapsedMS: elapsed,
+		Error: errMsg, ElapsedMS: elapsed, ClearEpoch: startClearSeq[in.ToRole],
 	}}
 	handoffTitle := "[⇄ " + in.FromRole + " → " + in.ToRole + "] " + truncateTitle(body)
-	th := a.studio.upsertTurn(threadID, "trio", threadTurn{
-		ID: "turn-" + rand.Text()[:10], RunID: runID, Prompt: handoffTitle, Mode: "trio",
+	complete := status == "done" && strings.TrimSpace(outBuf.String()) != ""
+	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, "trio", workDir, threadTurn{
+		ID: "turn-" + rand.Text()[:10], RunID: runID, Worktree: workDir, Prompt: handoffTitle, Mode: "trio",
 		Pipeline: "handoff", Grade: "assisted_review", CreatedAt: time.Now().UTC(),
 		Seats: seatRes, Envelopes: envs,
-	})
+	}, startClearSeq)
+	if saveErr != nil {
+		complete = false
+		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(saveErr.Error())})
+	}
 	lc := a.studio.recordTurnLifecycle(th.ID, body, "handoff", seatRes)
-	a.recordStreamAuditAndSeal(runID, handoffTitle, "assisted_review", status == "done", seatRes)
-	a.saveEncryptedWebTranscript(runID, handoffTitle, seatRes, status == "done")
+	a.recordStreamAuditAndSeal(runID, handoffTitle, "assisted_review", complete, seatRes)
+	a.saveEncryptedWebTranscript(runID, handoffTitle, seatRes, complete)
 
-	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff"})
+	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff", "exec_id": execID})
 	sse.send("lifecycle", lc)
-	sse.send("done", map[string]any{"ok": true, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
+	sse.send("done", map[string]any{"ok": complete, "complete": complete, "persisted": saveErr == nil, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
 }
 
 func existingWorktree(th *studioThread) string {
@@ -347,7 +383,7 @@ func existingWorktree(th *studioThread) string {
 }
 
 func (s *studioState) markThreadRun(threadID string, delta int) {
-	s.mu.Lock()
+	s.runMu.Lock()
 	if s.activeThreadRuns == nil {
 		s.activeThreadRuns = make(map[string]int)
 	}
@@ -357,12 +393,12 @@ func (s *studioState) markThreadRun(threadID string, delta int) {
 	} else {
 		s.activeThreadRuns[threadID] = next
 	}
-	s.mu.Unlock()
+	s.runMu.Unlock()
 }
 
 func (s *studioState) hasActiveRun(threadID string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.runMu.RLock()
+	defer s.runMu.RUnlock()
 	if threadID != "" {
 		return s.activeThreadRuns[threadID] > 0
 	}

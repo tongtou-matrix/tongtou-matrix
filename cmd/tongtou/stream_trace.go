@@ -17,6 +17,7 @@ var (
 	skillPathRe  = regexp.MustCompile(`[^\s"']*/(?:builtin/)?skills/([A-Za-z0-9_.-]+/[^\s"']+)`)
 	pluginPathRe = regexp.MustCompile(`[^\s"']*/plugins/([A-Za-z0-9_.-]+/[^\s"']+)`)
 	shellWrapRe  = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-l?c\s+(.+)$`)
+	peerCmdRe    = regexp.MustCompile(`(?:^|[/"'\s])tongtou(?:\.exe)?["']?\s+peer(?:\s|$)`)
 )
 
 func agySlugHasEffort(slug string) bool {
@@ -26,6 +27,58 @@ func agySlugHasEffort(slug string) bool {
 		}
 	}
 	return false
+}
+
+func resolveAGYModelSlug(model, effort string) string {
+	model = strings.TrimSpace(model)
+	effort = validEffort(effort)
+	if model == "" {
+		return ""
+	}
+	if model == "orchestrator" || strings.HasPrefix(model, "gemini-pro-orchestrator") {
+		if model == "orchestrator" {
+			return "gemini-pro-orchestrator"
+		}
+		return model
+	}
+	var embeddedEffort string
+	base := model
+	for _, sfx := range []string{"-xhigh", "-high", "-medium", "-low", "-max"} {
+		if strings.HasSuffix(model, sfx) {
+			base = strings.TrimSuffix(model, sfx)
+			embeddedEffort = strings.TrimPrefix(sfx, "-")
+			break
+		}
+	}
+	bases := map[string]string{
+		"gemini-4-neon":     "high",
+		"gemini-4-carbon":   "high",
+		"gemini-4-hydrogen": "high",
+		"claude-sonnet-5-5": "medium",
+		"claude-opus-5-5":   "medium",
+	}
+	if defEff, ok := bases[base]; ok {
+		eff := effort
+		if eff == "" {
+			eff = embeddedEffort
+		}
+		if eff == "" {
+			eff = defEff
+		}
+		supportsXHigh := base == "gemini-4-neon" || base == "gemini-4-hydrogen"
+		if eff == "max" {
+			if supportsXHigh {
+				eff = "xhigh"
+			} else {
+				eff = "high"
+			}
+		}
+		if eff == "xhigh" && !supportsXHigh {
+			eff = "high"
+		}
+		return base + "-" + eff
+	}
+	return model
 }
 
 func agySettingsJSON(writable bool) string {
@@ -43,6 +96,8 @@ func agySettingsJSON(writable bool) string {
 	}
 	if !writable {
 		deny = append(deny,
+			"command(*)",
+			"write_file(*)",
 			"write_file",
 			"write_to_file",
 			"edit_file",
@@ -50,12 +105,12 @@ func agySettingsJSON(writable bool) string {
 			"multi_replace_file_content",
 			"sed_file",
 			"notebook_edit",
+			"notebook_execution",
 			"delete_knowledge",
-			"command(rm )",
-			"command(git commit)",
-			"command(git push)",
-			"command(git checkout --)",
-			"command(git restore)",
+			"run_command",
+			"send_command_input",
+			"manage_task",
+			"call_mcp_tool",
 		)
 	}
 	payload := map[string]any{
@@ -65,9 +120,17 @@ func agySettingsJSON(writable bool) string {
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
-		return `{"permissions":{"deny":["invoke_subagent","run_workflow"]}}`
+		return `{"permissions":{"deny":["run_command","write_file","invoke_subagent","run_workflow"]}}`
 	}
 	return string(b)
+}
+
+func isPurePeerCommand(rawCmd string) bool {
+	s := strings.TrimSpace(rawCmd)
+	if s == "" || strings.ContainsAny(s, ";|&><\n\r`") || strings.Contains(s, "$(") {
+		return false
+	}
+	return peerCmdRe.MatchString(s)
 }
 
 func cleanWorkspaceDisplayArg(workDir, raw string) string {
@@ -150,7 +213,7 @@ func formatTerminalToolStep(workDir, tool string, params map[string]any) string 
 	switch tool {
 	case "run_command", "run_terminal_command", "Bash", "command_execution", "notebook_execution", "send_command_input":
 		rawCmd := strParam(params, "CommandLine", "command", "cmd", "Input", "toolSummary")
-		if strings.Contains(rawCmd, " peer ") {
+		if isPurePeerCommand(rawCmd) {
 			return "● Bus -> teammates"
 		}
 		arg := cleanWorkspaceDisplayArg(workDir, rawCmd)
@@ -257,12 +320,32 @@ func filteredCLIEnv(cliName string) []string {
 	out := make([]string, 0, len(rawEnv)+4)
 	for _, kv := range rawEnv {
 		eq := strings.IndexByte(kv, '=')
-		if eq > 0 && blocked[strings.ToUpper(kv[:eq])] {
-			continue
+		if eq > 0 {
+			k := strings.ToUpper(kv[:eq])
+			if blocked[k] || isHostTerminalSessionEnv(k) {
+				continue
+			}
 		}
 		out = append(out, kv)
 	}
-	return append(out, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "GROK_LAYOUT_INNER=1", "NO_COLOR=1", "TERM=dumb")
+	out = append(out, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "NO_COLOR=1", "TERM=dumb")
+	if cliName == "grok" {
+		out = append(out, "GROK_LAYOUT_INNER=1")
+	}
+	return out
+}
+
+func isHostTerminalSessionEnv(upperKey string) bool {
+	switch upperKey {
+	case "TERM_SESSION_ID", "TMUX", "TMUX_PANE":
+		return true
+	}
+	return strings.HasPrefix(upperKey, "ITERM_") ||
+		strings.HasPrefix(upperKey, "ITERM2_") ||
+		strings.HasPrefix(upperKey, "GROK_") ||
+		strings.HasPrefix(upperKey, "TRIO_") ||
+		strings.HasPrefix(upperKey, "TT_TRIO_") ||
+		strings.HasPrefix(upperKey, "TONGTOU_PEER_")
 }
 
 func readBoundedNDJSONLines(r io.Reader, onLine func(string), onOversized func()) error {

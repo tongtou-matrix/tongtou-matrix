@@ -1,0 +1,478 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+)
+
+func runPeerCLI(args []string) error {
+	if isHelpArg(args) {
+		fmt.Fprintln(os.Stdout, peerCLIUsage)
+		return nil
+	}
+	fs := flag.NewFlagSet("peer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	to := fs.String("to", "all", "all, lead, deputy_a, deputy_b, or blade")
+	task := fs.String("task", "", "message or neutral blind-review brief")
+	msgAlias := fs.String("message", "", "alias for --task")
+	if err := fs.Parse(args); err != nil {
+		return errors.New(peerCLIUsage)
+	}
+	bodyText := strings.TrimSpace(*task)
+	if bodyText == "" {
+		bodyText = strings.TrimSpace(*msgAlias)
+	}
+	if bodyText == "" && fs.NArg() > 0 {
+		bodyText = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	}
+	if bodyText == "" {
+		return errors.New(peerCLIUsage)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("TONGTOU_PEER_URL")), "/")
+	tok := strings.TrimSpace(os.Getenv("TONGTOU_PEER_CAP"))
+	if baseURL == "" || len(tok) != 64 {
+		return errors.New("tongtou peer requires an active Web multi-pane session")
+	}
+	payload, _ := json.Marshal(map[string]string{"to": *to, "task": bodyText})
+	client := &http.Client{Timeout: 7 * time.Minute}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/peer/dispatch", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tongtou-Peer-Token", tok)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("peer dispatch failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("peer dispatch HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var parsed struct {
+		Replies []peerDispatchReply `json:"replies"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return err
+	}
+	for _, r := range parsed.Replies {
+		fmt.Fprintf(os.Stdout, "=== [%s · %s (%s) · status=%s] ===\n", r.Role, r.Label, r.Model, r.Status)
+		if r.Error != "" {
+			fmt.Fprintf(os.Stdout, "ERROR: %s\n\n", r.Error)
+		} else {
+			fmt.Fprintf(os.Stdout, "%s\n\n", strings.TrimSpace(r.Output))
+		}
+	}
+	return nil
+}
+
+func collectValidTurnSeats(th *studioThread, target *threadTurn) []threadSeatTurn {
+	if th == nil || target == nil {
+		return nil
+	}
+	var out []threadSeatTurn
+	for _, st := range target.Seats {
+		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= th.ClearSeq[st.Role] {
+			out = append(out, st)
+		}
+	}
+	return consolidateSeatsByRole(out)
+}
+
+func promoteThreadToFront(threads []*studioThread, idx int, updated *studioThread) []*studioThread {
+	next := make([]*studioThread, len(threads))
+	next[0] = updated
+	copy(next[1:idx+1], threads[0:idx])
+	copy(next[idx+1:], threads[idx+1:])
+	return next
+}
+
+func evictOldestOtherThread(candidate []*studioThread, keepThreadID string) ([]*studioThread, bool) {
+	for j := len(candidate) - 1; j >= 0; j-- {
+		if keepThreadID == "" || candidate[j].ID != keepThreadID {
+			out := make([]*studioThread, 0, len(candidate)-1)
+			out = append(out, candidate[:j]...)
+			out = append(out, candidate[j+1:]...)
+			return out, true
+		}
+	}
+	return candidate, false
+}
+
+func evictOldestOtherTurn(th *studioThread, keepRunID string) (*studioThread, bool) {
+	for k := 0; k < len(th.Turns); k++ {
+		if keepRunID == "" || th.Turns[k].RunID != keepRunID {
+			thCopy := *th
+			thCopy.Turns = make([]threadTurn, 0, len(th.Turns)-1)
+			thCopy.Turns = append(thCopy.Turns, th.Turns[:k]...)
+			thCopy.Turns = append(thCopy.Turns, th.Turns[k+1:]...)
+			thCopy.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
+			for rName, cut := range thCopy.ClearedTurnIdx {
+				if cut > k {
+					thCopy.ClearedTurnIdx[rName] = cut - 1
+				}
+			}
+			thCopy.Lifecycle = cloneLifecycle(th.Lifecycle)
+			if thCopy.Lifecycle != nil && thCopy.Lifecycle.HandoffTurnIdx > k {
+				thCopy.Lifecycle.HandoffTurnIdx--
+			}
+			return &thCopy, true
+		}
+	}
+	return nil, false
+}
+
+func verifyTargetRetainedInThreads(threads []*studioThread, keepThreadID, keepRunID string) bool {
+	if keepThreadID == "" {
+		return true
+	}
+	for _, th := range threads {
+		if th.ID != keepThreadID {
+			continue
+		}
+		if keepRunID == "" {
+			return true
+		}
+		for _, t := range th.Turns {
+			if t.RunID == keepRunID {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+var errTargetNotFound = errors.New("target thread or turn not found")
+
+func (s *studioState) updateTurnAndSaveLocked(threadID, runID string, mutate func(*threadTurn) bool) error {
+	for idx, orig := range s.threads {
+		if threadID != "" && orig.ID != threadID {
+			continue
+		}
+		for i := len(orig.Turns) - 1; i >= 0; i-- {
+			if runID != "" && orig.Turns[i].RunID != runID {
+				continue
+			}
+			thCopy := *orig
+			thCopy.Turns = append([]threadTurn(nil), orig.Turns...)
+			if !mutate(&thCopy.Turns[i]) {
+				return nil
+			}
+			thCopy.UpdatedAt = time.Now().UTC()
+			next := promoteThreadToFront(s.threads, idx, &thCopy)
+			return s.saveThreadsCandidateLockedWithTarget(next, orig.ID, thCopy.Turns[i].RunID)
+		}
+	}
+	if threadID != "" || runID != "" {
+		return errTargetNotFound
+	}
+	return nil
+}
+
+func slimConvergeSeat(st threadSeatTurn) threadSeatTurn {
+	outDigest := ""
+	if strings.TrimSpace(st.Output) != "" {
+		outDigest = "sha256:" + digestHex([]byte(st.Output))[:16]
+	}
+	return threadSeatTurn{
+		Role:       st.Role,
+		Route:      st.Route,
+		Label:      st.Label,
+		Model:      st.Model,
+		Effort:     st.Effort,
+		Provider:   st.Provider,
+		Status:     st.Status,
+		Output:     outDigest,
+		ClearEpoch: st.ClearEpoch,
+	}
+}
+
+func (s *studioState) commitConvergenceOutcome(
+	threadID, runID, synthesis, sha16 string,
+	seats []threadSeatTurn,
+	votes []seatVoteRecord,
+	execConfirmed bool,
+) (bool, threadLifecycle, error) {
+	slim := make([]threadSeatTurn, len(seats))
+	for i, st := range seats {
+		slim[i] = s.sanitizeSeatTurn(slimConvergeSeat(st))
+	}
+	votesCopy := append([]seatVoteRecord(nil), votes...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for idx, orig := range s.threads {
+		if orig.ID != threadID {
+			continue
+		}
+		thCopy := *orig
+		thCopy.CLISessions = maps.Clone(orig.CLISessions)
+		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
+		thCopy.Turns = append([]threadTurn(nil), orig.Turns...)
+		found := false
+		converged := false
+		for i := range thCopy.Turns {
+			if thCopy.Turns[i].RunID == runID {
+				found = true
+				thCopy.Turns[i].ConvergeSeats = slim
+				thCopy.Turns[i].Votes = votesCopy
+				thCopy.Turns[i].Converged = false
+				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i]) {
+					thCopy.Turns[i].Converged = true
+					converged = true
+				}
+				break
+			}
+		}
+		if !found {
+			return false, *newDefaultLifecycle(), errors.New("turn not found for convergence commit")
+		}
+		thCopy.UpdatedAt = time.Now().UTC()
+		var oldLeadSIDs []string
+		var lc threadLifecycle
+		if converged {
+			oldLeadSIDs, lc = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false)
+		} else if thCopy.Lifecycle != nil {
+			lc = *cloneLifecycle(thCopy.Lifecycle)
+		} else {
+			lc = *newDefaultLifecycle()
+		}
+		next := promoteThreadToFront(s.threads, idx, &thCopy)
+		if err := s.saveThreadsCandidateLockedWithTarget(next, threadID, runID); err != nil {
+			return false, *newDefaultLifecycle(), err
+		}
+		backgroundCompactAGY(oldLeadSIDs)
+		return converged, lc, nil
+	}
+	return false, *newDefaultLifecycle(), errors.New("thread not found for convergence commit")
+}
+
+func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ThreadID string `json:"thread_id"`
+		RunID    string `json:"run_id"`
+		Route    string `json:"route"`
+		Model    string `json:"model,omitempty"`
+		Locale   string `json:"locale,omitempty"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	th := a.studio.getThread(in.ThreadID)
+	if th == nil || len(th.Turns) == 0 {
+		http.Error(w, "thread turn not found", 404)
+		return
+	}
+	target, synthSeats := collectThreadMultiSeatDrafts(th, in.RunID)
+	if target == nil {
+		http.Error(w, "run not found", 404)
+		return
+	}
+	if len(synthSeats) == 0 {
+		synthSeats = collectValidTurnSeats(th, target)
+	}
+	if len(synthSeats) == 0 {
+		http.Error(w, "no active un-cleared seat outputs available to synthesize", http.StatusConflict)
+		return
+	}
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", 500)
+		return
+	}
+	select {
+	case a.studio.streamSem <- struct{}{}:
+		defer func() { <-a.studio.streamSem }()
+	default:
+		http.Error(w, "too many concurrent streams; stop or wait for active runs", 429)
+		return
+	}
+	synthOwner := fmt.Sprintf("synth-%s-%d", target.RunID, time.Now().UnixNano())
+	if !a.studio.tryAcquireSeatRun(th.ID, "lead", synthOwner) {
+		http.Error(w, "lead seat is currently busy", 409)
+		return
+	}
+	defer a.studio.releaseSeatRun(th.ID, "lead", synthOwner)
+	route := in.Route
+	if route == "" && len(synthSeats) > 0 {
+		route = synthSeats[0].Route
+	}
+	locale := in.Locale
+	if locale == "" {
+		locale = a.locale
+	}
+	var b strings.Builder
+	if locale == "zh-CN" {
+		b.WriteString("请综合以下多席独立意见，去重并解决分歧，输出一份清晰、无矛盾、可直接执行的【三席一致综合结论】。\n\n原始任务：\n")
+	} else {
+		b.WriteString("Synthesize the following independent seat outputs into one clear, unified, actionable consensus conclusion.\n\nOriginal task:\n")
+	}
+	b.WriteString(target.Prompt)
+	b.WriteString("\n\n")
+	for _, s := range synthSeats {
+		if s.Output == "" {
+			continue
+		}
+		b.WriteString("### " + s.Role + " (" + s.Label + ")\n")
+		out := truncateUTF8(s.Output, 4000)
+		b.WriteString(out + "\n\n")
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	sse := &sseWriter{w: w, flush: flush}
+	var synth strings.Builder
+	err := a.execSeatStream(r.Context(), seatExecSpec{
+		Role:       "lead",
+		Route:      route,
+		Model:      in.Model,
+		System:     "Merge all seats into one crisp, decisive Markdown conclusion.",
+		Prompt:     b.String(),
+		Permission: "read_only",
+		WorkDir:    a.studio.resolveSafeWorktree(th.Worktree),
+		Locale:     locale,
+	}, func(chunk string, reasoning bool) {
+		if !reasoning {
+			synth.WriteString(chunk)
+		}
+		sse.send("delta", map[string]any{"chunk": chunk, "reasoning": reasoning})
+	})
+	if err != nil || r.Context().Err() != nil || strings.TrimSpace(synth.String()) == "" {
+		if err != nil && r.Context().Err() == nil {
+			sse.send("error", map[string]string{"message": redact.RedactCrashText(err.Error())})
+		}
+		return
+	}
+	if serr := a.studio.setSynthesis(th.ID, target.RunID, a.studio.scrubLocalText(synth.String())); serr != nil {
+		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
+		sse.send("done", map[string]any{"ok": false, "complete": false, "persisted": false, "run_id": target.RunID})
+		return
+	}
+	sse.send("done", map[string]any{"ok": true, "complete": true, "persisted": true, "run_id": target.RunID})
+}
+
+func (a *webApp) serveStopSeat(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RunID  string `json:"run_id"`
+		Role   string `json:"role"`
+		ExecID string `json:"exec_id,omitempty"`
+	}
+	if !readJSON(w, r, &in) || in.Role == "" || (in.RunID == "" && in.ExecID == "") {
+		http.Error(w, "run_id (or exec_id) and role required", 400)
+		return
+	}
+	stopped := a.studio.cancelSeatExec(in.RunID, in.Role, strings.TrimSpace(in.ExecID))
+	jsonReply(w, map[string]any{"ok": true, "stopped": stopped})
+}
+
+func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasions []string) string {
+	var b strings.Builder
+	if locale == "zh-CN" {
+		b.WriteString("进入【同轮续商归零修正】。上一版综合稿未获全席 0 异议通过，请逐条彻底消解以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n\n【待消解阻塞项】\n")
+	} else {
+		b.WriteString("Enter [Same-Turn Zero-Blocker Re-Negotiation]. Resolve every contested blocker and banned evasion phrase below without punting choices, and output the revised Consensus Verdict:\n\n[Open Blockers]\n")
+	}
+	for _, v := range votes {
+		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
+			b.WriteString("- " + v.Role + " (" + v.Verdict + "): " + v.Note + "\n")
+		}
+	}
+	if len(evasions) > 0 {
+		b.WriteString("- Semantic evasion lint caught: " + strings.Join(evasions, ", ") + "\n")
+	}
+	b.WriteString("\n【上一版综合稿】\n" + truncateUTF8(prevSynth, 5000))
+	return b.String()
+}
+
+func (s *studioState) deleteThread(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasActiveRun(id) {
+		return errThreadBusy
+	}
+	for i, th := range s.threads {
+		if th.ID == id {
+			next := make([]*studioThread, 0, len(s.threads)-1)
+			next = append(next, s.threads[:i]...)
+			next = append(next, s.threads[i+1:]...)
+			if err := s.saveThreadsCandidateLocked(next); err != nil {
+				return err
+			}
+			delete(s.threadClearSeq, id)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *studioState) listThreads() []threadSummary {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]threadSummary, 0, len(s.threads))
+	for _, th := range s.threads {
+		grade := ""
+		converged := false
+		if len(th.Turns) > 0 {
+			last := th.Turns[len(th.Turns)-1]
+			grade = last.Grade
+			converged = isTurnConverged(last)
+		}
+		out = append(out, threadSummary{
+			ID:        th.ID,
+			Title:     th.Title,
+			Mode:      th.Mode,
+			TurnCount: len(th.Turns),
+			UpdatedAt: th.UpdatedAt,
+			LastGrade: grade,
+			Converged: converged,
+		})
+	}
+	return out
+}
+
+func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole string) string {
+	var b strings.Builder
+	if locale == "zh-CN" {
+		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写并完整附在下方（无需重复全仓扫描，直接聚焦对比挑刺；严禁客套附和，严禁求同存异）：\n")
+		b.WriteString("1. **已确认共识**：1-2 条各方一致成立的核心结论；\n")
+		b.WriteString("2. **多向质询与抓出的漏洞**：明确点名指出其他席位草案中遗漏的边界、冲突或错误假设；\n")
+		b.WriteString("3. **分歧消解修正项**：给出可直接合入最终综合定盘稿的具体修改方案。\n\n")
+		b.WriteString("【原始任务】\n")
+	} else {
+		b.WriteString("Enter [Phase 2 · All-to-All Multi-Directional Cross-Examination]. Inspect every peer seat's Round-1 proposal and challenge blind spots directly:\n")
+		b.WriteString("1. **Confirmed Consensus**: 1-2 core points verified across seats;\n")
+		b.WriteString("2. **Peer Challenges & Gaps Caught**: Specific flaws, conflicts, or missed edge cases in named peer drafts;\n")
+		b.WriteString("3. **Conflict-Resolving Fixes**: Concrete adjustments to converge on zero blockers.\n\n")
+		b.WriteString("[Original Task]\n")
+	}
+	b.WriteString(task + "\n\n")
+	for _, s := range seats {
+		if s.Output == "" {
+			continue
+		}
+		tag := s.Role + " (" + s.Label + ")"
+		if s.Role == selfRole {
+			tag += " [Your Round-1 Proposal]"
+		}
+		b.WriteString("### " + tag + "\n")
+		out := s.Output
+		if len(out) > 2400 {
+			out = truncateUTF8(out, 2400) + "\n…"
+		}
+		b.WriteString(out + "\n\n")
+	}
+	return b.String()
+}

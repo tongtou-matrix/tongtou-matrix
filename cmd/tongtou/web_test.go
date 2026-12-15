@@ -97,15 +97,19 @@ func TestWebStaticAndEventStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		"/", "/index.html", "/app.css", "/logo.jpg", "/api.js", "/app.js",
-		"/workbench.js", "/evidence.js", "/history.js", "/connect.js",
+		"/", "/index.html", "/app.css", "/app.css?v=0.6.17", "/logo.jpg", "/hero.jpg",
+		"/api.js", "/app.js", "/app.js?v=0.6.17", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/stream_runner.js", "/welcome.js",
+		"/lifecycle.js", "/lineup.js", "/markdown.js", "/drawers.js", "/palette.js",
+		"/evidence.js", "/history.js", "/connect.js",
 	} {
 		got := webRequest(app, path, "", "127.0.0.1:5000", "")
 		csp := got.Header().Get("Content-Security-Policy")
-		if got.Code != 200 || got.Body.Len() == 0 || !strings.Contains(csp, "script-src 'self';") {
-			t.Fatalf("static %s: %d, CSP %q", path, got.Code, csp)
+		cc := got.Header().Get("Cache-Control")
+		if got.Code != 200 || got.Body.Len() == 0 || !strings.Contains(csp, "script-src 'self';") || !strings.Contains(cc, "no-store") {
+			t.Fatalf("static %s: %d, CSP %q, Cache-Control %q", path, got.Code, csp, cc)
 		}
-		if typ := got.Header().Get("Content-Type"); strings.HasSuffix(path, ".js") && typ != "text/javascript; charset=utf-8" {
+		cleanPath := strings.Split(path, "?")[0]
+		if typ := got.Header().Get("Content-Type"); strings.HasSuffix(cleanPath, ".js") && typ != "text/javascript; charset=utf-8" {
 			t.Errorf("static %s: unexpected MIME %q", path, typ)
 		}
 	}

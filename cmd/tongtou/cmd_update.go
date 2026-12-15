@@ -228,7 +228,7 @@ func atomicReplaceExecutable(targetPath string, newBin []byte) error {
 		return err
 	}
 	// Smoke-test the new executable before replacing the running binary!
-	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if out, err := exec.CommandContext(sctx, tmpPath, "--version").CombinedOutput(); err != nil {
 		_ = os.Remove(tmpPath)

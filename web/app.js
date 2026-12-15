@@ -111,7 +111,9 @@ async function start() {
 
   const [modelsResp, wsResp, threadsResp, historyResp, snapResp] = await Promise.all([
     api('/models'),
-    api(wsBootPath).catch(() => ({ path: '', is_git: false, files: [] })),
+    api(wsBootPath).catch(() => savedTabWorktree
+      ? { path: savedTabWorktree, unavailable: true, is_git: false, files: [] }
+      : { path: '', is_git: false, files: [] }),
     api('/threads').catch(() => ({ threads: [] })),
     api('/history').catch(() => ({ packs: [], audit: { count: 0, valid: true } })),
     api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.4.0' }))
@@ -120,6 +122,8 @@ async function start() {
   let activeThreadId = '';
   let wb = null;
   let palette = null;
+  let navSeq = 0;
+  let wsReqSeq = 0;
 
   const ctx = {
     models: modelsResp.models || [],
@@ -143,18 +147,35 @@ async function start() {
     onThemeSync: fn => { syncToolbarTheme = fn; fn(THEMES[currentThemeIdx]); },
     openPalette: () => palette?.open(),
     isPaletteOpen: () => palette?.isOpen(),
+    nextWsSeq: () => ++wsReqSeq,
+    curWsSeq: () => wsReqSeq,
+    isCurrentWsSeq: s => s === wsReqSeq,
+    getActiveThreadId: () => wb?.getCurrentThreadId?.() || activeThreadId,
+    getLockedWorktree: () => wb?.getLockedWorktree?.() || '',
+    markWorkspaceUnavailable: badPath => wb?.markWorkspaceUnavailable?.(badPath),
+    invalidateNav: () => {
+      navSeq++;
+      wsReqSeq++;
+      activeThreadId = '';
+      try {
+        sessionStorage.setItem(TAB_THREAD_KEY, '');
+        localStorage.setItem(LAST_THREAD_KEY, '');
+      } catch {}
+    },
     updateModels: next => {
       ctx.models = next;
       updateRailBadges();
       wb?.refreshModels();
     },
-    updateWorkspace: next => {
+    updateWorkspace: (next, opts = {}) => {
+      const prevPath = ctx.workspace?.path || '';
       ctx.workspace = next;
       try {
         if (next?.path) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path);
         else sessionStorage.removeItem(TAB_WORKTREE_KEY);
       } catch {}
       renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
+      wb?.onWorkspaceChanged?.(prevPath, next?.path || '', Boolean(opts.explicitRebind));
       wb?.syncProjectTitle?.();
     },
     refreshHistory: async () => {
@@ -203,6 +224,10 @@ async function start() {
   renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
 
   wb = createWorkbench(ctx);
+  if (ctx.workspace?.unavailable) {
+    wb.markWorkspaceUnavailable?.(ctx.workspace.path);
+  }
+  ctx.runDemo = () => wb.runDemo();
 
   palette = createCommandPalette(() => [
     { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },
@@ -210,8 +235,6 @@ async function start() {
     { icon: 'layers', label: ['开启 +1 第 4 刀刃专席（2×2 左侧上下分屏）', 'Enable +1 4th Challenger Blade (2×2 Split)'], keywords: 'quad 4th blade claude', badge: 'Layout', run: () => wb.applyMode('quad') },
     { icon: 'solo', label: ['切换到 单屏专注模式 (Solo)', 'Switch to Solo Focus Mode'], keywords: 'solo 1 pane single', badge: 'Layout', run: () => wb.applyMode('solo') },
     { icon: 'play', label: ['立即运行五步协同离线演示', 'Run 5-Step Offline Convergence Demo'], keywords: 'demo simulate converge test', badge: 'Action', run: () => wb.runDemo() },
-    { icon: 'zap', label: ['执行互审定盘（交叉挑刺 → 主席定盘 → 全席验真表决）', 'Run Converge (Critique → Synthesis → Sign-Off Vote)'], keywords: 'crossexam critique converge verdict', badge: 'Action', run: () => wb.runCrossExam() },
-    { icon: 'sparkles', label: ['仅合并当前各席结论（跳过辩论）', 'Quick Merge Current Drafts (Skip Debate)'], keywords: 'synthesize merge summary', badge: 'Action', run: () => wb.runSynthesis() },
     { icon: 'shield', label: ['给当前结论加盖 Ed25519 防篡改封条', 'Seal Current Run with Ed25519'], keywords: 'seal pack proof sign', badge: 'Security', run: () => wb.runSeal() },
     { icon: 'download', label: ['导出当前会话为 Markdown 报告', 'Export Thread as Markdown Report'], keywords: 'export markdown download md', badge: 'Export', run: () => wb.exportMarkdown() },
     { icon: 'sliders', label: ['打开 模型与密钥中心（15+ 国内外模型）', 'Open Models & Keys (15+ Models)'], keywords: 'models keys api cli deepseek qwen kimi glm', badge: 'Drawer', run: () => ctx.drawer.open('models') },
@@ -232,34 +255,36 @@ async function start() {
   ]);
 
   find('new-thread').onclick = () => {
-    activeThreadId = '';
-    try {
-      sessionStorage.setItem(TAB_THREAD_KEY, '');
-      localStorage.setItem(LAST_THREAD_KEY, '');
-    } catch {}
     wb.newThread();
     ctx.refreshThreads('');
   };
 
   async function openThread(id) {
+    if (id === activeThreadId && wb?.isWorkspaceSwitching?.()) return;
+    const seq = ++navSeq;
     try {
       const th = await api('/threads/get?id=' + encodeURIComponent(id));
+      if (seq !== navSeq) return;
       activeThreadId = id;
       try {
         sessionStorage.setItem(TAB_THREAD_KEY, id);
         localStorage.setItem(LAST_THREAD_KEY, id);
       } catch {}
-      wb.loadThread(th);
+      await wb.loadThread(th);
+      if (seq !== navSeq) return;
       ctx.refreshThreads(id);
     } catch (err) {
-      notify(err.translations || err.message, true);
+      if (seq === navSeq) notify(err.translations || err.message, true);
     }
   }
 
   async function deleteThread(id) {
+    const wasActive = activeThreadId === id;
+    const seq = wasActive ? ++navSeq : navSeq;
+    if (wasActive) wsReqSeq++;
     try {
       const res = await api('/threads/delete', { id });
-      if (activeThreadId === id) {
+      if (wasActive && seq === navSeq && activeThreadId === id) {
         activeThreadId = '';
         try {
           sessionStorage.setItem(TAB_THREAD_KEY, '');
@@ -278,7 +303,6 @@ async function start() {
   setLanguage(snapResp.locale || 'zh-CN');
   wb.refreshModels();
 
-  // Auto-restore per-tab thread first, falling back to last active task across browser close / server restart
   if (!isExplicitNewTab && initialThreads.length > 0) {
     let savedId = null;
     try {

@@ -187,6 +187,9 @@ func (s *studioState) activeSecretValues() []string {
 	for _, c := range s.creds {
 		add(c.apiKey)
 	}
+	for k := range s.peerBridges {
+		add(k)
+	}
 	s.mu.RUnlock()
 	for _, p := range allStudioHTTPPresets() {
 		if p.APIKeyEnv != "" {
@@ -205,7 +208,7 @@ var (
 	localPemHeadRe  = regexp.MustCompile(`(?i)-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----`)
 	localTokenRe    = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{8,}|sk_live_[a-z0-9_-]{8,}|rk_[a-z0-9_-]{8,}|ya29\.[a-z0-9._-]{12,}|xai-[a-z0-9_-]{8,}|AIza[a-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|glpat-[a-z0-9_-]{8,}|npm_[a-z0-9_]{8,}|pypi-[a-z0-9_-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[bpas]-[a-z0-9-]{8,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`)
 	localBearerRe   = regexp.MustCompile(`(?i)\bBearer\s+[a-z0-9._~+/-]{6,}={0,2}`)
-	localSecretKVRe = regexp.MustCompile(`(?i)(?:["']?[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?key|secret|token|passw(?:or)?d|credential)[A-Za-z0-9_]*["']?)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s"',;}]+)`)
+	localSecretKVRe = regexp.MustCompile(`(?i)(?:["']?[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?key|peer[_-]?cap|secret|token|passw(?:or)?d|credential)[A-Za-z0-9_]*["']?)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s"',;}]+)`)
 	localSensDirRe  = regexp.MustCompile(`(?i)(?:~|\$HOME|/root|/(?:Users|home)/[^\s"'/]+)/(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.tongtou|\.config/tongtou|\.config/gcloud|\.npmrc|\.netrc|\.git-credentials)(?:/[^\s"',;)}\]]*)?`)
 	localURLCredsRe = regexp.MustCompile(`(?i)(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s/@:]+:[^\s/@]+@`)
 )

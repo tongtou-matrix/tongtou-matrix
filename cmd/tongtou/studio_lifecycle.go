@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -31,26 +32,28 @@ type taskStepItem struct {
 }
 
 type threadLifecycle struct {
-	LeadTokens         int            `json:"lead_tokens"`
-	LeadWindow         int            `json:"lead_window"`
-	LeadPct            int            `json:"lead_pct"`
-	LeadCompactions    int            `json:"lead_compactions"`
-	CompactedBrief     string         `json:"compacted_brief,omitempty"`
-	CompactedSHA16     string         `json:"compacted_sha256_16,omitempty"`
-	DeputyABase        int            `json:"deputy_a_base"`
-	DeputyATokens      int            `json:"deputy_a_tokens"`
-	DeputyAMult        float64        `json:"deputy_a_mult"`
-	DeputyAClears      int            `json:"deputy_a_clears"`
-	DeputyBBase        int            `json:"deputy_b_base"`
-	DeputyBTokens      int            `json:"deputy_b_tokens"`
-	DeputyBMult        float64        `json:"deputy_b_mult"`
-	DeputyBClears      int            `json:"deputy_b_clears"`
-	SlicesClosed       int            `json:"slices_closed"`
-	LatestHandoffBrief string         `json:"latest_handoff_brief,omitempty"`
-	LatestHandoffSHA16 string         `json:"latest_handoff_sha256_16,omitempty"`
-	Steps              []taskStepItem `json:"steps,omitempty"`
-	ActiveStep         int            `json:"active_step,omitempty"`
-	LastEvent          string         `json:"last_event,omitempty"`
+	LeadTokens         int             `json:"lead_tokens"`
+	LeadWindow         int             `json:"lead_window"`
+	LeadPct            int             `json:"lead_pct"`
+	LeadCompactions    int             `json:"lead_compactions"`
+	CompactedBrief     string          `json:"compacted_brief,omitempty"`
+	CompactedSHA16     string          `json:"compacted_sha256_16,omitempty"`
+	DeputyABase        int             `json:"deputy_a_base"`
+	DeputyATokens      int             `json:"deputy_a_tokens"`
+	DeputyAMult        float64         `json:"deputy_a_mult"`
+	DeputyAClears      int             `json:"deputy_a_clears"`
+	DeputyBBase        int             `json:"deputy_b_base"`
+	DeputyBTokens      int             `json:"deputy_b_tokens"`
+	DeputyBMult        float64         `json:"deputy_b_mult"`
+	DeputyBClears      int             `json:"deputy_b_clears"`
+	SlicesClosed       int             `json:"slices_closed"`
+	LatestHandoffBrief string          `json:"latest_handoff_brief,omitempty"`
+	LatestHandoffSHA16 string          `json:"latest_handoff_sha256_16,omitempty"`
+	HandoffTurnIdx     int             `json:"handoff_turn_idx,omitempty"`
+	HandoffCleared     map[string]bool `json:"handoff_cleared,omitempty"`
+	Steps              []taskStepItem  `json:"steps,omitempty"`
+	ActiveStep         int             `json:"active_step,omitempty"`
+	LastEvent          string          `json:"last_event,omitempty"`
 }
 
 func newDefaultLifecycle() *threadLifecycle {
@@ -69,6 +72,12 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 	if len(lc.Steps) > 0 {
 		cp.Steps = append([]taskStepItem(nil), lc.Steps...)
 	}
+	if len(lc.HandoffCleared) > 0 {
+		cp.HandoffCleared = make(map[string]bool, len(lc.HandoffCleared))
+		for k, v := range lc.HandoffCleared {
+			cp.HandoffCleared[k] = v
+		}
+	}
 	return &cp
 }
 
@@ -83,7 +92,7 @@ func seatEffectivePermission(reqPerm string, totalSeats, seatIdx int, role strin
 	if totalSeats <= 1 {
 		return "workspace"
 	}
-	if role == "lead" || (seatIdx == 0 && role != "deputy_a" && role != "deputy_b" && role != "blade") {
+	if seatIdx == 0 && (role == "lead" || !validSeatRoleSet[role]) {
 		return "workspace"
 	}
 	return "read_only"
@@ -126,12 +135,16 @@ func prependLifecycleContext(th *studioThread, role, prompt string) string {
 		return prompt
 	}
 	lc := th.Lifecycle
+	clearCut := 0
+	if th.ClearedTurnIdx != nil {
+		clearCut = th.ClearedTurnIdx[role]
+	}
 	var pre strings.Builder
-	if role == "lead" && lc.CompactedBrief != "" {
+	if role == "lead" && lc.CompactedBrief != "" && clearCut < len(th.Turns) {
 		pre.WriteString("[Compacted Lead Checkpoint sha256_16=" + lc.CompactedSHA16 + "]\n")
 		pre.WriteString(lc.CompactedBrief + "\n\n")
 	}
-	if lc.LatestHandoffBrief != "" {
+	if lc.LatestHandoffBrief != "" && !lc.HandoffCleared[role] && clearCut < max(1, lc.HandoffTurnIdx) {
 		pre.WriteString("[Previous Closed Step Sealed Handoff sha256_16=" + lc.LatestHandoffSHA16 + "]\n")
 		pre.WriteString(lc.LatestHandoffBrief + "\n\n")
 	}
@@ -166,18 +179,22 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 		if sr.Status != "done" {
 			continue
 		}
+		effPrompt := sr.Prompt
+		if effPrompt == "" {
+			effPrompt = prompt
+		}
 		switch sr.Role {
 		case "lead":
 			if sr.Tokens > 0 {
 				lc.LeadTokens = max(lc.LeadTokens, sr.Tokens)
 			} else {
-				lc.LeadTokens += estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.LeadTokens == 0)
+				lc.LeadTokens += estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, lc.LeadTokens == 0)
 			}
 			lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
 		case "deputy_a":
 			toks := sr.Tokens
 			if toks <= 0 {
-				toks = estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.DeputyATokens == 0)
+				toks = estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, lc.DeputyATokens == 0)
 			}
 			if lc.DeputyABase <= 0 {
 				lc.DeputyABase = max(1800, toks)
@@ -191,7 +208,7 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 		case "deputy_b":
 			toks := sr.Tokens
 			if toks <= 0 {
-				toks = estimateTurnTokens(prompt, sr.Output, sr.Reasoning, lc.DeputyBTokens == 0)
+				toks = estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, lc.DeputyBTokens == 0)
 			}
 			if lc.DeputyBBase <= 0 {
 				lc.DeputyBBase = max(1800, toks)
@@ -256,18 +273,31 @@ func backgroundCompactAGY(sessionIDs []string) {
 // 3. Marks the current decomposed step done and advances ActiveStep.
 // 4. Compacts Lead context automatically if LeadPct >= 60% (or when forceCompactLead is requested).
 func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, forceCompactLead bool) threadLifecycle {
+	lc, _ := s.tryCloseSliceGovernance(threadID, synthesis, sha16, forceCompactLead)
+	return lc
+}
+
+func (s *studioState) tryCloseSliceGovernance(threadID, synthesis, sha16 string, forceCompactLead bool) (threadLifecycle, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var target *studioThread
-	for _, th := range s.threads {
-		if th.ID == threadID {
-			target = th
-			break
+	for i, orig := range s.threads {
+		if orig.ID == threadID {
+			thCopy := *orig
+			thCopy.CLISessions = maps.Clone(orig.CLISessions)
+			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
+			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead)
+			next := promoteThreadToFront(s.threads, i, &thCopy)
+			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
+				return *newDefaultLifecycle(), err
+			}
+			backgroundCompactAGY(oldLeadSIDs)
+			return lc, nil
 		}
 	}
-	if target == nil {
-		return *newDefaultLifecycle()
-	}
+	return *newDefaultLifecycle(), errTargetNotFound
+}
+
+func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool) ([]string, threadLifecycle) {
 	if target.Lifecycle == nil {
 		target.Lifecycle = newDefaultLifecycle()
 	}
@@ -295,6 +325,8 @@ func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, fo
 		}
 		lc.LatestHandoffBrief = briefSource
 		lc.LatestHandoffSHA16 = sha16
+		lc.HandoffTurnIdx = len(target.Turns)
+		lc.HandoffCleared = nil
 	}
 
 	// Mandatory post-slice /new clear for deputies & 4th blade
@@ -328,6 +360,7 @@ func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, fo
 		}
 	}
 
+	var oldLeadSIDs []string
 	eventMsg := fmt.Sprintf("slice #%d closed (sha256_16=%s): deputies reset (/new)", lc.SlicesClosed, sha16)
 	if lc.LeadPct >= leadAutoCompactThreshold || forceCompactLead {
 		var digest strings.Builder
@@ -336,16 +369,14 @@ func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, fo
 		cSha, _ := sealCaliberASynthesis("compact-"+rand.Text()[:8], compText)
 		lc.CompactedBrief = compText
 		lc.CompactedSHA16 = cSha
-		oldLeadSIDs := clearRoleSessionsLocked(target, "lead")
-		backgroundCompactAGY(oldLeadSIDs)
+		oldLeadSIDs = clearRoleSessionsLocked(target, "lead")
 		lc.LeadCompactions++
 		lc.LeadTokens = max(1200, (len(compText)+3)/4)
 		lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
 		eventMsg += fmt.Sprintf("; lead compacted (>=60%% -> %d%%)", lc.LeadPct)
 	}
 	lc.LastEvent = eventMsg
-	s.saveThreadsLocked()
-	return *cloneLifecycle(lc)
+	return oldLeadSIDs, *cloneLifecycle(lc)
 }
 
 var numberedStepRe = regexp.MustCompile(`^(?:Step\s*\d+|第\s*\d+\s*[步刀]|\d+[\.\)、])\s*[:：\-]?\s*(.+)$`)
@@ -400,7 +431,15 @@ func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thread_id required", 400)
 		return
 	}
-	lc := a.studio.closeSliceGovernance(in.ThreadID, "", "", in.ForceCompact)
+	lc, err := a.studio.tryCloseSliceGovernance(in.ThreadID, "", "", in.ForceCompact)
+	if err != nil {
+		if errors.Is(err, errTargetNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to persist slice closure: "+redact.RedactCrashText(err.Error()), http.StatusInternalServerError)
+		return
+	}
 	jsonReply(w, map[string]any{"ok": true, "thread_id": in.ThreadID, "lifecycle": lc})
 }
 
@@ -416,6 +455,11 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 	}
 	if !readJSON(w, r, &in) || strings.TrimSpace(in.Prompt) == "" {
 		http.Error(w, "prompt required", 400)
+		return
+	}
+	workDir, wCode, wErr := a.studio.resolveRequestWorktree(in.Worktree, in.ThreadID, false)
+	if wErr != nil {
+		http.Error(w, wErr.Error(), wCode)
 		return
 	}
 	cleanPrompt := redact.RedactCrashText(strings.TrimSpace(in.Prompt))
@@ -434,7 +478,7 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		_ = a.execSeatStream(ctx, seatExecSpec{
 			Role: "lead", Route: route, Model: in.Model, Effort: "low",
 			System: sys, Prompt: ask, Permission: "read_only",
-			WorkDir: a.studio.resolveSafeWorktree(in.Worktree), Locale: in.Locale,
+			WorkDir: workDir, Locale: in.Locale,
 		}, func(chunk string, reasoning bool) {
 			if !reasoning && rawBuf.Len() < 8192 {
 				rawBuf.WriteString(chunk)
@@ -443,52 +487,10 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		cancel()
 	}
 	steps := parseDecomposedSteps(rawBuf.String(), cleanPrompt)
-	th, lc := a.studio.initThreadSteps(in.ThreadID, cleanPrompt, steps)
+	th, lc, saveErr := a.studio.tryInitThreadSteps(in.ThreadID, workDir, cleanPrompt, steps)
+	if saveErr != nil {
+		http.Error(w, "failed to persist decomposed steps: "+redact.RedactCrashText(saveErr.Error()), http.StatusInternalServerError)
+		return
+	}
 	jsonReply(w, map[string]any{"ok": true, "thread_id": th.ID, "thread_title": th.Title, "steps": steps, "lifecycle": lc})
-}
-
-func (s *studioState) initThreadSteps(threadID, prompt string, steps []taskStepItem) (*studioThread, threadLifecycle) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now().UTC()
-	for _, th := range s.threads {
-		if th.ID == threadID {
-			if th.Lifecycle == nil {
-				th.Lifecycle = newDefaultLifecycle()
-			}
-			th.Lifecycle.Steps = steps
-			th.Lifecycle.ActiveStep = 1
-			th.Lifecycle.LastEvent = fmt.Sprintf("decomposed into %d sequential steps", len(steps))
-			th.UpdatedAt = now
-			s.saveThreadsLocked()
-			cp := *th
-			cp.CLISessions = maps.Clone(th.CLISessions)
-			return &cp, *cloneLifecycle(th.Lifecycle)
-		}
-	}
-	id := threadID
-	if id == "" {
-		id = "th-" + rand.Text()[:12]
-	}
-	lc := newDefaultLifecycle()
-	lc.Steps = steps
-	lc.ActiveStep = 1
-	lc.LastEvent = fmt.Sprintf("decomposed into %d sequential steps", len(steps))
-	th := &studioThread{
-		ID:          id,
-		Title:       truncateTitle(prompt),
-		Mode:        "trio",
-		UpdatedAt:   now,
-		CLISessions: make(map[string]string),
-		Lifecycle:   lc,
-		Turns:       []threadTurn{},
-	}
-	s.threads = append([]*studioThread{th}, s.threads...)
-	if len(s.threads) > 50 {
-		s.threads = s.threads[:50]
-	}
-	s.saveThreadsLocked()
-	cp := *th
-	cp.CLISessions = maps.Clone(th.CLISessions)
-	return &cp, *cloneLifecycle(lc)
 }

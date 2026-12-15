@@ -24,19 +24,19 @@ type studioModelVariant struct {
 }
 
 type studioModel struct {
-	Route          string               `json:"route"`
-	Name           string               `json:"name"`
-	Label          string               `json:"label"`
-	Group          string               `json:"group"` // "cli" | "api" | "local" | "simulated"
-	Provider       string               `json:"provider"`
-	Vendor         string               `json:"vendor"`
-	DefaultModel   string               `json:"default_model"`
-	ActiveModel    string               `json:"active_model"`
-	DefaultEffort  string               `json:"default_effort,omitempty"`
-	ModelChoices   []string             `json:"model_choices,omitempty"`
-	Variants       []studioModelVariant `json:"variants,omitempty"`
-	Host           string               `json:"host,omitempty"`
-	APIKeyEnv      string               `json:"api_key_env,omitempty"`
+	Route            string               `json:"route"`
+	Name             string               `json:"name"`
+	Label            string               `json:"label"`
+	Group            string               `json:"group"` // "cli" | "api" | "local" | "simulated"
+	Provider         string               `json:"provider"`
+	Vendor           string               `json:"vendor"`
+	DefaultModel     string               `json:"default_model"`
+	ActiveModel      string               `json:"active_model"`
+	DefaultEffort    string               `json:"default_effort,omitempty"`
+	ModelChoices     []string             `json:"model_choices,omitempty"`
+	Variants         []studioModelVariant `json:"variants,omitempty"`
+	Host             string               `json:"host,omitempty"`
+	APIKeyEnv        string               `json:"api_key_env,omitempty"`
 	Installed        bool                 `json:"installed"`
 	KeyConfigured    bool                 `json:"key_configured"`
 	KeySource        string               `json:"key_source,omitempty"`

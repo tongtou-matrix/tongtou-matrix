@@ -23,19 +23,23 @@ type sessionCred struct {
 }
 
 type studioState struct {
-	mu              sync.RWMutex
-	stateDir        string
-	workspace       string
-	creds           map[string]sessionCred
-	usage           map[string]providerRuntimeUsage
-	vault           keyVaultBackend
-	threads         []*studioThread
+	mu               sync.RWMutex
+	runMu            sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
+	stateDir         string
+	workspace        string
+	creds            map[string]sessionCred
+	usage            map[string]providerRuntimeUsage
+	vault            keyVaultBackend
+	threads          []*studioThread
 	pendingSessions  map[string]string
 	streamSem        chan struct{}
 	seatCancels      map[string]context.CancelFunc
 	activeThreadRuns map[string]int
 	swapBriefs       map[string]string
 	peerBridges      map[string]*peerBridgeSession
+	threadClearSeq   map[string]map[string]uint64
+	busySeats        map[string]string
+	busyWorktrees    map[string]string
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
@@ -56,49 +60,22 @@ func newStudioState(worktree, stateDir string) *studioState {
 		}
 	}
 	st := &studioState{
-		stateDir:        stateDir,
-		workspace:       ws,
-		creds:           make(map[string]sessionCred),
-		usage:           make(map[string]providerRuntimeUsage),
+		stateDir:         stateDir,
+		workspace:        ws,
+		creds:            make(map[string]sessionCred),
+		usage:            make(map[string]providerRuntimeUsage),
 		pendingSessions:  make(map[string]string),
 		streamSem:        make(chan struct{}, 4),
 		seatCancels:      make(map[string]context.CancelFunc),
 		activeThreadRuns: make(map[string]int),
 		swapBriefs:       make(map[string]string),
 		peerBridges:      make(map[string]*peerBridgeSession),
+		threadClearSeq:   make(map[string]map[string]uint64),
+		busySeats:        make(map[string]string),
+		busyWorktrees:    make(map[string]string),
 	}
 	st.loadThreadsFromDisk()
 	return st
-}
-
-func (s *studioState) registerSeatCancel(runID, role string, cancel context.CancelFunc) {
-	if runID == "" || role == "" {
-		return
-	}
-	s.mu.Lock()
-	s.seatCancels[runID+":"+role] = cancel
-	s.mu.Unlock()
-}
-
-func (s *studioState) clearSeatCancel(runID, role string) {
-	if runID == "" || role == "" {
-		return
-	}
-	s.mu.Lock()
-	delete(s.seatCancels, runID+":"+role)
-	s.mu.Unlock()
-}
-
-func (s *studioState) cancelSeat(runID, role string) bool {
-	s.mu.Lock()
-	fn, ok := s.seatCancels[runID+":"+role]
-	delete(s.seatCancels, runID+":"+role)
-	s.mu.Unlock()
-	if ok && fn != nil {
-		fn()
-		return true
-	}
-	return false
 }
 
 func isSafeDefaultWorkspace(dir, stateDir string) bool {
@@ -418,15 +395,29 @@ func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 
 func (a *webApp) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("worktree"))
-	jsonReply(w, inspectWorkspaceGit(r.Context(), a.studio.resolveSafeWorktree(q)))
+	if q != "" {
+		dir, err := a.studio.validateWorkspacePath(q)
+		if err != nil || dir == "" {
+			http.Error(w, "requested workspace directory is unavailable", http.StatusNotFound)
+			return
+		}
+		jsonReply(w, inspectWorkspaceGit(r.Context(), dir))
+		return
+	}
+	jsonReply(w, inspectWorkspaceGit(r.Context(), a.studio.resolveSafeWorktree("")))
 }
 
 func (a *webApp) serveSetWorkspace(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Path    string `json:"path"`
-		TabOnly bool   `json:"tab_only,omitempty"`
+		Path     string `json:"path"`
+		TabOnly  bool   `json:"tab_only,omitempty"`
+		ThreadID string `json:"thread_id,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Path) == "" {
+		http.Error(w, "workspace folder path is required", http.StatusBadRequest)
 		return
 	}
 	if in.TabOnly {
@@ -434,6 +425,9 @@ func (a *webApp) serveSetWorkspace(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
+		}
+		if in.ThreadID != "" {
+			a.studio.rebindThreadWorktree(in.ThreadID, dir)
 		}
 		if dir != "" && a.studio.getWorkspace() == "" {
 			_, _ = a.studio.setWorkspace(dir)
@@ -445,6 +439,9 @@ func (a *webApp) serveSetWorkspace(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
+	}
+	if in.ThreadID != "" {
+		a.studio.rebindThreadWorktree(in.ThreadID, dir)
 	}
 	jsonReply(w, inspectWorkspaceGit(r.Context(), dir))
 }

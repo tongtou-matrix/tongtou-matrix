@@ -460,3 +460,40 @@ func TestTrioContinueResumeFlags(t *testing.T) {
 		t.Fatalf("expected continue/resume flags on all 3 seats, got %+v", plan.Panes)
 	}
 }
+
+func TestRound8AtomicConvergenceVoteGrammarAndRevertTarget(t *testing.T) {
+	for _, bad := range []string{
+		"VERDICT: ACCEPT\nBLOCKERS: 00",
+		"VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok\n**VERDICT: CONTEST**\n**BLOCKERS: 2**",
+		"VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok\nVERDICT : CONTEST\nBLOCKERS : 2",
+	} {
+		if vr := parseVoteOutput("deputy_a", "Grok", "xai", "0123456789abcdef", bad); vr.Verdict == "ACCEPT" {
+			t.Fatalf("expected strict rejection for %q, got %+v", bad, vr)
+		}
+	}
+	sd := testStateDir(t)
+	ws := t.TempDir()
+	app, err := newConfiguredWebApp("zh-CN", sd, ws, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Vanished explicit worktree on /workspace/revert must return 400 instead of reverting default ws
+	rb, _ := json.Marshal(map[string]string{"worktree": filepath.Join(ws, "missing"), "path": "hello.txt"})
+	rReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/workspace/revert", bytes.NewReader(rb))
+	rReq.Host = "127.0.0.1"
+	rReq.Header.Set("X-Tongtou-Token", app.token)
+	rRec := httptest.NewRecorder()
+	app.handler().ServeHTTP(rRec, rReq)
+	if rRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on vanished revert worktree, got %d", rRec.Code)
+	}
+	// Cancelled convergence (execConfirmed=false) must NOT set Converged=true or close slice
+	app.studio.upsertTurnWithWorktree("th-r8conv", "trio", ws, threadTurn{ID: "t1", RunID: "r1", Prompt: "p", Seats: []threadSeatTurn{{Role: "lead", Status: "done", Output: "L"}}})
+	app.studio.setSynthesis("th-r8conv", "r1", "Clean synthesis")
+	sha := app.studio.getThread("th-r8conv").Turns[0].SynthesisSHA16
+	seats := []threadSeatTurn{{Role: "lead", Status: "done", Output: "L"}, {Role: "deputy_a", Status: "done", Output: "A"}}
+	votes := []seatVoteRecord{{Role: "lead", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha}, {Role: "deputy_a", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha}}
+	if conv, lc, cerr := app.studio.commitConvergenceOutcome("th-r8conv", "r1", "Clean synthesis", sha, seats, votes, false); cerr != nil || conv || lc.SlicesClosed != 0 || app.studio.listThreads()[0].Converged {
+		t.Fatalf("cancelled convergence must stay unconverged: conv=%v lc=%+v", conv, lc)
+	}
+}

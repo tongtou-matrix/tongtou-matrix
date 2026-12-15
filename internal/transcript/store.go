@@ -265,11 +265,12 @@ func (s *Store) SnapshotSummary() (Summary, error) {
 		out.EffectiveMode = ModeNone
 		out.ForcedNoneReason = "workspace policy"
 	}
-	records, total, err := s.readSessions("")
+	records, total, quarantined, err := s.readSessions("", true)
 	if err != nil {
 		return Summary{}, err
 	}
-	if len(records) == 0 {
+	out.QuarantinedCount = quarantined
+	if len(records) == 0 && quarantined == 0 {
 		return out, nil
 	}
 	seen := map[string]bool{}
@@ -292,6 +293,8 @@ func (s *Store) SnapshotSummary() (Summary, error) {
 		out.StatusNotice = "capacity reached; export or purge"
 	} else if out.RetentionBlocked {
 		out.StatusNotice = "retention limit reached; export or purge"
+	} else if quarantined > 0 {
+		out.StatusNotice = fmt.Sprintf("%d historical record(s) quarantined by redaction policy", quarantined)
 	}
 	return out, nil
 }

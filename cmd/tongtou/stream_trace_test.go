@@ -191,13 +191,28 @@ func TestWorkspaceBrowseAndClearSeatEndpoints(t *testing.T) {
 func TestAGYSettingsJSONBlocksNestedSubagents(t *testing.T) {
 	ro := agySettingsJSON(false)
 	rw := agySettingsJSON(true)
-	for _, must := range []string{"invoke_subagent", "run_workflow", "write_file", "replace_file_content"} {
+	for _, must := range []string{"command(*)", "invoke_subagent", "run_workflow", "write_file", "replace_file_content", "run_command", "call_mcp_tool", "manage_task"} {
 		if !strings.Contains(ro, must) {
 			t.Fatalf("read-only settings missing %q: %s", must, ro)
 		}
 	}
+	if strings.Contains(ro, `"request-review"`) {
+		t.Fatalf("read-only settings must deny run_command directly without headless request-review abort: %s", ro)
+	}
 	if !strings.Contains(rw, "invoke_subagent") || strings.Contains(rw, `"write_file"`) {
 		t.Fatalf("workspace-write settings should block nested subagents while allowing file edits: %s", rw)
+	}
+
+	t.Setenv("GROK_WINDOW_TASK", "demo-window-task-01")
+	t.Setenv("TRIO_SEAT_TOKEN", "secret-seat-token")
+	t.Setenv("ITERM_SESSION_ID", "w0t1p0:DEMO")
+	t.Setenv("ITERM_PROFILE", "DemoProfile")
+	t.Setenv("TONGTOU_PEER_CAP", "inherited-stale-cap")
+	envJoined := strings.Join(filteredCLIEnv("agy"), "\n")
+	for _, stripped := range []string{"GROK_WINDOW_TASK=", "GROK_LAYOUT_INNER=", "TRIO_SEAT_TOKEN=", "ITERM_SESSION_ID=", "ITERM_PROFILE=", "TONGTOU_PEER_CAP="} {
+		if strings.Contains(envJoined, stripped) {
+			t.Fatalf("filteredCLIEnv leaked host terminal session env %q", stripped)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 import { el, icon, localize, t } from './api.js';
 
-export function renderGuideDrawer(container) {
+export function renderGuideDrawer(container, ctx = null) {
   const stepCard = (num, title, desc) => el('div', 'drawer-card stack-xs',
     el('div', 'row-sm', el('span', 'step-num', num), el('strong', '', title)),
     el('p', 'muted small no-margin', desc));
@@ -13,37 +13,42 @@ export function renderGuideDrawer(container) {
     el('span', 'small', desc),
     el('div', 'row-sm', ...keys.map(k => el('kbd', 'kbd', k))));
 
+  const demoBtn = el('button', 'btn-primary btn-sm', icon('play'), el('span', '', ['▷ 运行离线五步协同演示（免配 Key）', '▷ Run 5-Step Offline Convergence Demo']));
+  demoBtn.type = 'button';
+  demoBtn.onclick = () => {
+    ctx?.drawer?.close?.();
+    ctx?.runDemo?.();
+  };
+
   container.replaceChildren(
+    el('div', 'drawer-card row spread wrap',
+      el('span', 'small', ['初次体验？免配任何密钥即可离线观看三席盲审与封存演示：', 'First time here? Preview 3-seat blind review & sealing offline:']),
+      demoBtn),
     el('p', 'drawer-lead', [
-      'Tongtou Matrix 单文件同时内置「一窗三屏可视化工作台 (tongtou web，默认固定 127.0.0.1:17788)」与「12 项终端 CLI 命令行工具」，共享 ~/.tongtou 加密会话库、SHA-256 审计哈希链与 Ed25519 数字封条。',
-      'Tongtou Matrix ships both the 1-Window 3-Pane loopback workbench (default 127.0.0.1:17788) and a 12-command terminal CLI in one binary, sharing ~/.tongtou encrypted transcripts, SHA-256 audit chains, and Ed25519 seals.'
+      'Tongtou Matrix 单文件同时内置「一窗三屏可视化工作台 (tongtou web，默认固定 127.0.0.1:17788)」与「终端一窗三屏 (tongtou trio) + 12 项 CLI 工具」，操作直觉与 iTerm2 一窗三屏完全一致：单屏独立聊天与三人小组多向盲审天然集成在同一界面。',
+      'Tongtou Matrix ships both the 1-Window 3-Pane browser IDE (127.0.0.1:17788) and terminal CLI (`tongtou trio`), integrating independent per-pane chat and 3-seat blind-review workflows in one clean view.'
     ]),
     el('div', 'drawer-section stack-sm',
-      el('h3', '', ['五步严谨协同闭环（① 规划 › ② 互审 › ③ 定盘 › ④ 验真 › ⑤ 封存）', '5-Step Collaborative Verification Loop']),
+      el('h3', '', ['极简操作：单聊与三人小组协同天然合一', 'Unified Direct Chat & 3-Seat Team Workflow']),
       stepCard('1',
-        ['① 双轨输入 · 底部全员广播 + 每屏独立直聊（多屏异步并行不互锁）', '① Dual Input · Master Broadcast + Per-Pane Direct Chat (Async)'],
-        ['底部总控栏一键向三屏齐发盲审；同时每个分屏底部自带 24px 独立直聊条，指哪打哪、各屏完全异步并行（左席慢跑写代码时，右上 Grok / 右下 Codex 随时可独立发问查资料，互不卡死）。每个席位独立选「厂商 → 型号 → 档位」，第 2 轮起自动命中 95%+ 热会话缓存。',
-         'Use the bottom Master Bar to broadcast across all panes at once, or type directly inside any pane footer for independent async chat without blocking other running panes.']),
+        ['单独跟任意一席聊天（互不干扰、异步并行）', '1-on-1 Direct Chat in Any Pane (Async & Non-Blocking)'],
+        ['直接在左屏、右上或右下分屏底部的 `❯` 输入框打字回车，就只跟这一席单独对话，其他两屏完全安静不耗额度；三屏可同时各自跑不同问题，互不卡死。',
+         'Type in any pane’s `❯` prompt bar to talk strictly 1-on-1 with that model without disturbing or locking the other panes.']),
       stepCard('2',
-        ['② 互审 › ③ 定盘 › ④ 验真（零异议 ACCEPT 签批）', '② Review › ③ Converge › ④ Verify (Zero-Blocker Vote)'],
-        ['点顶部“互审定盘”（或提前打开底部“自动定盘”），各席自动交叉挑刺漏洞、由主写席消解分歧生成带 sha256_16 指纹的综合稿，并由全体席位逐一验真表决 ACCEPT (blockers=0)。单条消息亦可点“⇄ 转交他席”点对点派工。',
-         'Click Converge (or toggle Auto-Converge) to run all-to-all peer critique, Caliber-A sha256_16 synthesis, and all-seat ACCEPT (blockers=0) sign-off. Use ⇄ Handoff on any turn for point-to-point routing.']),
+        ['一句话唤醒三席互通、独立盲审与工作流归零', 'Zero-Switch A ↔ B ↔ C Mesh & Blind Review'],
+        ['直接对主写席（或任意席）说“你和他俩打个招呼”或“你牵头带着他俩推进/审查这个任务”，底座自动通过 `tongtou peer` 零开关直通队友分屏：先发无选项中立题面让队友背靠背独立盲审，再当轮交叉核对直至分歧归零。',
+         'Ask Lead (or any seat) to greet teammates or lead a 3-seat review/task: `tongtou peer` lights up teammate panes live for zero-spoiler blind review and same-turn conflict resolution.']),
       stepCard('3',
-        ['+1 第 4 屏（区分 AGY内置Claude 与 官方独立Claude）· 分步拆刀与收口清屏', '+1 4th Blade (AGY Built-in vs Official Claude) · Step Decompose'],
-        ['点“+1 第4屏”默认选用【Claude (AGY 内置额度) · Sonnet 5.5】（直接用 AGY 自带配额，好钢用在刀刃）；若用户有独立 Anthropic 订阅，也可切为【Claude Code (官方独立订阅)】，两通道严格区分绝不混淆。每步收口自动清屏两审席(/new)，主写席满 60% 自动压缩。',
-         'The 4th Blade defaults to Claude (AGY Built-in Quota · Sonnet 5.5) while keeping Claude Code (Official Standalone Subscription) as a distinct choice. Closing each slice resets deputies (/new) and compacts Lead at >=60%.'])),
+        ['+1 第 4 屏 Claude 刀刃 · 按步清屏省额度', '+1 4th Claude Blade · Slice Context Hygiene'],
+        ['点顶部“+1 第4屏”按需唤起 Claude（严格区分 AGY 内置 Claude 与官方独立订阅 Claude）做顶层 Plan 或发版安全终审；任意分屏输入 `/clear` 即可 0 Token 秒清该屏上下文。',
+         'Toggle `+1 Blade` on demand for top-level Claude Plans or cold-eye audits; type `/clear` in any pane for an instant 0-token context reset.'])),
     el('div', 'drawer-section stack-xs',
-      el('h3', '', ['界面按钮速查表', 'Button Cheat Sheet']),
-      btnRow(['⚡ 互审定盘', '⚡ Converge'], ['自动执行：② 各席互相挑刺 → ③ 主写席归零定盘 → ④ 全席 ACCEPT 验真 → 收口清屏副席', 'Run peer critique → synthesis → ACCEPT vote → reset deputies']),
-      btnRow(['🧩 大任务分步', '🧩 Decompose'], ['把大任务自动拆为 3–5 个顺序子步骤，逐刀推进、按步清屏副席并携带交接指纹续接', 'Split large tasks into 3–5 sequential slices with automatic handoffs']),
-      btnRow(['✨ 仅合并', '✨ Quick Merge'], ['跳过互审辩论，直接由主写席把当前各屏发言汇总成一份结论（省时省额度）', 'Merge current pane replies directly without extra debate']),
-      btnRow(['🛡 封存证明', '🛡 Seal Proof'], ['第 ⑤ 步：给当前决议加盖本机 Ed25519 数字封条（改 1 字节即验真失败）', 'Stamp local Ed25519 tamper-evident evidence pack']),
-      btnRow(['⬇ 导出 .md', '⬇ Export .md'], ['把本轮全部席位发言、互审挑刺与最终定盘决议下载为 Markdown 报告', 'Download full multi-seat session & verdict as Markdown']),
-      btnRow(['⇄ 转交他席 / ⏹', '⇄ Handoff / ⏹'], ['把某席输出点对点发给另一席复核；流式生成中点 ⏹ 可单独急停该席进程', 'Point-to-point seat handoff; click ⏹ to stop a single seat']),
-      btnRow(['⚡ 自动定盘（底部）', '⚡ Auto-Converge'], ['开启后按一次发送即可全自动连跑“盲写 → 互审 → 定盘 → 验真”全流程', 'Automatically chain draft → critique → synthesis → vote on send']),
-      btnRow(['+ @文件 / 附带改动', '+ @File / Git Diff'], ['安全附加项目内源码文件或当前未提交的 Git 代码改动供各席联合审查', 'Attach confined project files or live uncommitted Git diff']),
-      btnRow(['🔒 只读安全 / 脱敏', '🔒 Read-Only / Redact'], ['默认锁定只读不改磁盘代码，并在发送前自动掩码 API 密钥、私钥与本机路径', 'Lock seats to read-only inspection and auto-mask secrets/paths']),
-      btnRow(['⚡ 极速 / ⚖ 标准 / 🧠 深思', 'Speed Bar'], ['顶部一键统调全席推理深度档位；也可在各席标题栏单独微调型号与档位', 'Switch all seats between Fast / Standard / Deep reasoning effort'])),
+      el('h3', '', ['顶栏与分屏按钮速查', 'Toolbar & Pane Controls']),
+      btnRow(['📁 项目名 (含改动数)', '📁 Project (Dirty Count)'], ['点击可视化浏览绑定本窗项目目录、查看实时 Git Diff 或一键撤销单文件修改', 'Pick project folder visually, inspect live Git diff, or discard file edits']),
+      btnRow(['✎ 可写 / 🔒 只读', '✎ Writable / 🔒 Read-Only'], ['控制是否允许本机 CLI 修改项目文件（多席并发盲审时自动锁定单写手防撞车；云端出站永久自动脱敏密钥）', 'Toggle workspace file edits (peer blind reviews always run read-only; cloud outbound secrets are always scrubbed)']),
+      btnRow(['🧩 大任务分步', '🧩 Decompose'], ['将复杂大工程拆分为 3–5 个顺序子步骤逐刀收口推进，自动清屏副席防额度膨胀', 'Decompose large tasks into 3–5 sequential slices with automatic deputy resets']),
+      btnRow(['🛡 封存证明 / ⬇ 导出 .md', '🛡 Seal / ⬇ Export .md'], ['任务完成后加盖本机 Ed25519 防篡改数字封条，或一键导出完整 Markdown 纪要', 'Stamp local Ed25519 tamper-evident seal or export full Markdown transcript']),
+      btnRow(['@ 附加源码文件（分屏输入栏）', '@ Attach Files (Pane Input)'], ['在任意分屏输入框右侧点 `@` 即可精确勾选项目内文件喂给当前席位', 'Click `@` inside any pane prompt bar to attach workspace files'])),
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['高效快捷键', 'Keyboard Shortcuts']),
       kbdRow(['⌘', 'K'], ['唤出全局命令面板（秒切模式、主题、模型、功能）', 'Open global Command Palette']),
@@ -51,8 +56,8 @@ export function renderGuideDrawer(container) {
       kbdRow(['⌘', '/'], ['随时打开 / 关闭本快速指南抽屉', 'Toggle this Quick Guide drawer']),
       kbdRow(['⌘', 'B'], ['折叠 / 重新展开左侧边栏（折叠后左上角亦会出现“侧栏”按钮）', 'Collapse / Expand left sidebar']),
       kbdRow(['⌘', '+ / - / 0'], ['单独缩放当前鼠标点击席位面板的字体大小（⌘0 复位）', 'Zoom font size of the focused pane (⌘0 reset)']),
-      kbdRow(['↑ / ↓'], ['在底部指令栏调出上一条 / 下一条历史发送命令', 'Recall previous / next command in composer']),
-      kbdRow(['Enter'], ['向当前选中席位并发发送指令（Shift+Enter 换行）', 'Send prompt to active seats (Shift+Enter for newline)']),
+      kbdRow(['↑ / ↓'], ['在当前分屏输入框调出上一条 / 下一条历史指令', 'Recall previous / next command in the active pane input']),
+      kbdRow(['Enter'], ['向当前所在分屏发送指令（Shift+Enter 换行；输 /clear 秒清本屏）', 'Send prompt to the focused pane (Shift+Enter for newline; /clear resets pane)']),
       kbdRow(['Esc'], ['退出单席放大精读 / 关闭抽屉或命令面板', 'Unzoom pane / Close drawer or palette'])),
     el('div', 'drawer-section stack-xs',
       el('h3', '', ['配套终端 CLI 常用命令（同一个 tongtou 二进制）', 'Companion Terminal CLI Commands']),

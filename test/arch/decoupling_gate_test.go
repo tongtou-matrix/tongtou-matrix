@@ -10,9 +10,9 @@ import (
 )
 
 // TestPublic12PackageAllowlistAndDecoupling verifies on EVERY build that:
-// 1. Only the Founder-approved 12 Wave-1 Fair Source packages (+ cmd/tongtou & test/arch) exist in the public repo;
-// 2. None of the 12 core library packages reverse-import cmd/tongtou or web, preserving clean plug-and-play decoupling
-//    for future Wave-2/Wave-3 package additions.
+//  1. Only the Founder-approved 12 Wave-1 Fair Source packages (+ cmd/tongtou & test/arch) exist in the public repo;
+//  2. None of the 12 core library packages reverse-import cmd/tongtou or web, preserving clean plug-and-play decoupling
+//     for future Wave-2/Wave-3 package additions.
 func TestPublic12PackageAllowlistAndDecoupling(t *testing.T) {
 	root := repositoryRoot(t)
 	const modPrefix = "github.com/tongtou-matrix/tongtou-matrix/"

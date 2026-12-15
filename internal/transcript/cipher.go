@@ -79,6 +79,7 @@ type Summary struct {
 	CapReached       bool           `json:"cap_reached"`
 	RetentionBlocked bool           `json:"retention_blocked"`
 	Encrypted        bool           `json:"encrypted"`
+	QuarantinedCount int            `json:"quarantined_count,omitempty"`
 	StatusNotice     string         `json:"status_notice,omitempty"`
 	RecentEntries    []EntrySummary `json:"recent_entries,omitempty"`
 }

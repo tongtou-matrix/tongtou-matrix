@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/observe"
 )
 
 type commitRequest struct {
@@ -71,6 +78,20 @@ func (a *webApp) serveRunSeal(w http.ResponseWriter, r *http.Request) {
 		runError(w, err)
 		return
 	}
+	switch v := result.(type) {
+	case webPackResult:
+		if v.PackID != "" {
+			a.studio.setTurnPackID(in.ID, v.PackID)
+		}
+	case *webPackResult:
+		if v != nil && v.PackID != "" {
+			a.studio.setTurnPackID(in.ID, v.PackID)
+		}
+	case map[string]any:
+		if pid, _ := v["pack_id"].(string); pid != "" {
+			a.studio.setTurnPackID(in.ID, pid)
+		}
+	}
 	jsonReply(w, result)
 }
 
@@ -87,4 +108,341 @@ func runError(w http.ResponseWriter, err error) {
 	default:
 		http.Error(w, errRunState.Error(), 500)
 	}
+}
+
+func (a *webApp) recordStreamAuditAndSeal(runID, cleanPrompt, grade string, complete bool, seats []threadSeatTurn) {
+	summary := make([]map[string]string, len(seats))
+	for i, s := range seats {
+		summary[i] = map[string]string{
+			"role":          s.Role,
+			"route":         s.Route,
+			"status":        s.Status,
+			"prompt_sha256": digestHex([]byte(cleanPrompt)),
+			"output_sha256": digestHex([]byte(s.Output)),
+		}
+	}
+	if payload, err := json.Marshal(summary); err == nil {
+		state := "complete"
+		if !complete {
+			state = "partial"
+		}
+		rec := observe.TaskRecord{TaskID: runID, StageID: "stream", State: state, LeadSeat: "lead"}
+		_, _ = a.state.audit.Append(rec, "studio.stream", "tongtou", string(payload))
+	}
+	sealDoc := map[string]any{
+		"run_id":             runID,
+		"independence_grade": grade,
+		"complete":           complete,
+		"prompt_sha256":      digestHex([]byte(cleanPrompt)),
+		"seats":              seats,
+		"sealed_candidate":   true,
+	}
+	if raw, err := json.Marshal(sealDoc); err == nil {
+		a.runs.mu.Lock()
+		a.runs.expire(time.Now())
+		a.runs.results[runID] = sealedCandidate{data: raw, expires: time.Now().Add(2 * time.Hour)}
+		a.runs.mu.Unlock()
+	}
+}
+
+func allVotesZeroBlocker(votes []seatVoteRecord, evasions []string) bool {
+	if len(votes) == 0 || len(evasions) > 0 {
+		return false
+	}
+	for _, v := range votes {
+		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *webApp) findTurnPrompt(threadID, runID string) string {
+	th := a.studio.getThread(threadID)
+	if th == nil {
+		return ""
+	}
+	for _, turn := range th.Turns {
+		if turn.RunID == runID {
+			return turn.Prompt
+		}
+	}
+	return ""
+}
+
+func (a *webApp) serveThreads(w http.ResponseWriter, r *http.Request) {
+	jsonReply(w, map[string]any{"threads": a.studio.listThreads()})
+}
+
+func (a *webApp) serveThreadGet(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	th := a.studio.getThread(id)
+	if th == nil {
+		http.Error(w, "thread not found", 404)
+		return
+	}
+	jsonReply(w, th)
+}
+
+func (a *webApp) serveThreadDelete(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if !readJSON(w, r, &in) || in.ID == "" {
+		return
+	}
+	if err := a.studio.deleteThread(in.ID); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	jsonReply(w, map[string]any{"ok": true, "threads": a.studio.listThreads()})
+}
+
+func votePrompt(locale, sha16, synthesis string) string {
+	if locale == "zh-CN" {
+		return "进入【第四阶·口径 A 指纹表决签批】（无需调用任何工具，直接审阅下方定盘稿文本作答）。以下综合定盘稿已封算口径 A 指纹 `sha256_16: " + sha16 + "`。\n" +
+			"请严格核查你此前指出的关键漏洞与分歧是否均已消解。必须按以下三行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`）：\n" +
+			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
+	}
+	return "Enter [Phase 4 · Caliber-A sha256_16 Sign-Off Vote]. The synthesis below has Caliber-A digest `sha256_16: " + sha16 + "`.\n" +
+		"Verify all prior blockers are resolved and reply in exact 3-line format:\n" +
+		"VERDICT: ACCEPT or CONTEST\nBLOCKERS: 0\nNOTE: one-line sign-off reason\n\n[Synthesis Draft (sha256_16=" + sha16 + ")]\n" + synthesis
+}
+
+var embeddedVoteKeyRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:verdict|blockers?)[\s` + "`" + `*_~"'()\[\]{}<>-]*[:=：]`)
+
+func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
+	rec := seatVoteRecord{Role: role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16}
+	verdictLines := 0
+	verdictAccept := false
+	blockerLines := 0
+	blockerZeroExact := false
+	noteLines := 0
+	invalidExtraLine := false
+	parsedBlockers := 1
+	for _, ln := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") && strings.Trim(trimmed, "`A-Za-z0-9_- \t") == "" {
+			continue
+		}
+		clean := strings.TrimLeft(trimmed, "-*•>#_`\t ")
+		clean = strings.TrimRight(clean, "`*_ \t")
+		colon := strings.IndexByte(clean, ':')
+		if colon <= 0 {
+			invalidExtraLine = true
+			continue
+		}
+		key := strings.ToUpper(strings.Trim(strings.TrimSpace(clean[:colon]), "`*_ \t"))
+		val := strings.Trim(strings.TrimSpace(clean[colon+1:]), "`*_ \t")
+		switch key {
+		case "VERDICT":
+			verdictLines++
+			verdictAccept = strings.ToUpper(val) == "ACCEPT"
+		case "BLOCKERS":
+			blockerLines++
+			if val == "0" {
+				if blockerLines == 1 {
+					blockerZeroExact = true
+					parsedBlockers = 0
+				} else {
+					blockerZeroExact = false
+				}
+				continue
+			}
+			blockerZeroExact = false
+			allDigits := len(val) > 0
+			for i := 0; i < len(val); i++ {
+				if val[i] < '0' || val[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				if n, err := strconv.Atoi(val); err == nil && n > parsedBlockers {
+					parsedBlockers = n
+				}
+			}
+			if parsedBlockers < 1 {
+				parsedBlockers = 1
+			}
+		case "NOTE":
+			noteLines++
+			if rec.Note == "" {
+				rec.Note = val
+			}
+			if val == "" || embeddedVoteKeyRe.MatchString(val) {
+				invalidExtraLine = true
+			}
+		default:
+			invalidExtraLine = true
+		}
+	}
+	if !invalidExtraLine && verdictLines == 1 && verdictAccept && blockerLines == 1 && blockerZeroExact && noteLines == 1 && strings.TrimSpace(rec.Note) != "" {
+		rec.Verdict = "ACCEPT"
+		rec.Blockers = 0
+	} else if parsedBlockers > 1 {
+		rec.Blockers = parsedBlockers
+	}
+	if rec.Note == "" {
+		rec.Note = truncateTitle(strings.TrimSpace(raw))
+	}
+	return rec
+}
+
+func marshalThreadsNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+func ensureLeadFirstConsolidated(seats []threadSeatTurn) []threadSeatTurn {
+	cons := consolidateSeatsByRole(seats)
+	if len(cons) < 2 {
+		return nil
+	}
+	leadIdx := -1
+	for i, st := range cons {
+		if st.Role == "lead" {
+			leadIdx = i
+			break
+		}
+	}
+	if leadIdx < 0 {
+		return nil
+	}
+	if leadIdx > 0 {
+		lead := cons[leadIdx]
+		out := make([]threadSeatTurn, 0, len(cons))
+		out = append(out, lead)
+		out = append(out, cons[:leadIdx]...)
+		out = append(out, cons[leadIdx+1:]...)
+		return out
+	}
+	return cons
+}
+
+func (s *studioState) acquireMissingSeatRuns(threadID, ownerID string, seats []threadSeatTurn) ([]string, bool) {
+	if threadID == "" || ownerID == "" {
+		return nil, false
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	var newlyAcquired []string
+	for _, st := range seats {
+		key := threadID + "|" + st.Role
+		cur := s.busySeats[key]
+		if cur == ownerID {
+			continue
+		}
+		if cur != "" {
+			for _, r := range newlyAcquired {
+				delete(s.busySeats, threadID+"|"+r)
+			}
+			return nil, false
+		}
+		s.busySeats[key] = ownerID
+		newlyAcquired = append(newlyAcquired, st.Role)
+	}
+	return newlyAcquired, true
+}
+
+func allVotesMatchDigest(votes []seatVoteRecord, seats []threadSeatTurn, sha16 string, evasions []string) bool {
+	if sha16 == "" || len(evasions) > 0 || len(seats) < 2 || len(votes) < len(seats) {
+		return false
+	}
+	acceptedByRole := make(map[string]bool, len(votes))
+	for _, v := range votes {
+		if v.Verdict != "ACCEPT" || v.Blockers > 0 || v.SHA25616 != sha16 {
+			return false
+		}
+		acceptedByRole[v.Role] = true
+	}
+	for _, st := range seats {
+		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && !acceptedByRole[st.Role] {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
+	synth := strings.TrimSpace(turn.Synthesis)
+	if synth == "" || turn.SynthesisSHA16 == "" {
+		return false
+	}
+	if _, evs := sealCaliberASynthesis("", synth); len(evs) > 0 {
+		return false
+	}
+	participants := turn.ConvergeSeats
+	if len(participants) == 0 {
+		participants = turn.Seats
+	}
+	cons := ensureLeadFirstConsolidated(participants)
+	if len(cons) < 2 {
+		return false
+	}
+	return allVotesMatchDigest(turn.Votes, cons, turn.SynthesisSHA16, nil)
+}
+
+func isTurnConverged(turn threadTurn) bool {
+	return turn.Converged && verifyTurnVotesAndSynthesis(turn)
+}
+
+func (s *studioState) rebindThreadWorktree(threadID, dir string) {
+	threadID = strings.TrimSpace(threadID)
+	dir = strings.TrimSpace(dir)
+	if threadID == "" || dir == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, th := range s.threads {
+		if th.ID == threadID {
+			th.Worktree = dir
+			s.saveThreadsLocked()
+			return
+		}
+	}
+}
+
+func (s *studioState) resolveRequestWorktree(requested, threadID string, requireValid bool) (string, int, error) {
+	reqTrim := strings.TrimSpace(requested)
+	var resolvedReq string
+	if reqTrim != "" {
+		dir, err := s.validateWorkspacePath(reqTrim)
+		if err != nil || dir == "" {
+			if err == nil {
+				err = errors.New("invalid workspace directory")
+			}
+			return "", http.StatusBadRequest, err
+		}
+		resolvedReq = dir
+	}
+	if tid := strings.TrimSpace(threadID); tid != "" {
+		if th := s.getThread(tid); th != nil && strings.TrimSpace(th.Worktree) != "" {
+			resolvedTh, err := s.validateWorkspacePath(th.Worktree)
+			if err != nil || resolvedTh == "" {
+				return "", http.StatusConflict, errors.New("thread bound workspace directory is unavailable; rebind workspace first")
+			}
+			if resolvedReq != "" && normalizeWorktreeLockKey(resolvedReq) != normalizeWorktreeLockKey(resolvedTh) {
+				return "", http.StatusConflict, errors.New("request worktree does not match thread bound workspace")
+			}
+			return resolvedTh, 0, nil
+		}
+	}
+	if resolvedReq != "" {
+		return resolvedReq, 0, nil
+	}
+	def := s.resolveSafeWorktree("")
+	if requireValid && strings.TrimSpace(def) == "" {
+		return "", http.StatusBadRequest, errors.New("workspace write mode requires a bound project directory")
+	}
+	return def, 0, nil
 }

@@ -174,28 +174,45 @@ function normalizeLegacyTraceLine(line) {
 }
 
 export function renderReasonTrace(blk, { hasAnswer = false, isLive = false } = {}) {
-  if (!blk || !blk.reasonWrap || !blk.reasonBody) return;
+  if (!blk || !blk.reasonWrap) return;
   const raw = String(blk.reasoning || '').replace(/\r\n/g, '\n');
   if (!raw.trim()) {
     blk.reasonWrap.hidden = true;
+    blk.reasonWrap.replaceChildren();
     return;
   }
   blk.reasonWrap.hidden = false;
 
+  // Preserve explicit user open/closed toggle choices across streaming updates
+  const prevDetails = [...blk.reasonWrap.querySelectorAll('details.thought-inline')];
+  const toggledStates = prevDetails.map(d => (d.dataset.userToggled === '1' ? d.open : null));
+
   const frag = document.createDocumentFragment();
   const lines = raw.split('\n');
-  let stepCount = 0;
-  let proseChars = 0;
-  let latestStep = '';
   let proseBuf = [];
+  let detIdx = 0;
 
   const flushProse = () => {
     if (!proseBuf.length) return;
     const txt = proseBuf.join('\n').trim();
     proseBuf = [];
     if (!txt) return;
-    proseChars += txt.length;
-    frag.append(el('div', 'trace-prose', txt));
+    const idx = detIdx++;
+    const firstLine = txt.split('\n')[0].trim();
+    const preview = firstLine.length > 64 ? firstLine.slice(0, 64) + '…' : firstLine;
+    const sumText = (isLive && !hasAnswer)
+      ? `${t('思考中', 'Thinking')} · ${preview}`
+      : `Thought (${preview})`;
+    const sumEl = el('summary', 'thought-inline-sum', sumText);
+    const det = el('details', 'thought-inline', sumEl, el('div', 'trace-prose', txt));
+    if (toggledStates[idx] !== undefined && toggledStates[idx] !== null) {
+      det.open = toggledStates[idx];
+      det.dataset.userToggled = '1';
+    } else if (isLive && !hasAnswer) {
+      det.open = true;
+    }
+    sumEl.addEventListener('click', () => { det.dataset.userToggled = '1'; });
+    frag.append(det);
   };
 
   for (const rawLine of lines) {
@@ -205,13 +222,11 @@ export function renderReasonTrace(blk, { hasAnswer = false, isLive = false } = {
       continue;
     }
     const line = normalizeLegacyTraceLine(trimmed);
-    const toolMatch = /^●\s+(Ran(?:\s+[A-Za-z0-9_.-]+)?|Explored|Searched(?:\s+web)?|Listed|Edited)(.*)$/.exec(line);
+    const toolMatch = /^●\s+(Bus -> teammates|Ran(?:\s+[A-Za-z0-9_.-]+)?|Explored(?:\s+\d+\s+files?)?|Searched(?:\s+web)?|Listed|Edited(?:\s+\d+\s+files?)?)(.*)$/.exec(line);
     if (toolMatch) {
       flushProse();
-      stepCount++;
       const verb = toolMatch[1];
       const rest = toolMatch[2] || '';
-      latestStep = (verb + rest).trim();
       frag.append(el('div', 'trace-row is-tool',
         el('span', 'trace-dot is-ok', '●'),
         el('span', 'trace-verb', verb),
@@ -220,9 +235,7 @@ export function renderReasonTrace(blk, { hasAnswer = false, isLive = false } = {
     }
     if (line.startsWith('○ ')) {
       flushProse();
-      stepCount++;
       const rest = line.slice(2).trim();
-      if (!latestStep) latestStep = rest;
       frag.append(el('div', 'trace-row is-thought',
         el('span', 'trace-dot is-thought', '○'),
         el('span', 'trace-thought-text', rest)));
@@ -232,30 +245,5 @@ export function renderReasonTrace(blk, { hasAnswer = false, isLive = false } = {
   }
   flushProse();
 
-  blk.reasonBody.replaceChildren(frag);
-
-  const summaryEl = blk.reasonWrap.querySelector('summary');
-  if (summaryEl) {
-    if (isLive && !hasAnswer) {
-      const preview = latestStep.length > 52 ? latestStep.slice(0, 52) + '…' : latestStep;
-      summaryEl.textContent = preview
-        ? t(`正在执行 (${stepCount} 步) · ${preview}`, `Running (${stepCount}) · ${preview}`)
-        : t('正在思考与检索…', 'Thinking & exploring…');
-    } else if (stepCount > 0) {
-      summaryEl.textContent = t(`执行与思考轨迹 (${stepCount} 步)`, `Terminal & Thought Trace (${stepCount} steps)`);
-    } else {
-      summaryEl.textContent = t('思考与执行轨迹', 'Thinking & Tool Trace');
-    }
-  }
-
-  if (!blk.userToggledReason) {
-    if (isLive && !hasAnswer) {
-      blk.reasonWrap.open = true;
-    } else if (proseChars === 0 && stepCount > 0 && stepCount <= 6) {
-      // Compact terminal trace (1-6 tool/thought lines): keep visible right above answer like native CLI!
-      blk.reasonWrap.open = true;
-    } else {
-      blk.reasonWrap.open = false;
-    }
-  }
+  blk.reasonWrap.replaceChildren(frag);
 }

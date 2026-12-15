@@ -276,12 +276,13 @@ func staticWorkbench() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg":
-		case "/api.js", "/app.js", "/workbench.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js":
+		case "/api.js", "/app.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

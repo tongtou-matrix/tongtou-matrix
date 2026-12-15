@@ -3,9 +3,9 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,23 +15,26 @@ import (
 )
 
 type threadSeatTurn struct {
-	Role      string `json:"role"`
-	Route     string `json:"route"`
-	Label     string `json:"label"`
-	Model     string `json:"model"`
-	Effort    string `json:"effort,omitempty"`
-	Provider  string `json:"provider"`
-	Status    string `json:"status"` // "done" | "error" | "stopped"
-	Reasoning string `json:"reasoning,omitempty"`
-	Output    string `json:"output"`
-	Error     string `json:"error,omitempty"`
-	ElapsedMS int64  `json:"elapsed_ms"`
-	Tokens    int    `json:"tokens,omitempty"`
+	Role       string `json:"role"`
+	Route      string `json:"route"`
+	Label      string `json:"label"`
+	Model      string `json:"model"`
+	Effort     string `json:"effort,omitempty"`
+	Provider   string `json:"provider"`
+	Prompt     string `json:"prompt,omitempty"`
+	Status     string `json:"status"` // "done" | "error" | "stopped"
+	Reasoning  string `json:"reasoning,omitempty"`
+	Output     string `json:"output"`
+	Error      string `json:"error,omitempty"`
+	ElapsedMS  int64  `json:"elapsed_ms"`
+	Tokens     int    `json:"tokens,omitempty"`
+	ClearEpoch uint64 `json:"clear_epoch,omitempty"`
 }
 
 type threadTurn struct {
 	ID             string              `json:"turn_id"`
 	RunID          string              `json:"run_id"`
+	Worktree       string              `json:"worktree,omitempty"`
 	Prompt         string              `json:"prompt"`
 	Files          []string            `json:"files,omitempty"`
 	Redacted       bool                `json:"redacted"`
@@ -40,6 +43,7 @@ type threadTurn struct {
 	Grade          string              `json:"independence_grade"`
 	CreatedAt      time.Time           `json:"created_at"`
 	Seats          []threadSeatTurn    `json:"seats"`
+	ConvergeSeats  []threadSeatTurn    `json:"converge_seats,omitempty"`
 	Critiques      []threadSeatTurn    `json:"critiques,omitempty"`
 	Synthesis      string              `json:"synthesis,omitempty"`
 	SynthesisSHA16 string              `json:"synthesis_sha256_16,omitempty"`
@@ -47,17 +51,21 @@ type threadTurn struct {
 	Envelopes      []protocol.Envelope `json:"envelopes,omitempty"`
 	Sealed         bool                `json:"sealed"`
 	PackID         string              `json:"pack_id,omitempty"`
+	Converged      bool                `json:"converged,omitempty"`
+	Truncated      bool                `json:"truncated,omitempty"`
 }
 
 type studioThread struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
-	Mode        string            `json:"mode"`
-	Worktree    string            `json:"worktree,omitempty"`
-	UpdatedAt   time.Time         `json:"updated_at"`
-	CLISessions map[string]string `json:"cli_sessions,omitempty"`
-	Lifecycle   *threadLifecycle  `json:"lifecycle,omitempty"`
-	Turns       []threadTurn      `json:"turns"`
+	ID             string            `json:"id"`
+	Title          string            `json:"title"`
+	Mode           string            `json:"mode"`
+	Worktree       string            `json:"worktree,omitempty"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+	CLISessions    map[string]string `json:"cli_sessions,omitempty"`
+	ClearedTurnIdx map[string]int    `json:"cleared_turn_idx,omitempty"`
+	ClearSeq       map[string]uint64 `json:"clear_seq,omitempty"`
+	Lifecycle      *threadLifecycle  `json:"lifecycle,omitempty"`
+	Turns          []threadTurn      `json:"turns"`
 }
 
 type threadSummary struct {
@@ -83,6 +91,7 @@ func truncateTitle(s string) string {
 }
 
 func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
+	st.Prompt = s.scrubLocalText(st.Prompt)
 	st.Output = s.scrubLocalText(st.Output)
 	st.Reasoning = s.scrubLocalText(st.Reasoning)
 	st.Error = s.scrubLocalText(st.Error)
@@ -102,7 +111,7 @@ func (s *studioState) loadThreadsFromDisk() {
 		return
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 16<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 32<<20 {
 		return
 	}
 	f, err := os.Open(path)
@@ -110,7 +119,7 @@ func (s *studioState) loadThreadsFromDisk() {
 		return
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
 	if err != nil {
 		return
 	}
@@ -119,45 +128,119 @@ func (s *studioState) loadThreadsFromDisk() {
 		if len(loaded) > 50 {
 			loaded = loaded[:50]
 		}
+		for _, th := range loaded {
+			for k := range th.CLISessions {
+				if !strings.HasSuffix(k, "|v2") && !strings.Contains(k, "|v2|") {
+					delete(th.CLISessions, k)
+				}
+			}
+		}
 		s.threads = loaded
 	}
 }
 
 func (s *studioState) saveThreadsLocked() {
+	_ = s.saveThreadsCandidateLocked(s.threads)
+}
+
+func (s *studioState) saveThreadsCandidateLocked(next []*studioThread) error {
+	return s.saveThreadsCandidateLockedWithTarget(next, "", "")
+}
+
+func (s *studioState) saveThreadsCandidateLockedWithTarget(next []*studioThread, keepThreadID, keepRunID string) error {
+	candidate := append([]*studioThread(nil), next...)
+	for len(candidate) > 50 {
+		trimmed, ok := evictOldestOtherThread(candidate, keepThreadID)
+		if !ok {
+			break
+		}
+		candidate = trimmed
+	}
+	if !verifyTargetRetainedInThreads(candidate, keepThreadID, keepRunID) {
+		return errors.New("updated target thread or turn was not retained")
+	}
 	path := s.threadsPath()
 	if path == "" {
-		return
+		s.threads = candidate
+		return nil
 	}
 	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
-		return
+		return errors.New("threads storage target is not a regular file")
 	}
-	raw, err := json.Marshal(s.threads)
+	const maxThreadsBytes = 12 << 20
+	writeView := candidate
+	raw, err := marshalThreadsNoEscape(writeView)
 	if err != nil {
-		return
+		return err
+	}
+	for len(raw) > maxThreadsBytes && len(candidate) > 0 {
+		last := candidate[len(candidate)-1]
+		if len(candidate) > 1 {
+			trimmed, ok := evictOldestOtherThread(candidate, keepThreadID)
+			if !ok {
+				return errors.New("target thread exceeds maximum storage capacity")
+			}
+			candidate = trimmed
+			writeView = candidate
+		} else if len(last.Turns) > 1 {
+			thCopy, ok := evictOldestOtherTurn(last, keepRunID)
+			if !ok {
+				return errors.New("target turn exceeds maximum storage capacity")
+			}
+			candidate[0] = thCopy
+			writeView = candidate
+		} else {
+			fitted := false
+			for capBytes := 256 << 10; capBytes >= 4096; capBytes /= 2 {
+				capped := cloneAndCapSingleTurnThreads(candidate, capBytes)
+				raw, err = marshalThreadsNoEscape(capped)
+				if err == nil && len(raw) <= maxThreadsBytes {
+					writeView = capped
+					fitted = true
+					break
+				}
+			}
+			if !fitted {
+				return errors.New("turn exceeds maximum storage capacity")
+			}
+			break
+		}
+		raw, err = marshalThreadsNoEscape(writeView)
+		if err != nil {
+			return err
+		}
+	}
+	if !verifyTargetRetainedInThreads(writeView, keepThreadID, keepRunID) {
+		return errors.New("updated target thread or turn exceeds storage budget")
 	}
 	tmp, err := os.CreateTemp(s.stateDir, ".threads-*.tmp")
 	if err != nil {
-		return
+		return err
 	}
 	tmpName := tmp.Name()
 	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
 	if err := tmp.Chmod(0600); err != nil {
 		cleanup()
-		return
+		return err
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		cleanup()
-		return
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
-		return
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
-		return
+		return err
 	}
-	_ = os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	s.threads = writeView
+	return nil
 }
 
 func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studioThread {
@@ -165,30 +248,52 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 }
 
 func (s *studioState) upsertTurnWithWorktree(threadID, mode, worktree string, turn threadTurn) *studioThread {
+	return s.upsertTurnWithClearSnapshot(threadID, mode, worktree, turn, nil)
+}
+
+func (s *studioState) upsertTurnWithClearSnapshot(threadID, mode, worktree string, turn threadTurn, startClearSeq map[string]uint64) *studioThread {
+	th, _ := s.tryUpsertTurnWithClearSnapshot(threadID, mode, worktree, turn, startClearSeq)
+	return th
+}
+
+func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree string, turn threadTurn, startClearSeq map[string]uint64) (*studioThread, error) {
 	turn.Prompt = s.scrubLocalText(turn.Prompt)
+	if turn.Worktree == "" && worktree != "" {
+		turn.Worktree = worktree
+	}
+	turn.Seats = append([]threadSeatTurn(nil), turn.Seats...)
 	for i := range turn.Seats {
 		turn.Seats[i] = s.sanitizeSeatTurn(turn.Seats[i])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for i := range turn.Seats {
+		if turn.Seats[i].ClearEpoch == 0 {
+			if startClearSeq != nil {
+				turn.Seats[i].ClearEpoch = startClearSeq[turn.Seats[i].Role]
+			} else {
+				turn.Seats[i].ClearEpoch = s.currentClearSeqLocked(threadID, turn.Seats[i].Role)
+			}
+		}
+	}
 	now := time.Now().UTC()
-	for i, th := range s.threads {
-		if th.ID == threadID {
-			th.Turns = append(th.Turns, turn)
-			th.UpdatedAt = now
+	for i, orig := range s.threads {
+		if orig.ID == threadID {
+			thCopy := *orig
+			thCopy.Turns = append(append([]threadTurn(nil), orig.Turns...), turn)
+			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
+			s.syncThreadClearSeqLocked(&thCopy)
+			thCopy.UpdatedAt = now
 			if mode != "" {
-				th.Mode = mode
+				thCopy.Mode = mode
 			}
 			if worktree != "" {
-				th.Worktree = worktree
+				thCopy.Worktree = worktree
 			}
-			if i > 0 {
-				copy(s.threads[1:i+1], s.threads[0:i])
-				s.threads[0] = th
-			}
-			s.saveThreadsLocked()
-			cp := *th
-			return &cp
+			next := promoteThreadToFront(s.threads, i, &thCopy)
+			saveErr := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, turn.RunID)
+			cp := thCopy
+			return &cp, saveErr
 		}
 	}
 	id := threadID
@@ -204,154 +309,83 @@ func (s *studioState) upsertTurnWithWorktree(threadID, mode, worktree string, tu
 		CLISessions: make(map[string]string),
 		Turns:       []threadTurn{turn},
 	}
+	s.syncThreadClearSeqLocked(th)
 	prefix := id + "|"
+	var claimedKeys []string
 	for k, v := range s.pendingSessions {
 		if strings.HasPrefix(k, prefix) {
 			th.CLISessions[strings.TrimPrefix(k, prefix)] = v
+			claimedKeys = append(claimedKeys, k)
+		}
+	}
+	next := append([]*studioThread{th}, s.threads...)
+	saveErr := s.saveThreadsCandidateLockedWithTarget(next, th.ID, turn.RunID)
+	if saveErr == nil {
+		for _, k := range claimedKeys {
 			delete(s.pendingSessions, k)
 		}
 	}
-	s.threads = append([]*studioThread{th}, s.threads...)
-	if len(s.threads) > 50 {
-		s.threads = s.threads[:50]
-	}
-	s.saveThreadsLocked()
 	cp := *th
-	return &cp
+	return &cp, saveErr
 }
 
-func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) {
+func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) error {
+	clean := make([]threadSeatTurn, len(critiques))
 	for i := range critiques {
-		critiques[i] = s.sanitizeSeatTurn(critiques[i])
+		clean[i] = s.sanitizeSeatTurn(critiques[i])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if th.ID != threadID {
-			continue
-		}
-		for i := range th.Turns {
-			if th.Turns[i].RunID == runID {
-				th.Turns[i].Critiques = critiques
-				th.UpdatedAt = time.Now().UTC()
-				s.saveThreadsLocked()
-				return
-			}
-		}
-	}
+	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
+		t.Critiques = clean
+		return true
+	})
 }
 
-func (s *studioState) setSynthesis(threadID, runID, text string) {
+func (s *studioState) setSynthesis(threadID, runID, text string) error {
 	clean := s.scrubText(text)
 	sha16, _ := sealCaliberASynthesis(runID, clean)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if th.ID != threadID {
-			continue
-		}
-		for i := range th.Turns {
-			if th.Turns[i].RunID == runID {
-				th.Turns[i].Synthesis = clean
-				th.Turns[i].SynthesisSHA16 = sha16
-				th.UpdatedAt = time.Now().UTC()
-				s.saveThreadsLocked()
-				return
-			}
-		}
-	}
+	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
+		t.Synthesis = clean
+		t.SynthesisSHA16 = sha16
+		t.Votes = nil
+		t.Converged = false
+		return true
+	})
 }
 
 func (s *studioState) appendEnvelope(threadID, runID string, env protocol.Envelope) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if threadID != "" && th.ID != threadID {
-			continue
+	_ = s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
+		if len(t.Envelopes) >= 120 {
+			return false
 		}
-		for i := len(th.Turns) - 1; i >= 0; i-- {
-			if runID == "" || th.Turns[i].RunID == runID {
-				if len(th.Turns[i].Envelopes) < 120 {
-					th.Turns[i].Envelopes = append(th.Turns[i].Envelopes, env)
-					s.saveThreadsLocked()
-				}
-				return
-			}
-		}
-	}
+		t.Envelopes = append(append([]protocol.Envelope(nil), t.Envelopes...), env)
+		return true
+	})
 }
 
-func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) {
+func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) error {
+	votesCopy := append([]seatVoteRecord(nil), votes...)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if th.ID != threadID {
-			continue
-		}
-		for i := range th.Turns {
-			if th.Turns[i].RunID == runID {
-				th.Turns[i].Votes = votes
-				th.UpdatedAt = time.Now().UTC()
-				s.saveThreadsLocked()
-				return
-			}
-		}
-	}
-}
-
-func cliSessionSlot(role, route, permission string) string {
-	perm := "ro"
-	if permission == "workspace" {
-		perm = "ws"
-	}
-	return role + "|" + route + "|" + perm
-}
-
-func (s *studioState) getCLISession(threadID, role, route, permission string) string {
-	if threadID == "" {
-		return ""
-	}
-	slot := cliSessionSlot(role, route, permission)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, th := range s.threads {
-		if th.ID == threadID && th.CLISessions != nil {
-			if v := th.CLISessions[slot]; v != "" {
-				return v
-			}
-		}
-	}
-	return s.pendingSessions[threadID+"|"+slot]
-}
-
-func (s *studioState) setCLISession(threadID, role, route, permission, sid string) {
-	if threadID == "" || role == "" || route == "" || sid == "" {
-		return
-	}
-	slot := cliSessionSlot(role, route, permission)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if th.ID == threadID {
-			if th.CLISessions == nil {
-				th.CLISessions = make(map[string]string)
-			}
-			if th.CLISessions[slot] != sid {
-				th.CLISessions[slot] = sid
-				s.saveThreadsLocked()
-			}
-			return
-		}
-	}
-	if len(s.pendingSessions) < 256 {
-		s.pendingSessions[threadID+"|"+slot] = sid
-	}
+	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
+		t.Votes = votesCopy
+		t.Converged = verifyTurnVotesAndSynthesis(*t)
+		return true
+	})
 }
 
 func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var nextSeq uint64
 	if threadID != "" {
+		nextSeq = s.bumpClearSeqLocked(threadID, role)
+		delete(s.swapBriefs, threadID+"|"+role)
 		for k := range s.pendingSessions {
 			if strings.HasPrefix(k, threadID+"|"+role+"|") {
 				delete(s.pendingSessions, k)
@@ -361,13 +395,27 @@ func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 	for _, th := range s.threads {
 		if th.ID == threadID {
 			clearRoleSessionsLocked(th, role)
+			if th.ClearedTurnIdx == nil {
+				th.ClearedTurnIdx = make(map[string]int)
+			}
+			th.ClearedTurnIdx[role] = len(th.Turns)
+			if th.ClearSeq == nil {
+				th.ClearSeq = make(map[string]uint64)
+			}
+			th.ClearSeq[role] = nextSeq
 			if th.Lifecycle == nil {
 				th.Lifecycle = newDefaultLifecycle()
 			}
+			if th.Lifecycle.HandoffCleared == nil {
+				th.Lifecycle.HandoffCleared = make(map[string]bool)
+			}
+			th.Lifecycle.HandoffCleared[role] = true
 			switch role {
 			case "lead":
 				th.Lifecycle.LeadTokens = 0
 				th.Lifecycle.LeadPct = 0
+				th.Lifecycle.CompactedBrief = ""
+				th.Lifecycle.CompactedSHA16 = ""
 			case "deputy_a":
 				th.Lifecycle.DeputyATokens = 0
 				th.Lifecycle.DeputyAMult = 1.0
@@ -385,31 +433,6 @@ func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 	return *newDefaultLifecycle()
 }
 
-func (s *studioState) listThreads() []threadSummary {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]threadSummary, 0, len(s.threads))
-	for _, th := range s.threads {
-		grade := ""
-		converged := false
-		if len(th.Turns) > 0 {
-			last := th.Turns[len(th.Turns)-1]
-			grade = last.Grade
-			converged = last.Synthesis != ""
-		}
-		out = append(out, threadSummary{
-			ID:        th.ID,
-			Title:     th.Title,
-			Mode:      th.Mode,
-			TurnCount: len(th.Turns),
-			UpdatedAt: th.UpdatedAt,
-			LastGrade: grade,
-			Converged: converged,
-		})
-	}
-	return out
-}
-
 func (s *studioState) getThread(id string) *studioThread {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -417,10 +440,13 @@ func (s *studioState) getThread(id string) *studioThread {
 		if th.ID == id {
 			cp := *th
 			cp.CLISessions = maps.Clone(th.CLISessions)
+			cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
+			cp.ClearSeq = maps.Clone(th.ClearSeq)
 			cp.Lifecycle = cloneLifecycle(th.Lifecycle)
 			cp.Turns = make([]threadTurn, len(th.Turns))
 			for i, t := range th.Turns {
 				t.Seats = append([]threadSeatTurn(nil), t.Seats...)
+				t.ConvergeSeats = append([]threadSeatTurn(nil), t.ConvergeSeats...)
 				t.Critiques = append([]threadSeatTurn(nil), t.Critiques...)
 				t.Votes = append([]seatVoteRecord(nil), t.Votes...)
 				t.Envelopes = append([]protocol.Envelope(nil), t.Envelopes...)
@@ -431,42 +457,4 @@ func (s *studioState) getThread(id string) *studioThread {
 		}
 	}
 	return nil
-}
-
-func (s *studioState) deleteThread(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, th := range s.threads {
-		if th.ID == id {
-			s.threads = append(s.threads[:i], s.threads[i+1:]...)
-			s.saveThreadsLocked()
-			return true
-		}
-	}
-	return false
-}
-
-func (a *webApp) serveThreads(w http.ResponseWriter, r *http.Request) {
-	jsonReply(w, map[string]any{"threads": a.studio.listThreads()})
-}
-
-func (a *webApp) serveThreadGet(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	th := a.studio.getThread(id)
-	if th == nil {
-		http.Error(w, "thread not found", 404)
-		return
-	}
-	jsonReply(w, th)
-}
-
-func (a *webApp) serveThreadDelete(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ID string `json:"id"`
-	}
-	if !readJSON(w, r, &in) || in.ID == "" {
-		return
-	}
-	a.studio.deleteThread(in.ID)
-	jsonReply(w, map[string]any{"ok": true, "threads": a.studio.listThreads()})
 }

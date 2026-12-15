@@ -15,13 +15,13 @@ import (
 )
 
 type routeQuotaInfo struct {
-	Route       string `json:"route"`
-	BadgeZH     string `json:"badge_zh"`
-	BadgeEN     string `json:"badge_en"`
-	DetailZH    string `json:"detail_zh,omitempty"`
-	DetailEN    string `json:"detail_en,omitempty"`
-	UsedPctMax  int    `json:"used_pct_max"` // highest bucket used% for green/warn/danger coloring
-	Source      string `json:"source"`       // "local_snapshot" | "balance_api" | "ratelimit_header" | "session_meter"
+	Route      string `json:"route"`
+	BadgeZH    string `json:"badge_zh"`
+	BadgeEN    string `json:"badge_en"`
+	DetailZH   string `json:"detail_zh,omitempty"`
+	DetailEN   string `json:"detail_en,omitempty"`
+	UsedPctMax int    `json:"used_pct_max"` // highest bucket used% for green/warn/danger coloring
+	Source     string `json:"source"`       // "local_snapshot" | "balance_api" | "ratelimit_header" | "session_meter"
 }
 
 type providerRuntimeUsage struct {

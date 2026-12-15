@@ -3,6 +3,8 @@ import { api, el, icon, localize, notify, t } from './api.js';
 export function createLifecycleController({
   getThreadId,
   setThreadId,
+  getGeneration,
+  getWorktree,
   isStreaming,
   getInputText,
   getLeadSeat,
@@ -11,14 +13,10 @@ export function createLifecycleController({
 }) {
   let state = null;
 
-  const pill = el('button', 'tool-btn lifecycle-pill');
-  pill.type = 'button';
-  pill.hidden = true;
-
   const stepBar = el('div', 'step-decomp-bar');
   stepBar.hidden = true;
 
-  const decomposeBtn = el('button', 'chip-toggle', icon('layers'), el('span', '', ['大任务分步', 'Decompose']));
+  const decomposeBtn = el('button', 'tool-btn', icon('layers'), el('span', '', ['分步', 'Steps']));
   decomposeBtn.type = 'button';
   localize(
     decomposeBtn,
@@ -28,35 +26,6 @@ export function createLifecycleController({
       'Auto-split large task into sequential steps with post-step deputy /new reset and 60% Lead compaction'
     ]
   );
-
-  function renderPill() {
-    if (!state || (!state.lead_tokens && !state.slices_closed && !(state.steps && state.steps.length))) {
-      pill.hidden = true;
-      return;
-    }
-    pill.hidden = false;
-    const pct = state.lead_pct || 0;
-    const clears = Math.max(state.deputy_a_clears || 0, state.deputy_b_clears || 0);
-    const warn = pct >= 55;
-    pill.className = 'tool-btn lifecycle-pill' + (warn ? ' is-warn' : '');
-    pill.replaceChildren(
-      el('span', 'lc-dot' + (warn ? ' is-warn' : '')),
-      el('span', 'mono-xs', [
-        `主 ${pct}%/60% · 审清屏 ${clears}`,
-        `Lead ${pct}%/60% · Clears ${clears}`
-      ])
-    );
-    const tipZh =
-      `三席上下文生命周期治理（空闲态点击可手动收口当前步并清屏副席）：\n` +
-      `• 主写席水位：${pct}%（满 60% 于单步收口后自动压缩，已压缩 ${state.lead_compactions || 0} 次）\n` +
-      `• 审席 A 倍率：${state.deputy_a_mult || 1}x · 审席 B 倍率：${state.deputy_b_mult || 1}x（>=3x 或每步定盘收口自动清屏重置 /new，已清屏 ${clears} 次）` +
-      (state.latest_handoff_sha256_16 ? `\n• 最新收口交接指纹：${state.latest_handoff_sha256_16}` : '');
-    const tipEn =
-      `Context Lifecycle (click when idle to close current slice & reset deputies):\n` +
-      `• Lead context: ${pct}% (auto-compacts >=60% on slice close, compactions: ${state.lead_compactions || 0})\n` +
-      `• Deputy A: ${state.deputy_a_mult || 1}x · Deputy B: ${state.deputy_b_mult || 1}x (auto /new reset >=3x or on slice close, clears: ${clears})`;
-    pill.title = t(tipZh, tipEn);
-  }
 
   function renderStepBar() {
     const steps = state?.steps || [];
@@ -128,8 +97,10 @@ export function createLifecycleController({
     }
     const tid = getThreadId();
     if (!tid) return;
+    const genAtStart = getGeneration ? getGeneration() : 0;
     try {
       const res = await api('/lifecycle/close-step', { thread_id: tid, force_compact: forceCompact });
+      if ((getGeneration && getGeneration() !== genAtStart) || getThreadId() !== tid) return;
       update(res.lifecycle);
       notify([
         '已完成本步收口：两个审席已清屏重置(/new)，并挂载 sha256_16 交接纪要',
@@ -140,27 +111,28 @@ export function createLifecycleController({
     }
   }
 
-  pill.onclick = () => closeCurrentStep(false);
-
   decomposeBtn.onclick = async () => {
     if (isStreaming()) return;
     const prompt = getInputText().trim();
     if (!prompt) {
-      notify(['请先在输入框填写要拆解的大任务目标', 'Enter a large task in the prompt box first'], true);
+      notify(['请先在分屏输入框填写要拆解的大任务目标', 'Enter a large task in a pane prompt box first'], true);
       return;
     }
+    const genAtStart = getGeneration ? getGeneration() : 0;
     decomposeBtn.disabled = true;
     notify(['正在由主写席将大任务拆解为高内聚顺序子步骤…', 'Decomposing large task into sequential steps…']);
     try {
       const lead = getLeadSeat();
       const res = await api('/decompose', {
         thread_id: getThreadId(),
+        worktree: getWorktree ? getWorktree() : '',
         prompt,
         route: lead.route,
         model: lead.model || '',
         effort: lead.effort || '',
         locale: document.documentElement.lang
       });
+      if (getGeneration && getGeneration() !== genAtStart) return;
       if (res.thread_id) {
         setThreadId(res.thread_id);
         onRefreshThreads?.(res.thread_id);
@@ -179,15 +151,13 @@ export function createLifecycleController({
 
   function update(next) {
     state = next || null;
-    renderPill();
     renderStepBar();
   }
 
   function reset() {
     state = null;
-    renderPill();
     renderStepBar();
   }
 
-  return { pill, stepBar, decomposeBtn, update, reset, closeCurrentStep };
+  return { stepBar, decomposeBtn, update, reset, closeCurrentStep };
 }

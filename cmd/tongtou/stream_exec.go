@@ -1,20 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)`)
@@ -40,6 +33,7 @@ type seatExecSpec struct {
 	WorkDir    string
 	Locale     string
 	ExtraEnv   []string
+	PeerTool   func(ctx context.Context, to, task string) (string, error)
 }
 
 func validEffort(e string) string {
@@ -59,40 +53,22 @@ func stripANSI(s string) string {
 
 func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
-	truthGuardZH := "【实事求是·反盲从铁律】对用户提议与同伴方案一律坚持实事求是、绝不盲从迎合：凡遇技术硬伤、逻辑矛盾、过度设计或更优方案，必须摆出事实直言指出。"
-	truthGuardEN := "[Truth-First Anti-Sycophancy Rule] Never blindly flatter or rubber-stamp user ideas or peer proposals; call out technical flaws, trade-offs, and better alternatives with concrete facts."
-	speedGuardZH := "【极速直执·禁套娃子代理铁律】Web 驾驶舱多席位已在并行运行，单席严禁再派生嵌套子代理或工作流（禁止调用 invoke_subagent / define_subagent / manage_subagents / run_workflow）。代码取证优先用 grep / find 与按行区间精读（概览审查控制在 2–4 步核心检索内直达结论），拿到证据即刻流式作答，严禁去上级目录盲搜或通读几十个文件。严禁向用户输出“我们现在是独立隔离盲写看不到队友/请你去点顶部交叉质询或五步收敛按钮”之类的内部机制说教。"
-	speedGuardEN := "[Direct-Execution Speed Rule] Sibling panes already run in parallel; NEVER spawn nested subagents or workflows (do not call invoke_subagent / define_subagent / manage_subagents / run_workflow). Use targeted grep/find and line-range reads (2-4 focused lookups for audits) and stream conclusions immediately."
-	envGuardZH := "【运行环境铁律】你正在 Tongtou Matrix Web 可视化工作台中直接服务用户（并非终端 tmux 分屏会话）：严禁执行 tty/tmux/ps 终端席位自检，严禁调用 osascript 控制或新建用户的浏览器标签页。\n" + speedGuardZH + "\n" + truthGuardZH
-	envGuardEN := "[Environment Rule] You are answering directly inside the Tongtou Matrix Web IDE (not a terminal tmux session): never run tty/tmux checks or osascript browser automation.\n" + speedGuardEN + "\n" + truthGuardEN
+	if zh {
+		base := "【运行环境与原汁原味准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript，也勿派生 invoke_subagent / run_workflow 套娃子代理；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
+			"请完全保持你自身官方客户端原汁原味的自然语气与工程风格，不要自称任何虚构头衔或套用刻板口号。" +
+			"坚持「不要盲从，实事求是的说」：对用户提议与队友观点摆事实讲证据，遇硬伤、矛盾或过度设计直言指出。"
+		if mode == "solo" {
+			return base
+		}
+		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）"
+	}
+	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript or spawn nested invoke_subagent/run_workflow; `.` is already the project root). " +
+		"Speak in your authentic, natural official CLI/model voice without artificial titles or roleplay templates. " +
+		"Never blindly flatter or rubber-stamp user or peer ideas; verify facts and point out flaws candidly."
 	if mode == "solo" {
-		if zh {
-			return envGuardZH + "\n你是资深全栈工程与研究助手。请用清晰、结构化的 Markdown 直接给出准确解答。"
-		}
-		return envGuardEN + "\nYou are a senior engineering & research assistant. Respond directly in clear Markdown."
+		return base
 	}
-	switch role {
-	case "lead":
-		if zh {
-			return envGuardZH + "\n你的席位：主写席（Lead）。请直接给出最准确、完整、可落地的核心答案或方案，使用简洁 Markdown，直奔主题。"
-		}
-		return envGuardEN + "\nYour seat: Lead. Provide the clear, accurate primary answer or solution in concise Markdown."
-	case "deputy_a":
-		if zh {
-			return envGuardZH + "\n你的席位：审席 A（架构与边界）。请独立核实问题答案，重点补充关键细节、边界条件与改进点，不重复客套话。"
-		}
-		return envGuardEN + "\nYour seat: Deputy A (Architecture & Edge Cases). Independently verify the answer and surface key details or blind spots."
-	case "deputy_b":
-		if zh {
-			return envGuardZH + "\n你的席位：审席 B（安全与核验）。请独立检索验证事实准确性、安全边界或落地风险，给出简明核验结论。"
-		}
-		return envGuardEN + "\nYour seat: Deputy B (Verification & Risk). Independently verify factual accuracy, security boundaries, and delivery risks."
-	default:
-		if zh {
-			return envGuardZH + "\n你的席位：第 4 刀刃专席。请用最精炼犀利的视角挑战隐藏前提，直指 1–3 个最关键的核心点。"
-		}
-		return envGuardEN + "\nYour seat: 4th Challenger Blade. Concisely challenge assumptions and highlight the top 1-3 critical points."
-	}
+	return base + " (Current pane: " + role + ")"
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {
@@ -124,10 +100,7 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 		b.WriteString("[Recent Context]\n")
 		start := max(0, len(spec.History)-4)
 		for _, h := range spec.History[start:] {
-			txt := h.Content
-			if len(txt) > 900 {
-				txt = txt[:900] + "…"
-			}
+			txt := truncateUTF8(h.Content, 900)
 			b.WriteString(h.Role)
 			b.WriteString(": ")
 			b.WriteString(txt)
@@ -154,16 +127,12 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		}
 		if spec.ThreadID != "" {
 			if spec.SessionID == "" {
-				spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route, spec.Permission)
-				if spec.SessionID == "" && spec.Permission == "read_only" {
-					// Reuse warm workspace session safely under CLI read-only flags during Phase 2-4 review/vote
-					spec.SessionID = a.studio.getCLISession(spec.ThreadID, spec.Role, spec.Route, "workspace")
-				}
+				spec.SessionID = a.studio.getCLISessionForWorkDir(spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission)
 			}
 			if spec.OnSession == nil {
-				tid, role, route, perm := spec.ThreadID, spec.Role, spec.Route, spec.Permission
+				tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission
 				spec.OnSession = func(sid string) {
-					a.studio.setCLISession(tid, role, route, perm, sid)
+					a.studio.setCLISessionForWorkDir(tid, wd, role, route, perm, sid)
 				}
 			}
 		}
@@ -191,161 +160,6 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
-}
-
-func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
-	preset, ok := lookupStudioHTTPPreset(name)
-	if !ok {
-		return errors.New("unknown model provider")
-	}
-	key, _, activeModel := a.studio.lookupKey(preset)
-	if preset.RequiresAPIKey && key == "" {
-		return fmt.Errorf("%s API key not configured (open Models & Keys to set for this session or export %s)", preset.Name, preset.APIKeyEnv)
-	}
-	model := strings.TrimSpace(spec.Model)
-	if model == "" || model == "default" {
-		model = activeModel
-	}
-	if !modelName.MatchString(model) {
-		return errors.New("invalid model name")
-	}
-	endpoint := strings.TrimRight(preset.BaseURL, "/") + "/chat/completions"
-	if !preset.LocalLoopback && !strings.HasPrefix(endpoint, "https://") {
-		return errors.New("remote provider must use HTTPS")
-	}
-	scrubOut := func(txt string) string {
-		if preset.LocalLoopback {
-			return a.studio.scrubLocalText(txt)
-		}
-		return a.studio.scrubText(txt)
-	}
-	msgs := make([]chatMessage, 0, len(spec.History)+2)
-	if spec.System != "" {
-		msgs = append(msgs, chatMessage{Role: "system", Content: scrubOut(spec.System)})
-	}
-	for _, h := range spec.History {
-		msgs = append(msgs, chatMessage{Role: h.Role, Content: scrubOut(h.Content)})
-	}
-	msgs = append(msgs, chatMessage{Role: "user", Content: scrubOut(spec.Prompt)})
-
-	reqMap := map[string]any{
-		"model":    model,
-		"messages": msgs,
-		"stream":   true,
-	}
-	if eff := validEffort(spec.Effort); eff != "" && (strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4") || strings.HasPrefix(model, "grok-4")) {
-		if eff == "low" || eff == "medium" || eff == "high" {
-			reqMap["reasoning_effort"] = eff
-		}
-	}
-	payload, err := json.Marshal(reqMap)
-	if err != nil {
-		return err
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if preset.LocalLoopback {
-			return fmt.Errorf("cannot connect to local Ollama (%s): ensure ollama serve is running", preset.BaseURL)
-		}
-		return fmt.Errorf("request to %s failed: %v", preset.Name, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		snippet := strings.TrimSpace(redact.RedactCrashText(string(raw)))
-		if len(snippet) > 200 {
-			snippet = snippet[:200] + "…"
-		}
-		return fmt.Errorf("%s HTTP %d: %s", preset.Name, resp.StatusCode, snippet)
-	}
-	a.studio.recordHTTPQuotaHeaders(preset.Name, resp.Header, (len(payload)+3)/4)
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		if err != nil {
-			return err
-		}
-		var single struct {
-			Choices []struct {
-				Message struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal(raw, &single) == nil && len(single.Choices) > 0 {
-			if single.Choices[0].Message.ReasoningContent != "" {
-				emit(single.Choices[0].Message.ReasoningContent, true)
-			}
-			if single.Choices[0].Message.Content != "" {
-				emit(single.Choices[0].Message.Content, false)
-			}
-			return nil
-		}
-		return errors.New("empty provider response")
-	}
-	return parseOpenAISSEStream(resp.Body, preset.Name, emit)
-}
-
-func parseOpenAISSEStream(body io.Reader, providerName string, emit deltaFunc) error {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		var chunk struct {
-			Error   json.RawMessage `json:"error"`
-			Choices []struct {
-				Delta struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-				} `json:"delta"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			continue
-		}
-		if rawErr := bytes.TrimSpace(chunk.Error); len(rawErr) > 0 && string(rawErr) != "null" {
-			var errObj struct {
-				Message string `json:"message"`
-			}
-			msg := string(rawErr)
-			if json.Unmarshal(rawErr, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
-				msg = errObj.Message
-			}
-			return fmt.Errorf("%s stream error: %s", providerName, redact.RedactCrashText(msg))
-		}
-		if len(chunk.Choices) == 0 {
-			continue
-		}
-		if r := chunk.Choices[0].Delta.ReasoningContent; r != "" {
-			emit(r, true)
-		}
-		if c := chunk.Choices[0].Delta.Content; c != "" {
-			emit(c, false)
-		}
-	}
-	return scanner.Err()
 }
 
 func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {

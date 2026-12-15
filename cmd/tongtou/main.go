@@ -7,7 +7,7 @@ import (
 )
 
 // Version and Commit are overridden by release builds using -ldflags.
-var Version = "dev"
+var Version = "0.6.17"
 var Commit = "unknown"
 
 const usage = `Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI
@@ -23,6 +23,8 @@ Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
                             Launch a 3-pane workspace (native iTerm2 split on macOS iTerm2, or tmux 3.4+/3.6+)
   bus <send|read|wait|seal|status> [--session SID] ...
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
+  peer [--to all|lead|deputy_a|deputy_b|blade] "<message or neutral brief>"
+                            Direct all-seat A<->B<->C live mesh bridge inside Web multi-pane sessions
   blade [--mode audit|plan] [--via auto|agy|claude] [--diff] [--file PATH] [--out FILE]
                             Invoke the on-demand 4th Challenger Blade (Claude Sonnet/Opus 5.5 slim-feed specialist)
   update [--check] [--source auto|global|cn] [--json]

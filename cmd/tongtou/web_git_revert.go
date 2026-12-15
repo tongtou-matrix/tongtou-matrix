@@ -125,7 +125,17 @@ func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "任务正在运行中，为防止读写冲突请先等待停稳或点击停止后再撤销文件修改 / Active run in progress; stop seats before reverting files", http.StatusConflict)
 		return
 	}
-	workDir := a.studio.resolveSafeWorktree(in.Worktree)
+	var workDir string
+	if strings.TrimSpace(in.Worktree) != "" {
+		dir, verr := a.studio.validateWorkspacePath(in.Worktree)
+		if verr != nil || dir == "" {
+			http.Error(w, "requested workspace directory is unavailable", http.StatusBadRequest)
+			return
+		}
+		workDir = dir
+	} else {
+		workDir = a.studio.resolveSafeWorktree("")
+	}
 	cleanRel, err := revertSingleGitFile(r.Context(), workDir, a.state.dir, in.Path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

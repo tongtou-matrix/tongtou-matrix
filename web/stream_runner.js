@@ -20,17 +20,36 @@ export function createStreamRunner(deps) {
 
   let snapshotSeq = 0;
   const clearingSeats = new Map();
+  const activeStreams = new Map();
   let pendingEvictionResync = null;
+  const streamKey = (tid, gen) => `${gen}:${tid || ''}`;
+  const bumpStream = (key, delta) => {
+    const next = (activeStreams.get(key) || 0) + delta;
+    if (next > 0) activeStreams.set(key, next);
+    else activeStreams.delete(key);
+  };
+  const anySeatRunning = () => SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy)) || Boolean(state.activeMasterRun) || state.masterStreaming;
+  const hasActiveStreamFor = (tid, gen) => (activeStreams.get(streamKey(tid, gen)) || 0) > 0 || anySeatRunning();
   const markPendingEvictionResync = (tid, gen) => {
     if (tid && gen === state.threadGeneration && tid === state.currentThreadId) pendingEvictionResync = { threadId: tid, gen };
   };
 
-  function paneReplayHooks() {
-    return {
-      appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider,
-      updateLamp, activeRoles, renderPaneEmpty, syncBusToCtx, lifecycle, btnSeal, btnExport, SEAT_SPECS
-    };
-  }
+  const paneReplayHooks = () => ({
+    appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider,
+    updateLamp, activeRoles, renderPaneEmpty, syncBusToCtx, lifecycle, btnSeal, btnExport, SEAT_SPECS
+  });
+
+  const resetPaneChrome = empty => {
+    for (const spec of SEAT_SPECS) {
+      const ui = state.paneUI[spec.role];
+      if (!empty) ui.stream.replaceChildren();
+      ui.lastText = '';
+      ui.lastCompletedRunId = '';
+      ui.statusBadge.textContent = '';
+      ui.statusBadge.className = 'pane-timer';
+      if (empty) renderPaneEmpty(spec.role);
+    }
+  };
 
   async function syncAuthoritativeThread(expectedGen, expectedThreadId, opts = {}) {
     if (!expectedThreadId) return 'failed';
@@ -43,13 +62,16 @@ export function createStreamRunner(deps) {
     const hasRun = !opts.runId || (snap.turns || []).some(turn => turn.run_id === opts.runId);
     const shrank = snapLen < prevLen;
     const deferredMatch = pendingEvictionResync?.threadId === expectedThreadId && pendingEvictionResync?.gen === expectedGen;
-    if ((opts.forceRender || opts.forceResync || deferredMatch || (shrank && opts.allowEvictionResync)) && hasRun) {
-      if (opts.hasOtherBusy?.()) {
+    const shouldRender = (opts.forceRender || opts.forceResync || deferredMatch || (shrank && opts.allowEvictionResync)) && hasRun;
+    if (shouldRender) {
+      if (hasActiveStreamFor(expectedThreadId, expectedGen)) {
         markPendingEvictionResync(expectedThreadId, expectedGen);
         return 'superseded';
       }
-      if (deferredMatch) pendingEvictionResync = null;
       applyThreadPanes(snap, state, paneReplayHooks());
+      if (seq === snapshotSeq && pendingEvictionResync?.threadId === expectedThreadId && pendingEvictionResync?.gen === expectedGen) {
+        pendingEvictionResync = null;
+      }
       return 'synced';
     }
     if (shrank || !hasRun) return 'superseded';
@@ -58,21 +80,20 @@ export function createStreamRunner(deps) {
     return 'synced';
   }
 
-  const anySeatRunning = () => SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy)) || Boolean(state.activeMasterRun) || state.masterStreaming;
-
-  async function flushPendingEvictionResync() {
-    if (anySeatRunning() || !pendingEvictionResync) return;
+  async function flushPendingEvictionResync(targetThreadId = state.currentThreadId, targetGen = state.threadGeneration) {
+    if (!pendingEvictionResync || targetGen !== state.threadGeneration || targetThreadId !== state.currentThreadId) return;
     const p = pendingEvictionResync;
     if (p.threadId !== state.currentThreadId || p.gen !== state.threadGeneration) { pendingEvictionResync = null; return; }
-    await syncAuthoritativeThread(p.gen, p.threadId, { forceRender: true, hasOtherBusy: anySeatRunning });
+    if (hasActiveStreamFor(p.threadId, p.gen)) return;
+    await syncAuthoritativeThread(p.gen, p.threadId, { forceRender: true });
   }
 
   async function syncAfterStepClosed(tid, expectedGen, roles, rIdx, threadOverride = null) {
     const prevCount = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
     const evicted = typeof rIdx === 'number' && rIdx < prevCount;
     if (evicted && tid) {
-      if (anySeatRunning()) { markPendingEvictionResync(tid, expectedGen); return; }
-      const status = await syncAuthoritativeThread(expectedGen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning });
+      if (hasActiveStreamFor(tid, expectedGen)) { markPendingEvictionResync(tid, expectedGen); return; }
+      const status = await syncAuthoritativeThread(expectedGen, tid, { forceResync: true, thread: threadOverride });
       if (status === 'synced' || status === 'superseded') return;
       if (expectedGen !== state.threadGeneration || tid !== state.currentThreadId) return;
     } else if (expectedGen !== state.threadGeneration || (tid && tid !== state.currentThreadId)) {
@@ -87,6 +108,7 @@ export function createStreamRunner(deps) {
     ctx.invalidateNav?.();
     state.threadGeneration++;
     clearingSeats.clear();
+    activeStreams.clear();
     pendingEvictionResync = null;
     state.activeWsSwitchSeq = 0;
     state.worktreeRestoreFailed = '';
@@ -107,13 +129,7 @@ export function createStreamRunner(deps) {
     syncBusToCtx();
     btnSeal.hidden = true;
     btnExport.hidden = true;
-    for (const spec of SEAT_SPECS) {
-      state.paneUI[spec.role].lastText = '';
-      state.paneUI[spec.role].lastCompletedRunId = '';
-      state.paneUI[spec.role].statusBadge.textContent = '';
-      state.paneUI[spec.role].statusBadge.className = 'pane-timer';
-      renderPaneEmpty(spec.role);
-    }
+    resetPaneChrome(true);
     updateLamp();
     state.paneUI.lead?.paneInput?.focus();
   }
@@ -156,11 +172,11 @@ export function createStreamRunner(deps) {
         }
         let resyncStatus = 'skipped';
         if (evicted && tid) {
-          if (anySeatRunning()) {
+          if (hasActiveStreamFor(tid, gen)) {
             markPendingEvictionResync(tid, gen);
             resyncStatus = 'deferred';
           } else {
-            resyncStatus = await syncAuthoritativeThread(gen, tid, { forceResync: true, thread: threadOverride, hasOtherBusy: anySeatRunning });
+            resyncStatus = await syncAuthoritativeThread(gen, tid, { forceResync: true, thread: threadOverride });
             if (resyncStatus === 'superseded') return true;
           }
         }
@@ -261,6 +277,23 @@ export function createStreamRunner(deps) {
     let lastVerdictBlk = null;
     let lastVoteInfo = null;
     let evictedDuringTurn = false;
+    let doneSyncOpts = null;
+    let streamTid = tid;
+    let activeStreamKey = streamKey(streamTid, gen);
+    const moveStreamKey = nextTid => {
+      if (!nextTid || nextTid === streamTid) return;
+      bumpStream(activeStreamKey, -1);
+      streamTid = nextTid;
+      activeStreamKey = streamKey(streamTid, gen);
+      bumpStream(activeStreamKey, 1);
+    };
+    const markUnconverged = persisted => {
+      if (!lastVoteInfo) return;
+      renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
+        evasions: lastVoteInfo.evasions || [], converged: false, persisted
+      });
+      if (lastVerdictBlk?.metaLabelEl) lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+    };
 
     const resolveEntry = ev => (ev?.exec_id && execEntries.has(ev.exec_id)) ? execEntries.get(ev.exec_id) : (activeExecByRole[ev?.role] || null);
 
@@ -304,6 +337,7 @@ export function createStreamRunner(deps) {
       : [];
 
     const effectivePerm = (state.permission === 'workspace' && !ctx.workspace?.path) ? 'read_only' : state.permission;
+    bumpStream(activeStreamKey, 1);
 
     try {
       await apiStream('/stream', {
@@ -314,7 +348,7 @@ export function createStreamRunner(deps) {
         meta: info => {
           if (gen !== state.threadGeneration) return;
           gotMeta = true;
-          state.currentThreadId = info.thread_id || state.currentThreadId;
+          if (info.thread_id) { state.currentThreadId = info.thread_id; moveStreamKey(info.thread_id); }
           thisRunId = info.run_id || '';
           for (const entry of Object.values(activeExecByRole)) {
             state.paneUI[entry.role]?.setRunId(entry.tok, thisRunId);
@@ -423,9 +457,7 @@ export function createStreamRunner(deps) {
           const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
           const okPass = info.converged === true && info.persisted !== false && evs.length === 0 && allAccept;
           renderVoteStrip(state.paneUI, info.sha256_16, votes, {
-            evasions: evs,
-            converged: info.converged === true,
-            persisted: info.persisted !== false
+            evasions: evs, converged: info.converged === true, persisted: info.persisted !== false
           });
           if (lastVerdictBlk?.metaLabelEl) {
             lastVerdictBlk.metaLabelEl.textContent = okPass
@@ -445,57 +477,34 @@ export function createStreamRunner(deps) {
             for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx, { appendOnly: shrank });
           }
         },
-        done: async info => {
+        done: info => {
           if (gen !== state.threadGeneration) return;
           if (info.persisted === false) {
             notify(['警告：本轮会话未能写入磁盘，重启后可能无法保留；请检查磁盘空间与权限', 'Warning: session persistence failed; turn may not survive reload'], true);
           }
-          if (lastVoteInfo && (!info.complete || info.persisted === false)) {
-            renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
-              evasions: lastVoteInfo.evasions || [],
-              converged: false,
-              persisted: info.persisted !== false
-            });
-            if (lastVerdictBlk?.metaLabelEl) {
-              lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
-            }
-          }
+          if (!info.complete || info.persisted === false) markUnconverged(info.persisted !== false);
           state.lastRunId = info.run_id || state.lastRunId;
-          state.currentThreadId = info.thread_id || state.currentThreadId;
+          if (info.thread_id) { state.currentThreadId = info.thread_id; moveStreamKey(info.thread_id); }
           if (info.persisted !== false) state.knownTurnCount = Math.max(state.knownTurnCount || 0, turnIdx);
           if (info.independence_grade) updateLamp(info.independence_grade);
           if (info.lifecycle) lifecycle.update(info.lifecycle);
           btnSeal.hidden = false;
           btnExport.hidden = false;
-          const hasOtherBusy = () => SEAT_SPECS.some(s => state.paneUI[s.role]?.busy && activeExecByRole[s.role]?.tok !== state.paneUI[s.role]?.ownerToken);
-          await syncAuthoritativeThread(gen, state.currentThreadId, {
-            runId: info.run_id || '',
+          doneSyncOpts = {
+            threadId: state.currentThreadId, runId: info.run_id || '',
             expectedCount: Math.max(state.knownTurnCount || 0, turnIdx),
-            allowEvictionResync: info.persisted !== false,
-            forceResync: evictedDuringTurn && info.persisted !== false,
-            hasOtherBusy
-          });
-          refreshQuotas();
-          ctx.refreshThreads(state.currentThreadId);
+            allowEvictionResync: info.persisted !== false, forceResync: evictedDuringTurn && info.persisted !== false
+          };
         }
       }, localAbort.signal);
     } catch (err) {
-      if (lastVoteInfo && gen === state.threadGeneration) {
-        renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
-          evasions: lastVoteInfo.evasions || [], converged: false, persisted: true
-        });
-        if (lastVerdictBlk?.metaLabelEl) {
-          lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
-        }
-      }
+      if (gen === state.threadGeneration) markUnconverged(true);
       if (err?.name !== 'AbortError') {
         if (!gotMeta && gen === state.threadGeneration) {
           for (const st of seats) {
             userBubbles[st.role]?.bubble?.remove();
             activeExecByRole[st.role]?.blk?.block?.remove();
-            if (state.paneUI[st.role] && !state.paneUI[st.role].stream.children.length) {
-              renderPaneEmpty(st.role);
-            }
+            if (state.paneUI[st.role] && !state.paneUI[st.role].stream.children.length) renderPaneEmpty(st.role);
           }
           opts.restoreOnEarlyFail?.();
         } else if (gen === state.threadGeneration) {
@@ -512,12 +521,20 @@ export function createStreamRunner(deps) {
         entry.blk.mdBody.classList.remove('is-streaming');
       }
       if (!fromPane && state.activeMasterRun?.id === masterRunId) {
-        state.activeMasterRun = null;
-        state.masterStreaming = false;
-        state.masterAbortCtrl = null;
+        state.activeMasterRun = null; state.masterStreaming = false; state.masterAbortCtrl = null;
         syncSeatLockStates();
       }
-      await flushPendingEvictionResync();
+      bumpStream(activeStreamKey, -1);
+      if (doneSyncOpts && gen === state.threadGeneration) {
+        const targetTid = doneSyncOpts.threadId || state.currentThreadId;
+        await syncAuthoritativeThread(gen, targetTid, doneSyncOpts);
+        if (gen === state.threadGeneration && targetTid === state.currentThreadId) {
+          refreshQuotas(); ctx.refreshThreads(targetTid);
+        }
+      }
+      if (gen === state.threadGeneration && streamTid === state.currentThreadId && !hasActiveStreamFor(streamTid, gen)) {
+        await flushPendingEvictionResync(streamTid, gen);
+      }
     }
   }
 
@@ -544,9 +561,7 @@ export function createStreamRunner(deps) {
     }
   }
 
-  function exportMarkdown() {
-    downloadMarkdownReport(state, notify);
-  }
+  const exportMarkdown = () => downloadMarkdownReport(state, notify);
 
   function runDemo() {
     if (state.mode === 'solo' && applyMode('trio') === false) return;
@@ -561,6 +576,7 @@ export function createStreamRunner(deps) {
   async function loadThread(thread) {
     const gen = ++state.threadGeneration;
     clearingSeats.clear();
+    activeStreams.clear();
     pendingEvictionResync = null;
     abortAllStreams();
     state.currentThreadId = thread.id;
@@ -571,13 +587,7 @@ export function createStreamRunner(deps) {
     state.sealedPacksByRun.clear();
     filePicker.clearAllPaneAttachments();
     applyMode(thread.mode === 'solo' ? 'solo' : (thread.mode === 'quad' ? 'quad' : 'trio'), { force: true });
-    for (const spec of SEAT_SPECS) {
-      state.paneUI[spec.role].stream.replaceChildren();
-      state.paneUI[spec.role].lastText = '';
-      state.paneUI[spec.role].lastCompletedRunId = '';
-      state.paneUI[spec.role].statusBadge.textContent = '';
-      state.paneUI[spec.role].statusBadge.className = 'pane-timer';
-    }
+    resetPaneChrome(false);
     if (!(await restoreThreadWorkspace(thread, gen, state, ctx, { syncSeatLockStates, syncPermBtn }))) return;
     restoreThreadSeats(thread, state, ctx);
     applyThreadPanes(thread, state, paneReplayHooks(), { resetLifecycle: true });

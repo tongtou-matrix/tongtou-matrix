@@ -150,12 +150,8 @@ func formatTerminalToolStep(workDir, tool string, params map[string]any) string 
 	switch tool {
 	case "run_command", "run_terminal_command", "Bash", "command_execution", "notebook_execution", "send_command_input":
 		rawCmd := strParam(params, "CommandLine", "command", "cmd", "Input", "toolSummary")
-		if strings.Contains(rawCmd, " peer ") && (strings.Contains(rawCmd, "--task") || strings.Contains(rawCmd, "--message")) {
-			modeTag := "blind review"
-			if strings.Contains(rawCmd, "chat") || strings.Contains(rawCmd, "greet") {
-				modeTag = "direct message"
-			}
-			return "● Dispatched to teammates (" + modeTag + ")"
+		if strings.Contains(rawCmd, " peer ") {
+			return "● Bus -> teammates"
 		}
 		arg := cleanWorkspaceDisplayArg(workDir, rawCmd)
 		if arg != "" {

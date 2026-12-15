@@ -376,8 +376,8 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 		t.Fatalf("expected 403 when browser Origin present, got %d", origW.Code)
 	}
 
-	// 3. Valid CLI peer dispatch runs deputy_a & deputy_b live over SSE and merges results
-	validReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","mode":"blind","task":"Check architecture"}`))
+	// 3. Valid CLI peer dispatch runs deputy_a & deputy_b live over SSE and merges results (zero-switch)
+	validReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","task":"Check architecture"}`))
 	validReq.Host = "127.0.0.1:17788"
 	validReq.Header.Set("X-Tongtou-Peer-Token", bridge.secret)
 	validW := httptest.NewRecorder()
@@ -392,4 +392,17 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 	if !strings.Contains(sseRec.Body.String(), `"phase":"peer"`) {
 		t.Fatalf("expected live SSE peer phase events, got %s", sseRec.Body.String()[:min(300, sseRec.Body.Len())])
 	}
+
+	// 4. Reverse mesh: Deputy B (cli:codex) can also open a mesh bridge to message Lead & Deputy A!
+	revSpec := streamRequest{
+		Mode:      "trio",
+		Prompt:    "Ask peers",
+		Seats:     []streamSeatReq{{Role: "deputy_b", Route: "cli:codex"}},
+		PeerSeats: []streamSeatReq{{Role: "lead", Route: "sim:offline"}, {Role: "deputy_a", Route: "sim:offline"}},
+	}
+	revBridge := app.maybeOpenLeadPeerBridge(context.Background(), sse, "th-peertest02", "run-peer02", "zh-CN", workDir, revSpec, byRoute, map[string][]chatMessage{})
+	if revBridge == nil || revBridge.callerRole != "deputy_b" {
+		t.Fatalf("expected reverse mesh bridge for deputy_b, got %+v", revBridge)
+	}
+	app.closeLeadPeerBridge(revBridge)
 }

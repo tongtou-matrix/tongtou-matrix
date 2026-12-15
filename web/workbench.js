@@ -1511,9 +1511,9 @@ export function createWorkbench(ctx) {
     if (mode === 'solo') {
       return { seats: single, pipeline: 'blind', teamBroadcast: false };
     }
-    // When Lead is a local agentic CLI (cli:agy / cli:claude / cli:grok / cli:codex),
-    // Lead holds the live 'tongtou peer' bridge and coordinates right-hand blind reviews or teammate greetings directly!
-    if (fromRole === 'lead' && (seatConfig.lead?.route || '').startsWith('cli:')) {
+    // When the target pane runs a local agentic CLI (cli:agy / cli:grok / cli:codex / cli:claude),
+    // it holds the live A<->B<->C mesh bus ('tongtou peer') and coordinates peers directly without switches!
+    if ((seatConfig[fromRole]?.route || '').startsWith('cli:')) {
       return { seats: single, pipeline: 'blind', teamBroadcast: false };
     }
     const teamWideRe = /(你们三(?:个|位|人|席)?|你们仨|咱们三(?:个|位|人|席)?|你和(?:他俩|他们俩|他们)|三(?:席|位|屏)(?:一起|共同|联合|协同)|大家一起|一起帮我|(?:共同|联合|协同)(?:审查|盲审|评审|讨论)|all\s+(?:3|three)\s+seats|(?:^|\s)@(?:全部|all)(?=\s|$|[，,。.!！?？]))/i;

@@ -23,11 +23,12 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
-const peerCLIUsage = `usage: tongtou peer [--to all|deputy_a|deputy_b|blade] [--mode blind|chat] --task TEXT
-Dispatch a live neutral blind-review brief or direct message from the Lead seat to right-hand teammate panes.`
+const peerCLIUsage = `usage: tongtou peer [--to all|lead|deputy_a|deputy_b|blade] "<message or neutral blind-review brief>"
+Send a direct multi-directional message or independent blind-review brief from any active seat to teammate panes.`
 
 type peerBridgeSession struct {
 	secret      string
+	callerRole  string
 	parentCtx   context.Context
 	sse         *sseWriter
 	threadID    string
@@ -61,10 +62,11 @@ func (a *webApp) maybeOpenLeadPeerBridge(
 	byRoute map[string]studioModel,
 	priorByRole map[string][]chatMessage,
 ) *peerBridgeSession {
-	if a.listenAddr == "" || len(in.Seats) != 1 || in.Seats[0].Role != "lead" || len(in.PeerSeats) == 0 {
+	if a.listenAddr == "" || len(in.Seats) != 1 || len(in.PeerSeats) == 0 {
 		return nil
 	}
-	if !strings.HasPrefix(in.Seats[0].Route, "cli:") {
+	caller := in.Seats[0]
+	if !strings.HasPrefix(caller.Route, "cli:") {
 		return nil
 	}
 	var raw [32]byte
@@ -74,6 +76,7 @@ func (a *webApp) maybeOpenLeadPeerBridge(
 	secret := hex.EncodeToString(raw[:])
 	sess := &peerBridgeSession{
 		secret:      secret,
+		callerRole:  caller.Role,
 		parentCtx:   ctx,
 		sse:         sse,
 		threadID:    threadID,
@@ -103,13 +106,10 @@ func (a *webApp) closeLeadPeerBridge(sess *peerBridgeSession) {
 }
 
 func (b *peerBridgeSession) augmentLeadSpec(listenAddr string, spec *seatExecSpec) {
-	if b == nil || spec == nil || spec.Role != "lead" {
+	if b == nil || spec == nil || spec.Role != b.callerRole {
 		return
 	}
-	exe, err := os.Executable()
-	if err != nil || strings.TrimSpace(exe) == "" {
-		exe = "tongtou"
-	}
+	exe := selfBinaryPath()
 	spec.ExtraEnv = append(spec.ExtraEnv,
 		"TONGTOU_PEER_URL=http://"+listenAddr,
 		"TONGTOU_PEER_TOKEN="+b.secret,
@@ -123,27 +123,26 @@ func (b *peerBridgeSession) augmentLeadSpec(listenAddr string, spec *seatExecSpe
 	peersDesc := strings.Join(peerNames, ", ")
 	if b.locale == "zh-CN" {
 		guide := fmt.Sprintf(
-			"\n【一窗三屏直通协同工具（对齐终端三屏体验）】当前右侧在席队友：%s。\n"+
-				"- 当用户让你和队友打招呼、传话、或要求多席独立盲审/联合审查时，直接用命令行工具执行：\n"+
-				"  `%q peer --to all --mode blind --task \"<发给右两席的中立无选项盲审题面>\"`（打招呼/自由对话用 `--mode chat`，单发某席用 `--to deputy_a` 或 `--to deputy_b`）。\n"+
-				"- 执行后右侧分屏会在界面上实时并行亮起、背靠背独立运行（`--mode blind` 下绝不泄露你的草稿，100%% 真独立盲审），并把右两席真实回复直接返回给你；你拿到后立即在左屏完成交叉核对与无异议汇总！\n"+
-				"- 严禁对用户说“我现在看不到他俩/他俩看不到我/请去点顶部交叉质询按钮”等内部界面说教；普通单人小问题直接作答即可，无需呼叫右两席。",
+			"\n【多人多向直通总线（A↔B↔C 零开关网状互通）】当前在席队友：%s。\n"+
+				"- 当用户需要你与队友打招呼、直接对话、交叉对质、或发起独立盲审时，直接运行一条命令即可（无需任何模式开关）：\n"+
+				"  `%q peer \"<发给全员队友的无选项中立题面或对话内容>\"`（若只发给单人，加 `--to lead|deputy_a|deputy_b`）。\n"+
+				"- 对端分屏会在界面上实时并行亮起、背靠背独立执行（只要你发的是中立题面、不附带你的答案，对端就是 100%% 真正的独立盲审），并将真实回复直接返回给你以便当轮交叉核对与汇总。\n"+
+				"- 严禁让用户去手工点任何界面按钮，也严禁说“看不到队友”；普通单人问题直接作答即可。",
 			peersDesc, exe,
 		)
 		spec.System += guide
-		// Ensure already-resumed warm CLI sessions also know the live peer tool is ready
-		spec.Prompt = fmt.Sprintf("[三屏直通已就绪：如需呼叫右侧队友 (%s) 独立盲审或互动，可直接执行 `%q peer --to all --mode blind|chat --task \"...\"`；严禁让用户手工点界面按钮]\n%s",
+		spec.Prompt = fmt.Sprintf("[多向总线已直通 (%s)：如需呼叫队友盲审或对话，直接运行 `%q peer \"...\"`（或加 `--to <role>`）；普通单人问题直接作答]\n%s",
 			peersDesc, exe, spec.Prompt)
 	} else {
 		guide := fmt.Sprintf(
-			"\n[Live 3-Pane Peer Bridge] Active right-pane teammates: %s.\n"+
-				"- When asked to greet teammates or run a multi-seat blind review, execute `%q peer --to all --mode blind|chat --task \"<neutral brief>\"`.\n"+
-				"- Right panes will stream live on screen and return their independent outputs directly to you for synthesis. Never tell the user to click UI buttons manually.",
+			"\n[Multi-Directional Mesh Bus] Active teammates: %s.\n"+
+				"- To greet teammates, consult a peer, or run a zero-spoiler independent blind review, execute `%q peer \"<message or neutral brief>\"` (optional `--to <role>`).\n"+
+				"- Teammate panes stream live on screen and return their outputs directly to you.",
 			peersDesc, exe,
 		)
 		spec.System += guide
-		spec.Prompt = fmt.Sprintf("[Peer Bridge Ready: run `%q peer --to all --mode blind|chat --task \"...\"` to coordinate live with %s]\n%s",
-			exe, peersDesc, spec.Prompt)
+		spec.Prompt = fmt.Sprintf("[Mesh Bus Ready (%s): run `%q peer \"...\"` when multi-seat collaboration is needed]\n%s",
+			peersDesc, exe, spec.Prompt)
 	}
 }
 
@@ -183,6 +182,21 @@ func (a *webApp) lookupPeerBridge(provided string) *peerBridgeSession {
 	return nil
 }
 
+func roleShortZH(role string) string {
+	switch role {
+	case "lead":
+		return "主写席"
+	case "deputy_a":
+		return "审席 A"
+	case "deputy_b":
+		return "审席 B"
+	case "blade":
+		return "第 4 屏"
+	default:
+		return role
+	}
+}
+
 func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
@@ -207,7 +221,6 @@ func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		To   string `json:"to"`
-		Mode string `json:"mode"`
 		Task string `json:"task"`
 	}
 	if !readJSON(w, r, &in) || strings.TrimSpace(in.Task) == "" {
@@ -228,22 +241,21 @@ func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no matching peer seat active", http.StatusBadRequest)
 		return
 	}
-	modeTag := strings.ToLower(strings.TrimSpace(in.Mode))
-	isChat := modeTag == "chat" || modeTag == "greet"
-	cleanTask := a.studio.scrubLocalText(strings.TrimSpace(in.Task))
-	displayBubble := "[来自主写席盲审题面] " + cleanTask
-	peerWrapper := "【主写席派发·独立盲审任务】（请背靠背独立核查并直接给出你的真实发现，严禁客套附和）：\n\n" + cleanTask
-	if isChat {
-		displayBubble = "[来自主写席] " + cleanTask
-		peerWrapper = "【来自左屏主写席的实时消息】（请直接自然回应队友与用户，简明扼要）：\n\n" + cleanTask
+	fromRole := sess.callerRole
+	if fromRole == "" {
+		fromRole = "lead"
 	}
+	cleanTask := a.studio.scrubLocalText(strings.TrimSpace(in.Task))
+	displayBubble := fmt.Sprintf("[来自 %s] %s", roleShortZH(fromRole), cleanTask)
+	peerWrapper := fmt.Sprintf("【来自 %s (%s) 的跨席直通消息 / 独立盲审题面】（请独立思考、实事求是直接作答，严禁客套附和）：\n\n%s",
+		roleShortZH(fromRole), fromRole, cleanTask)
 
 	replies := make([]peerDispatchReply, len(targets))
 	turns := make([]threadSeatTurn, len(targets))
 	var localEnvs []protocol.Envelope
 	var envMu sync.Mutex
 	for _, t := range targets {
-		if bEnv, ok := mintBusEnvelope(sess.runID, "peer-dispatch", "lead", t.Role, "handoff", cleanTask); ok {
+		if bEnv, ok := mintBusEnvelope(sess.runID, "peer-dispatch", fromRole, t.Role, "handoff", cleanTask); ok {
 			localEnvs = append(localEnvs, bEnv)
 			sess.sse.send("envelope", bEnv)
 		}
@@ -309,7 +321,7 @@ func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 				Output: outBuf.String(), Error: errMsg,
 			}
 			if status == "done" && outBuf.Len() > 0 {
-				if rEnv, ok := mintBusEnvelope(sess.runID, "peer-reply", seat.Role, "lead", "critique", outBuf.String()); ok {
+				if rEnv, ok := mintBusEnvelope(sess.runID, "peer-reply", seat.Role, fromRole, "critique", outBuf.String()); ok {
 					envMu.Lock()
 					localEnvs = append(localEnvs, rEnv)
 					envMu.Unlock()
@@ -336,26 +348,29 @@ func runPeerCLI(args []string) error {
 	}
 	fs := flag.NewFlagSet("peer", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	to := fs.String("to", "all", "all, deputy_a, deputy_b, or blade")
-	mode := fs.String("mode", "blind", "blind or chat")
-	task := fs.String("task", "", "neutral blind-review brief or direct message")
+	to := fs.String("to", "all", "all, lead, deputy_a, deputy_b, or blade")
+	_ = fs.String("mode", "", "optional backwards-compat flag (no longer required)")
+	task := fs.String("task", "", "message or neutral blind-review brief")
 	msgAlias := fs.String("message", "", "alias for --task")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+	if err := fs.Parse(args); err != nil {
 		return errors.New(peerCLIUsage)
 	}
 	bodyText := strings.TrimSpace(*task)
 	if bodyText == "" {
 		bodyText = strings.TrimSpace(*msgAlias)
 	}
+	if bodyText == "" && fs.NArg() > 0 {
+		bodyText = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	}
 	if bodyText == "" {
-		return errors.New("--task is required")
+		return errors.New(peerCLIUsage)
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("TONGTOU_PEER_URL")), "/")
 	tok := strings.TrimSpace(os.Getenv("TONGTOU_PEER_TOKEN"))
 	if baseURL == "" || len(tok) != 64 {
-		return errors.New("tongtou peer requires an active Web 3-Pane Lead session (TONGTOU_PEER_URL / TONGTOU_PEER_TOKEN)")
+		return errors.New("tongtou peer requires an active Web multi-pane session")
 	}
-	payload, _ := json.Marshal(map[string]string{"to": *to, "mode": *mode, "task": bodyText})
+	payload, _ := json.Marshal(map[string]string{"to": *to, "task": bodyText})
 	client := &http.Client{Timeout: 7 * time.Minute}
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/peer/dispatch", bytes.NewReader(payload))
 	if err != nil {

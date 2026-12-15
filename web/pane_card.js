@@ -253,11 +253,11 @@ export function buildSeatPane(spec, deps) {
   paneInput.rows = 1;
   localize(paneInput, 'placeholder', [
     spec.role === 'lead'
-      ? '发给主写席（单聊直问，提“三席”自动联动）…'
-      : `单独发给 ${spec.short[0]}（不打扰他席）…`,
+      ? '发给主写席（单席直答；提及“三席协同”自动联动）…'
+      : `发送至 ${spec.short[0]}（仅发送至当前席位）…`,
     spec.role === 'lead'
-      ? 'Ask Lead (solo chat, or mention "all 3" to coordinate)...'
-      : `Message ${spec.short[1]} directly...`
+      ? 'Ask Lead (direct reply; mention "3-seat" to coordinate)...'
+      : `Message ${spec.short[1]} (current seat only)...`
   ]);
   const fileBtn = el('button', 'pane-file-btn', '@');
   fileBtn.type = 'button';
@@ -488,7 +488,7 @@ export function buildSeatPane(spec, deps) {
       notify([
         masterLocked
           ? '当前五步/多席流程仍在运行中，请等本轮完成或先停止（当前输入草稿已保留）'
-          : `${spec.short[0]} 正在运行中，可先点 ⏹ 停止或在其他空闲分屏提问（当前输入已为你保留）`,
+          : `${spec.short[0]} 正在运行中，可先点击 ⏹ 停止或在其他空闲分屏提问（当前输入草稿已保留）`,
         masterLocked
           ? 'A multi-seat turn is still in progress; wait or stop first (your draft is preserved)'
           : `${spec.short[1]} is busy; click ⏹ to stop first or use an idle pane (your draft is preserved)`

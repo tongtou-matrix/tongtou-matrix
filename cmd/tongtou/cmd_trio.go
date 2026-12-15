@@ -21,7 +21,7 @@ Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongt
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
       Left pane (52%):         Lead Coordinator (default: agy Gemini 4 Neon · high — decomposition, frontend UI/UX single-writer, bus orchestration, sha256_16 synthesis, 60% compact)
       Right-Top pane (48%):    Architecture Reviewer A (default: grok 4.7 · medium — independent blind review, architecture/protocol edge-case scrutiny, cross-exam & voting, 300k watermark)
-      Right-Bottom pane (48%): Backend & Security Reviewer B (default: codex GPT-6.3-Astra · high — backend core/race single-writer handoff, cold-eye security & race audit, 3x cache & /new reset)
+      Right-Bottom pane (48%): Backend & Security Reviewer B (default: codex GPT-6.3-Astra · high — backend core/race single-writer handoff, independent security & race audit, 3x cache & /new reset)
   - Built-in startup check: injects dynamic team brief into Lead (use --raw for blank start) and supports 'tongtou trio --verify <session>'.`
 
 var (

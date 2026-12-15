@@ -283,7 +283,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 
 	var prompt strings.Builder
 	if locale == "zh-CN" {
-		prompt.WriteString("【点对点席间质询 / 转交】来自 `" + in.FromRole + "` 席位的方案/意见如下，请你（`" + in.ToRole + "`）直接针对性地回应、挑刺或完善：\n\n")
+		prompt.WriteString("【点对点席间质询 / 转交】来自 `" + in.FromRole + "` 席位的方案/意见如下，请你（`" + in.ToRole + "`）直接针对性地回应、交叉质疑或完善：\n\n")
 	} else {
 		prompt.WriteString("[Direct Seat-to-Seat Handoff] Message from `" + in.FromRole + "` to `" + in.ToRole + "`. Respond, challenge, or refine directly:\n\n")
 	}

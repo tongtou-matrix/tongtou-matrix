@@ -22,7 +22,7 @@ export function createLineupController(ctx, hooks) {
   const button = el('button', 'seg-btn lineup-btn', icon('shield'), btnText);
   button.type = 'button';
   localize(button, 'title', [
-    '查看默认三席分工表、多向盲审工作流或一键切换黄金阵容',
+    '查看默认三席分工表、多向盲审工作流或一键切换推荐阵容',
     'Inspect Trio division-of-labor, multi-seat blind review workflow, or apply lineup presets'
   ]);
 
@@ -44,10 +44,10 @@ export function createLineupController(ctx, hooks) {
     locked = Boolean(isLocked);
     button.disabled = locked;
     if (locked) {
-      button.title = t('任务运行中已硬件锁定席位模型，停稳后可切换阵容', 'Seats locked during active run; stop first to switch lineup');
+      button.title = t('任务运行中已硬件锁定席位模型，待本轮结束后可切换阵容', 'Seats locked during active run; stop first to switch lineup');
     } else {
       localize(button, 'title', [
-        '查看默认三席分工表、多向盲审工作流或一键切换黄金阵容',
+        '查看默认三席分工表、多向盲审工作流或一键切换推荐阵容',
         'Inspect Trio division-of-labor, multi-seat blind review workflow, or apply lineup presets'
       ]);
     }
@@ -113,8 +113,8 @@ export function createLineupController(ctx, hooks) {
       const cur = sc[ch.role] || {};
       const m = ctx.models.find(x => x.route === cur.route);
       const toolTag = m?.has_local_tools
-        ? t('本机 CLI 工具读写', 'Local CLI Tools')
-        : t('云端只读军师 API', 'Cloud Advisory API');
+        ? t('本机 CLI · 受控读写', 'Local CLI · Controlled R/W')
+        : t('云端只读审查 API', 'Cloud Read-Only Advisory API');
       return el('div', 'lineup-charter-item',
         el('div', 'lineup-charter-head',
           el('strong', '', [ch.position_zh + ' — ' + ch.title_zh, ch.position_en + ' — ' + ch.title_en]),
@@ -129,11 +129,11 @@ export function createLineupController(ctx, hooks) {
     ));
 
     const ruleBox = el('div', 'lineup-rules-box',
-      el('strong', '', ['三态换模防乱套门禁（可视化 + 终端通用）', '3-State Mid-Task Switching Gate']),
+      el('strong', '', ['三态模型切换门禁（可视化 + 终端通用）', '3-State Mid-Task Switching Gate']),
       el('p', 'xs', [
-        '🔴 运行吐字中 / 多向互审在途：硬件级锁定下拉框，严禁在途换模型（防证据链与会话串号，需先点停止）；\n' +
+        '🔴 流式执行中 / 多向互审在途：硬件级锁定下拉框，禁止在途切换模型（防止证据链与会话串号，需先停止当前回合）；\n' +
         '🟢 回合空闲 · 同厂升降档（如 AGY Neon 升 Carbon）：随时可切，100% 继承上下文记忆；\n' +
-        '🟡 回合空闲 · 跨厂应急换将（如某家额度耗尽换另一家）：自动重验异源防自审、预置 sha256_16 交接单防失忆，并记入防篡改审计账本。',
+        '🟡 回合空闲 · 跨厂切换席位（如某厂商额度耗尽切换他厂）：自动复核异源独立性（防范同源伪独立审查）、预置 sha256_16 交接简报保持上下文连续，并记入防篡改审计账本。',
         '🔴 Active Streaming / Converge: Dropdowns hardware-locked; stop active turn first.\n' +
         '🟢 Idle · Same-Vendor Tier Shift: Seamless warm context inheritance.\n' +
         '🟡 Idle · Cross-Vendor Swap: Re-verifies independence, stages sha256_16 handoff brief, and logs SEAT_SWAP in audit chain.'
@@ -142,13 +142,13 @@ export function createLineupController(ctx, hooks) {
 
     const card = el('div', 'lineup-modal-card',
       el('div', 'lineup-modal-header',
-        el('h3', '', ['一窗三屏 · 席位分工总表与黄金阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
+        el('h3', '', ['一窗三屏 · 席位分工总表与推荐阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
         closeBtn),
-      el('div', 'lineup-section-title', ['一、一键黄金阵容预设', '1. Golden Lineup Presets']),
+      el('div', 'lineup-section-title', ['一、一键推荐阵容预设', '1. Recommended Lineup Presets']),
       el('div', 'lineup-preset-list', ...presetCards),
       el('div', 'lineup-section-title', ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor']),
       el('div', 'lineup-charter-list', ...charterRows),
-      el('div', 'lineup-section-title', ['三、多向盲审闭环与换模规矩', '3. Multi-Seat Blind Review & Switching Gate']),
+      el('div', 'lineup-section-title', ['三、多向盲审闭环与切换门禁', '3. Multi-Seat Blind Review & Switching Gate']),
       el('div', 'lineup-wf-list', ...wfItems),
       ruleBox
     );

@@ -54,9 +54,9 @@ func defaultRoleCharters() []seatRoleCharter {
 	return []seatRoleCharter{
 		{
 			Role: "lead", PositionZH: "左席", PositionEN: "Left Pane",
-			TitleZH: "牵头统帅 · 前端主写 · Lead", TitleEN: "Lead Coordinator · Frontend Writer",
+			TitleZH: "牵头统筹 · 前端主写 · Lead", TitleEN: "Lead Coordinator · Frontend Writer",
 			DefaultRoute: "cli:agy", DefaultModel: "gemini-4-neon", DefaultEffort: "high",
-			DefaultDutyZH:   "AGY 统筹拆步与前端交互/视觉主写（严格单写手互斥）：召集多向总线对读、消解分歧签发口径 A sha256_16 定盘综合稿、60% 自动压缩（疑难攻坚可同厂升档 Carbon High）。",
+			DefaultDutyZH:   "AGY 统筹拆步与前端交互/视觉主写（严格单写手互斥）：召集多向总线对读、消解分歧签发口径 A sha256_16 定盘综合稿、达 60% 自动压缩（高难度任务可同厂升档 Carbon High）。",
 			DefaultDutyEN:   "AGY Lead Coordinator & Frontend UI/UX Single-Writer (strict mutex): task decomposition, multi-directional bus orchestration, Caliber-A sha256_16 synthesis, 60% auto-compact.",
 			UniversalDutyZH: "全局统筹与分步拆解、前端交互主写（严格单写手互斥）、召集多向交叉质询、汇总消解全部分歧并产出口径 A sha256_16 定盘综合稿。",
 			UniversalDutyEN: "Task decomposition, frontend single-writer edits, multi-directional orchestration, conflict resolution, and Caliber-A sha256_16 synthesis.",
@@ -65,39 +65,39 @@ func defaultRoleCharters() []seatRoleCharter {
 			Role: "deputy_a", PositionZH: "右上席", PositionEN: "Right-Top Pane",
 			TitleZH: "架构与边界复审 · 审席 A", TitleEN: "Architecture & Boundary · Critic A",
 			DefaultRoute: "cli:grok", DefaultModel: "grok-4.7", DefaultEffort: "medium",
-			DefaultDutyZH:   "Grok 4.7 (medium) 架构与边界复审官：独立盲审、挑架构与协议漏洞、交叉质询签票、300k 水位管控（无论谁主写均参与异源双审）。",
-			DefaultDutyEN:   "Grok 4.7 (medium) Architecture & Boundary Reviewer: independent blind review, architecture/protocol flaw hunting, cross-examination & voting, 300k context watermark (always joins cross-vendor dual review).",
-			UniversalDutyZH: "异源跨厂独立盲审，重点挑出架构缺陷、协议边界漏洞与过度设计，开展交叉质询并投 ACCEPT/CONTEST 票（无论谁主写均参与异源双审）。",
+			DefaultDutyZH:   "Grok 4.7 (medium) 架构与边界复审官：独立盲审、排查架构与协议边界缺陷、交叉质询表决、300k 水位监测（无论哪席主写均参与异源双审）。",
+			DefaultDutyEN:   "Grok 4.7 (medium) Architecture & Boundary Reviewer: independent blind review, architecture/protocol defect detection, cross-examination & voting, 300k context watermark (always joins cross-vendor dual review).",
+			UniversalDutyZH: "异源跨厂独立盲审，聚焦排查架构缺陷、协议边界漏洞与过度设计，开展交叉质询并投 ACCEPT/CONTEST 票（无论哪席主写均参与异源双审）。",
 			UniversalDutyEN: "Cross-vendor blind architecture critique, protocol boundary checks, cross-examination, and ACCEPT/CONTEST voting across every slice.",
 		},
 		{
 			Role: "deputy_b", PositionZH: "右下席", PositionEN: "Right-Bottom Pane",
-			TitleZH: "后端主写与攻防复审 · 审席 B", TitleEN: "Backend Writer & Security Critic · Reviewer B",
+			TitleZH: "后端主写与安全复审 · 审席 B", TitleEN: "Backend Writer & Security Critic · Reviewer B",
 			DefaultRoute: "cli:codex", DefaultModel: "gpt-6.3-astra", DefaultEffort: "high",
-			DefaultDutyZH:   "Codex GPT-6.3-Astra (high) 后端底层算法/竞态边界主写（接棒单写手互斥施工）与冷眼攻防安全复审、单测竞态穿透、3× 缓存基线与收口重置（前端改动时双审挑刺，后端主写时由 AGY + Grok 双审）。",
-			DefaultDutyEN:   "Codex GPT-6.3-Astra (high) Backend Core/Race Single-Writer (mutex handoff) & cold-eye security/race reviewer, 3x cache baseline & post-slice reset (co-reviews frontend edits; AGY + Grok dual-review backend writes).",
-			UniversalDutyZH: "具备本机 CLI 工具时可接棒后端底层算法/竞态边界单写手施工并做冷眼攻防安全与单测竞态穿透审查；若配置为纯云端 API 则自动锁定为纯代码与安全审查军师。",
-			UniversalDutyEN: "Backend core/race single-writer + cold-eye security/race audit when backed by a local CLI; locked to advisory code/security review when backed by a cloud API.",
+			DefaultDutyZH:   "Codex GPT-6.3-Astra (high) 后端核心算法与并发边界主写（单写手互斥接棒）及独立安全复审、竞态测试验证、3× 缓存基线提醒与收口重置（前端改动时参与交叉质疑，后端主写时由 AGY + Grok 双审）。",
+			DefaultDutyEN:   "Codex GPT-6.3-Astra (high) Backend Core/Race Single-Writer (mutex handoff) & independent security/race reviewer, 3x cache baseline advisory & post-slice reset (co-reviews frontend edits; AGY + Grok dual-review backend writes).",
+			UniversalDutyZH: "具备本机 CLI 工具时可接棒后端核心算法与并发边界单写手实现，并承担安全边界与竞态验证复审；若配置为纯云端 API 则自动锁定为纯代码与安全审查席位。",
+			UniversalDutyEN: "Backend core/race single-writer + independent security/race audit when backed by a local CLI; locked to read-only code/security review when backed by a cloud API.",
 		},
 		{
-			Role: "blade", PositionZH: "左上下第 4 屏", PositionEN: "4th Challenger Pane",
-			TitleZH: "冷眼刀刃 · 第 4 屏", TitleEN: "Cold-Eye Blade · 4th Pane",
+			Role: "blade", PositionZH: "左下扩展屏", PositionEN: "Left-Bottom Extension",
+			TitleZH: "规划与独立终审", TitleEN: "Planning & Independent Audit",
 			DefaultRoute: "cli:agy-claude", DefaultModel: "claude-sonnet-5-5", DefaultEffort: "medium",
-			DefaultDutyZH:   "Claude Sonnet 5.5 / Opus 5.5 冷眼刀刃（默认复用 AGY 内置额度）：顶层 Plan 首稿、极端疑难架构与发版安全终审按需唤起，喂浓缩上下文一枪成稿。",
-			DefaultDutyEN:   "Claude Sonnet 5.5 / Opus 5.5 Cold-Eye Blade (AGY built-in quota): invoked on demand for top-level Plans, extreme architecture deadlocks, and final release security sign-off.",
-			UniversalDutyZH: "平时休眠省额度；仅在顶层 Plan 首稿、极端疑难架构与发版安全终审时按需唤起。",
-			UniversalDutyEN: "Dormant by default to save quota; invoked on demand for top-level Plans, extreme architecture deadlocks, and final release security sign-off.",
+			DefaultDutyZH:   "Claude Sonnet 5.5 / Opus 5.5 独立终审专席（默认复用 AGY 内置额度）：顶层方案首稿、复杂架构难题与发版安全终审按需唤起，以精炼上下文单次成稿。",
+			DefaultDutyEN:   "Claude Sonnet 5.5 / Opus 5.5 Independent Audit Seat (AGY built-in quota): invoked on demand for top-level Plans, complex architecture reviews, and final release security sign-off using concise context in a single pass.",
+			UniversalDutyZH: "默认休眠以节省额度；仅在顶层方案首稿、复杂架构难题与发版安全终审时按需唤起。",
+			UniversalDutyEN: "Dormant by default to conserve quota; invoked on demand for top-level Plans, complex architecture reviews, and final release security sign-off.",
 		},
 	}
 }
 
 func defaultWorkflowSpec() []workflowStepSpec {
 	return []workflowStepSpec{
-		{Step: 1, NameZH: "① 规划与独立盲写", NameEN: "① Plan & Blind Draft", DescZH: "主写席统帅定边界（大任务自动拆步），各席独立产出首轮方案，防互相抄袭锚定。", DescEN: "Lead defines scope; all seats draft independently without anchoring."},
-		{Step: 2, NameZH: "② 多人多向互审", NameEN: "② All-to-All Cross-Exam", DescZH: "通过 pkg/protocol 信封总线全员交叉挑刺架构与安全漏洞（支持点对点转交施工）。", DescEN: "Multi-directional critique over pkg/protocol envelopes plus targeted handoffs."},
-		{Step: 3, NameZH: "③ 分歧归零定盘", NameEN: "③ Zero-Conflict Synthesis", DescZH: "分歧同轮续商直至阻塞归零，严禁求同存异或抛选择题，由主写席产出综合定盘稿。", DescEN: "Same-turn re-negotiation until blockers=0; Lead writes unified synthesis."},
-		{Step: 4, NameZH: "④ 口径 A 指纹签批", NameEN: "④ Caliber-A sha256_16 Vote", DescZH: "全席对同一份 sha256_16 指纹实名签 ACCEPT (BLOCKERS: 0)，拦截同厂伪互审。", DescEN: "Every seat votes ACCEPT (BLOCKERS: 0) on identical sha256_16 digest."},
-		{Step: 5, NameZH: "⑤ 收口重置与按需封存", NameEN: "⑤ Slice Reset & On-Demand Seal", DescZH: "全票通过后自动收口并重置副席（主写席过 60% 自动压缩）；按需点击「封存证明」签发 Ed25519 离线证据包。", DescEN: "Auto-closes slice and resets deputies (Lead auto-compacts >=60%); click Seal Proof on demand to emit an Ed25519 evidence pack."},
+		{Step: 1, NameZH: "① 规划与独立盲写", NameEN: "① Plan & Blind Draft", DescZH: "主写席统筹界定范围（大任务自动分步），各席独立产出首轮方案，避免首轮思路趋同与相互锚定。", DescEN: "Lead defines scope; all seats draft independently without anchoring."},
+		{Step: 2, NameZH: "② 多人多向互审", NameEN: "② All-to-All Cross-Exam", DescZH: "通过 pkg/protocol 信封总线全员交叉质疑架构与安全漏洞（支持点对点任务转交）。", DescEN: "Multi-directional critique over pkg/protocol envelopes plus targeted handoffs."},
+		{Step: 3, NameZH: "③ 分歧归零定盘", NameEN: "③ Zero-Conflict Synthesis", DescZH: "分歧同轮续商直至阻塞归零，严禁搁置分歧或向用户抛选择题，由主写席产出综合定盘稿。", DescEN: "Same-turn re-negotiation until blockers=0; Lead writes unified synthesis."},
+		{Step: 4, NameZH: "④ 口径 A 指纹签批", NameEN: "④ Caliber-A sha256_16 Vote", DescZH: "全席对同一份 sha256_16 指纹实名签 ACCEPT (BLOCKERS: 0)，拦截同源伪独立审查。", DescEN: "Every seat votes ACCEPT (BLOCKERS: 0) on identical sha256_16 digest."},
+		{Step: 5, NameZH: "⑤ 收口重置与按需封存", NameEN: "⑤ Slice Reset & On-Demand Seal", DescZH: "全票通过后自动收口并重置审席（主写席达 60% 自动压缩）；按需点击「封存证明」签发 Ed25519 离线证据包。", DescEN: "Auto-closes slice and resets deputies (Lead auto-compacts >=60%); click Seal Proof on demand to emit an Ed25519 evidence pack."},
 	}
 }
 
@@ -112,25 +112,25 @@ func annotateModelCapabilities(m *studioModel) {
 		m.RoleTagZH, m.RoleTagEN = "★ 默认右上架构复审", "★ Default Arch Critic"
 	case "cli:codex", "api:openai":
 		m.RecommendedRoles = []string{"deputy_b", "lead"}
-		m.RoleTagZH, m.RoleTagEN = "★ 默认右下后端/攻防", "★ Default Backend/Sec"
+		m.RoleTagZH, m.RoleTagEN = "★ 默认右下后端/安全", "★ Default Backend/Sec"
 	case "cli:agy-claude":
 		m.RecommendedRoles = []string{"blade", "deputy_a"}
-		m.RoleTagZH, m.RoleTagEN = "★ 默认第4屏冷眼刀刃", "★ Default 4th Blade"
+		m.RoleTagZH, m.RoleTagEN = "★ 默认扩展终审专席", "★ Default Extension Audit"
 	case "cli:claude", "api:anthropic":
 		m.RecommendedRoles = []string{"blade", "lead", "deputy_b"}
-		m.RoleTagZH, m.RoleTagEN = "★ Plan/统帅/编码", "★ Plan/Lead/Code"
+		m.RoleTagZH, m.RoleTagEN = "★ 规划/统筹/编码", "★ Plan/Lead/Code"
 	case "cli:qwen", "sub:qwen-coding", "api:qwen":
 		m.RecommendedRoles = []string{"deputy_b", "lead"}
-		m.RoleTagZH, m.RoleTagEN = "★ 编码/统帅适配", "★ Code/Lead Fit"
+		m.RoleTagZH, m.RoleTagEN = "★ 编码/统筹适配", "★ Code/Lead Fit"
 	case "cli:kimi", "sub:kimi-coding", "api:kimi":
 		m.RecommendedRoles = []string{"deputy_a", "lead"}
-		m.RoleTagZH, m.RoleTagEN = "★ 长文架构/统帅", "★ Long-Ctx Arch/Lead"
+		m.RoleTagZH, m.RoleTagEN = "★ 长文架构/统筹", "★ Long-Ctx Arch/Lead"
 	case "api:deepseek":
 		m.RecommendedRoles = []string{"deputy_a", "blade"}
 		m.RoleTagZH, m.RoleTagEN = "★ 深度推理复审", "★ Deep Reasoning Critic"
 	case "cli:gemini", "api:gemini":
 		m.RecommendedRoles = []string{"deputy_a", "lead"}
-		m.RoleTagZH, m.RoleTagEN = "★ 架构/统帅适配", "★ Arch/Lead Fit"
+		m.RoleTagZH, m.RoleTagEN = "★ 架构/统筹适配", "★ Arch/Lead Fit"
 	case "sub:glm-coding", "api:glm", "sub:minimax-coding", "api:minimax", "sub:doubao-coding", "api:doubao":
 		m.RecommendedRoles = []string{"deputy_b", "deputy_a"}
 		m.RoleTagZH, m.RoleTagEN = "★ 编码与交叉复审", "★ Code & Cross-Review"
@@ -156,8 +156,8 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 		ID:      "flagship_default",
 		BadgeZH: "🏆 官方默认旗舰三席（AGY + Grok + Codex）",
 		BadgeEN: "🏆 Default Flagship Trio (AGY + Grok + Codex)",
-		DescZH:  "内置默认三席位置、前后端单写手互斥分工表与五步工作流：左 AGY 统筹/前端主写 + 右上 Grok 4.7 架构复审 + 右下 Codex 后端/攻防 + 第4屏 Claude 冷眼刀刃。",
-		DescEN:  "Canonical Trio positions, frontend/backend single-writer charter, and 5-step workflow: Left AGY Lead/Frontend + Right-Top Grok 4.7 Arch + Right-Bottom Codex Backend/Sec + 4th Blade Claude.",
+		DescZH:  "内置默认三席位置、前后端单写手互斥分工表与五步工作流：左席 AGY 统筹与前端主写 + 右上 Grok 4.7 架构复审 + 右下 Codex 后端与安全验证 + 左下扩展屏 Claude 规划与独立终审。",
+		DescEN:  "Canonical Trio positions, frontend/backend single-writer charter, and 5-step workflow: Left AGY Lead/Frontend + Right-Top Grok 4.7 Arch + Right-Bottom Codex Backend/Sec + Left-Bottom Ext. Claude Plan/Audit.",
 		Default: true,
 		Ready:   isReady("cli:agy", "cli:grok", "cli:codex"),
 		Seats: []lineupPresetSeat{
@@ -199,7 +199,7 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 		ID:      "auto_ready",
 		BadgeZH: "⚡ 本机已装就绪三厂最优组",
 		BadgeEN: "⚡ Best Ready 3-Vendor Local Lineup",
-		DescZH:  "自动扫描本机已安装/已配好密钥的模型，按「统帅 + 架构复审 + 编码安全」凑齐三家异源独立阵容。",
+		DescZH:  "自动扫描本机已安装或已配置密钥的模型，按「统筹协调 + 架构复审 + 编码安全」组合三家异源独立阵容。",
 		DescEN:  "Automatically pairs your ready CLIs/keys across 3 distinct vendors into Lead + Arch Critic + Code/Sec.",
 		Ready:   byRoute[sLead.Route].Ready && byRoute[sDepA.Route].Ready && byRoute[sDepB.Route].Ready,
 		Seats: []lineupPresetSeat{
@@ -224,7 +224,7 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 		ID:      "cn_direct",
 		BadgeZH: "🇨🇳 国内直连三厂高性价比组",
 		BadgeEN: "🇨🇳 Domestic Direct 3-Vendor Lineup",
-		DescZH:  "左 Qwen/Kimi CLI 本机工具牵头 + 右上 DeepSeek-R1 深度推理审架构 + 右下 GLM-5.1 Coding 编码安全审查。",
+		DescZH:  "左席 Qwen/Kimi CLI 本机工具牵头 + 右上 DeepSeek-R1 深度推理架构复审 + 右下 GLM-5.1 Coding 编码安全审查。",
 		DescEN:  "Qwen/Kimi CLI Lead + DeepSeek-R1 Architecture Reasoning + GLM-5.1 Coding Security Reviewer.",
 		Ready:   isReady(cnLead, cnDepA, cnDepB),
 		Seats: []lineupPresetSeat{
@@ -329,7 +329,7 @@ func (a *webApp) serveSeatSwap(w http.ResponseWriter, r *http.Request) {
 	}
 	capWarningZH, capWarningEN := "", ""
 	if in.Role == "lead" && in.Permission == "workspace" && !toM.HasLocalTools {
-		capWarningZH = "提示：新选左席为纯云端 API（无本机改文件手脚），建议改代码任务左席选用本机 CLI（如 AGY / Claude / Codex），或切换为只读讨论模式。"
+		capWarningZH = "提示：新选左席为纯云端 API（无本机文件读写能力），建议代码修改任务左席选用本机 CLI（如 AGY / Claude / Codex），或切换为只读讨论模式。"
 		capWarningEN = "Note: Selected Lead is a cloud API without local file tools; use a local CLI for workspace edits or switch to read-only mode."
 	}
 	// State 2: Same-vendor / same-route tier shift (e.g. AGY Neon -> Carbon)
@@ -368,7 +368,7 @@ func (a *webApp) serveSeatSwap(w http.ResponseWriter, r *http.Request) {
 		"has_local_tools":    toM.HasLocalTools,
 		"warning_zh":         capWarningZH,
 		"warning_en":         capWarningEN,
-		"message_zh":         fmt.Sprintf("席位换将完成：%s → %s（已自动预置交接简报并记入审计链）", fromM.Label, toM.Label),
+		"message_zh":         fmt.Sprintf("席位切换完成：%s → %s（已自动预置交接简报并记入审计链）", fromM.Label, toM.Label),
 		"message_en":         fmt.Sprintf("Seat swapped: %s → %s (handoff brief staged & recorded in audit chain)", fromM.Label, toM.Label),
 	})
 }

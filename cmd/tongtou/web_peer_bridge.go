@@ -168,7 +168,7 @@ func (b *peerBridgeSession) augmentLeadSpec(listenAddr string, spec *seatExecSpe
 		if b.locale == "zh-CN" {
 			guide := fmt.Sprintf(
 				"\n【一窗三屏多向直通总线（在席队友：%s）】\n"+
-					"1. 普通单人问答：你直接自然作答即可，不要打扰其他屏，也不要背诵席位分工口号。\n"+
+					"1. 普通单席问答：直接自然作答即可，仅响应当前席位，勿背诵席位分工口号。\n"+
 					"2. 打招呼或跨席对话：直接执行 `%q peer \"<自然对话内容>\"`（单发某席加 `--to lead|deputy_a|deputy_b|blade`），对端分屏会实时亮起并将真实回复原路返回给你。\n"+
 					"3. 你负责牵头或推进三人小组任务/审查：直接按一窗三屏工作流推进——① 先通过 `%q peer \"<不带自身倾向的无选项中立题面>\"` 让队友背靠背独立盲审取证；② 对比三方结论，如有分歧或漏项，同轮再次执行 `%q peer` 交叉质询核实直至阻塞分歧归零（绝不求同存异或向用户抛选择题）；③ 输出定盘结果或落地执行。",
 				peersDesc, exe, exe, exe,

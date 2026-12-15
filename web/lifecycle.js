@@ -26,7 +26,7 @@ export function createLifecycleController({
     decomposeBtn,
     'title',
     [
-      '把复杂大任务自动拆为 3–5 个顺序子步骤：每步收口自动给两个审席清屏重置(/new)，主写席满 60% 自动压缩',
+      '将复杂大任务自动拆分为 3–5 个顺序子步骤：每步收口自动重置两审席上下文(/new)，主写席达 60% 自动压缩',
       'Auto-split large task into sequential steps with post-step deputy /new reset and 60% Lead compaction'
     ]
   );
@@ -74,7 +74,7 @@ export function createLifecycleController({
       closeStepBtn.type = 'button';
       closeStepBtn.disabled = closingStep;
       localize(closeStepBtn, 'title', [
-        '封印本步 sha256_16 交接单，给两个审席清屏重置(/new)，满 60% 自动压缩主写席并推进下一步',
+        '封印本步 sha256_16 交接单，重置两审席上下文(/new)，主写席达 60% 自动压缩并推进下一步',
         'Seal sha256_16 handoff, reset deputy sessions (/new), compact Lead if >=60%, and advance step'
       ]);
       closeStepBtn.onclick = () => closeCurrentStep(false);
@@ -88,7 +88,7 @@ export function createLifecycleController({
 
     stepBar.replaceChildren(
       el('span', 'step-decomp-label', [
-        `分步拆刀 (${doneCount}/${steps.length})`,
+        `分步执行 (${doneCount}/${steps.length})`,
         `Steps (${doneCount}/${steps.length})`
       ]),
       chips,
@@ -159,7 +159,7 @@ export function createLifecycleController({
       }
       update(res.lifecycle);
       notify([
-        `已拆解为 ${res.steps?.length || 0} 个子步骤，点顶部“执行第 1 步”即可逐刀推进`,
+        `已拆解为 ${res.steps?.length || 0} 个子步骤，点击顶部“执行第 1 步”即可按序推进`,
         `Decomposed into ${res.steps?.length || 0} steps. Click "Run Step 1" above`
       ]);
     } catch (err) {

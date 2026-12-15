@@ -1,10 +1,10 @@
 import { el, icon, t } from './api.js';
 
 export const SEAT_SPECS = [
-  { role: 'lead', accent: 'lead', short: ['主写席', 'Lead'], title: ['主写席 · 统筹/前端', 'Lead · Frontend'], hint: ['单聊直答 + 统筹拆步/前端主写与三席盲审定盘', 'Direct chat + lead coordination, frontend edits & 3-seat convergence'] },
-  { role: 'deputy_a', accent: 'deputy-a', short: ['审席 A', 'Deputy A'], title: ['审席 A · 架构复审', 'Deputy A · Arch'], hint: ['可单独直聊，亦可独立盲审挑架构与协议漏洞', 'Direct chat or independent architecture & protocol blind review'] },
-  { role: 'deputy_b', accent: 'deputy-b', short: ['审席 B', 'Deputy B'], title: ['审席 B · 后端/攻防', 'Deputy B · Backend & Sec'], hint: ['可单独直聊写后端核心，亦可接冷眼攻防与竞态复审', 'Direct backend coding or cold-eye security & race audit'] },
-  { role: 'blade', accent: 'blade', short: ['第 4 屏', '4th Blade'], title: ['第 4 屏 · 冷眼刀刃', '4th Blade'], hint: ['顶层 Plan 首稿、极端疑难架构与发版安全终审按需唤起', 'On-demand top-level Plan, hard architecture & release security blade'] }
+  { role: 'lead', accent: 'lead', short: ['主写席', 'Lead'], title: ['主写席 · 统筹/前端', 'Lead · Frontend'], hint: ['单席直答 + 统筹拆步/前端主写与三席盲审定盘', 'Direct chat + lead coordination, frontend edits & 3-seat convergence'] },
+  { role: 'deputy_a', accent: 'deputy-a', short: ['审席 A', 'Deputy A'], title: ['审席 A · 架构复审', 'Deputy A · Arch'], hint: ['支持单席直答，亦可独立盲审排查架构与协议漏洞', 'Direct chat or independent architecture & protocol blind review'] },
+  { role: 'deputy_b', accent: 'deputy-b', short: ['审席 B', 'Deputy B'], title: ['审席 B · 后端/安全', 'Deputy B · Backend & Sec'], hint: ['支持单席直答编写后端核心，亦可承担安全边界与竞态复审', 'Direct backend coding or independent security & race audit'] },
+  { role: 'blade', accent: 'blade', short: ['扩展屏', 'Extension'], title: ['左下扩展屏 · 规划与独立终审', 'Left-Bottom Extension · Planning & Independent Audit'], hint: ['顶层方案首稿、复杂架构难题与发版安全终审按需唤起', 'On-demand top-level Plan, complex architecture & release security audit'] }
 ];
 
 const SOLO_CARDS = [
@@ -28,8 +28,8 @@ const SOLO_CARDS = [
 const WORKFLOW_CARDS = [
   {
     icon: 'zap',
-    title: ['三席打招呼与直通连通性自检', '3-Seat Live Greeting & Mesh Check'],
-    prompt: ['你和右上、右下两位搭档打个招呼，确认三席直通正常。', 'Say hello to your two teammate panes and confirm live 3-seat mesh connectivity.']
+    title: ['三席连通性自检与协同握手', '3-Seat Live Handshake & Mesh Check'],
+    prompt: ['请向右上、右下两位协同席位发起连通性握手，确认三席直通正常。', 'Perform a live handshake with your two teammate panes and confirm 3-seat mesh connectivity.']
   },
   {
     icon: 'git',
@@ -38,8 +38,8 @@ const WORKFLOW_CARDS = [
   },
   {
     icon: 'shield',
-    title: ['当前工作区改动跨厂联合挑刺', 'Cross-Vendor Audit of Workspace Changes'],
-    prompt: ['你们三一起检查当前工作区的未提交 Git 代码改动：查逻辑缺陷、边界漏判与安全隐患，消解分歧后给出最终修改清单。', 'Work together across all 3 seats to review uncommitted Git changes for bugs, edge cases, and security risks.']
+    title: ['当前工作区改动跨厂联合审查', 'Cross-Vendor Audit of Workspace Changes'],
+    prompt: ['请三席协同审查当前工作区的未提交 Git 代码改动：排查逻辑缺陷、边界漏判与安全隐患，消解分歧后给出最终修改清单。', 'Work together across all 3 seats to review uncommitted Git changes for bugs, edge cases, and security risks.']
   }
 ];
 
@@ -75,7 +75,7 @@ export function renderPaneWelcome({ role, mode, ctx, seatConfig, lineup, paneUI,
             `单屏专注模式 · 当前模型：${curLabel} · ⌘+/- 字号缩放 · ↑ 历史指令`,
             `Solo Focus Mode · Active Model: ${curLabel} · ⌘+/- Zoom · ↑ History`
           ])),
-        el('h2', 'welcome-heading', ['单屏专注工作台 · 原汁原味极速直连', 'Solo Focus Workbench · Authentic Direct Stream']),
+        el('h2', 'welcome-heading', ['单屏专注工作台 · 原生低延迟直连', 'Solo Focus Workbench · Native Direct Stream']),
         el('p', 'pane-empty-hint', [
           '直连单一模型极速问答与编码；需要跨厂交叉盲审与三人小组协同推进时，点击顶部「⊞ 一窗三屏」即可无缝切换。',
           'Direct single-model low-latency stream; switch to "⊞ 3-Pane Trio" anytime for cross-vendor blind review & team workflow.'

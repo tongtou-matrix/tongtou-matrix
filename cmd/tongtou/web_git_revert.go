@@ -122,7 +122,7 @@ func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.studio.hasActiveRun("") {
-		http.Error(w, "任务正在运行中，为防止读写冲突请先等待停稳或点击停止后再撤销文件修改 / Active run in progress; stop seats before reverting files", http.StatusConflict)
+		http.Error(w, "任务正在运行中，为防止并发写入冲突请先等待当前回合完成或点击停止后再撤销文件修改 / Active run in progress; stop seats before reverting files", http.StatusConflict)
 		return
 	}
 	var workDir string

@@ -215,7 +215,7 @@ async function start() {
   palette = createCommandPalette(() => [
     { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },
     { icon: 'columns', label: ['切换到 一窗三屏 (Trio)', 'Switch to 1-Window 3-Pane (Trio)'], keywords: 'trio 3 pane multi', badge: 'Layout', run: () => wb.applyMode('trio') },
-    { icon: 'layers', label: ['开启 +1 第 4 刀刃专席（2×2 左侧上下分屏）', 'Enable +1 4th Challenger Blade (2×2 Split)'], keywords: 'quad 4th blade claude', badge: 'Layout', run: () => wb.applyMode('quad') },
+    { icon: 'layers', label: ['开启 +1 左下扩展屏（规划与独立终审 · 2×2 分屏）', 'Enable +1 Left-Bottom Extension (Planning & Audit · 2×2 Split)'], keywords: 'quad 4th blade extension claude', badge: 'Layout', run: () => wb.applyMode('quad') },
     { icon: 'solo', label: ['切换到 单屏专注模式 (Solo)', 'Switch to Solo Focus Mode'], keywords: 'solo 1 pane single', badge: 'Layout', run: () => wb.applyMode('solo') },
     { icon: 'play', label: ['立即运行五步协同离线演示', 'Run 5-Step Offline Convergence Demo'], keywords: 'demo simulate converge test', badge: 'Action', run: () => wb.runDemo() },
     { icon: 'shield', label: ['给当前结论加盖 Ed25519 防篡改封条', 'Seal Current Run with Ed25519'], keywords: 'seal pack proof sign', badge: 'Security', run: () => wb.runSeal() },

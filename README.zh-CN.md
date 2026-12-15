@@ -21,9 +21,9 @@
 
 ## 核心亮点
 
-- **一窗三屏 + 第 4 扩展刀刃工作台（`web` · `trio` · `blade`）**：浏览端固定回环端口 `127.0.0.1:17788`（`tongtou web`），终端端原生支持 macOS iTerm2 分屏与 `tmux` 三屏（`tongtou trio`），并可按需调用第 4 扩展刀刃（`tongtou blade`）。支持拖拽分屏比例、席位独立 `⌘+` / `⌘-` / `⌘0` 缩放（同步等比缩放对话内容与底部额度条）、单席精读（`⤢`）、`@席位` 追问、`⇄` 点对点转交、三套主题与 `⌘K` 命令面板。
+- **一窗三屏 + 左下扩展屏工作台（`web` · `trio` · `blade`）**：浏览端固定回环端口 `127.0.0.1:17788`（`tongtou web`），终端端原生支持 macOS iTerm2 分屏与 `tmux` 三屏（`tongtou trio`），并可按需唤起左下扩展屏（`tongtou blade`，规划与独立终审）。支持拖拽分屏比例、席位独立 `⌘+` / `⌘-` / `⌘0` 缩放（同步等比缩放对话内容与底部额度条）、单席精读（`⤢`）、`@席位` 追问、`⇄` 点对点转交、三套主题与 `⌘K` 命令面板。
 - **内置「5 步定盘」收敛开关**：在主写席输入栏开启 **`5步定盘`**，流式全自动走完 **`① 独立盲写 → ② 交叉质询 → ③ 最多 3 轮有界续商收敛 → ④ 全席对同一口径 A sha256_16 投出一致 ACCEPT blockers=0 → ⑤ 全票通过后自动收口并重置审席上下文`**；如需 Ed25519 离线证据包，点击顶部「封存证明」并确认返回包编号。
-- **无损软重置分隔线与缓存 TTL 倒计时**：输入 `/clear` 触发**无损软重置分隔线**——0 Token 清空模型上下文，同时在本地保留上限内（最多保留 50 条会话，合计上限 12 MiB，超限时可能提前淘汰旧会话或旧轮次）保留上方历史对话方便随时回看复盘；Claude 席位内置 **5 分钟提示缓存 TTL 倒计时**（到期前 `3:20` 琥珀色提醒）；主写席过 60% 自动压缩、Grok 盯 300k 水位、Codex 盯 3× 缓存倍率并支持单刀收口重置。
+- **无损软重置分隔线与缓存 TTL 倒计时**：输入 `/clear` 触发**无损软重置分隔线**——0 Token 清空模型上下文，同时在本地保留上限内（最多保留 50 条会话，合计上限 12 MiB，超限时可能提前淘汰旧会话或旧轮次）保留上方历史对话方便随时回看复盘；Claude 席位内置 **5 分钟提示缓存 TTL 倒计时**（到期前 `3:20` 琥珀色提醒）；主写席达 60% 自动压缩、Grok 监测 300k 上下文水位（达 300k 建议收口清屏）、Codex 监测 3× 缓存倍率并支持单步收口重置。
 - **5 大本机官方 CLI 免 Key 直连 + 10 大国内外 API**：自动发现并驱动本机已登录的 **`AGY`、`Claude Code`、`Grok CLI`、`Codex CLI`、`Gemini CLI`**（厂商→型号→档位三级联动 + 热会话续接），同时内置 **DeepSeek、通义千问 Qwen、Kimi、智谱 GLM、MiniMax、豆包 Doubao、OpenAI、Grok API、Gemini API** 与零 Key **本地 Ollama**。
 - **实时 Git Diff 抽屉与安全 `@文件` 上下文**：侧栏直接绑定本地项目目录，实时预览分支与未提交 Diff，或通过 `@文件` 精准附加源码（自动拒绝符号链接越界、`.env` 与私钥）。
 - **自动脱敏、本机 Ed25519 封存与只读 MCP**：出站前自动掩码密钥与本机路径，会话 Key 仅驻留内存；`0600` 会话记录与 SHA-256 哈希链审计账本持久化在 `~/.tongtou`，支持离线可验真 Ed25519 证据包，并一键将只读 stdio MCP 接入 Claude Code、Codex CLI 与 Cursor。
@@ -32,10 +32,10 @@
 
 | 席位位置 | 默认旗舰配置 | 职责分工与上下文防膨胀守则 |
 | --- | --- | --- |
-| **左席 · 主写统帅（Lead）** | `AGY` · `Gemini 4 Neon High` *（疑难可升档 `Carbon High`）* | 全局统筹、任务拆步、**前端 UI / 交互 / 视觉主写**（严格单写手互斥）、口径 A `sha256_16` 综合定盘、60% 自动压缩。 |
-| **右上 · 审席 A（Critic A）** | `Grok 4.7 · medium` *（支持一键升档 `high`/`xhigh`；旧版 CLI 可回退 `grok-4.6`）* | 架构与协议边界独立盲审、交叉质询表决、300k 上下文水位守护。 |
-| **右下 · 主写/审席 B（Builder/Critic B）** | `Codex` · `GPT-6.3-Astra High` | **后端核心算法、并发边界主写与攻防安全验证**（严格单写手接棒互斥）、竞态单测、3× 缓存倍率提醒与单刀收口重置。 |
-| **左下 · 第 4 扩展刀刃（Blade）** | `Claude Sonnet 5.5` / `Opus 5.5` | 默认休眠零消耗；按需唤起执行顶层 Plan 首稿与发版冷眼安全终审（带 5 分钟缓存 TTL 倒计时，`3:20` 琥珀预警）。 |
+| **左席 · 牵头统筹（Lead）** | `AGY` · `Gemini 4 Neon High` *（疑难可升档 `Carbon High`）* | 全局统筹、任务分步、**前端 UI / 交互 / 视觉主写**（严格单写手互斥）、口径 A `sha256_16` 综合定盘、60% 自动压缩。 |
+| **右上 · 审席 A（Critic A）** | `Grok 4.7 · medium` *（支持一键升档 `high`/`xhigh`；旧版 CLI 可回退 `grok-4.6`）* | 架构与协议边界独立盲审、交叉质询表决、300k 上下文水位监测（达线建议收口清屏）。 |
+| **右下 · 主写/审席 B（Builder/Critic B）** | `Codex` · `GPT-6.3-Astra High` | **后端核心算法、并发边界主写与安全复审验证**（严格单写手接棒互斥）、竞态单测、3× 缓存倍率提醒与单步收口重置。 |
+| **左下扩展屏 · 规划与独立终审（Extension）** | `Claude Sonnet 5.5` / `Opus 5.5` | 默认休眠零消耗；按需唤起以精炼上下文单次成稿，执行顶层方案首稿与发版安全终审（带 5 分钟缓存 TTL 倒计时，`3:20` 琥珀预警）。 |
 
 - **通用自定义三席模式**：替换为任意 3 家不同厂商（本机 CLI 或云端 API）即可自动按席位位置与工具能力匹配分工角色，并无缝继承完整五步定盘流程，无需用户写任何脚本。
 - **`grok` CLI 兼容提示**：若旧版本机 `grok` CLI 提示 `grok-4.7` 不可用，执行 `grok update` 升级，或在右上席位下拉菜单切换 `grok-4.6` 即可。
@@ -85,7 +85,7 @@ tongtou transcript status
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | 启动原生 macOS iTerm2 或 `tmux` 一窗三屏工作区（出厂三分屏自检） | 会话结束 / 缺终端后端或席位 CLI |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 多向 `pkg/protocol.Envelope` 通信总线与口径 A `sha256_16` 封印 | 执行成功 / 会话或参数错误 |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] "<题面>"` | 网页多屏会话内 `A ↔ B ↔ C` 实时直通桥接 | 派发成功 / 会话未活跃或参数错误 |
-| `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | 按需唤起第 4 扩展刀刃（Claude Sonnet/Opus 5.5 浓缩喂料专席） | 输出结论 / 路由或喂料错误 |
+| `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | 按需唤起左下扩展屏（Claude Sonnet/Opus 5.5 规划与独立终审专席） | 输出结论 / 路由或输入错误 |
 | `tongtou update [--check] [--source auto\|global\|cn] [--json]` | 国际 + 国内双源 Ed25519 验签原子自升级 | 最新或升级成功 / 验签或下载失败 |
 | `tongtou demo [--json]` | 四项离线密码学与防自审真假验证 | 四项全过 / 任一校验失败 |
 | `tongtou seats [--json]` | 发现 5 款官方 CLI 与 10 款 API/本地预设 | 输出列表 / 参数错误 |

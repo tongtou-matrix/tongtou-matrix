@@ -19,9 +19,9 @@ import (
 const bladeUsage = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort medium|high]
                      [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH]
                      [--worktree DIR] [--out FILE] [--session BUS_SID] [--dry-run] [--json]
-Invoke the on-demand 4th Challenger Blade (Claude specialist) from the terminal ("good steel on the blade edge"):
-  - --mode audit (default): Cold-eye contract/security review using Claude Sonnet 5.5 (medium, slim feed)
-  - --mode plan:            One-shot top-level architecture Plan using Claude Opus 5.5 (medium)
+Invoke the on-demand Left-Bottom Extension Audit Seat (Claude specialist) from the terminal:
+  - --mode audit (default): Independent contract/security audit using Claude Sonnet 5.5 (medium, concise feed)
+  - --mode plan:            Single-pass top-level architecture Plan using Claude Opus 5.5 (medium)
   - --via auto (default):   Prefers AGY built-in Claude quota ('agy'), falling back to standalone 'claude' CLI
   - Slim-feed discipline:   Automatically attaches confined --diff / --file without blind full-repo scans,
                             seals output with Caliber-A sha256_16, and posts verdict to 'tongtou bus' if active.`
@@ -166,7 +166,7 @@ func runBlade(args []string) error {
 		rawBrief = strings.TrimSpace(loaded)
 	}
 	if rawBrief == "" && *attachDiff {
-		rawBrief = "请对所附 Git Diff 执行第 4 屏冷眼复核：重点抓安全边界漏洞、契约漂移、竞态与异常回退隐患，无致命阻塞明确给出 BLOCKERS: 0。"
+		rawBrief = "请对所附 Git Diff 执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 BLOCKERS: 0。"
 	}
 	if rawBrief == "" {
 		return errors.New("provide --prompt, --prompt-file, or --diff")
@@ -191,11 +191,11 @@ func runBlade(args []string) error {
 		}
 	}
 
-	sysPrompt := "【第 4 屏刀刃铁律 · 好钢用在刀刃 · 实事求是严禁盲从】你仅根据用户提供的浓缩材料直击核心，严禁盲扫全仓无关文件或重复跑耗时全量测试；对方案中的安全漏洞、过度设计或逻辑硬伤必须直言不讳指出。"
+	sysPrompt := "【扩展终审专席规范 · 按需唤起 · 实事求是严禁盲从】仅基于提供的精炼上下文直击核心，避免无差别全仓扫描或重复执行耗时全量测试；对方案中的安全漏洞、过度设计或关键缺陷必须直言指出。"
 	if plan.Mode == "plan" {
-		sysPrompt += "\n当前任务为【正式顶层 Plan 首稿】：请一枪成稿输出高内聚低耦合、边界清晰、可分步验证的工程实施方案。"
+		sysPrompt += "\n当前任务为【正式顶层方案首稿】：请以精炼上下文单次成稿，输出高内聚低耦合、边界清晰、可分步验证的工程实施方案。"
 	} else {
-		sysPrompt += "\n当前任务为【冷眼安全与契约终审】：请直列真实缺陷（file:line + 修复建议），末尾明确给出 VERDICT: ACCEPT|CONTEST 与 BLOCKERS: <数量>。"
+		sysPrompt += "\n当前任务为【独立安全与契约终审】：请直列真实缺陷（file:line + 修复建议），末尾明确给出 VERDICT: ACCEPT|CONTEST 与 BLOCKERS: <数量>。"
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)

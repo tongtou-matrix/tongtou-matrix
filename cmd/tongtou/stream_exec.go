@@ -75,9 +75,9 @@ func stripANSI(s string) string {
 func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
 	if zh {
-		base := "【运行环境与原汁原味准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript，也勿派生 invoke_subagent / run_workflow 套娃子代理；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
-			"请完全保持你自身官方客户端原汁原味的自然语气与工程风格，不要自称任何虚构头衔或套用刻板口号。" +
-			"坚持「不要盲从，实事求是的说」：对用户提议与队友观点摆事实讲证据，遇硬伤、矛盾或过度设计直言指出。"
+		base := "【运行环境与原生输出准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript，也勿派生 invoke_subagent / run_workflow 嵌套子代理；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
+			"请保持官方客户端自然、严谨的工程表达风格，不要自称虚构头衔或套用刻板口号。" +
+			"坚持实事求是、反对盲从：对用户提议与同伴观点基于事实与代码证据评估，发现关键缺陷、矛盾或过度设计直言指出。"
 		if mode == "solo" {
 			return base
 		}
@@ -214,7 +214,7 @@ func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error 
 		}
 	case strings.Contains(spec.Prompt, "第二阶") || strings.Contains(spec.Prompt, "Phase 2"):
 		if zh {
-			text = "**[交叉挑刺复核 · " + spec.Role + "]**\n- **已确认共识**：主写席提出的模块化窄接口方向完全成立。\n- **抓出的补充盲区**：一轮草案未显式规定会话落盘的符号链接防护（`O_NOFOLLOW` / `Lstat`）与单文件附件体积上限。\n- **必改修正项**：落盘一律走 `0600` 临时文件原子 `rename`，单文件上下文限制 `48 KiB` 并排除 `.env`/私钥文件。"
+			text = "**[交叉质疑复核 · " + spec.Role + "]**\n- **已确认共识**：主写席提出的模块化窄接口方向完全成立。\n- **识别出的补充盲区**：一轮草案未显式规定会话落盘的符号链接防护（`O_NOFOLLOW` / `Lstat`）与单文件附件体积上限。\n- **必改修正项**：落盘一律走 `0600` 临时文件原子 `rename`，单文件上下文限制 `48 KiB` 并排除 `.env`/私钥文件。"
 		} else {
 			text = "**[Phase-2 Cross-Exam · " + spec.Role + "]**\n- **Confirmed Consensus**: Lead's modular narrow-interface boundary holds.\n- **Gap Caught**: Round-1 draft omitted explicit symlink refusal (`Lstat`) and attachment size caps.\n- **Must-Fix Delta**: Enforce `0600` atomic `rename` on thread persistence and exclude `.env`/key files."
 		}
@@ -232,15 +232,15 @@ func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error 
 		}
 	case spec.Role == "deputy_b":
 		if zh {
-			text = "### 安全与交付验货（右下副席 B）\n\n- **凭据零落盘**：出站前已自动掩码敏感密钥与本机路径；临时 API Key 仅驻留服务内存。\n- **三厂独立性**：左席、右上、右下分属不同厂商时顶部绿灯常亮，消除单一模型幻觉盲区。\n- **防篡改落槌**：定稿后点击顶部 **封存证明** 即可生成本机 Ed25519 数字封条。"
+			text = "### 安全与交付核验（右下审席 B）\n\n- **凭据零落盘**：出站前已自动掩码敏感密钥与本机路径；临时 API Key 仅驻留服务内存。\n- **三厂独立性**：左席、右上、右下分属不同厂商时顶部绿灯常亮，消除单一模型幻觉盲区。\n- **防篡改封存**：定稿后点击顶部 **封存证明** 即可生成本机 Ed25519 数字封条。"
 		} else {
 			text = "### Security & Delivery Audit (Deputy B)\n\n- **Zero Plaintext Disk Keys**: Outbound text is scanned for secrets; session keys live strictly in RAM.\n- **Cross-Vendor Lamp**: Three distinct providers light the green independence indicator.\n- **Ed25519 Seal**: Click **Seal Proof** to stamp key conclusions locally."
 		}
 	default:
 		if zh {
-			text = "### 第 4 刀刃冷眼专席\n\n- **关键追问**：新用户第一次打开页面，能否零学习成本直接看懂并跑通？\n- **裁决**：本机已登录 CLI 自动就位 + 16 大模型随切随用 + `⌘K` 全局命令面板，零摩擦上手。"
+			text = "### 左下扩展屏 · 规划与独立终审\n\n- **关键追问**：新用户首次打开工作台，能否低门槛快速理解并跑通完整流程？\n- **裁决**：本机已登录 CLI 自动就绪 + 16 款模型即选即用 + `⌘K` 全局命令面板，零摩擦上手。"
 		} else {
-			text = "### 4th Blade Challenger\n\n- **Key Question**: Can a first-time developer get value in under 15 seconds?\n- **Verdict**: Auto-bound local CLIs + 16 instant models + `⌘K` palette eliminate setup friction."
+			text = "### Left-Bottom Extension · Planning & Independent Audit\n\n- **Key Question**: Can a first-time developer get value in under 15 seconds?\n- **Verdict**: Auto-bound local CLIs + 16 instant models + `⌘K` palette eliminate setup friction."
 		}
 	}
 	runes := []rune(text)

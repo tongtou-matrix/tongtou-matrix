@@ -420,9 +420,9 @@ func (s *studioState) listThreads() []threadSummary {
 func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole string) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写并完整附在下方（无需重复全仓扫描，直接聚焦对比挑刺；严禁客套附和，严禁求同存异）：\n")
+		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写并完整附在下方（无需重复全仓扫描，直接聚焦对比与交叉质疑；严禁客套附和，严禁搁置分歧）：\n")
 		b.WriteString("1. **已确认共识**：1-2 条各方一致成立的核心结论；\n")
-		b.WriteString("2. **多向质询与抓出的漏洞**：明确点名指出其他席位草案中遗漏的边界、冲突或错误假设；\n")
+		b.WriteString("2. **多向质询与关键缺陷**：明确点名指出其他席位草案中遗漏的边界、冲突或错误假设；\n")
 		b.WriteString("3. **分歧消解修正项**：给出可直接合入最终综合定盘稿的具体修改方案。\n\n")
 		b.WriteString("【原始任务】\n")
 	} else {

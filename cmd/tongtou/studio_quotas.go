@@ -376,8 +376,8 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 		Route:      "cli:grok",
 		BadgeZH:    fmt.Sprintf("会话 %s/300k (%d%%)", grokK, grokPct),
 		BadgeEN:    fmt.Sprintf("Ctx %s/300k (%d%%)", grokK, grokPct),
-		DetailZH:   "Grok CLI 本会话上下文水位（满 300k 或每步定盘收口自动清屏重置）",
-		DetailEN:   "Grok CLI session context watermark (auto-resets at 300k or on slice close)",
+		DetailZH:   "Grok CLI 本会话上下文水位（达 300k 建议收口清屏，每步定盘收口自动重置）",
+		DetailEN:   "Grok CLI session context watermark (reset advised at 300k; auto-resets on slice close)",
 		UsedPctMax: grokPct,
 		Source:     "session_meter",
 	}

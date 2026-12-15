@@ -53,13 +53,6 @@ export function renderPaneWelcome({ role, mode, ctx, seatConfig, lineup, paneUI,
         el('p', 'pane-empty-hint', spec.hint)));
     return;
   }
-  const cliCount = new Set(
-    ctx.models
-      .filter(m => m.group === 'cli' && m.ready)
-      .map(m => (m.name === 'agy-claude' ? 'agy' : m.name))
-  ).size;
-  const totalCount = ctx.models.filter(m => m.group !== 'simulated' && m.name !== 'agy-claude').length;
-
   if (mode === 'solo') {
     const curM = ctx.models.find(x => x.route === seatConfig.lead.route);
     const curLabel = curM ? `${curM.label}${seatConfig.lead.model ? ' · ' + seatConfig.lead.model : ''}` : seatConfig.lead.route;
@@ -106,13 +99,7 @@ export function renderPaneWelcome({ role, mode, ctx, seatConfig, lineup, paneUI,
   paneUI.lead.stream.replaceChildren(
     el('div', 'lead-welcome',
       el('div', 'hero-frame', heroImg),
-      el('div', 'welcome-pill',
-        icon('shield'),
-        el('span', '', [
-          `${cliCount} 个本机 CLI 已就绪 · ${totalCount} 款国内外模型 · 单聊与三席协同天然合一`,
-          `${cliCount} Local CLIs Ready · ${totalCount} Models · Unified Direct Chat & 3-Seat Mesh`
-        ])),
-      el('h2', 'welcome-heading', ['一窗三屏 · 多人多向通信与交叉盲审工作台', '1-Window 3-Pane · Multi-Directional & Cross-Vendor Blind-Review IDE']),
+      el('h2', 'welcome-heading', ['一窗三屏/扩展屏 · 工作台', '1-Window 3-Pane / Extension · Workbench']),
       el('p', 'welcome-manifesto', [
         '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板；多模型盲审交叉验证，层层抑制幻觉、动态校准方向不跑偏，高自动化归零闭环，大幅减少返工与额度浪费。',
         'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots; cross-vendor blind review suppresses hallucinations and dynamically keeps execution on course, cutting rework and token waste.'

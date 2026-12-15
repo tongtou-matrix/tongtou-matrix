@@ -3,13 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
-	"net/http"
 	"os/exec"
-	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +18,9 @@ const (
 	leadAutoCompactThreshold  = 60 // 60% post-slice auto-compact threshold
 	deputyBaselineMultLimit   = 3.0
 	deputyAbsoluteTokenLimit  = 300000
+	claudeCachedBaselineFloor = 74000
+	claudeCacheTTLSec         = 300
+	claudeCacheWarnSec        = 200
 )
 
 type taskStepItem struct {
@@ -32,35 +32,72 @@ type taskStepItem struct {
 }
 
 type threadLifecycle struct {
-	LeadTokens         int             `json:"lead_tokens"`
-	LeadWindow         int             `json:"lead_window"`
-	LeadPct            int             `json:"lead_pct"`
-	LeadCompactions    int             `json:"lead_compactions"`
-	CompactedBrief     string          `json:"compacted_brief,omitempty"`
-	CompactedSHA16     string          `json:"compacted_sha256_16,omitempty"`
-	DeputyABase        int             `json:"deputy_a_base"`
-	DeputyATokens      int             `json:"deputy_a_tokens"`
-	DeputyAMult        float64         `json:"deputy_a_mult"`
-	DeputyAClears      int             `json:"deputy_a_clears"`
-	DeputyBBase        int             `json:"deputy_b_base"`
-	DeputyBTokens      int             `json:"deputy_b_tokens"`
-	DeputyBMult        float64         `json:"deputy_b_mult"`
-	DeputyBClears      int             `json:"deputy_b_clears"`
-	SlicesClosed       int             `json:"slices_closed"`
-	LatestHandoffBrief string          `json:"latest_handoff_brief,omitempty"`
-	LatestHandoffSHA16 string          `json:"latest_handoff_sha256_16,omitempty"`
-	HandoffTurnIdx     int             `json:"handoff_turn_idx,omitempty"`
-	HandoffCleared     map[string]bool `json:"handoff_cleared,omitempty"`
-	Steps              []taskStepItem  `json:"steps,omitempty"`
-	ActiveStep         int             `json:"active_step,omitempty"`
-	LastEvent          string          `json:"last_event,omitempty"`
+	LeadTokens           int             `json:"lead_tokens"`
+	LeadWindow           int             `json:"lead_window"`
+	LeadPct              int             `json:"lead_pct"`
+	LeadCompactions      int             `json:"lead_compactions"`
+	CompactedBrief       string          `json:"compacted_brief,omitempty"`
+	CompactedSHA16       string          `json:"compacted_sha256_16,omitempty"`
+	DeputyABase          int             `json:"deputy_a_base"`
+	DeputyATokens        int             `json:"deputy_a_tokens"`
+	DeputyACachedBase    int             `json:"deputy_a_cached_base,omitempty"`
+	DeputyACached        int             `json:"deputy_a_cached,omitempty"`
+	DeputyAMult          float64         `json:"deputy_a_mult"`
+	DeputyAClears        int             `json:"deputy_a_clears"`
+	DeputyAClearDue3x    bool            `json:"deputy_a_clear_due_3x,omitempty"`
+	DeputyBBase          int             `json:"deputy_b_base"`
+	DeputyBTokens        int             `json:"deputy_b_tokens"`
+	DeputyBCachedBase    int             `json:"deputy_b_cached_base,omitempty"`
+	DeputyBCached        int             `json:"deputy_b_cached,omitempty"`
+	DeputyBMult          float64         `json:"deputy_b_mult"`
+	DeputyBClears        int             `json:"deputy_b_clears"`
+	DeputyBClearDue3x    bool            `json:"deputy_b_clear_due_3x,omitempty"`
+	BladeBase            int             `json:"blade_base,omitempty"`
+	BladeTokens          int             `json:"blade_tokens,omitempty"`
+	BladeCachedBase      int             `json:"blade_cached_base,omitempty"`
+	BladeCached          int             `json:"blade_cached,omitempty"`
+	BladeMult            float64         `json:"blade_mult,omitempty"`
+	BladeClears          int             `json:"blade_clears,omitempty"`
+	BladeClearDue3x      bool            `json:"blade_clear_due_3x,omitempty"`
+	ClaudeLastActiveUnix int64           `json:"claude_last_active_unix,omitempty"`
+	ClaudeCacheTTLSec    int             `json:"claude_cache_ttl_sec"`
+	ClaudeCacheWarnSec   int             `json:"claude_cache_warn_sec"`
+	SlicesClosed         int             `json:"slices_closed"`
+	LatestHandoffBrief   string          `json:"latest_handoff_brief,omitempty"`
+	LatestHandoffSHA16   string          `json:"latest_handoff_sha256_16,omitempty"`
+	HandoffTurnIdx       int             `json:"handoff_turn_idx,omitempty"`
+	HandoffCleared       map[string]bool `json:"handoff_cleared,omitempty"`
+	Steps                []taskStepItem  `json:"steps,omitempty"`
+	ActiveStep           int             `json:"active_step,omitempty"`
+	LastEvent            string          `json:"last_event,omitempty"`
 }
 
 func newDefaultLifecycle() *threadLifecycle {
 	return &threadLifecycle{
-		LeadWindow:  leadEffectiveWindowTokens,
-		DeputyAMult: 1.0,
-		DeputyBMult: 1.0,
+		LeadWindow:         leadEffectiveWindowTokens,
+		DeputyAMult:        1.0,
+		DeputyBMult:        1.0,
+		BladeMult:          1.0,
+		ClaudeCacheTTLSec:  claudeCacheTTLSec,
+		ClaudeCacheWarnSec: claudeCacheWarnSec,
+	}
+}
+
+func ensureLifecycleDefaults(lc *threadLifecycle) {
+	if lc == nil {
+		return
+	}
+	if lc.LeadWindow <= 0 {
+		lc.LeadWindow = leadEffectiveWindowTokens
+	}
+	if lc.ClaudeCacheTTLSec <= 0 {
+		lc.ClaudeCacheTTLSec = claudeCacheTTLSec
+	}
+	if lc.ClaudeCacheWarnSec <= 0 {
+		lc.ClaudeCacheWarnSec = claudeCacheWarnSec
+	}
+	if lc.BladeMult <= 0 {
+		lc.BladeMult = 1.0
 	}
 }
 
@@ -69,6 +106,7 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 		return nil
 	}
 	cp := *lc
+	ensureLifecycleDefaults(&cp)
 	if len(lc.Steps) > 0 {
 		cp.Steps = append([]taskStepItem(nil), lc.Steps...)
 	}
@@ -79,6 +117,15 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 		}
 	}
 	return &cp
+}
+
+func isClaudeSeat(route, model string) bool {
+	r := strings.ToLower(strings.TrimSpace(route))
+	if r == "cli:claude" || r == "cli:agy-claude" || r == "api:anthropic" || r == "sub:claude" {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(m, "claude") || m == "sonnet" || m == "opus" || m == "haiku"
 }
 
 // seatEffectivePermission enforces single-writer safety matching terminal 3-pane discipline:
@@ -113,6 +160,40 @@ func round1(v float64) float64 {
 	return math.Round(v*10) / 10
 }
 
+func updateSeatWatermark(
+	sr threadSeatTurn,
+	effPrompt string,
+	basePtr, toksPtr, cachedBasePtr, cachedPtr *int,
+	multPtr *float64,
+) {
+	toks := sr.Tokens
+	if toks <= 0 {
+		toks = estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, *toksPtr == 0)
+	}
+	if *basePtr <= 0 {
+		*basePtr = max(1800, toks)
+	}
+	if sr.Tokens > 0 {
+		*toksPtr = max(*toksPtr, toks)
+	} else {
+		*toksPtr += toks
+	}
+	if sr.CachedTokens > 0 {
+		if *cachedBasePtr <= 0 || sr.CachedTokens < *cachedBasePtr {
+			*cachedBasePtr = sr.CachedTokens
+		}
+		*cachedPtr = sr.CachedTokens
+		floor := 0
+		if isClaudeSeat(sr.Route, sr.Model) {
+			floor = claudeCachedBaselineFloor
+		}
+		denom := max(*cachedBasePtr, floor)
+		*multPtr = round1(float64(*cachedPtr) / float64(denom))
+		return
+	}
+	*multPtr = round1(float64(*toksPtr) / float64(*basePtr))
+}
+
 func clearRoleSessionsLocked(th *studioThread, rolePrefix string) []string {
 	if th == nil || th.CLISessions == nil {
 		return nil
@@ -144,7 +225,7 @@ func prependLifecycleContext(th *studioThread, role, prompt string) string {
 		pre.WriteString("[Compacted Lead Checkpoint sha256_16=" + lc.CompactedSHA16 + "]\n")
 		pre.WriteString(lc.CompactedBrief + "\n\n")
 	}
-	if lc.LatestHandoffBrief != "" && !lc.HandoffCleared[role] && clearCut < max(1, lc.HandoffTurnIdx) {
+	if lc.LatestHandoffBrief != "" && !lc.HandoffCleared[role] && clearCut <= lc.HandoffTurnIdx {
 		pre.WriteString("[Previous Closed Step Sealed Handoff sha256_16=" + lc.LatestHandoffSHA16 + "]\n")
 		pre.WriteString(lc.LatestHandoffBrief + "\n\n")
 	}
@@ -171,13 +252,15 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 		target.Lifecycle = newDefaultLifecycle()
 	}
 	lc := target.Lifecycle
-	if lc.LeadWindow <= 0 {
-		lc.LeadWindow = leadEffectiveWindowTokens
-	}
+	ensureLifecycleDefaults(lc)
+	nowUnix := time.Now().Unix()
 
 	for _, sr := range results {
 		if sr.Status != "done" {
 			continue
+		}
+		if isClaudeSeat(sr.Route, sr.Model) {
+			lc.ClaudeLastActiveUnix = nowUnix
 		}
 		effPrompt := sr.Prompt
 		if effPrompt == "" {
@@ -192,57 +275,32 @@ func (s *studioState) recordTurnLifecycle(threadID, prompt, pipeline string, res
 			}
 			lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
 		case "deputy_a":
-			toks := sr.Tokens
-			if toks <= 0 {
-				toks = estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, lc.DeputyATokens == 0)
-			}
-			if lc.DeputyABase <= 0 {
-				lc.DeputyABase = max(1800, toks)
-			}
-			if sr.Tokens > 0 {
-				lc.DeputyATokens = max(lc.DeputyATokens, toks)
-			} else {
-				lc.DeputyATokens += toks
-			}
-			lc.DeputyAMult = round1(float64(lc.DeputyATokens) / float64(lc.DeputyABase))
+			updateSeatWatermark(sr, effPrompt, &lc.DeputyABase, &lc.DeputyATokens, &lc.DeputyACachedBase, &lc.DeputyACached, &lc.DeputyAMult)
 		case "deputy_b":
-			toks := sr.Tokens
-			if toks <= 0 {
-				toks = estimateTurnTokens(effPrompt, sr.Output, sr.Reasoning, lc.DeputyBTokens == 0)
-			}
-			if lc.DeputyBBase <= 0 {
-				lc.DeputyBBase = max(1800, toks)
-			}
-			if sr.Tokens > 0 {
-				lc.DeputyBTokens = max(lc.DeputyBTokens, toks)
-			} else {
-				lc.DeputyBTokens += toks
-			}
-			lc.DeputyBMult = round1(float64(lc.DeputyBTokens) / float64(lc.DeputyBBase))
+			updateSeatWatermark(sr, effPrompt, &lc.DeputyBBase, &lc.DeputyBTokens, &lc.DeputyBCachedBase, &lc.DeputyBCached, &lc.DeputyBMult)
+		case "blade":
+			updateSeatWatermark(sr, effPrompt, &lc.BladeBase, &lc.BladeTokens, &lc.BladeCachedBase, &lc.BladeCached, &lc.BladeMult)
 		}
 	}
 
-	// Never clear mid-flight when a converge pipeline is about to run critique & vote.
-	// On idle single-turn completion, protect deputies if they exceed 3x baseline or 300k tokens.
-	if pipeline != "converge" {
-		var notes []string
-		if lc.DeputyBMult >= deputyBaselineMultLimit {
-			clearRoleSessionsLocked(target, "deputy_b")
-			lc.DeputyBTokens = 0
-			lc.DeputyBMult = 1.0
-			lc.DeputyBClears++
-			notes = append(notes, "deputy_b >=3x reset (/new)")
-		}
-		if lc.DeputyATokens >= deputyAbsoluteTokenLimit || lc.DeputyAMult >= deputyBaselineMultLimit {
-			clearRoleSessionsLocked(target, "deputy_a")
-			lc.DeputyATokens = 0
-			lc.DeputyAMult = 1.0
-			lc.DeputyAClears++
-			notes = append(notes, "deputy_a watermark reset (/new)")
-		}
-		if len(notes) > 0 {
-			lc.LastEvent = strings.Join(notes, "; ")
-		}
+	// Advisory 3x flags only: NEVER silently drop CLISessions mid-conversation!
+	// Sessions are cleanly reset only on explicit close-step / converged slice close / manual /clear.
+	lc.DeputyAClearDue3x = lc.DeputyAMult >= deputyBaselineMultLimit || lc.DeputyATokens >= deputyAbsoluteTokenLimit
+	lc.DeputyBClearDue3x = lc.DeputyBMult >= deputyBaselineMultLimit
+	lc.BladeClearDue3x = lc.BladeMult >= deputyBaselineMultLimit
+
+	var advisories []string
+	if lc.DeputyAClearDue3x {
+		advisories = append(advisories, "deputy_a >=3x reset advised")
+	}
+	if lc.DeputyBClearDue3x {
+		advisories = append(advisories, "deputy_b >=3x reset advised")
+	}
+	if lc.BladeClearDue3x {
+		advisories = append(advisories, "blade >=3x reset advised")
+	}
+	if len(advisories) > 0 {
+		lc.LastEvent = strings.Join(advisories, "; ")
 	}
 	s.saveThreadsLocked()
 	return *cloneLifecycle(lc)
@@ -284,6 +342,7 @@ func (s *studioState) tryCloseSliceGovernance(threadID, synthesis, sha16 string,
 		if orig.ID == threadID {
 			thCopy := *orig
 			thCopy.CLISessions = maps.Clone(orig.CLISessions)
+			thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead)
 			next := promoteThreadToFront(s.threads, i, &thCopy)
@@ -302,9 +361,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		target.Lifecycle = newDefaultLifecycle()
 	}
 	lc := target.Lifecycle
-	if lc.LeadWindow <= 0 {
-		lc.LeadWindow = leadEffectiveWindowTokens
-	}
+	ensureLifecycleDefaults(lc)
 
 	briefSource := strings.TrimSpace(synthesis)
 	if briefSource == "" && len(target.Turns) > 0 {
@@ -333,10 +390,29 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	clearRoleSessionsLocked(target, "deputy_a")
 	clearRoleSessionsLocked(target, "deputy_b")
 	clearRoleSessionsLocked(target, "blade")
+	if len(target.Turns) > 0 {
+		if target.ClearedTurnIdx == nil {
+			target.ClearedTurnIdx = make(map[string]int)
+		}
+		target.ClearedTurnIdx["deputy_a"] = len(target.Turns)
+		target.ClearedTurnIdx["deputy_b"] = len(target.Turns)
+		target.ClearedTurnIdx["blade"] = len(target.Turns)
+	}
 	lc.DeputyATokens = 0
-	lc.DeputyBTokens = 0
+	lc.DeputyACachedBase = 0
+	lc.DeputyACached = 0
 	lc.DeputyAMult = 1.0
+	lc.DeputyAClearDue3x = false
+	lc.DeputyBTokens = 0
+	lc.DeputyBCachedBase = 0
+	lc.DeputyBCached = 0
 	lc.DeputyBMult = 1.0
+	lc.DeputyBClearDue3x = false
+	lc.BladeTokens = 0
+	lc.BladeCachedBase = 0
+	lc.BladeCached = 0
+	lc.BladeMult = 1.0
+	lc.BladeClearDue3x = false
 	lc.DeputyAClears++
 	lc.DeputyBClears++
 	lc.SlicesClosed++
@@ -377,120 +453,4 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	}
 	lc.LastEvent = eventMsg
 	return oldLeadSIDs, *cloneLifecycle(lc)
-}
-
-var numberedStepRe = regexp.MustCompile(`^(?:Step\s*\d+|第\s*\d+\s*[步刀]|\d+[\.\)、])\s*[:：\-]?\s*(.+)$`)
-
-func parseDecomposedSteps(raw, fallbackPrompt string) []taskStepItem {
-	var items []taskStepItem
-	for _, line := range strings.Split(raw, "\n") {
-		t := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-*• "))
-		if m := numberedStepRe.FindStringSubmatch(t); len(m) == 2 {
-			body := strings.TrimSpace(m[1])
-			if body == "" {
-				continue
-			}
-			title := body
-			obj := body
-			if parts := strings.SplitN(body, "—", 2); len(parts) == 2 {
-				title, obj = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-			} else if parts := strings.SplitN(body, "：", 2); len(parts) == 2 {
-				title, obj = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-			} else if parts := strings.SplitN(body, ":", 2); len(parts) == 2 && len(parts[0]) < 48 {
-				title, obj = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-			}
-			items = append(items, taskStepItem{
-				Index:     len(items) + 1,
-				Title:     truncateUTF8(strings.Trim(title, "*` "), 56),
-				Objective: truncateUTF8(obj, 260),
-				Status:    "pending",
-			})
-			if len(items) >= 6 {
-				break
-			}
-		}
-	}
-	if len(items) < 2 {
-		base := truncateUTF8(strings.TrimSpace(fallbackPrompt), 120)
-		items = []taskStepItem{
-			{Index: 1, Title: "架构边界与接口契约摸底", Objective: "摸清涉及模块、数据结构与安全边界：" + base, Status: "pending"},
-			{Index: 2, Title: "核心功能实现与跨厂互审", Objective: "落盘核心代码逻辑并由双审席核查边界漏洞：" + base, Status: "pending"},
-			{Index: 3, Title: "回归验真与防篡改封存收口", Objective: "执行单测回归、全席 ACCEPT 表决并封存证据包：" + base, Status: "pending"},
-		}
-	}
-	items[0].Status = "active"
-	return items
-}
-
-func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ThreadID     string `json:"thread_id"`
-		ForceCompact bool   `json:"force_compact,omitempty"`
-	}
-	if !readJSON(w, r, &in) || in.ThreadID == "" {
-		http.Error(w, "thread_id required", 400)
-		return
-	}
-	lc, err := a.studio.tryCloseSliceGovernance(in.ThreadID, "", "", in.ForceCompact)
-	if err != nil {
-		if errors.Is(err, errTargetNotFound) {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		http.Error(w, "failed to persist slice closure: "+redact.RedactCrashText(err.Error()), http.StatusInternalServerError)
-		return
-	}
-	jsonReply(w, map[string]any{"ok": true, "thread_id": in.ThreadID, "lifecycle": lc})
-}
-
-func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ThreadID string `json:"thread_id,omitempty"`
-		Prompt   string `json:"prompt"`
-		Route    string `json:"route"`
-		Model    string `json:"model,omitempty"`
-		Effort   string `json:"effort,omitempty"`
-		Worktree string `json:"worktree,omitempty"`
-		Locale   string `json:"locale,omitempty"`
-	}
-	if !readJSON(w, r, &in) || strings.TrimSpace(in.Prompt) == "" {
-		http.Error(w, "prompt required", 400)
-		return
-	}
-	workDir, wCode, wErr := a.studio.resolveRequestWorktree(in.Worktree, in.ThreadID, false)
-	if wErr != nil {
-		http.Error(w, wErr.Error(), wCode)
-		return
-	}
-	cleanPrompt := redact.RedactCrashText(strings.TrimSpace(in.Prompt))
-	route := in.Route
-	if route == "" {
-		route = "sim:offline"
-	}
-	var rawBuf strings.Builder
-	if route != "sim:offline" {
-		sys := "Decompose the user's large engineering goal into 3 to 5 high-cohesion, independently verifiable sequential steps."
-		ask := "请将以下大任务拆解为 3 到 5 个按序推进、高内聚低耦合、每步可独立验收收口的子步骤。严格每行输出一条，格式为 `1. 步骤短标题：本步具体交付物与验收标准`（不要输出多余寒暄）：\n\n" + cleanPrompt
-		if in.Locale == "en" {
-			ask = "Break the following large task into 3 to 5 sequential, independently verifiable steps. Output strictly one numbered line per step as `1. Short Title: Concrete deliverable & verification criteria`:\n\n" + cleanPrompt
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
-		_ = a.execSeatStream(ctx, seatExecSpec{
-			Role: "lead", Route: route, Model: in.Model, Effort: "low",
-			System: sys, Prompt: ask, Permission: "read_only",
-			WorkDir: workDir, Locale: in.Locale,
-		}, func(chunk string, reasoning bool) {
-			if !reasoning && rawBuf.Len() < 8192 {
-				rawBuf.WriteString(chunk)
-			}
-		})
-		cancel()
-	}
-	steps := parseDecomposedSteps(rawBuf.String(), cleanPrompt)
-	th, lc, saveErr := a.studio.tryInitThreadSteps(in.ThreadID, workDir, cleanPrompt, steps)
-	if saveErr != nil {
-		http.Error(w, "failed to persist decomposed steps: "+redact.RedactCrashText(saveErr.Error()), http.StatusInternalServerError)
-		return
-	}
-	jsonReply(w, map[string]any{"ok": true, "thread_id": th.ID, "thread_title": th.Title, "steps": steps, "lifecycle": lc})
 }

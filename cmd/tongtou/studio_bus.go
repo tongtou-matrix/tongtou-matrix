@@ -313,12 +313,17 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
+	reportedTokens, reportedCached := 0, 0
 	err := a.execSeatStream(hCtx, seatExecSpec{
 		ThreadID:   threadID,
 		Role:       in.ToRole,
 		Route:      in.ToRoute,
 		Model:      in.ToModel,
 		Effort:     in.ToEffort,
+		OnUsage: func(u seatUsage) {
+			reportedTokens = max(reportedTokens, u.InputTokens+u.OutputTokens)
+			reportedCached = max(reportedCached, u.CachedTokens)
+		},
 		System:     roleSystemPrompt(in.ToRole, "trio", locale),
 		Prompt:     prompt.String(),
 		Permission: perm,
@@ -353,7 +358,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	seatRes := []threadSeatTurn{{
 		Role: in.ToRole, Route: in.ToRoute, Label: mLabel, Model: in.ToModel, Effort: in.ToEffort,
 		Provider: mProv, Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(),
-		Error: errMsg, ElapsedMS: elapsed, ClearEpoch: startClearSeq[in.ToRole],
+		Error: errMsg, ElapsedMS: elapsed, Tokens: reportedTokens, CachedTokens: reportedCached, ClearEpoch: startClearSeq[in.ToRole],
 	}}
 	handoffTitle := "[⇄ " + in.FromRole + " → " + in.ToRole + "] " + truncateTitle(body)
 	complete := status == "done" && strings.TrimSpace(outBuf.String()) != ""

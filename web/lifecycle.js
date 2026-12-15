@@ -9,7 +9,9 @@ export function createLifecycleController({
   getInputText,
   getLeadSeat,
   onRunStep,
-  onRefreshThreads
+  onRefreshThreads,
+  onLifecycleChange,
+  onStepClosed
 }) {
   let state = null;
 
@@ -102,9 +104,10 @@ export function createLifecycleController({
       const res = await api('/lifecycle/close-step', { thread_id: tid, force_compact: forceCompact });
       if ((getGeneration && getGeneration() !== genAtStart) || getThreadId() !== tid) return;
       update(res.lifecycle);
+      onStepClosed?.(res.lifecycle);
       notify([
-        '已完成本步收口：两个审席已清屏重置(/new)，并挂载 sha256_16 交接纪要',
-        'Step closed: deputy sessions reset (/new) with sealed sha256_16 handoff'
+        '已完成本步收口：审席上下文已重置（历史保留仅供回看），并挂载 sha256_16 交接纪要',
+        'Step closed: deputy contexts reset (history kept for review) with sealed sha256_16 handoff'
       ]);
     } catch (err) {
       notify(err.translations || err.message, true);
@@ -152,11 +155,13 @@ export function createLifecycleController({
   function update(next) {
     state = next || null;
     renderStepBar();
+    onLifecycleChange?.(state);
   }
 
   function reset() {
     state = null;
     renderStepBar();
+    onLifecycleChange?.(null);
   }
 
   return { stepBar, decomposeBtn, update, reset, closeCurrentStep };

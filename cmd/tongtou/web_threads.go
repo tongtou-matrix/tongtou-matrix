@@ -26,9 +26,10 @@ type threadSeatTurn struct {
 	Reasoning  string `json:"reasoning,omitempty"`
 	Output     string `json:"output"`
 	Error      string `json:"error,omitempty"`
-	ElapsedMS  int64  `json:"elapsed_ms"`
-	Tokens     int    `json:"tokens,omitempty"`
-	ClearEpoch uint64 `json:"clear_epoch,omitempty"`
+	ElapsedMS    int64  `json:"elapsed_ms"`
+	Tokens       int    `json:"tokens,omitempty"`
+	CachedTokens int    `json:"cached_tokens,omitempty"`
+	ClearEpoch   uint64 `json:"clear_epoch,omitempty"`
 }
 
 type threadTurn struct {
@@ -418,12 +419,25 @@ func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 				th.Lifecycle.CompactedSHA16 = ""
 			case "deputy_a":
 				th.Lifecycle.DeputyATokens = 0
+				th.Lifecycle.DeputyACachedBase = 0
+				th.Lifecycle.DeputyACached = 0
 				th.Lifecycle.DeputyAMult = 1.0
+				th.Lifecycle.DeputyAClearDue3x = false
 				th.Lifecycle.DeputyAClears++
 			case "deputy_b":
 				th.Lifecycle.DeputyBTokens = 0
+				th.Lifecycle.DeputyBCachedBase = 0
+				th.Lifecycle.DeputyBCached = 0
 				th.Lifecycle.DeputyBMult = 1.0
+				th.Lifecycle.DeputyBClearDue3x = false
 				th.Lifecycle.DeputyBClears++
+			case "blade":
+				th.Lifecycle.BladeTokens = 0
+				th.Lifecycle.BladeCachedBase = 0
+				th.Lifecycle.BladeCached = 0
+				th.Lifecycle.BladeMult = 1.0
+				th.Lifecycle.BladeClearDue3x = false
+				th.Lifecycle.BladeClears++
 			}
 			th.Lifecycle.LastEvent = role + " manual clear (/clear)"
 			s.saveThreadsLocked()

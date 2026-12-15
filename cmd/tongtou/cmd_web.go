@@ -26,13 +26,14 @@ import (
 )
 
 type webApp struct {
-	state      *localState
-	worktree   string
-	runs       *runSession
-	studio     *studioState
-	token      string
-	locale     string
-	listenAddr string
+	state        *localState
+	worktree     string
+	runs         *runSession
+	studio       *studioState
+	token        string
+	locale       string
+	listenAddr   string
+	execSeatHook func(context.Context, seatExecSpec, deltaFunc) error
 }
 
 func loopbackHost(host string) bool {

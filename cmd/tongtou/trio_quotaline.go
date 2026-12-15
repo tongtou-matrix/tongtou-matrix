@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,42 +53,83 @@ func readLatestGrokLiveTokens(sinceUnix int64) int {
 	return max(1200, int((totalBytes+3)/4))
 }
 
-// readCodexLiveCtxPct reads active turn input_tokens scoped to this window's worktree and launch time.
-func readCodexLiveCtxPct(worktree string, sinceUnix int64) (ctxPct int, ctxTokens int) {
-	p := newestCodexSessionFileScoped(worktree, sinceUnix)
-	if p == "" {
-		return 0, 0
+func scanJSONLLines(path string, maxFileBytes int64, fn func(line string)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
 	}
-	raw, err := readTailBytes(p, 48<<10)
-	if err != nil || len(raw) == 0 {
-		return 0, 0
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, maxFileBytes), 64<<10)
+	for {
+		line, err := r.ReadString('\n')
+		if len(line) > 0 {
+			fn(strings.TrimSpace(line))
+		}
+		if err != nil {
+			break
+		}
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		ln := lines[i]
-		if !strings.Contains(ln, `"last_token_usage"`) {
-			continue
+}
+
+func parseCodexSessionMetrics(path string) (ctxPct, ctxTokens, cachedLow, cachedLatest int) {
+	if path == "" {
+		return 0, 0, 0, 0
+	}
+	win := 258400
+	scanJSONLLines(path, 32<<20, func(ln string) {
+		if !strings.Contains(ln, `"last_token_usage"`) && !strings.Contains(ln, `"cached_input_tokens"`) {
+			return
 		}
 		var ev struct {
 			Payload struct {
 				Info *struct {
 					ModelContextWindow int `json:"model_context_window"`
 					LastTokenUsage     *struct {
-						InputTokens int `json:"input_tokens"`
+						InputTokens       int `json:"input_tokens"`
+						CachedInputTokens int `json:"cached_input_tokens"`
 					} `json:"last_token_usage"`
 				} `json:"info"`
 			} `json:"payload"`
+			Usage *struct {
+				InputTokens       int `json:"input_tokens"`
+				CachedInputTokens int `json:"cached_input_tokens"`
+			} `json:"usage"`
 		}
-		if json.Unmarshal([]byte(ln), &ev) == nil && ev.Payload.Info != nil && ev.Payload.Info.LastTokenUsage != nil {
-			toks := ev.Payload.Info.LastTokenUsage.InputTokens
-			win := ev.Payload.Info.ModelContextWindow
-			if win <= 0 {
-				win = 258400
+		if json.Unmarshal([]byte(ln), &ev) != nil {
+			return
+		}
+		var inTok, cached int
+		if ev.Payload.Info != nil && ev.Payload.Info.LastTokenUsage != nil {
+			if ev.Payload.Info.ModelContextWindow > 0 {
+				win = ev.Payload.Info.ModelContextWindow
 			}
-			return min(100, (toks*100)/win), toks
+			inTok = ev.Payload.Info.LastTokenUsage.InputTokens
+			cached = ev.Payload.Info.LastTokenUsage.CachedInputTokens
+		} else if ev.Usage != nil {
+			inTok = ev.Usage.InputTokens
+			cached = ev.Usage.CachedInputTokens
 		}
+		if inTok > 0 {
+			ctxTokens = inTok
+		}
+		if cached > 0 {
+			if cachedLow == 0 || cached < cachedLow {
+				cachedLow = cached
+			}
+			cachedLatest = cached
+		}
+	})
+	if ctxTokens > 0 && win > 0 {
+		ctxPct = min(100, (ctxTokens*100)/win)
 	}
-	return 0, 0
+	return ctxPct, ctxTokens, cachedLow, cachedLatest
+}
+
+// readCodexLiveCtxPct reads active turn input_tokens scoped to this window's worktree and launch time.
+func readCodexLiveCtxPct(worktree string, sinceUnix int64) (ctxPct int, ctxTokens int) {
+	p := newestCodexSessionFileScoped(worktree, sinceUnix)
+	ctxPct, ctxTokens, _, _ = parseCodexSessionMetrics(p)
+	return ctxPct, ctxTokens
 }
 
 func tmuxPctColor(usedPct int) string {
@@ -144,26 +187,61 @@ func renderTerminalQuotaLine(seat string, tmuxStyled bool) string {
 	return renderTerminalQuotaLineScoped(seat, "", 0, tmuxStyled)
 }
 
+func formatCodexQuotaLine(ctxPct, cachedLow, cachedLatest int, q *routeQuotaInfo, tmuxStyled bool) string {
+	warn3x := cachedLow > 0 && cachedLatest >= cachedLow*3
+	if !tmuxStyled {
+		base := fmt.Sprintf("● | ctx %d%% | Codex 就绪", ctxPct)
+		if q != nil {
+			base = fmt.Sprintf("● | ctx %d%% | Codex %s", ctxPct, q.BadgeZH)
+		}
+		if warn3x {
+			base += " | 3×建议/new"
+		}
+		return base
+	}
+	ctxCol := tmuxPctColor(ctxPct)
+	var line string
+	if q != nil {
+		qCol := tmuxPctColor(q.UsedPctMax)
+		rem := max(0, 100-q.UsedPctMax)
+		line = fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex%s #[fg=#64748b](剩%d%%)",
+			ctxCol, ctxPct, "#[fg="+qCol+"] "+q.BadgeZH, rem)
+	} else {
+		line = fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex 额度就绪", ctxCol, ctxPct)
+	}
+	if warn3x {
+		line += " #[fg=#475569]│ #[fg=#f59e0b]3×建议/new"
+	}
+	return line
+}
+
+func formatClaudeQuotaLine(toks, cachedLow, cachedLatest int, tmuxStyled bool) string {
+	pct := min(100, (toks*100)/200000)
+	kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
+	warn3x := cachedLatest > 0 && cachedLatest >= max(cachedLow, claudeCachedBaselineFloor)*3
+	if !tmuxStyled {
+		line := fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
+		if warn3x {
+			line += " | 3×建议/clear"
+		}
+		return line
+	}
+	col := tmuxPctColor(pct)
+	line := fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩", col, pct, kStr)
+	if warn3x {
+		line += " #[fg=#475569]│ #[fg=#f59e0b]3×建议/clear"
+	}
+	return line
+}
+
 func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxStyled bool) string {
 	seat = strings.ToLower(strings.TrimSpace(seat))
 	switch seat {
 	case "codex":
-		ctxPct, _ := readCodexLiveCtxPct(worktree, sinceUnix)
+		p := newestCodexSessionFileScoped(worktree, sinceUnix)
+		ctxPct, _, cachedLow, cachedLatest := parseCodexSessionMetrics(p)
 		q := readCodexLocalQuota()
-		if !tmuxStyled {
-			if q != nil {
-				return fmt.Sprintf("● | ctx %d%% | Codex %s", ctxPct, q.BadgeZH)
-			}
-			return fmt.Sprintf("● | ctx %d%% | Codex 就绪", ctxPct)
-		}
-		ctxCol := tmuxPctColor(ctxPct)
-		if q != nil {
-			qCol := tmuxPctColor(q.UsedPctMax)
-			rem := max(0, 100-q.UsedPctMax)
-			return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex%s #[fg=#64748b](剩%d%%)",
-				ctxCol, ctxPct, "#[fg="+qCol+"] "+q.BadgeZH, rem)
-		}
-		return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex 额度就绪", ctxCol, ctxPct)
+		return formatCodexQuotaLine(ctxPct, cachedLow, cachedLatest, q, tmuxStyled)
 
 	case "grok":
 		toks := readLatestGrokLiveTokens(sinceUnix)
@@ -191,14 +269,8 @@ func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxS
 		return "● | AGY Gemini 4 Neon"
 
 	case "claude":
-		toks := readLatestClaudeLiveTokens()
-		pct := min(100, (toks*100)/200000)
-		kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
-		if !tmuxStyled {
-			return fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
-		}
-		col := tmuxPctColor(pct)
-		return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩", col, pct, kStr)
+		toks, cachedLow, cachedLatest := readLatestClaudeLiveMetrics()
+		return formatClaudeQuotaLine(toks, cachedLow, cachedLatest, tmuxStyled)
 
 	default:
 		label := strings.ToUpper(seat)
@@ -209,31 +281,75 @@ func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxS
 	}
 }
 
-func readLatestClaudeLiveTokens() int {
+func parseClaudeSessionMetrics(path string, fileSize int64) (ctxTokens, cachedLow, cachedLatest int) {
+	if path != "" {
+		scanJSONLLines(path, 32<<20, func(ln string) {
+			if !strings.Contains(ln, `"usage"`) {
+				return
+			}
+			var ev struct {
+				Usage   claudeUsagePayload `json:"usage"`
+				Message struct {
+					Usage claudeUsagePayload `json:"usage"`
+				} `json:"message"`
+			}
+			if json.Unmarshal([]byte(ln), &ev) != nil {
+				return
+			}
+			u := ev.Message.Usage
+			if u.InputTokens == 0 && u.CacheReadTokens == 0 && u.CacheCreationTokens == 0 {
+				u = ev.Usage
+			}
+			if u.CacheReadTokens > 0 {
+				if cachedLow == 0 || u.CacheReadTokens < cachedLow {
+					cachedLow = u.CacheReadTokens
+				}
+				cachedLatest = u.CacheReadTokens
+			}
+			tot := u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens
+			if tot > 0 {
+				ctxTokens = tot
+			}
+		})
+	}
+	if ctxTokens == 0 {
+		if fileSize == 0 {
+			return 1500, cachedLow, cachedLatest
+		}
+		ctxTokens = min(200000, max(1500, int((fileSize+7)/8)))
+	}
+	return ctxTokens, cachedLow, cachedLatest
+}
+
+func readLatestClaudeLiveMetrics() (ctxTokens, cachedLow, cachedLatest int) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return 1500
+		return 1500, 0, 0
 	}
 	root := filepath.Join(home, ".claude", "projects")
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
-		return 1500
+		return 1500, 0, 0
 	}
+	var newestPath string
 	var newestSize int64
 	var newestMod time.Time
 	cutoff := time.Now().Add(-24 * time.Hour)
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, werr error) error {
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
 		if st, serr := d.Info(); serr == nil && st.ModTime().After(cutoff) && st.ModTime().After(newestMod) {
 			newestMod = st.ModTime()
 			newestSize = st.Size()
+			newestPath = path
 		}
 		return nil
 	})
-	if newestSize == 0 {
-		return 1500
-	}
-	return min(200000, max(1500, int((newestSize+7)/8)))
+	return parseClaudeSessionMetrics(newestPath, newestSize)
+}
+
+func readLatestClaudeLiveTokens() int {
+	toks, _, _ := readLatestClaudeLiveMetrics()
+	return toks
 }

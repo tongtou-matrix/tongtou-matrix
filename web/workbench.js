@@ -1,7 +1,7 @@
 import { api, buildNewTabHref, el, icon, initialLaunchMode, localize, notify, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
 import { createLineupController } from './lineup.js';
-import { buildSeatPane, renderPaneQuotaForRole } from './pane_card.js';
+import { appendContextResetDivider, buildSeatPane, renderPaneCacheChip, renderPaneQuotaForRole } from './pane_card.js';
 import {
   computeClientGrade,
   createFilePickerController,
@@ -35,6 +35,8 @@ export function createWorkbench(ctx) {
     workspaceSwitching: false,
     seatConfig: pickDefaults(ctx.models),
     quotaMap: {},
+    lifecycle: null,
+    convergeMode: false,
     leadCtxPct: 0,
     threadGeneration: 0,
     execTokenSeq: 0,
@@ -221,7 +223,18 @@ export function createWorkbench(ctx) {
     },
     getLeadSeat: () => state.seatConfig.lead,
     onRunStep: stepPrompt => streamRunner.startStream(stepPrompt, seatPayloadForRoles(['lead']), 'blind', { fromPane: true }),
-    onRefreshThreads: id => ctx.refreshThreads(id)
+    onRefreshThreads: id => ctx.refreshThreads(id),
+    onLifecycleChange: lc => {
+      state.lifecycle = lc || null;
+      if (lc && typeof lc.lead_pct === 'number') state.leadCtxPct = lc.lead_pct;
+      for (const spec of SEAT_SPECS) renderPaneQuotaForRole({ role: spec.role, state });
+    },
+    onStepClosed: () => {
+      for (const r of ['deputy_a', 'deputy_b', 'blade']) {
+        appendContextResetDivider(state.paneUI, r);
+      }
+      refreshQuotas();
+    }
   });
 
   const lineup = createLineupController(ctx, {
@@ -264,6 +277,7 @@ export function createWorkbench(ctx) {
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
+      if (ui.convergeBtn) ui.convergeBtn.disabled = state.masterStreaming || state.workspaceSwitching;
       ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed);
     }
     lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed);
@@ -418,6 +432,7 @@ export function createWorkbench(ctx) {
     btnBlade.classList.toggle('active', state.mode === 'quad');
     btnBlade.hidden = state.mode === 'solo';
     lineup.button.hidden = state.mode === 'solo';
+    if (state.paneUI.lead?.convergeBtn) state.paneUI.lead.convergeBtn.hidden = state.mode === 'solo';
     btnNewWin.href = buildNewTabHref(state.mode);
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
@@ -467,6 +482,7 @@ export function createWorkbench(ctx) {
       if (gen !== state.threadGeneration) return;
       state.quotaMap = res.quotas || {};
       state.leadCtxPct = res.lead_ctx_pct || 0;
+      if (res.lifecycle) state.lifecycle = res.lifecycle;
       for (const spec of SEAT_SPECS) renderPaneQuotaForRole({ role: spec.role, state });
     } catch {}
   }
@@ -500,6 +516,10 @@ export function createWorkbench(ctx) {
   applyMode('trio');
   refreshQuotas();
   setInterval(refreshQuotas, 45000);
+  setInterval(() => {
+    if (!state.lifecycle?.claude_last_active_unix) return;
+    for (const spec of SEAT_SPECS) renderPaneCacheChip({ role: spec.role, state });
+  }, 1000);
 
   function refreshModels() {
     for (const spec of SEAT_SPECS) {

@@ -17,6 +17,13 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+type seatUsage struct {
+	InputTokens         int
+	OutputTokens        int
+	CachedTokens        int
+	CacheCreationTokens int
+}
+
 type seatExecSpec struct {
 	ThreadID   string
 	Role       string
@@ -25,7 +32,7 @@ type seatExecSpec struct {
 	Effort     string
 	SessionID  string
 	OnSession  func(string)
-	OnUsage    func(inTokens, outTokens int)
+	OnUsage    func(seatUsage)
 	System     string
 	Prompt     string
 	History    []chatMessage
@@ -114,6 +121,9 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 }
 
 func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {
+	if a.execSeatHook != nil {
+		return a.execSeatHook(ctx, spec, emit)
+	}
 	switch {
 	case spec.Route == "sim:offline":
 		return runStreamSim(ctx, spec, emit)

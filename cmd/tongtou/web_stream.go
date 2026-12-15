@@ -343,11 +343,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(lcTh, seat.Role, outboundPrompt)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
-			reportedTokens := 0
+			reportedTokens, reportedCached := 0, 0
 			execSpec := seatExecSpec{
 				ThreadID: threadID, Role: seat.Role, Route: seat.Route, Model: mdl, Effort: eff,
-				OnUsage: func(inTok, outTok int) { reportedTokens = max(reportedTokens, inTok+outTok) },
-				System:  roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
+				OnUsage: func(u seatUsage) {
+					reportedTokens = max(reportedTokens, u.InputTokens+u.OutputTokens)
+					reportedCached = max(reportedCached, u.CachedTokens)
+				},
+				System: roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
 				Prompt:  seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
 			}
 			peerBridge.augmentLeadSpec(a.listenAddr, &execSpec)
@@ -377,8 +380,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			}
 			results[i] = threadSeatTurn{
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
-				Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed, Tokens: reportedTokens,
-				ClearEpoch: startClearSeq[seat.Role],
+				Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
+				Tokens: reportedTokens, CachedTokens: reportedCached, ClearEpoch: startClearSeq[seat.Role],
 			}
 			if status == "done" && outBuf.Len() > 0 {
 				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", outBuf.String()); ok {

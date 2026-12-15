@@ -102,7 +102,7 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 	for _, l := range agyLines {
 		parseCLIJSONLine("agy", wd, l, &emittedText, &emittedThought,
 			func(sid string) { gotSession = sid },
-			func(inT, outT int) { gotTok = max(gotTok, inT+outT) }, emit)
+			func(u seatUsage) { gotTok = max(gotTok, u.InputTokens+u.OutputTokens) }, emit)
 	}
 	if gotSession != "77100a2f-8cc2-4fcd-a542-cb1094c782a5" || gotTok != 16280 {
 		t.Fatalf("agy session=%q tok=%d", gotSession, gotTok)
@@ -124,7 +124,7 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 	}
 	for _, l := range grokLines {
 		parseCLIJSONLine("grok", wd, l, &emittedText, &emittedThought, nil,
-			func(inT, outT int) { gotTok = max(gotTok, inT+outT) }, emit)
+			func(u seatUsage) { gotTok = max(gotTok, u.InputTokens+u.OutputTokens) }, emit)
 	}
 	if reasonBuf.String() != "● Explored 1 file (go.mod)\n" || textBuf.String() != "Grok verified." || gotTok != 26729 {
 		t.Fatalf("grok trace=%q text=%q tok=%d", reasonBuf.String(), textBuf.String(), gotTok)
@@ -143,7 +143,7 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 	}
 	for _, l := range codexLines {
 		parseCLIJSONLine("codex", wd, l, &emittedText, &emittedThought, nil,
-			func(inT, outT int) { gotTok = max(gotTok, inT+outT) }, emit)
+			func(u seatUsage) { gotTok = max(gotTok, u.InputTokens+u.OutputTokens) }, emit)
 	}
 	if reasonBuf.String() != "● Ran (cat go.mod)\n" || textBuf.String() != "Checking go.mod.\n\nModule verified." || gotTok != 48120 {
 		t.Fatalf("codex trace=%q text=%q tok=%d", reasonBuf.String(), textBuf.String(), gotTok)

@@ -219,6 +219,7 @@ func (s *studioState) commitConvergenceOutcome(
 		}
 		thCopy := *orig
 		thCopy.CLISessions = maps.Clone(orig.CLISessions)
+		thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
 		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 		thCopy.Turns = append([]threadTurn(nil), orig.Turns...)
 		found := false

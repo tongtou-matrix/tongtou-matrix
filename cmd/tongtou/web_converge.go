@@ -220,53 +220,17 @@ func (a *webApp) runCrossExamAndVerdict(
 	}
 
 	votes, votesOK := a.pollSignOffVotes(ctx, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
-	if (!votesOK || !allVotesMatchDigest(votes, draftSeats, sha16, evasions)) && ctx.Err() == nil {
-		// Same-turn re-negotiation round to eliminate remaining blockers / semantic evasions
-		v2ExecID := instID + ":verdict2:lead"
-		v2Ctx, cancelV2 := context.WithCancel(ctx)
-		a.studio.registerSeatCancel(v2ExecID, "lead", cancelV2)
-		sse.send("phase", map[string]any{"phase": "verdict", "step": 3, "renegotiate": true})
-		sse.send("seat_start", map[string]any{"role": "lead", "route": lead.Route, "model": lead.Model, "phase": "verdict", "exec_id": v2ExecID})
-		rStarted := time.Now()
-		var revBuf strings.Builder
-		rErr := a.execSeatStream(v2Ctx, seatExecSpec{
-			ThreadID: threadID, Role: "lead", Route: lead.Route, Model: lead.Model, Effort: lead.Effort,
-			System: "Resolve every contested blocker without punting choices and produce a zero-conflict Verdict.",
-			Prompt: renegotiatePrompt(locale, synthesis, votes, evasions), Permission: "read_only",
-			WorkDir: workDir, Locale: locale,
-		}, func(chunk string, reasoning bool) {
-			if !reasoning && revBuf.Len() < 2<<20 {
-				revBuf.WriteString(chunk)
-			}
-			sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict", "exec_id": v2ExecID})
-		})
-		v2CtxErr := v2Ctx.Err()
-		cancelV2()
-		a.studio.clearSeatCancel(v2ExecID, "lead")
-		if rErr == nil && strings.TrimSpace(revBuf.String()) != "" {
-			synthesis = a.studio.scrubText(revBuf.String())
-			sha16, evasions = sealCaliberASynthesis(runID, synthesis)
-			sse.send("seat_done", map[string]any{"role": "lead", "status": "done", "elapsed_ms": time.Since(rStarted).Milliseconds(), "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": v2ExecID})
-			if serr := a.studio.setSynthesis(threadID, runID, synthesis); serr != nil {
-				sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
-				return false, serr
-			}
-			if vEnv2, ok := mintBusEnvelope(runID, "verdict-rev2", "lead", "*", "verdict", "sha256_16="+sha16+" "+synthesis); ok {
-				a.studio.appendEnvelope(threadID, runID, vEnv2)
-				sse.send("envelope", vEnv2)
-			}
-			votes, votesOK = a.pollSignOffVotes(ctx, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
-		} else {
-			rStatus, rMsg := "error", ""
-			if v2CtxErr != nil {
-				rStatus = "stopped"
-			} else if rErr != nil {
-				rMsg = redact.RedactCrashText(rErr.Error())
-			}
-			sse.send("seat_done", map[string]any{"role": "lead", "status": rStatus, "elapsed_ms": time.Since(rStarted).Milliseconds(), "error": rMsg, "phase": "verdict", "exec_id": v2ExecID})
-			return false, nil
-		}
+	st, aborted, renErr := a.runBoundedRenegotiation(ctx, sse, threadID, runID, instID, locale, workDir, draftSeats, byRoute, convergeRoundState{
+		synthesis: synthesis,
+		sha16:     sha16,
+		evasions:  evasions,
+		votes:     votes,
+		votesOK:   votesOK,
+	})
+	if aborted {
+		return false, renErr
 	}
+	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.sha16, st.evasions, st.votes, st.votesOK
 	sse.send("votes", map[string]any{"sha256_16": sha16, "votes": votes, "evasions": evasions})
 	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, sha16, evasions) && ctx.Err() == nil
 	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed)

@@ -1,7 +1,7 @@
 import { api, apiStream, el, notify, receipt, t } from './api.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
-import { appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
-import { downloadMarkdownReport, isClearCommandText, pushHistoryEntry } from './pane_helpers.js';
+import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
+import { downloadMarkdownReport, isClearCommandText, pushHistoryEntry, replayThreadTurns } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
 export function createStreamRunner(deps) {
@@ -103,8 +103,8 @@ export function createStreamRunner(deps) {
         state.paneUI[fromRole].lastText = '';
         state.paneUI[fromRole].statusBadge.textContent = '';
         state.paneUI[fromRole].statusBadge.className = 'pane-timer';
-        renderPaneEmpty(fromRole);
-        notify([`已清空 ${sp?.short[0] || fromRole} 屏幕与上下文（0 Token）`, `Cleared ${sp?.short[1] || fromRole} pane & context (0 tokens)`]);
+        appendContextResetDivider(state.paneUI, fromRole);
+        notify([`已重置 ${sp?.short[0] || fromRole} 上下文（以上历史保留仅供回看，0 Token）`, `Reset ${sp?.short[1] || fromRole} context (history kept for review, 0 tokens)`]);
       } else {
         newThread();
         notify(['已清空全屏并开启新会话（0 Token）', 'Cleared screen & started fresh session (0 tokens)']);
@@ -295,7 +295,10 @@ export function createStreamRunner(deps) {
           if (ev.phase === 'cross_exam') {
             startSeatBlock(ev.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique', false, ev.exec_id || '');
           } else if (ev.phase === 'verdict') {
-            startSeatBlock('lead', t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis'), 'is-synthesis', false, ev.exec_id || '');
+            const vLabel = ev.round > 0
+              ? t(`第三阶 · 续商修订 (${ev.round})`, `Phase 3 · Re-Negotiation (R${ev.round})`)
+              : t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis');
+            startSeatBlock('lead', vLabel, 'is-synthesis', false, ev.exec_id || '');
           } else if (ev.phase === 'peer' && state.paneUI[ev.role]) {
             const cur = activeExecByRole[ev.role];
             if (state.paneUI[ev.role].busy && state.paneUI[ev.role].ownerToken !== cur?.tok) return;
@@ -362,7 +365,11 @@ export function createStreamRunner(deps) {
         },
         lifecycle: lc => {
           if (gen !== state.threadGeneration) return;
+          const prevSlices = state.lifecycle?.slices_closed || 0;
           lifecycle.update(lc);
+          if ((lc?.slices_closed || 0) > prevSlices) {
+            for (const r of ['deputy_a', 'deputy_b', 'blade']) appendContextResetDivider(state.paneUI, r);
+          }
         },
         done: async info => {
           if (gen !== state.threadGeneration) return;
@@ -522,51 +529,14 @@ export function createStreamRunner(deps) {
         state.paneUI[r]?.syncControls();
       }
     }
-    for (const turn of thread.turns || []) {
-      state.lastRunId = turn.run_id;
-      if (turn.pack_id && turn.run_id) state.sealedPacksByRun.set(turn.run_id, turn.pack_id);
-      if (turn.prompt) pushHistoryEntry(state, turn.prompt);
-      if (turn.envelopes?.length) state.currentEnvelopes.push(...turn.envelopes);
-      for (const s of turn.seats || []) {
-        if (!state.paneUI[s.role]) continue;
-        appendUserBubble(state.paneUI, s.role, s.prompt || turn.prompt, s.prompt ? [] : (turn.files || []));
-        const blk = createAssistantBlock(state.paneUI, s.role);
-        blk.mdBody.classList.remove('is-streaming');
-        if (s.reasoning) {
-          blk.reasoning = s.reasoning;
-          renderReasonTrace(blk, { hasAnswer: Boolean(s.output), isLive: false });
-        }
-        renderMarkdown(blk.mdBody, s.output || '');
-        if (s.error) blk.mdBody.append(el('div', 'pane-error', s.error));
-        state.paneUI[s.role].lastText = s.output || '';
-        state.paneUI[s.role].lastCompletedRunId = turn.run_id || '';
-        const sec = ((s.elapsed_ms || 0) / 1000).toFixed(1) + 's';
-        state.paneUI[s.role].statusBadge.textContent = sec;
-        state.paneUI[s.role].statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : 'is-done');
-        if (s.status === 'done' && s.elapsed_ms > 0) {
-          blk.workedFoot.textContent = `Worked for ${sec}`;
-          blk.workedFoot.hidden = false;
-        }
-      }
-      for (const c of turn.critiques || []) {
-        if (!state.paneUI[c.role]) continue;
-        const cb = createAssistantBlock(state.paneUI, c.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique');
-        cb.mdBody.classList.remove('is-streaming');
-        renderMarkdown(cb.mdBody, c.output || '');
-        if (c.error) cb.mdBody.append(el('div', 'pane-error', c.error));
-        state.paneUI[c.role].lastText = c.output || state.paneUI[c.role].lastText;
-      }
-      if (turn.synthesis) {
-        const sb = createAssistantBlock(state.paneUI, 'lead', t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis'), 'is-synthesis');
-        sb.mdBody.classList.remove('is-streaming');
-        renderMarkdown(sb.mdBody, turn.synthesis);
-        state.paneUI.lead.lastText = turn.synthesis;
-      }
-      if (turn.synthesis_sha256_16 || turn.votes?.length) {
-        renderVoteStrip(state.paneUI, turn.synthesis_sha256_16, turn.votes || []);
-      }
-      updateLamp(turn.independence_grade || turn.grade);
-    }
+    replayThreadTurns(thread, state, {
+      appendUserBubble,
+      createAssistantBlock,
+      renderVoteStrip,
+      appendContextResetDivider,
+      updateLamp,
+      SEAT_SPECS
+    });
     for (const r of activeRoles()) {
       if (!state.paneUI[r].stream.children.length) renderPaneEmpty(r);
     }

@@ -1,5 +1,6 @@
 import { api, el, icon, localize, notify, t } from './api.js';
 import { roleFitBadge } from './lineup.js';
+import { renderMarkdown, renderReasonTrace } from './markdown.js';
 
 const HISTORY_KEY = 'tongtou.cmd_history.v1';
 const FONT_KEY = 'tongtou.pane_fonts.v1';
@@ -371,4 +372,59 @@ export function downloadMarkdownReport(state, notify) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   notify(['已导出 Markdown 评审报告', 'Exported Markdown report']);
+}
+
+export function replayThreadTurns(thread, state, hooks) {
+  const { appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider, updateLamp, SEAT_SPECS } = hooks;
+  const turns = thread.turns || [];
+  const cutMap = thread.cleared_turn_idx || {};
+  for (let idx = 0; idx < turns.length; idx++) {
+    const turn = turns[idx];
+    state.lastRunId = turn.run_id;
+    if (turn.pack_id && turn.run_id) state.sealedPacksByRun.set(turn.run_id, turn.pack_id);
+    if (turn.prompt) pushHistoryEntry(state, turn.prompt);
+    if (turn.envelopes?.length) state.currentEnvelopes.push(...turn.envelopes);
+    for (const s of turn.seats || []) {
+      if (!state.paneUI[s.role]) continue;
+      appendUserBubble(state.paneUI, s.role, s.prompt || turn.prompt, s.prompt ? [] : (turn.files || []));
+      const blk = createAssistantBlock(state.paneUI, s.role);
+      blk.mdBody.classList.remove('is-streaming');
+      if (s.reasoning) {
+        blk.reasoning = s.reasoning;
+        renderReasonTrace(blk, { hasAnswer: Boolean(s.output), isLive: false });
+      }
+      renderMarkdown(blk.mdBody, s.output || '');
+      if (s.error) blk.mdBody.append(el('div', 'pane-error', s.error));
+      state.paneUI[s.role].lastText = s.output || '';
+      state.paneUI[s.role].lastCompletedRunId = turn.run_id || '';
+      const sec = ((s.elapsed_ms || 0) / 1000).toFixed(1) + 's';
+      state.paneUI[s.role].statusBadge.textContent = sec;
+      state.paneUI[s.role].statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : 'is-done');
+      if (s.status === 'done' && s.elapsed_ms > 0) {
+        blk.workedFoot.textContent = `Worked for ${sec}`;
+        blk.workedFoot.hidden = false;
+      }
+    }
+    for (const c of turn.critiques || []) {
+      if (!state.paneUI[c.role]) continue;
+      const cb = createAssistantBlock(state.paneUI, c.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique');
+      cb.mdBody.classList.remove('is-streaming');
+      renderMarkdown(cb.mdBody, c.output || '');
+      if (c.error) cb.mdBody.append(el('div', 'pane-error', c.error));
+      state.paneUI[c.role].lastText = c.output || state.paneUI[c.role].lastText;
+    }
+    if (turn.synthesis) {
+      const sb = createAssistantBlock(state.paneUI, 'lead', t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis'), 'is-synthesis');
+      sb.mdBody.classList.remove('is-streaming');
+      renderMarkdown(sb.mdBody, turn.synthesis);
+      state.paneUI.lead.lastText = turn.synthesis;
+    }
+    if (turn.synthesis_sha256_16 || turn.votes?.length) {
+      renderVoteStrip(state.paneUI, turn.synthesis_sha256_16, turn.votes || []);
+    }
+    updateLamp(turn.independence_grade || turn.grade);
+    for (const spec of SEAT_SPECS) {
+      if (cutMap[spec.role] === idx + 1) appendContextResetDivider(state.paneUI, spec.role);
+    }
+  }
 }

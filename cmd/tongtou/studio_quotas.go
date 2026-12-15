@@ -449,8 +449,12 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 	if lc != nil {
 		leadCtxPct = lc.LeadPct
 	}
-	jsonReply(w, map[string]any{
+	reply := map[string]any{
 		"lead_ctx_pct": leadCtxPct,
 		"quotas":       quotas,
-	})
+	}
+	if lc != nil {
+		reply["lifecycle"] = lc
+	}
+	jsonReply(w, reply)
 }

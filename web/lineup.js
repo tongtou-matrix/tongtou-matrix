@@ -55,33 +55,24 @@ export function createLineupController(ctx, hooks) {
 
   function renderDivisionStrip() {
     const sc = hooks.getSeatConfig();
-    const charters = ctx.lineup?.charters || [];
-    if (!charters.length) return null;
     const flagship = isFlagshipLineup(sc);
-    const items = charters.slice(0, 3).map(ch => {
-      const cur = sc[ch.role] || {};
+    const shortLabel = role => {
+      const cur = sc[role] || {};
       const m = ctx.models.find(x => x.route === cur.route);
-      const modelName = m ? `${m.label}${cur.model ? ' · ' + cur.model : ''}` : cur.route;
-      const duty = flagship ? t(ch.default_duty_zh, ch.default_duty_en) : t(ch.universal_duty_zh, ch.universal_duty_en);
-      return el('div', 'duty-card',
-        el('div', 'duty-card-top',
-          el('strong', 'duty-pos', [ch.position_zh + ' · ' + ch.title_zh, ch.position_en + ' · ' + ch.title_en]),
-          el('span', 'duty-model-tag', modelName)),
-        el('p', 'duty-desc', duty)
-      );
-    });
-    const hdr = el('div', 'duty-strip-head',
-      el('span', 'duty-strip-badge', flagship
-        ? ['🏆 已启用默认三席位置 · 默认分工表 · 主写席牵头多向盲审工作流', '🏆 Default Trio Positions · Division of Labor · Lead-Driven Multi-Seat Mesh Active']
-        : ['⚙️ 自定义三席阵容 · 岗位契约与防呆护栏生效中', '⚙️ Custom Trio Lineup · Standardized Role Contracts Active']),
-      (() => {
-        const more = el('button', 'duty-more-btn', ['查看完整四席分工与换模规矩 ›', 'Full Charter & Rules ›']);
-        more.type = 'button';
-        more.onclick = () => openModal();
-        return more;
-      })()
-    );
-    return el('div', 'duty-strip', hdr, el('div', 'duty-grid', ...items));
+      return (m?.label || cur.route || role).replace(/\s*\([^)]*\)\s*/g, '').trim();
+    };
+    const summary = flagship
+      ? ['默认三席：AGY 统帅 · Grok 架构复审 · Codex 编码安全', 'Default Trio: AGY Lead · Grok Arch Review · Codex Code & Sec']
+      : [
+          `当前三席：${shortLabel('lead')} 统帅 · ${shortLabel('deputy_a')} 架构复审 · ${shortLabel('deputy_b')} 编码安全`,
+          `Active Trio: ${shortLabel('lead')} Lead · ${shortLabel('deputy_a')} Arch · ${shortLabel('deputy_b')} Code & Sec`
+        ];
+    const more = el('button', 'duty-more-btn', ['查看分工 ›', 'View Duties ›']);
+    more.type = 'button';
+    more.onclick = () => openModal();
+    return el('div', 'duty-strip-compact',
+      el('span', 'duty-compact-text', summary),
+      more);
   }
 
   function openModal() {
@@ -150,10 +141,6 @@ export function createLineupController(ctx, hooks) {
       el('div', 'lineup-modal-header',
         el('h3', '', ['一窗三屏 · 席位分工总表与黄金阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
         closeBtn),
-      el('p', 'lineup-manifesto', [
-        '沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板；多模型盲审交叉验证，层层抑制幻觉、动态校准方向不跑偏，高自动化归零闭环，大幅减少返工与额度浪费。',
-        'Thorough communication, transparent logic — system-level orchestration that overcomes single-model blind spots; cross-vendor blind review suppresses hallucinations and dynamically keeps execution on course, cutting rework and token waste.'
-      ]),
       el('div', 'lineup-section-title', ['一、一键黄金阵容预设', '1. Golden Lineup Presets']),
       el('div', 'lineup-preset-list', ...presetCards),
       el('div', 'lineup-section-title', ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor']),

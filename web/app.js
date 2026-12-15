@@ -36,21 +36,6 @@ function cycleTheme() {
   applyTheme(THEMES[(currentThemeIdx + 1) % THEMES.length].id);
 }
 
-function renderWorkspaceCard(ws, onOpen) {
-  const card = find('workspace-card');
-  const hasPath = Boolean(ws && ws.path);
-  const files = ws?.files?.length || 0;
-  const top = el('div', 'ws-top',
-    icon('folder'),
-    el('span', 'ws-name', hasPath ? (ws.name || ws.path) : ['绑定项目目录…', 'Bind project folder…']),
-    icon('chevronRight'));
-  const meta = el('div', 'ws-meta',
-    ws?.is_git ? el('span', 'ws-branch', icon('git'), ws.branch || 'HEAD') : el('span', 'muted xs', hasPath ? ['普通目录', 'Local folder'] : ['未选择 Git 项目', 'No repo bound']),
-    ws?.is_git && files > 0 ? el('span', 'ws-dirty', `${files}`) : null);
-  card.replaceChildren(top, meta);
-  card.onclick = onOpen;
-}
-
 function renderThreadList(threads, activeId, onSelect, onDelete) {
   const list = find('thread-list');
   if (!threads.length) {
@@ -174,7 +159,6 @@ async function start() {
         if (next?.path) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path);
         else sessionStorage.removeItem(TAB_WORKTREE_KEY);
       } catch {}
-      renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
       wb?.onWorkspaceChanged?.(prevPath, next?.path || '', Boolean(opts.explicitRebind));
       wb?.syncProjectTitle?.();
     },
@@ -221,7 +205,6 @@ async function start() {
   updateRailBadges();
 
   find('version').textContent = snapResp.version || '0.4.0';
-  renderWorkspaceCard(ctx.workspace, () => ctx.drawer.open('workspace'));
 
   wb = createWorkbench(ctx);
   if (ctx.workspace?.unavailable) {

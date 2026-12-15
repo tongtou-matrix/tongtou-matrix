@@ -1793,6 +1793,97 @@ html, body {
 .pane-quota-pill.is-good { color: var(--good); }
 .pane-quota-pill.is-warn { color: var(--warn); }
 .pane-quota-pill.is-bad  { color: var(--bad); }
+.pane-clear-badge,
+.pane-cache-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.pane-clear-badge {
+  color: var(--warn);
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.1);
+}
+.pane-cache-chip.is-fresh {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: var(--bg-elev);
+}
+.pane-cache-chip.is-warn {
+  color: var(--warn);
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  font-weight: 600;
+}
+.pane-cache-chip.is-expired {
+  color: var(--text-muted);
+  opacity: 0.65;
+  border-color: var(--border);
+}
+.pane-converge-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-pane);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pane-converge-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.pane-converge-btn.is-on {
+  border-color: var(--accent);
+  background: var(--bg-active);
+  color: var(--accent-bright);
+}
+.pane-converge-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.context-reset-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 14px 4px;
+  user-select: none;
+}
+.context-reset-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  opacity: 0.82;
+  letter-spacing: 0.01em;
+  text-align: center;
+}
+.duty-strip-compact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px auto 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 0.87em;
+  color: var(--text-muted);
+}
+.duty-compact-text {
+  color: var(--text-muted);
+}
 .pane-mode-tag {
   color: var(--text-muted);
   opacity: 0.85;

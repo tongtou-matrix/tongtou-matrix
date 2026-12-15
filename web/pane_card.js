@@ -6,9 +6,61 @@ import {
   populateVariantsAndEfforts
 } from './pane_helpers.js';
 
+export function isClaudeSeatConfig(cfg) {
+  if (!cfg) return false;
+  const r = (cfg.route || '').toLowerCase();
+  if (r === 'cli:claude' || r === 'cli:agy-claude' || r === 'api:anthropic' || r === 'sub:claude') return true;
+  const m = (cfg.model || '').toLowerCase();
+  return m.startsWith('claude') || m === 'sonnet' || m === 'opus' || m === 'haiku';
+}
+
+export function renderPaneCacheChip({ role, state }) {
+  const ui = state.paneUI[role];
+  if (!ui?.paneCacheChip) return;
+  const lastActive = state.lifecycle?.claude_last_active_unix || 0;
+  if (!lastActive || !isClaudeSeatConfig(state.seatConfig[role])) {
+    ui.paneCacheChip.hidden = true;
+    return;
+  }
+  const ttl = state.lifecycle?.claude_cache_ttl_sec || 300;
+  const warnAt = state.lifecycle?.claude_cache_warn_sec || 200;
+  const idle = Math.max(0, Math.floor(Date.now() / 1000) - lastActive);
+  const rem = Math.max(0, ttl - idle);
+  const mm = Math.floor(rem / 60);
+  const ss = String(rem % 60).padStart(2, '0');
+  ui.paneCacheChip.hidden = false;
+  if (idle >= ttl) {
+    ui.paneCacheChip.className = 'pane-cache-chip is-expired';
+    ui.paneCacheChip.textContent = t('缓存已过期', 'Cache expired');
+    ui.paneCacheChip.title = t('Claude 5 分钟 Prompt 缓存已到期，下次发送将重建缓存', 'Claude 5-min prompt cache expired; next turn rebuilds cache');
+  } else if (idle >= warnAt) {
+    ui.paneCacheChip.className = 'pane-cache-chip is-warn';
+    ui.paneCacheChip.textContent = t(`⚠ 缓存 ${mm}:${ss} 后失效`, `⚠ Cache ${mm}:${ss} left`);
+    ui.paneCacheChip.title = t('Claude 5 分钟 Prompt 缓存即将到期，继续对话可复用热缓存', 'Claude 5-min prompt cache expiring soon; continue to reuse warm cache');
+  } else {
+    ui.paneCacheChip.className = 'pane-cache-chip is-fresh';
+    ui.paneCacheChip.textContent = t(`缓存剩余 ${mm}:${ss}`, `Cache ${mm}:${ss}`);
+    ui.paneCacheChip.title = t('Claude 5 分钟 Prompt 缓存热命中窗口剩余时间', 'Remaining Claude 5-min prompt cache warm window');
+  }
+}
+
 export function renderPaneQuotaForRole({ role, state }) {
   const ui = state.paneUI[role];
   if (!ui?.paneQuota) return;
+  if (ui.paneClearBadge) {
+    const lc = state.lifecycle;
+    const due = Boolean(
+      (role === 'deputy_a' && lc?.deputy_a_clear_due_3x) ||
+      (role === 'deputy_b' && lc?.deputy_b_clear_due_3x) ||
+      (role === 'blade' && lc?.blade_clear_due_3x)
+    );
+    ui.paneClearBadge.hidden = !due;
+    if (due) {
+      ui.paneClearBadge.textContent = t('3× 建议收口清屏', '3× Reset Advised');
+      ui.paneClearBadge.title = t('缓存上下文已达基线 3×，建议本步收口或输入 /clear 重置上下文', 'Cached context reached 3× baseline; close step or type /clear to reset');
+    }
+  }
+  renderPaneCacheChip({ role, state });
   const cfg = state.seatConfig[role];
   let lookupRoute = cfg.route;
   if (cfg.route === 'cli:agy' && (cfg.model || '').startsWith('claude')) {
@@ -40,6 +92,20 @@ export function ensureStreamContainer(paneUI, role) {
     box.replaceChildren();
   }
   return box;
+}
+
+export function appendContextResetDivider(paneUI, role) {
+  const box = paneUI[role]?.stream;
+  if (!box || !box.children.length) return;
+  if (box.querySelector('.pane-empty') || box.querySelector('.lead-welcome') || box.querySelector('.solo-welcome')) return;
+  if (box.lastElementChild?.classList.contains('context-reset-divider')) return;
+  const divider = el('div', 'context-reset-divider',
+    el('span', 'context-reset-label', [
+      '── 上下文已重置（以上历史仅作回看，不再发给模型）──',
+      '── Context reset (history above is for review only, not sent to model) ──'
+    ]));
+  box.append(divider);
+  box.scrollTop = box.scrollHeight;
 }
 
 export function appendUserBubble(paneUI, role, text, files = []) {
@@ -150,9 +216,13 @@ export function buildSeatPane(spec, deps) {
 
   const paneStatusDot = el('span', 'pane-status-dot', '●');
   const paneQuota = el('span', 'pane-quota-pill');
+  const paneClearBadge = el('span', 'pane-clear-badge');
+  paneClearBadge.hidden = true;
+  const paneCacheChip = el('span', 'pane-cache-chip');
+  paneCacheChip.hidden = true;
   const paneModeTag = el('span', 'pane-mode-tag');
   const paneStatusLine = el('div', 'pane-status-line',
-    el('div', 'pane-status-left', paneStatusDot, paneQuota),
+    el('div', 'pane-status-left', paneStatusDot, paneQuota, paneClearBadge, paneCacheChip),
     paneModeTag);
 
   const panePromptGlyph = el('span', 'pane-prompt-glyph', '❯');
@@ -160,21 +230,37 @@ export function buildSeatPane(spec, deps) {
   paneInput.rows = 1;
   localize(paneInput, 'placeholder', [
     spec.role === 'lead'
-      ? '发给主写席（单聊直接问；说“你和他俩打招呼 / 你牵头推进…”自动联动三席；输 /clear 清屏）…'
-      : `单独发给 ${spec.short[0]}（不打扰他席；输 /clear 清本屏，Enter 发送）…`,
+      ? '发给主写席（单聊直问，提“三席”自动联动）…'
+      : `单独发给 ${spec.short[0]}（不打扰他席）…`,
     spec.role === 'lead'
-      ? 'Message Lead (ask solo, or say "greet peers / lead all 3 seats..." to coordinate trio; /clear resets)…'
-      : `Message ${spec.short[1]} directly (/clear resets pane, Enter to send)…`
+      ? 'Ask Lead (solo chat, or mention "all 3" to coordinate)...'
+      : `Message ${spec.short[1]} directly...`
   ]);
   const fileBtn = el('button', 'pane-file-btn', '@');
   fileBtn.type = 'button';
   localize(fileBtn, 'title', ['附加当前项目源码文件 (@文件)', 'Attach workspace source files (@file)']);
   fileBtn.onclick = e => filePicker.togglePaneFilePicker(spec.role, fileBtn, e);
 
+  let convergeBtn = null;
+  if (spec.role === 'lead') {
+    convergeBtn = el('button', 'pane-converge-btn', el('span', '', ['5步定盘', '5-Step']));
+    convergeBtn.type = 'button';
+    convergeBtn.setAttribute('aria-pressed', 'false');
+    localize(convergeBtn, 'title', [
+      '开启后发送将自动执行全席 5 步定盘（独立盲写 → 全员互质 → 多轮续商归零 → sha256_16 签票 → 收口重置）',
+      'Toggle full 5-step convergence on submit (Blind Draft → Cross-Exam → Multi-Round Re-Negotiation → sha256_16 Sign-Off → Reset)'
+    ]);
+    convergeBtn.onclick = () => {
+      state.convergeMode = !state.convergeMode;
+      convergeBtn.classList.toggle('is-on', state.convergeMode);
+      convergeBtn.setAttribute('aria-pressed', state.convergeMode ? 'true' : 'false');
+    };
+  }
+
   const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
   paneSendBtn.type = 'button';
   localize(paneSendBtn, 'title', [`发送给 ${spec.short[0]} (Enter)`, `Send to ${spec.short[1]} (Enter)`]);
-  const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, fileBtn, paneSendBtn);
+  const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, convergeBtn, fileBtn, paneSendBtn);
   const paneFoot = el('div', 'pane-foot', attachRow, paneInputRow, paneStatusLine);
 
   const head = el('div', 'pane-head',
@@ -276,8 +362,8 @@ export function buildSeatPane(spec, deps) {
 
   const uiState = {
     el: paneEl, routeSel, modelSel, effortSel, setupBtn, fontBadge, statusBadge, stopSeatBtn,
-    copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneQuota, paneInput, paneSendBtn,
-    fileBtn, attachRow, growInput,
+    copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneQuota, paneClearBadge, paneCacheChip,
+    paneInput, paneSendBtn, convergeBtn, fileBtn, attachRow, growInput,
     lastText: '', syncControls,
     busy: false, ownerToken: 0, activeRunId: '', activeExecId: '', lastCompletedRunId: '', soloAbort: null,
     claimBusy(token, runId = '', abortCtrl = null, execId = '') {
@@ -381,20 +467,24 @@ export function buildSeatPane(spec, deps) {
       clearPaneInput();
       return;
     }
-    const seatCfg = state.seatConfig[spec.role];
-    const m = ctx.models.find(x => x.route === seatCfg.route);
-    if (m && !m.ready) {
-      notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
-      ctx.drawer.open('models', m.name);
-      return;
+    const useConverge = spec.role === 'lead' && state.mode !== 'solo' && Boolean(state.convergeMode);
+    if (!useConverge) {
+      const seatCfg = state.seatConfig[spec.role];
+      const m = ctx.models.find(x => x.route === seatCfg.route);
+      if (m && !m.ready) {
+        notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
+        ctx.drawer.open('models', m.name);
+        return;
+      }
     }
     const originWs = ctx.workspace?.path || '';
     const filesForTurn = [...(state.paneAttachments[spec.role] || [])];
     state.paneAttachments[spec.role] = [];
     filePicker.renderPaneAttachChips(spec.role);
     clearPaneInput();
-    runner.startStream(txt, seatPayloadForRoles([spec.role]), 'blind', {
-      fromPane: true,
+    const targetSeats = useConverge ? activeSeatPayload() : seatPayloadForRoles([spec.role]);
+    runner.startStream(txt, targetSeats, useConverge ? 'converge' : 'blind', {
+      fromPane: !useConverge,
       files: filesForTurn,
       restoreOnEarlyFail: () => {
         if (!paneInput.value) {

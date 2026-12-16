@@ -191,6 +191,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	}
 	runCtx, touchActivity, idleTimedOut, cancel := newActivityIdleContext(ctx, idleDur)
 	defer cancel()
+	startUnix := time.Now().Unix() - 2
 	cmd := exec.CommandContext(runCtx, binPath, args...)
 	configureSubprocessGroup(cmd)
 	if spec.WorkDir != "" {
@@ -263,6 +264,18 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			return fmt.Errorf("%s returned empty output", name)
 		}
 		return fmt.Errorf("%s produced no final answer text", name)
+	}
+	if spec.OnUsage != nil && spec.WorkDir != "" {
+		switch name {
+		case "grok":
+			if liveTok, ok := readLatestGrokLiveTokensScoped(spec.WorkDir, startUnix); ok && liveTok > 0 {
+				spec.OnUsage(seatUsage{InputTokens: liveTok})
+			}
+		case "codex":
+			if _, ctxTok := readCodexLiveCtxPct(spec.WorkDir, startUnix); ctxTok > 0 {
+				spec.OnUsage(seatUsage{InputTokens: ctxTok})
+			}
+		}
 	}
 	return nil
 }

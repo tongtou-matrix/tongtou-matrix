@@ -413,8 +413,23 @@ export function buildSeatPane(spec, deps) {
       paneSendBtn.classList.remove('is-stop');
       paneSendBtn.replaceChildren(icon('send'));
       syncSeatLockStates();
+      if (uiState.pendingQueue.length && !(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) {
+        const next = uiState.pendingQueue.shift();
+        setTimeout(() => {
+          if (next && !uiState.busy) {
+            paneInput.value = next.txt;
+            if (next.files?.length && (ctx.workspace?.path || '') === next.originWs) {
+              state.paneAttachments[spec.role] = next.files;
+              filePicker.renderPaneAttachChips(spec.role);
+            }
+            sendPanePrompt();
+          }
+        }, 0);
+      }
     },
+    pendingQueue: [],
     async stopOnlyThisSeat() {
+      uiState.pendingQueue.length = 0;
       const tok = uiState.ownerToken;
       const rid = uiState.activeRunId;
       const eid = uiState.activeExecId;
@@ -474,14 +489,15 @@ export function buildSeatPane(spec, deps) {
     }
     const masterLocked = Boolean(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role));
     if (uiState.busy || masterLocked) {
+      const qFiles = [...(state.paneAttachments[spec.role] || [])];
+      state.paneAttachments[spec.role] = [];
+      filePicker.renderPaneAttachChips(spec.role);
+      clearPaneInput();
+      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path || '' });
       notify([
-        masterLocked
-          ? '当前五步/多席流程仍在运行中，请等本轮完成或先停止（当前输入草稿已保留）'
-          : `${spec.short[0]} 正在运行中，可先点击 ⏹ 停止或在其他空闲分屏提问（当前输入草稿已保留）`,
-        masterLocked
-          ? 'A multi-seat turn is still in progress; wait or stop first (your draft is preserved)'
-          : `${spec.short[1]} is busy; click ⏹ to stop first or use an idle pane (your draft is preserved)`
-      ], true);
+        `已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`,
+        `Queued (${uiState.pendingQueue.length}); will send automatically when ready`
+      ], false);
       return;
     }
     if (await runner.tryHandleLocalCommand(txt, spec.role)) {

@@ -151,6 +151,9 @@ export function renderMarkdown(container, rawText) {
 }
 
 function normalizeLegacyTraceLine(line) {
+  if (line === '● Bus -> teammates') {
+    return t('⇄ 协同总线 · 正在征询队友…', '⇄ Mesh Bus · Consulting teammates…');
+  }
   const m = /^▸\s+([A-Za-z0-9_.-]+)(?::\s*(.*))?$/.exec(line);
   if (!m) return line;
   const tool = m[1];
@@ -215,14 +218,57 @@ export function renderReasonTrace(blk, { hasAnswer = false, isLive = false } = {
     frag.append(det);
   };
 
-  for (const rawLine of lines) {
+  // Determine whether the latest mesh dispatch line is still awaiting replies
+  let lastMeshIdx = -1;
+  let lastMeshExpected = 1;
+  let repliesAfterLastMesh = 0;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const ln = normalizeLegacyTraceLine(lines[idx].trim());
+    if (ln.startsWith('⇄ ')) {
+      lastMeshIdx = idx;
+      const body = ln.slice(2);
+      const sepCount = (body.match(/[、,]/g) || []).length;
+      lastMeshExpected = Math.max(1, sepCount + 1);
+      repliesAfterLastMesh = 0;
+    } else if (lastMeshIdx >= 0 && (ln.startsWith('✓ ') || ln.startsWith('⚠ '))) {
+      repliesAfterLastMesh++;
+    }
+  }
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const rawLine = lines[idx];
     const trimmed = rawLine.trim();
     if (!trimmed) {
       if (proseBuf.length) proseBuf.push('');
       continue;
     }
     const line = normalizeLegacyTraceLine(trimmed);
-    const toolMatch = /^●\s+(Bus -> teammates|Ran(?:\s+[A-Za-z0-9_.-]+)?|Explored(?:\s+\d+\s+files?)?|Searched(?:\s+web)?|Listed|Edited(?:\s+\d+\s+files?)?)(.*)$/.exec(line);
+    if (line.startsWith('⇄ ')) {
+      flushProse();
+      const rest = line.slice(2).trim();
+      const waiting = isLive && idx === lastMeshIdx && repliesAfterLastMesh < lastMeshExpected;
+      frag.append(el('div', 'trace-row is-mesh',
+        el('span', waiting ? 'trace-dot is-mesh is-pulsing' : 'trace-dot is-mesh', '⇄'),
+        el('span', 'trace-mesh-text', rest)));
+      continue;
+    }
+    if (line.startsWith('✓ ')) {
+      flushProse();
+      const rest = line.slice(2).trim();
+      frag.append(el('div', 'trace-row is-mesh-ok',
+        el('span', 'trace-dot is-ok', '✓'),
+        el('span', 'trace-mesh-ok-text', rest)));
+      continue;
+    }
+    if (line.startsWith('⚠ ')) {
+      flushProse();
+      const rest = line.slice(2).trim();
+      frag.append(el('div', 'trace-row is-mesh-warn',
+        el('span', 'trace-dot is-warn', '⚠'),
+        el('span', 'trace-mesh-warn-text', rest)));
+      continue;
+    }
+    const toolMatch = /^●\s+(Ran(?:\s+[A-Za-z0-9_.-]+)?|Explored(?:\s+\d+\s+files?)?|Searched(?:\s+web)?|Listed|Edited(?:\s+\d+\s+files?)?)(.*)$/.exec(line);
     if (toolMatch) {
       flushProse();
       const verb = toolMatch[1];

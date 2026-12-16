@@ -214,7 +214,7 @@ func formatTerminalToolStep(workDir, tool string, params map[string]any) string 
 	case "run_command", "run_terminal_command", "Bash", "command_execution", "notebook_execution", "send_command_input":
 		rawCmd := strParam(params, "CommandLine", "command", "cmd", "Input", "toolSummary")
 		if isPurePeerCommand(rawCmd) {
-			return "● Bus -> teammates"
+			return ""
 		}
 		arg := cleanWorkspaceDisplayArg(workDir, rawCmd)
 		if arg != "" {

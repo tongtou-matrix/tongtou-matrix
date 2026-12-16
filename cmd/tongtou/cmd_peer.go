@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -45,7 +46,7 @@ func runPeerCLI(args []string) error {
 		return errors.New("tongtou peer requires an active Web multi-pane session")
 	}
 	payload, _ := json.Marshal(map[string]string{"to": *to, "task": bodyText})
-	client := &http.Client{Timeout: 7 * time.Minute}
+	client := &http.Client{Timeout: peerDispatchTimeout + 30*time.Second}
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/peer/dispatch", bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -54,6 +55,9 @@ func runPeerCLI(args []string) error {
 	req.Header.Set("X-Tongtou-Peer-Token", tok)
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
+			return fmt.Errorf("peer dispatch timed out waiting for teammate reply: %w", err)
+		}
 		return fmt.Errorf("peer dispatch failed: %w", err)
 	}
 	defer resp.Body.Close()

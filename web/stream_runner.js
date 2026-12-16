@@ -443,6 +443,7 @@ export function createStreamRunner(deps) {
           }
           if (ev.status === 'error') {
             blk.mdBody.append(el('div', 'pane-error', ev.error || t('调用失败', 'Request failed')));
+            ui.stream.scrollTop = ui.stream.scrollHeight;
           } else if (ev.status === 'done') {
             blk.workedFoot.textContent = `Worked for ${sec}`;
             blk.workedFoot.hidden = false;

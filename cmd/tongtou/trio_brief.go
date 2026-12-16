@@ -71,7 +71,11 @@ func isFlagshipTrioCLIs(lead, depA, depB string) bool {
 }
 
 func saveTrioManifest(plan trioPlan, subMap map[string]string) error {
-	sdir, err := resolveStateDir("")
+	return saveTrioManifestWithState("", plan, subMap)
+}
+
+func saveTrioManifestWithState(stateDirOverride string, plan trioPlan, subMap map[string]string) error {
+	sdir, err := resolveStateDir(stateDirOverride)
 	if err != nil {
 		return err
 	}
@@ -137,7 +141,11 @@ func loadTrioManifest(session string) (trioSessionManifest, string, error) {
 // runTrioVerifyLive performs a zero-token (<30ms) post-split live check of all 3 seats
 // and prints a clean, zero-jargon readiness & division-of-labor table.
 func runTrioVerifyLive(session string, asJSON bool) error {
-	m, _, err := loadTrioManifest(session)
+	return runTrioVerifyLiveWithState("", session, asJSON)
+}
+
+func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) error {
+	m, err := loadTrioManifestFromState(stateDirOverride, session)
 	if err != nil {
 		return err
 	}
@@ -159,7 +167,7 @@ func runTrioVerifyLive(session string, asJSON bool) error {
 	for _, p := range m.Panes {
 		st := "READY"
 		if p.TmuxSession != "" && tmuxBin != "" {
-			if exec.Command(tmuxBin, "has-session", "-t", p.TmuxSession).Run() != nil {
+			if !tmuxTargetAlive(tmuxBin, p.TmuxSession) {
 				st = "OFFLINE"
 				allOK = false
 			}
@@ -229,8 +237,8 @@ func buildTrioLeadBrief(plan trioPlan, subMap map[string]string) string {
 		"当前终端已开启 Tongtou Matrix 一窗三屏协同会话（编号 %s，工作目录 %s）。\n"+
 			"【本局三席位置与分工表】\n"+
 			"1. 左席牵头统筹（你，lead）：%s (%s) —— %s\n"+
-			"2. 右上审席 A（deputy_a，tmux 会话 %s）：%s (%s) —— %s\n"+
-			"3. 右下审席 B（deputy_b，tmux 会话 %s）：%s (%s) —— %s\n"+
+			"2. 右上审席 A（deputy_a，tmux 目标 %s）：%s (%s) —— %s\n"+
+			"3. 右下审席 B（deputy_b，tmux 目标 %s）：%s (%s) —— %s\n"+
 			"【默认协同工作流】① 规划分步与三席盲写 → ② 多向总线交叉质询（%s bus send/read/wait --session %s） → ③ 分歧同轮续商归零（禁抛选择题） → ④ 口径 A sha256_16 全员签 ACCEPT（%s bus seal） → ⑤ 单步收口后审席空闲可重置防上下文膨胀、主写席达 60%% 压缩（遇顶层方案首稿可运行 `%s blade --mode plan \"...\"`，重大安全终审可运行 `%s blade --diff` 唤起扩展终审专席 Claude）。\n"+
 			"【反盲从与协同原则】以跨厂系统性协同制衡弥补单一模型能力短板：对用户提议与同伴方案必须坚持实事求是、严禁盲从附和，存在关键缺陷或更优解应直言指出。\n"+
 			"【防串屏硬铁律】向右上/右下席派发指令时，必须调用受控发键门禁 `%s trio --send --to deputy_a|deputy_b --message \"...\"`（Go 引擎自动核验本窗 @tongtou_session 水印并同步记入总线），严禁裸调 tmux send-keys，严禁触碰非本局 %s / %s 的任何其他窗口。\n"+

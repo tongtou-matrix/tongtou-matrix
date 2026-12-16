@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -41,6 +40,8 @@ type peerBridgeSession struct {
 	mu            sync.Mutex
 	closing       bool
 	acceptedCalls int
+	callerExecID  string
+	onCallerTrace func(string)
 	priorByRole   map[string][]chatMessage
 	seenClearSeq  map[string]uint64
 	batches       [][]threadSeatTurn
@@ -166,33 +167,23 @@ func (b *peerBridgeSession) augmentLeadSpec(listenAddr string, spec *seatExecSpe
 			"TONGTOU_PEER_CAP="+b.secret,
 		)
 		if b.locale == "zh-CN" {
-			guide := fmt.Sprintf(
-				"\n【一窗三屏多向直通总线（在席队友：%s）】\n"+
-					"1. 普通单席问答：直接自然作答即可，仅响应当前席位，勿背诵席位分工口号。\n"+
-					"2. 打招呼或跨席对话：直接执行 `%q peer \"<自然对话内容>\"`（单发某席加 `--to lead|deputy_a|deputy_b|blade`），对端分屏会实时亮起并将真实回复原路返回给你。\n"+
-					"3. 你负责牵头或推进三人小组任务/审查：直接按一窗三屏工作流推进——① 先通过 `%q peer \"<不带自身倾向的无选项中立题面>\"` 让队友背靠背独立盲审取证；② 对比三方结论，如有分歧或漏项，同轮再次执行 `%q peer` 交叉质询核实直至阻塞分歧归零（绝不求同存异或向用户抛选择题）；③ 输出定盘结果或落地执行。",
-				peersDesc, exe, exe, exe,
-			)
-			spec.System += guide
-			spec.Prompt = fmt.Sprintf("[在席队友: %s | 跨屏直通命令: `%q peer \"...\"` (单人问答直接作答；打招呼或三人协作任务直接运行该命令联动队友)]\n%s",
-				peersDesc, exe, spec.Prompt)
-		} else {
-			guide := fmt.Sprintf(
-				"\n[1-Window 3-Pane Mesh Bus (Teammates: %s)]\n"+
-					"- Solo Q&A: answer directly and naturally on your own.\n"+
-					"- Greet/chat with peers or coordinate a 3-seat task/blind review: run `%q peer \"<message or neutral zero-spoiler brief>\"` (optional `--to <role>`). Teammate panes stream live and return replies directly to you.",
+			spec.System += fmt.Sprintf(
+				"\n【多屏协同环境】当前工作台同在席队友：%s。当用户希望向队友打招呼、征询意见或联合协作时，可使用命令 `%q peer \"<中立题面或消息>\"`（可选 `--to <role>`）直通对端分屏并回收真实回复。",
 				peersDesc, exe,
 			)
-			spec.System += guide
-			spec.Prompt = fmt.Sprintf("[Active teammates: %s | Mesh command: `%q peer \"...\"`]\n%s", peersDesc, exe, spec.Prompt)
+		} else {
+			spec.System += fmt.Sprintf(
+				"\n[Multi-Pane Workbench] Active teammate panes: %s. When the user asks to consult, greet, or collaborate with teammates, you have `%q peer \"<neutral brief or message>\"` (optional `--to <role>`) available to stream teammate panes live and receive their replies.",
+				peersDesc, exe,
+			)
 		}
 		return
 	}
 	spec.PeerTool = b.invokeNativeTool
 	if b.locale == "zh-CN" {
-		spec.System += fmt.Sprintf("\n【一窗三屏多向直通（在席队友：%s）】普通单人问题直接自然作答；当用户要求与队友打招呼、跨席对话或牵头联合盲审时，直接调用原生工具 `tongtou_peer`（可传 `to` 与无选项中立 `task`），对端分屏将实时亮起并将真实回复返回给你汇总。", peersDesc)
+		spec.System += fmt.Sprintf("\n【多屏协同环境】当前工作台同在席队友：%s。当用户希望向队友打招呼、征询意见或联合协作时，可调用工具 `tongtou_peer`（参数 `to` 与中立 `task`）直通对端分屏并回收真实回复。", peersDesc)
 	} else {
-		spec.System += fmt.Sprintf("\n[Mesh Bus (Teammates: %s)] Answer solo questions directly; to greet peers or dispatch a neutral blind review, invoke the `tongtou_peer` tool.", peersDesc)
+		spec.System += fmt.Sprintf("\n[Mesh Bus] Active teammate panes: %s. When the user asks to consult, greet, or collaborate with teammates, you have the `tongtou_peer` tool (`to`, `task`) available to stream teammate panes live and receive their replies.", peersDesc)
 	}
 }
 
@@ -235,27 +226,6 @@ func (b *peerBridgeSession) mergeIntoTurn(results []threadSeatTurn, envs []proto
 		envs = append(envs, b.envelopes...)
 	}
 	return results, envs
-}
-
-func (a *webApp) lookupPeerBridge(provided string) *peerBridgeSession {
-	if len(provided) != 64 {
-		return nil
-	}
-	a.studio.mu.RLock()
-	sess := a.studio.peerBridges[provided]
-	a.studio.mu.RUnlock()
-	return sess
-}
-
-var roleShortZHMap = map[string]string{
-	"lead": "主写席", "deputy_a": "审席 A", "deputy_b": "审席 B", "blade": "第 4 屏",
-}
-
-func roleShortZH(role string) string {
-	if s, ok := roleShortZHMap[role]; ok {
-		return s
-	}
-	return role
 }
 
 func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawTask string) ([]peerDispatchReply, int, error) {
@@ -318,9 +288,17 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 	var envMu sync.Mutex
 	acquiredAny := false
 
-	var wg sync.WaitGroup
+	type acquiredPeer struct {
+		idx    int
+		seat   streamSeatReq
+		execID string
+		model  studioModel
+		mdl    string
+		eff    string
+	}
+	var acquired []acquiredPeer
+	var acquiredRoles []string
 	for i, seat := range targets {
-		i, seat := i, seat
 		m := sess.byRoute[seat.Route]
 		mdl := normalizeModelChoice(seat.Model, m.ActiveModel)
 		eff := normalizeModelChoice(seat.Effort, m.DefaultEffort)
@@ -330,9 +308,20 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				Role: seat.Role, Label: m.Label, Model: mdl, Status: "busy",
 				Error: "seat is currently busy with another active turn",
 			}
+			sess.emitCallerTrace(formatPeerBusyLine(sess.locale, seat.Role))
 			continue
 		}
 		acquiredAny = true
+		acquired = append(acquired, acquiredPeer{idx: i, seat: seat, execID: execID, model: m, mdl: mdl, eff: eff})
+		acquiredRoles = append(acquiredRoles, seat.Role)
+	}
+	if len(acquiredRoles) > 0 {
+		sess.emitCallerTrace(formatPeerDispatchStartLine(sess.locale, acquiredRoles))
+	}
+
+	var wg sync.WaitGroup
+	for _, ap := range acquired {
+		i, seat, execID, m, mdl, eff := ap.idx, ap.seat, ap.execID, ap.model, ap.mdl, ap.eff
 		if bEnv, ok := mintBusEnvelope(sess.runID, "peer-dispatch", fromRole, seat.Role, "handoff", cleanTask); ok {
 			envMu.Lock()
 			localEnvs = append(localEnvs, bEnv)
@@ -356,7 +345,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			defer wg.Done()
 			defer a.studio.releaseSeatRun(sess.threadID, seat.Role, execID)
 
-			peerCtx, cancelPeer := context.WithCancel(baseCtx)
+			peerCtx, cancelPeer := context.WithTimeout(baseCtx, peerDispatchTimeout)
 			stopForward := context.AfterFunc(reqCtx, cancelPeer)
 			a.studio.registerSeatCancel(execID, seat.Role, cancelPeer)
 			cancelCleared := false
@@ -403,10 +392,18 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				sess.sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "peer", "exec_id": execID})
 			})
 			cancelCleared = true
-			peerStopped := !a.studio.clearSeatCancel(execID, seat.Role) || peerCtx.Err() != nil || reqCtx.Err() != nil || baseCtx.Err() != nil
+			userStoppedSeat := !a.studio.clearSeatCancel(execID, seat.Role)
+			parentUserStopped := errors.Is(baseCtx.Err(), context.Canceled)
+			timedOut := errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(peerCtx.Err(), context.DeadlineExceeded) ||
+				errors.Is(reqCtx.Err(), context.DeadlineExceeded) ||
+				errors.Is(baseCtx.Err(), context.DeadlineExceeded)
+			reqDropped := !userStoppedSeat && !parentUserStopped && reqCtx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if peerStopped {
+			if timedOut || reqDropped {
+				status, errMsg = "error", peerTimeoutErrorMessage(sess.locale)
+			} else if userStoppedSeat || parentUserStopped {
 				status = "stopped"
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(err.Error())
@@ -443,6 +440,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				}
 			}
 			sess.sse.send("seat_done", map[string]any{"role": seat.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "peer", "exec_id": execID})
+			sess.emitCallerTrace(formatPeerResultLine(sess.locale, seat.Role, status, errMsg, timedOut || reqDropped, elapsed))
 		}()
 	}
 	wg.Wait()
@@ -461,37 +459,4 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 	sess.envelopes = append(sess.envelopes, localEnvs...)
 	sess.mu.Unlock()
 	return replies, http.StatusOK, nil
-}
-
-func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-	}
-	if !loopbackHost(host) || len(r.Header.Values("Origin")) > 0 {
-		http.Error(w, "loopback CLI bridge only", http.StatusForbidden)
-		return
-	}
-	sess := a.lookupPeerBridge(strings.TrimSpace(r.Header.Get("X-Tongtou-Peer-Token")))
-	if sess == nil {
-		http.Error(w, "expired or invalid peer bridge token", http.StatusUnauthorized)
-		return
-	}
-	var in struct {
-		To   string `json:"to"`
-		Task string `json:"task"`
-	}
-	if !readJSON(w, r, &in) {
-		return
-	}
-	replies, code, derr := sess.dispatchPeers(r.Context(), in.To, in.Task)
-	if derr != nil {
-		http.Error(w, derr.Error(), code)
-		return
-	}
-	jsonReply(w, map[string]any{"ok": true, "replies": replies})
 }

@@ -243,6 +243,9 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%s timed out after 8m: %w", name, context.DeadlineExceeded)
+		}
 		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderr.String())))
 		if msg == "" && waitErr != nil {
 			msg = waitErr.Error()

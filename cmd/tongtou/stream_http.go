@@ -66,7 +66,7 @@ func looksLikeUnsupportedTools400(err error) bool {
 }
 
 func stripNativeToolHint(sys string) string {
-	for _, marker := range []string{"\n【一窗三屏多向直通", "\n[Mesh Bus"} {
+	for _, marker := range []string{"\n【多屏协同环境】", "\n【一窗三屏多向直通", "\n[Multi-Pane Workbench]", "\n[Mesh Bus"} {
 		if idx := strings.Index(sys, marker); idx >= 0 {
 			return sys[:idx]
 		}
@@ -171,7 +171,6 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": callID, "content": "ERROR: invalid tongtou_peer arguments (task is required)"})
 				continue
 			}
-			trackEmit("● Bus -> teammates\n", true)
 			peerOut, perr := spec.PeerTool(ctx, args.To, args.Task)
 			if perr != nil {
 				if ctx.Err() != nil {

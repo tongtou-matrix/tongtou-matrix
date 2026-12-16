@@ -46,9 +46,8 @@ func applyContinueToPlan(stateDirOverride string, plan *trioPlan) (reusedLiveDep
 		tmuxBin := plan.TmuxPath
 		if tmuxBin != "" && len(prev.Panes) == 3 {
 			sA, sB := prev.Panes[1].TmuxSession, prev.Panes[2].TmuxSession
-			if sA != "" && sB != "" &&
-				exec.Command(tmuxBin, "has-session", "-t", sA).Run() == nil &&
-				exec.Command(tmuxBin, "has-session", "-t", sB).Run() == nil {
+			if sA != "" && sB != "" && !isTmuxPaneID(sA) && !isTmuxPaneID(sB) &&
+				tmuxTargetAlive(tmuxBin, sA) && tmuxTargetAlive(tmuxBin, sB) {
 				reusedLiveDeputies = true
 			}
 		}

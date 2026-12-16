@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -343,6 +344,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(lcTh, seat.Role, outboundPrompt)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
+			var bufMu sync.Mutex
+			const maxSeatBytes = 2 << 20
+			if i == 0 && peerBridge != nil {
+				peerBridge.setCallerTrace(execID, func(chunk string) { appendBoundedLocked(&bufMu, &reasonBuf, chunk, maxSeatBytes) })
+			}
 			reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 			execSpec := seatExecSpec{
 				ThreadID: threadID, Role: seat.Role, Route: seat.Route, Model: mdl, Effort: eff,
@@ -350,38 +356,38 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 				},
 				System: roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
-				Prompt:  seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
+				Prompt: seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
 			}
 			peerBridge.augmentLeadSpec(a.listenAddr, &execSpec)
 			err := a.execSeatStream(seatCtx, execSpec, func(chunk string, reasoning bool) {
-				const maxSeatBytes = 2 << 20
 				if reasoning {
-					if reasonBuf.Len() < maxSeatBytes {
-						reasonBuf.WriteString(chunk)
-					}
+					appendBoundedLocked(&bufMu, &reasonBuf, chunk, maxSeatBytes)
 				} else {
-					if outBuf.Len() < maxSeatBytes {
-						outBuf.WriteString(chunk)
-					}
+					appendBoundedLocked(&bufMu, &outBuf, chunk, maxSeatBytes)
 				}
 				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "exec_id": execID})
 			})
-			seatStopped := !a.studio.clearSeatCancel(execID, seat.Role) || seatCtx.Err() != nil
+			timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(seatCtx.Err(), context.DeadlineExceeded)
+			seatStopped := !a.studio.clearSeatCancel(execID, seat.Role) || errors.Is(seatCtx.Err(), context.Canceled)
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if seatStopped {
+			if timedOut {
+				status, errMsg = "error", peerTimeoutErrorMessage(locale)
+			} else if seatStopped {
 				status = "stopped"
 			} else if err != nil {
-				status = "error"
-				errMsg = redact.RedactCrashText(err.Error())
+				status, errMsg = "error", redact.RedactCrashText(err.Error())
 			}
+			bufMu.Lock()
+			finalReason, finalOut := reasonBuf.String(), outBuf.String()
+			bufMu.Unlock()
 			results[i] = threadSeatTurn{
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
-				Status: status, Reasoning: reasonBuf.String(), Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
+				Status: status, Reasoning: finalReason, Output: finalOut, Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[seat.Role],
 			}
-			if status == "done" && outBuf.Len() > 0 {
-				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", outBuf.String()); ok {
+			if status == "done" && len(finalOut) > 0 {
+				if pEnv, ok := mintBusEnvelope(runID, "draft", seat.Role, "*", "proposal", finalOut); ok {
 					envCopy := pEnv
 					callerDraftEnvs[i] = &envCopy
 					sse.send("envelope", pEnv)

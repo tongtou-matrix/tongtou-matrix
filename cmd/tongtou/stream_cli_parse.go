@@ -221,7 +221,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			}
 			if ev.StepUpdate.StepType == "tool" && ev.StepUpdate.State == "ACTIVE" && ev.StepUpdate.ToolName != "" {
 				*emittedThought = false
-				emit(formatTerminalToolStep(workDir, ev.StepUpdate.ToolName, ev.StepUpdate.ToolInfo.Parameters)+"\n", true)
+				if step := formatTerminalToolStep(workDir, ev.StepUpdate.ToolName, ev.StepUpdate.ToolInfo.Parameters); step != "" {
+					emit(step+"\n", true)
+				}
 			}
 			if ev.StepUpdate.TextDelta != "" {
 				emit(ev.StepUpdate.TextDelta, false)
@@ -274,14 +276,18 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				params = ev.Args
 			}
 			if tName != "" {
-				emit(prefix+formatTerminalToolStep(workDir, tName, params)+"\n", true)
+				if step := formatTerminalToolStep(workDir, tName, params); step != "" {
+					emit(prefix+step+"\n", true)
+				}
 			} else if strings.TrimSpace(ev.Data) != "" {
 				emit(prefix+"● Ran ("+cleanWorkspaceDisplayArg(workDir, ev.Data)+")\n", true)
 			}
 		case "tool_call_update":
 			if ev.Status == "completed" && len(ev.RawOutput) > 0 {
 				if cmdStr := strParam(ev.RawOutput, "command"); cmdStr != "" {
-					emit(formatTerminalToolStep(workDir, "run_terminal_command", map[string]any{"command": cmdStr})+"\n", true)
+					if step := formatTerminalToolStep(workDir, "run_terminal_command", map[string]any{"command": cmdStr}); step != "" {
+						emit(step+"\n", true)
+					}
 				}
 			}
 		case "text":
@@ -328,7 +334,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			u2, ok2 := parseClaudeUsageRaw(ev.Event.Usage)
 			noteUsage(u2, ok2)
 			if ev.Event.Type == "content_block_start" && ev.Event.ContentBlock.Type == "tool_use" && ev.Event.ContentBlock.Name != "" {
-				emit(formatTerminalToolStep(workDir, ev.Event.ContentBlock.Name, ev.Event.ContentBlock.Input)+"\n", true)
+				if step := formatTerminalToolStep(workDir, ev.Event.ContentBlock.Name, ev.Event.ContentBlock.Input); step != "" {
+					emit(step+"\n", true)
+				}
 			}
 			if ev.Event.Type == "content_block_delta" {
 				switch ev.Event.Delta.Type {
@@ -375,7 +383,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteUsage(u, ok)
 		}
 		if ev.Type == "item.started" && ev.Item.Type == "command_execution" && ev.Item.Command != "" {
-			emit(formatTerminalToolStep(workDir, "command_execution", map[string]any{"command": ev.Item.Command})+"\n", true)
+			if step := formatTerminalToolStep(workDir, "command_execution", map[string]any{"command": ev.Item.Command}); step != "" {
+				emit(step+"\n", true)
+			}
 		}
 		if ev.Type == "item.completed" && ev.Item.Text != "" {
 			switch ev.Item.Type {

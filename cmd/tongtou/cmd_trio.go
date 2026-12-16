@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -216,7 +215,7 @@ func runTrio(args []string) error {
 		return runTrioControlledSend(*stateDir, *session, *sendTo, *sendMsg, nil)
 	}
 	if strings.TrimSpace(*verifySID) != "" {
-		return runTrioVerifyLive(strings.TrimSpace(*verifySID), *asJSON)
+		return runTrioVerifyLiveWithState(*stateDir, strings.TrimSpace(*verifySID), *asJSON)
 	}
 	if *pick && interactiveTerminal(os.Stdin) && interactiveTerminal(os.Stdout) {
 		if l, a, b, perr := interactivePickTrioSeats(*lead, *depA, *depB); perr == nil {
@@ -438,61 +437,4 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 	cmd.Env = append(os.Environ(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "TONGTOU_BUS_SESSION="+plan.Session, "TONGTOU_SEAT=lead")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
-}
-
-func launchTmuxTrio(plan trioPlan, rawMode bool) error {
-	if !plan.TmuxInstalled {
-		return errors.New("tmux is required for --backend tmux (install via: brew install tmux, or use 'tongtou web --open')")
-	}
-	_ = saveTrioManifest(plan, nil)
-	leadCmd := plan.Panes[0].Command
-	if !rawMode {
-		baseArgs, _ := trioSeatDefaultArgs(plan.Panes[0].CLI)
-		leadArgs, _ := trioLeadArgsWithBrief(plan.Panes[0].CLI, baseArgs, buildTrioLeadBrief(plan, nil), false)
-		leadCmd = fmt.Sprintf("env AGY_CLI_AUTO_COMPACT_OVERRIDE=60%% TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
-			shellSingleQuote(plan.Session), formatShellArgs(plan.Panes[0].CLI, leadArgs))
-	}
-	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree, leadCmd).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("tmux new-session failed: %s", strings.TrimSpace(string(newOut)))
-	}
-	p0 := strings.TrimSpace(string(newOut))
-	rollback := func(reason string) error {
-		_ = exec.Command(plan.TmuxPath, "kill-session", "-t", plan.Session).Run()
-		return errors.New(reason)
-	}
-
-	var stderr bytes.Buffer
-	split1 := exec.Command(plan.TmuxPath, "split-window", "-h", "-l", "48%", "-P", "-F", "#{pane_id}", "-t", p0, "-c", plan.Worktree, plan.Panes[1].Command)
-	split1.Stderr = &stderr
-	p1Raw, err := split1.Output()
-	if err != nil {
-		return rollback("failed to split right-top reviewer pane: " + strings.TrimSpace(stderr.String()))
-	}
-	p1 := strings.TrimSpace(string(p1Raw))
-
-	stderr.Reset()
-	split2 := exec.Command(plan.TmuxPath, "split-window", "-v", "-l", "50%", "-P", "-F", "#{pane_id}", "-t", p1, "-c", plan.Worktree, plan.Panes[2].Command)
-	split2.Stderr = &stderr
-	if _, err := split2.Output(); err != nil {
-		return rollback("failed to split right-bottom reviewer pane: " + strings.TrimSpace(stderr.String()))
-	}
-
-	// Fail-closed post-split verification: ensure exact 3 live panes exist before attaching.
-	panesOut, err := exec.Command(plan.TmuxPath, "list-panes", "-t", plan.Session).Output()
-	if err != nil || len(strings.Split(strings.TrimSpace(string(panesOut)), "\n")) != 3 {
-		return rollback("post-launch verification failed: expected exact 3 panes")
-	}
-	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
-
-	var attach *exec.Cmd
-	if os.Getenv("TMUX") != "" {
-		attach = exec.Command(plan.TmuxPath, "switch-client", "-t", plan.Session)
-	} else {
-		attach = exec.Command(plan.TmuxPath, "attach-session", "-t", plan.Session)
-	}
-	attach.Stdin = os.Stdin
-	attach.Stdout = os.Stdout
-	attach.Stderr = os.Stderr
-	return attach.Run()
 }

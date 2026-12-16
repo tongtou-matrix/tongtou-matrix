@@ -80,7 +80,7 @@ tongtou trio
 | `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Launch local 3-pane workbench (`127.0.0.1:17788`, auto-detects browser language) |
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | Launch or resume native 1-window 3-pane workspace in any supported terminal (zero-token launch) |
 | `tongtou watch --session SID [--autonomous \| --no-autonomous]` | Zero-token pure-Go watchdog for a live `trio` session |
-| `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | Zero-token local multi-directional message bus & Caliber-A `sha256_16` sealer |
+| `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | Zero-token local multi-directional message bus & SHA-256 tamper-evident sealer |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<brief>"` | Live `A ↔ B ↔ C` consult (`未表决/Unvoted`) or 5-step convergence (`--converge`) |
 | `tongtou blade [--mode audit\|plan] [--diff]` | Summon on-demand 4th seat with lean diff input |
 | `tongtou demo [--json]` | Run 4 offline proofs (redaction, cross-vendor gate, tamper detection, signed pack) |
@@ -93,7 +93,7 @@ tongtou trio
 
 - **Tier 1 — Solo Q&A:** Ask a factual question or small edit; only the Lead answers (zero deputy spend).
 - **Tier 2 — Quick Consult:** Say *"ask the other two"* (`tongtou peer`); one round of opinions, explicitly labeled **`Unvoted`** — never disguised as consensus.
-- **Tier 3 — Full Blind Review & Freeze:** Give a real engineering/architecture task or *"review and freeze it"* (`tongtou peer --converge`). Runs Blind Draft → Cross-Exam → Consolidated Fix → Unanimous `ACCEPT (blockers=0)` on the same `sha256_16` digest. Web shows **`Lead Adopted + 2-Seat Review`** only when both reviewers signed, otherwise **`Incomplete Review`**.
+- **Tier 3 — Full Blind Review & Freeze:** Give a real engineering/architecture task or *"review and freeze it"* (`tongtou peer --converge`). Runs Blind Draft → Cross-Exam → Consolidated Fix → Unanimous `ACCEPT (blockers=0)` bound to the exact same SHA-256 content digest (change one byte and verification fails). Web shows **`Lead Adopted + 2-Seat Review`** only when both reviewers signed, otherwise **`Incomplete Review`**.
 
 </details>
 

@@ -80,7 +80,7 @@ tongtou trio
 | `tongtou web [--open] [--worktree DIR] [--locale zh-CN\|en]` | 启动本机三屏可视化工作台（`127.0.0.1:17788`，自动识别浏览器语言） |
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | 在 iTerm2 / Ghostty / 系统终端等各类终端启动或 `-c` 续接原生一窗三屏（启动零消耗） |
 | `tongtou watch --session SID [--autonomous \| --no-autonomous]` | 零 Token 纯 Go 本会话看门狗 |
-| `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 本地多向通信总线与口径 A `sha256_16` 封印 |
+| `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 本地多向通信总线与内容 SHA-256 防篡改封印 |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<题面>"` | 席位间直连快询（标「未表决」）或 `--converge` 升档五步交叉盲审 |
 | `tongtou blade [--mode audit\|plan] [--diff]` | 按需唤起第 4 屏冷眼复核/起草 Plan（自动瘦身 diff 喂料） |
 | `tongtou demo [--json]` | 4 项离线验真（脱敏、跨厂校验、1 字节篡改拦截、签名包校验） |
@@ -93,7 +93,7 @@ tongtou trio
 
 - **单聊直答**：问事实、查代码、改明确小点 → 主写席自己答，0 副席消耗。
 - **快问一轮**：说「问问另外两位」（`tongtou peer`）→ 征询一轮意见，界面明确标注 **「未表决」**，绝不冒充共识。
-- **正式盲审定盘**：下达正式研发/架构任务或说「审完定稿」（`tongtou peer --converge`）→ 盲写 → 交叉质询 → 集中修平 → 同份摘要全票 `ACCEPT (blockers=0)`。Web 仅在主写采纳且两席复核俱全时显示 **「主写采纳 + 两席复核」**，缺席则如实显示 **「复核未齐」**。
+- **正式盲审定盘**：下达正式研发/架构任务或说「审完定稿」（`tongtou peer --converge`）→ 盲写 → 交叉质询 → 集中修平 → 三席签字绑定同一份内容 SHA-256 摘要全票 `ACCEPT (blockers=0)`（改 1 个字节立刻失效）。Web 仅在主写采纳且两席复核俱全时显示 **「主写采纳 + 两席复核」**，缺席则如实显示 **「复核未齐」**。
 
 </details>
 

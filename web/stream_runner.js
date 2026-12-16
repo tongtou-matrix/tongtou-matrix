@@ -523,7 +523,7 @@ export function createStreamRunner(deps) {
       }
       if (!fromPane && state.activeMasterRun?.id === masterRunId) {
         state.activeMasterRun = null; state.masterStreaming = false; state.masterAbortCtrl = null;
-        syncSeatLockStates();
+        syncSeatLockStates(); Object.values(state.paneUI).forEach(u => u?.drainPendingQueue?.());
       }
       bumpStream(activeStreamKey, -1);
       if (doneSyncOpts && gen === state.threadGeneration) {

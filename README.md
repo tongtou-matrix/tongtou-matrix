@@ -85,7 +85,7 @@ tongtou transcript status
 | --- | --- | --- |
 | `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Start loopback 1-Window 3-Pane workbench (fixed `127.0.0.1:17788`, 5-Step convergence) | Server clean exit / bind or arg error |
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | Launch native macOS iTerm2 or `tmux` 3-pane workspace (fail-closed self-check) | Session exit / missing backend or CLI |
-| `tongtou watch --session SID [--worktree DIR] [--autonomous]` | Zero-token pure-Go per-session watchdog (default watching; opt-in per-worktree guardrailed autonomous mode) | Watchdog exit / invalid session or arg |
+| `tongtou watch --session SID [--autonomous \| --no-autonomous]` | Zero-token pure-Go per-session watchdog (default watching; opt-in per-worktree guardrailed autonomous mode) | Watchdog exit / invalid session or arg |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | Zero-token multi-directional `pkg/protocol.Envelope` bus & Caliber-A `sha256_16` sealer | Bus op succeeded / invalid session or arg |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<brief>"` | Direct `A ↔ B ↔ C` live mesh bridge (`--converge` auto-escalates to 5-step cross-exam & unanimous sign-off) | Dispatched / inactive session or arg error |
 | `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | Invoke on-demand Left-Bottom Extension seat (Claude Sonnet/Opus 5.5 Planning & Independent Audit) | Verdict written / route or input error |

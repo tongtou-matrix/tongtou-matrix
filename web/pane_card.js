@@ -413,21 +413,22 @@ export function buildSeatPane(spec, deps) {
       paneSendBtn.classList.remove('is-stop');
       paneSendBtn.replaceChildren(icon('send'));
       syncSeatLockStates();
-      if (uiState.pendingQueue.length && !(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) {
-        const next = uiState.pendingQueue.shift();
-        setTimeout(() => {
-          if (next && !uiState.busy) {
-            paneInput.value = next.txt;
-            if (next.files?.length && (ctx.workspace?.path || '') === next.originWs) {
-              state.paneAttachments[spec.role] = next.files;
-              filePicker.renderPaneAttachChips(spec.role);
-            }
-            sendPanePrompt();
-          }
-        }, 0);
-      }
+      uiState.drainPendingQueue();
     },
     pendingQueue: [],
+    drainPendingQueue() {
+      if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
+      setTimeout(() => {
+        if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
+        const head = uiState.pendingQueue[0];
+        if (head.threadId !== state.currentThreadId || head.originWs !== (ctx.workspace?.path || '')) {
+          uiState.pendingQueue.shift();
+          uiState.drainPendingQueue();
+          return;
+        }
+        submitPanePrompt(head);
+      }, 0);
+    },
     async stopOnlyThisSeat() {
       uiState.pendingQueue.length = 0;
       const tok = uiState.ownerToken;
@@ -468,20 +469,20 @@ export function buildSeatPane(spec, deps) {
     paneHistIdx = -1;
   };
 
-  const submitPanePrompt = async () => {
+  const submitPanePrompt = async (queued = null) => {
     const runner = getStreamRunner();
-    const txt = paneInput.value.trim();
+    const txt = queued ? queued.txt : paneInput.value.trim();
     if (!txt) {
-      paneInput.focus();
+      if (!queued) paneInput.focus();
       return;
     }
     if (state.workspaceSwitching || state.closingStep) {
-      notify(state.closingStep
+      if (!queued) notify(state.closingStep
         ? ['正在收口清屏并保存本步交接单，请稍候再发送…', 'Closing step and resetting contexts, please wait…']
         : ['正在同步当前会话的项目工作区目录，请稍候…', 'Syncing session project directory, please wait…'], true);
       return;
     }
-    if (isClearCommandText(txt)) {
+    if (!queued && isClearCommandText(txt)) {
       if (uiState.busy) await uiState.stopOnlyThisSeat();
       clearPaneInput();
       await runner.tryHandleLocalCommand(txt, spec.role);
@@ -489,33 +490,36 @@ export function buildSeatPane(spec, deps) {
     }
     const masterLocked = Boolean(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role));
     if (uiState.busy || masterLocked) {
+      if (queued) return;
       const qFiles = [...(state.paneAttachments[spec.role] || [])];
       state.paneAttachments[spec.role] = [];
       filePicker.renderPaneAttachChips(spec.role);
       clearPaneInput();
-      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path || '' });
-      notify([
-        `已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`,
-        `Queued (${uiState.pendingQueue.length}); will send automatically when ready`
-      ], false);
+      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path || '', threadId: state.currentThreadId });
+      notify([`已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`, `Queued (${uiState.pendingQueue.length}); will send automatically when ready`], false);
       return;
     }
-    if (await runner.tryHandleLocalCommand(txt, spec.role)) {
+    if (!queued && await runner.tryHandleLocalCommand(txt, spec.role)) {
       clearPaneInput();
       return;
     }
     const seatCfg = state.seatConfig[spec.role];
     const m = ctx.models.find(x => x.route === seatCfg.route);
     if (m && !m.ready) {
+      if (queued) uiState.pendingQueue.shift();
       notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
       ctx.drawer.open('models', m.name);
       return;
     }
-    const originWs = ctx.workspace?.path || '';
-    const filesForTurn = [...(state.paneAttachments[spec.role] || [])];
-    state.paneAttachments[spec.role] = [];
-    filePicker.renderPaneAttachChips(spec.role);
-    clearPaneInput();
+    const originWs = queued ? queued.originWs : (ctx.workspace?.path || '');
+    const filesForTurn = queued ? [...(queued.files || [])] : [...(state.paneAttachments[spec.role] || [])];
+    if (queued) {
+      uiState.pendingQueue.shift();
+    } else {
+      state.paneAttachments[spec.role] = [];
+      filePicker.renderPaneAttachChips(spec.role);
+      clearPaneInput();
+    }
     runner.startStream(txt, seatPayloadForRoles([spec.role]), 'blind', {
       fromPane: true,
       files: filesForTurn,

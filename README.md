@@ -40,7 +40,7 @@
 
 ## Quick Start
 
-**Prerequisites:** macOS (primary, battle-tested daily; Linux/Windows builds compile cleanly and are experimental). `tongtou demo` needs no login; `tongtou trio` requires `tmux` plus your chosen CLIs (iTerm2 starts from an unsplit tab); `tongtou web` works with any installed CLI, API key, or local Ollama.
+**Prerequisites:** macOS (primary, battle-tested daily; Linux/Windows builds compile cleanly and are experimental). `tongtou demo` needs no login; `tongtou trio` requires `tmux` plus your chosen CLIs (iTerm2 starts from an unsplit tab); `tongtou web` works with any supported installed CLI, API key, or local Ollama.
 
 ```bash
 # 1. Run 4 offline proofs (zero login, zero network)
@@ -93,7 +93,7 @@ tongtou trio
 
 - **Tier 1 — Solo Q&A:** Ask a factual question or small edit; only the Lead answers (zero deputy spend).
 - **Tier 2 — Quick Consult:** Say *"ask the other two"* (`tongtou peer`); one round of opinions, explicitly labeled **`Unvoted`** — never disguised as consensus.
-- **Tier 3 — Full Blind Review & Freeze:** Give a real engineering/architecture task or *"review and freeze it"* (`tongtou peer --converge`). Runs Blind Draft → Cross-Exam (up to 3 bounded rounds in Web) → Consolidated Fix → `ACCEPT (blockers=0)` verified against the normalized summary's 16-hex SHA-256 digest. Web shows **`Lead Adopted + 2-Seat Review`** only when both reviewers signed, otherwise **`Incomplete Review`**.
+- **Tier 3 — Full Blind Review & Freeze:** Give a real engineering/architecture task or *"review and freeze it"* (`tongtou peer --converge`). Runs Blind Draft → Cross-Exam → initial vote + up to 3 bounded revision/re-review rounds in Web → `ACCEPT (blockers=0)` verified against the normalized summary's 16-hex SHA-256 digest (if unresolved, reports Honestly as not converged). Web shows **`Lead Adopted + 2-Seat Review`** only when both reviewers signed, otherwise **`Incomplete Review`**.
 
 </details>
 

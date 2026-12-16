@@ -1,11 +1,10 @@
-<p align="center">
-  <img src="web/logo.jpg" alt="Tongtou Matrix" width="76" />
-</p>
-
-<h1 align="center">Tongtou Matrix</h1>
+<h1 align="center">
+  <img src="web/logo.jpg" alt="Tongtou Matrix" width="44" align="absmiddle" />&nbsp;Tongtou Matrix
+</h1>
 
 <p align="center">
-  <strong>Three vendors' CLIs. One window. They pick the same problem apart until nobody can break it.</strong>
+  <strong>Human + multi-model teamwork: combine each model's strengths to ship complex engineering end to end.</strong><br/>
+  Systematic engineering to clear coding bottlenecks — thorough communication, clear logic, helping anyone ship complete projects.
 </p>
 
 <p align="center">
@@ -14,6 +13,7 @@
 
 <p align="center">
   <img alt="Version" src="https://img.shields.io/badge/version-v0.7.0-0f172a?style=flat-square" />
+  <img alt="License" src="https://img.shields.io/badge/license-FSL--1.1--Apache--2.0-2563eb?style=flat-square" />
   <img alt="Go" src="https://img.shields.io/badge/Go-single%20binary-00add8?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/macOS-battle--tested-111827?style=flat-square" />
   <img alt="Telemetry" src="https://img.shields.io/badge/telemetry-zero-16a34a?style=flat-square" />
@@ -27,14 +27,14 @@
 
 ## Why This Exists
 
-- **One model reviewing its own patch agrees with itself.** Tongtou puts Google (AGY), xAI (Grok), and OpenAI (Codex) — plus Claude on demand as a 4th seat — on the exact same diff. Each reviews blind first, then challenges the others. Nothing is marked done until blockers hit zero.
-- **Stop ferrying text between three terminal windows.** Run `tongtou trio` inside your existing iTerm2, Ghostty, or tmux — or run `tongtou web --open` for the local three-pane browser workbench. Ask a small question and one seat answers. Ask for a review and all three lock in.
-- **Your weekly quota shouldn't die on round eight of "one more thing."** Reviewers are required to list every known blocker in Round 1 on the frozen diff. Follow-up passes check closure only. Empty launches spend zero tokens, idle waits spend zero tokens, and remaining vendor quotas stay visible in the footer.
-- **Use the official CLIs you already pay for.** No relay, no second membership, no telemetry, one pure-Go binary. The workbench listens only on `127.0.0.1` — your code, keys, and local transcripts stay on your machine. *(When you call cloud models, the prompts and context you send go directly to the provider you chose.)*
-- **Walk away without getting burned.** While a CLI is still streaming output or running tools, the turn stays alive; silence for 8 minutes (15m for the lead) stops cleanly. Optional per-folder autonomous mode hard-stops `rm -rf`, `sudo`, `git push`, `git commit`, folder-trust, and billing/login prompts so they always wait for you.
+- **One model writing and grading its own patch leaves hallucinations, drift, and bugs intact.** Ask a single model to check its own code and it mostly nods along. Tongtou combines Google (AGY), xAI (Grok), and OpenAI (Codex) — plus Claude on demand as a 4th seat — into one forged multi-model blade: independent blind review first, then cross-examination until they converge on one unanimous synthesis with zero open blockers.
+- **Stop ferrying text between three terminal windows.** Run `tongtou trio` inside iTerm2, Ghostty, Terminal.app, or any tmux-capable terminal — or run `tongtou web --open` for the local three-pane browser workbench. Ask a small question and one seat answers. Ask for a review and all three lock in.
+- **Your weekly quota shouldn't die on round eight of "one more thing."** Reviewers are required to list every known blocker in Round 1 on the frozen diff. Follow-up passes check closure only. Zero idle token burn, clean per-step context resets, and live vendor quotas right in the footer.
+- **Bring your own official subscriptions, API keys, or local models.** No relay, no second membership, no telemetry, one pure-Go binary. The workbench listens only on `127.0.0.1` — your code, keys, and local transcripts stay on your machine. *(When you call cloud models, the prompts and context you send go directly to the provider you chose.)*
+- **Step away during heavy tasks with confidence.** As long as a model is streaming output or running tools, the turn stays alive; true stalls trigger local watchdog alerts and bounded recovery. Optional per-folder autonomous mode hard-stops `rm -rf`, `sudo`, `git push`, `git commit`, folder-trust, and billing/login prompts so they always wait for you.
 
 > **How does this compare to parallel-agent tools?**  
-> You can already open multiple independent 3-pane tabs (`Ctrl+T` in Web or separate terminal tabs) to run different projects in parallel — and inside *each* window, Tongtou puts different vendors on the same hard problem until blockers hit zero.
+> You can already open multiple independent 3-pane tabs (`Ctrl+T` in Web or separate terminal tabs) to run different projects in parallel — and inside *each* window, Tongtou puts different vendors on the same hard problem: independent blind review and cross-examination until blockers hit zero.
 
 ---
 
@@ -49,12 +49,12 @@ tongtou demo
 # 2. Option A — Local 3-pane browser workbench (auto-opens browser)
 tongtou web --open
 
-# 3. Option B — Native 1-window 3-pane inside iTerm2 / Ghostty / tmux
+# 3. Option B — Native 1-window 3-pane inside iTerm2 / Ghostty / Terminal.app & other terminals
 tongtou trio
 ```
 
-**Try it on your next real diff:**
-> *Review this diff for duplicate charges on retry. Show the exact code path, edge cases, and the test that catches it.*
+**Try your first prompt right after launch:**
+> *Review this repository together: find the highest-risk architecture, security, or logic bugs, cross-examine each other's findings, and deliver one unanimous fix plan.*
 
 ---
 
@@ -65,9 +65,11 @@ tongtou trio
 | **Left · Lead** | `agy` (Gemini 4 Neon) | Breaks down work, leads frontend/coordination, synthesizes final draft |
 | **Right-Top · Reviewer A** | `grok` (Grok 4.7) | Independent architecture & protocol-boundary blind review |
 | **Right-Bottom · Reviewer B** | `codex` (GPT-6.3-Astra) | Backend/concurrency implementation & adversarial security review |
-| **Extension · 4th Seat (On Demand)** | `claude` (Sonnet / Opus 5.5) | Summoned via `tongtou blade` for top-level plans or pre-release cold audits |
+| **Extension · 4th Seat (On Demand)** | `AGY built-in Claude` / official `claude` (Sonnet · Opus 5.5) | Summoned on demand when sharing AGY's built-in Claude quota (plans & pre-release audits); with a standalone Claude subscription, swap it into any main seat full-time |
 
-*No vendor lock-in: swap any seat to Claude, Gemini, Qwen, Kimi, or OpenAI-compatible local/API endpoints anytime.*
+*Zero vendor lock-in — built-in support for **11 major global & China AI providers + local Ollama**, mix and match any seat anytime:*  
+- **Official Subscription CLIs:** AGY (Google) · Grok (xAI) · Codex (OpenAI) · Claude Code (Anthropic) · Gemini CLI · Qwen CLI · Kimi CLI  
+- **Global & China APIs + Local:** DeepSeek · Qwen · Kimi · Zhipu GLM · MiniMax · Doubao · OpenAI · xAI Grok · Google Gemini · Local Ollama (zero API key, any OpenAI-compatible endpoint)
 
 ---
 
@@ -76,7 +78,7 @@ tongtou trio
 | Command | Purpose |
 | --- | --- |
 | `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Launch local 3-pane workbench (`127.0.0.1:17788`, auto-detects browser language) |
-| `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | Launch or resume native 1-window 3-pane terminal workspace (0-token blank launch) |
+| `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | Launch or resume native 1-window 3-pane workspace in any supported terminal (zero-token launch) |
 | `tongtou watch --session SID [--autonomous \| --no-autonomous]` | Zero-token pure-Go watchdog for a live `trio` session |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | Zero-token local multi-directional message bus & Caliber-A `sha256_16` sealer |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<brief>"` | Live `A ↔ B ↔ C` consult (`未表决/Unvoted`) or 5-step convergence (`--converge`) |

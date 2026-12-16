@@ -1,11 +1,10 @@
-<p align="center">
-  <img src="web/logo.jpg" alt="Tongtou Matrix" width="76" />
-</p>
-
-<h1 align="center">Tongtou Matrix · 通透矩阵</h1>
+<h1 align="center">
+  <img src="web/logo.jpg" alt="Tongtou Matrix" width="44" align="absmiddle" />&nbsp;Tongtou Matrix · 通透矩阵
+</h1>
 
 <p align="center">
-  <strong>同一道难题，三家官方模型一个窗里互相挑刺，辩到零阻断才交给你。</strong>
+  <strong>人机协同、多模型优势互补，用方法论把复杂工程真正做通、做透。</strong><br/>
+  用系统性思维解决开发中的痛点、堵点与断点——沟通透彻、逻辑通透，帮助普通人稳稳做出完整项目。
 </p>
 
 <p align="center">
@@ -14,6 +13,7 @@
 
 <p align="center">
   <img alt="Version" src="https://img.shields.io/badge/version-v0.7.0-0f172a?style=flat-square" />
+  <img alt="License" src="https://img.shields.io/badge/license-FSL--1.1--Apache--2.0-2563eb?style=flat-square" />
   <img alt="Go" src="https://img.shields.io/badge/Go-纯单文件-00add8?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/macOS-深度实测-111827?style=flat-square" />
   <img alt="Telemetry" src="https://img.shields.io/badge/零遥测-0%20上传-16a34a?style=flat-square" />
@@ -27,14 +27,14 @@
 
 ## 为什么做这个工具
 
-- **一个模型既写又审，洞还在。** 你让单个模型写完代码再给自己打分，它多半顺着你点头。通透矩阵把 Google（AGY）、xAI（Grok）、OpenAI（Codex）——高难问题按需再加第 4 屏 Claude——按在同一份改动上，各自先盲审，再互相挑刺，阻断项没归零绝不放行。
-- **别再用鼠标在三个终端之间当搬运工。** 一行 `tongtou trio` 直接接管你现成的 iTerm2、Ghostty 或 tmux；或者一行 `tongtou web --open` 打开本机浏览器三屏工作台。小问题主写席直接答，大活自动拉三席并跑，不用你切窗复制粘贴。
-- **周五的周额度，不该死在第八轮「再看一眼」。** 默认强制首轮一次性列全问题，后续只验闭合与新回归，杜绝 AI 挤牙膏来回拉扯。空开窗 0 消耗，等队友走本地总线 0 消耗，各家剩余额度与水位底栏一眼可见。
-- **直接用你已经付过钱的官方 CLI。** 无中转、无二次会员、零遥测，纯 Go 单文件二进制，工作台只监听本机 `127.0.0.1`。代码、密钥与本地会话全部留在你电脑里。*（调用云端模型时，你发送的提示词与上下文直连所选官方服务商。）*
-- **长活敢放心离开座位。** 只要 CLI 还在吐字或跑工具，这一轮就自动续命不被超时砍死（连续静默 8 分钟 / 主写席 15 分钟才停）。可选按目录开启「受控自主模式」，`rm -rf`、`sudo`、`git push`、`git commit`、信任陌生目录和登录付费一律硬停等你确认。
+- **一个模型既写又审，幻觉在，方向偏，洞还在。** 你让单个模型写完代码再给自己打分，它多半顺着你点头。通透矩阵把 Google（AGY）、xAI（Grok）、OpenAI（Codex）——高难问题按需再加第 4 屏 Claude——组合成一把屠龙刀，各自先盲审，再交叉验证，直到拿出一致性无异议综合解决方案，阻断项没归零闭合绝不放行。
+- **别再用鼠标在三个终端之间当搬运工。** 一行 `tongtou trio` 直接接管你现成的 iTerm2、Ghostty、系统终端等各类终端；或者一行 `tongtou web --open` 打开本机浏览器三屏工作台。小问题主写席直接答，大活自动拉三席并跑，不用你切窗复制粘贴。
+- **周五的周额度，不该死在第八轮「再看一眼」。** 默认强制首轮一次性列全问题，后续只验闭合与新回归，杜绝 AI 挤牙膏来回拉扯。空闲零待机消耗，长任务按步轻装上阵，各家剩余额度与重置倒计时底栏一眼可见。
+- **直接复用你已有的官方订阅 CLI、API Key 或本地模型。** 无中转、无二次会员、零遥测，纯 Go 单文件二进制，工作台只监听本机 `127.0.0.1`。代码、密钥与本地会话全部留在你电脑里。*（调用云端模型时，你发送的提示词与上下文直连所选官方服务商。）*
+- **大任务敢放心离开座位。** 只要模型还在持续输出或执行工具，任务就自动续命不被超时中断，异常静默自动触发本地看门狗告警与限次自愈。可选按目录开启「受控自主模式」，`rm -rf`、`sudo`、`git push`、`git commit`、信任陌生目录和登录付费一律硬停等你确认。
 
 > **和多开 Agent 工具相比有什么不同？**  
-> 通透矩阵同样支持多标签页并开多个独立三屏（Web 端 `Ctrl+T` 或终端多标签，各自绑定不同项目并行跑）；不同在于，在*每一个*窗口里，它都让不同厂商的主力模型盯死同一道硬骨头、互相挑刺辩到零阻断才定稿。
+> 通透矩阵同样支持多标签页并开多个独立三屏（Web 端 `Ctrl+T` 或终端多标签，各自绑定不同项目并行跑）；不同在于，在*每一个*窗口里，它都让不同厂商的主力模型聚焦同一道难题，独立盲审、交叉互审直至零阻断才定稿。
 
 ---
 
@@ -49,12 +49,12 @@ tongtou demo
 # 2. 方式 A — 打开本机三屏浏览器工作台（自动弹出浏览器）
 tongtou web --open
 
-# 3. 方式 B — 直接在 iTerm2 / Ghostty / tmux 里开原生一窗三屏
+# 3. 方式 B — 直接在 iTerm2 / Ghostty / 系统终端等各类终端里开原生一窗三屏
 tongtou trio
 ```
 
-**拿手边下一份改动试试：**
-> *请你们三个审这份 diff：超时重试会不会导致重复扣款？指出具体代码路径、边界漏洞和能抓出问题的测试用例。*
+**开箱第一句示范（打开工作台后直接发给三席）：**
+> *请你们三个联合审查当前项目：找出最严重的架构、安全或逻辑隐患，各自独立列出问题清单并交叉互审，最后给我一份零分歧的修复方案。*
 
 ---
 
@@ -65,9 +65,11 @@ tongtou trio
 | **左席 · 主写统帅** | `agy`（Gemini 4 Neon） | 统筹拆步、前端交互主写、汇总定盘与收敛把关 |
 | **右上 · 审席 A** | `grok`（Grok 4.7） | 独立架构盲审、协议边界与漏洞挑刺 |
 | **右下 · 审席 B** | `codex`（GPT-6.3-Astra） | 后端底层/并发主写与冷眼攻防复审 |
-| **扩展 · 第 4 屏（按需唤起）** | `claude`（Sonnet / Opus 5.5） | 通过 `tongtou blade` 按需唤起，专做顶层 Plan 首稿与发版前冷眼终审 |
+| **扩展 · 第 4 屏（按需唤起）** | `AGY 内置 Claude` / 官方 `claude`（Sonnet · Opus 5.5） | 复用 AGY 内置 Claude 时按需唤起（好钢用在刀刃上：顶层 Plan / 发版冷眼终审）；拥有独立官方 Claude 订阅亦可直接换入主三席常驻使用 |
 
-*无厂商绑定：任意席位随时可切为 Claude、Gemini、Qwen、Kimi 或任意 OpenAI 兼容接口。*
+*无厂商绑定，内置支持 **11 大国内外主流模型厂商 + 本地零密钥模型**，任意席位随时自由混搭：*  
+- **官方订阅 CLI**：AGY（Google）· Grok（xAI）· Codex（OpenAI）· Claude Code（Anthropic）· Gemini CLI · Qwen CLI · Kimi CLI  
+- **国内外 API 与本地模型**：DeepSeek · 通义千问 Qwen · Kimi · 智谱 GLM · MiniMax · 豆包 Doubao · OpenAI · xAI Grok · Google Gemini · 本地 Ollama（零密钥，兼容任意 OpenAI 接口）
 
 ---
 
@@ -76,7 +78,7 @@ tongtou trio
 | 命令 | 用途 |
 | --- | --- |
 | `tongtou web [--open] [--worktree DIR] [--locale zh-CN\|en]` | 启动本机三屏可视化工作台（`127.0.0.1:17788`，自动识别浏览器语言） |
-| `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | 在 iTerm2 / Ghostty / tmux 启动或 `-c` 续接原生一窗三屏（空开窗 0 消耗） |
+| `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | 在 iTerm2 / Ghostty / 系统终端等各类终端启动或 `-c` 续接原生一窗三屏（启动零消耗） |
 | `tongtou watch --session SID [--autonomous \| --no-autonomous]` | 零 Token 纯 Go 本会话看门狗 |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 本地多向通信总线与口径 A `sha256_16` 封印 |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<题面>"` | 席位间直连快询（标「未表决」）或 `--converge` 升档五步交叉盲审 |

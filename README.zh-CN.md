@@ -1,11 +1,6 @@
-<h1 align="center">
-  <img src="web/logo.jpg" alt="Tongtou Matrix" width="44" align="absmiddle" />&nbsp;Tongtou Matrix · 通透矩阵
-</h1>
+<h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩阵</h1>
 
-<p align="center">
-  <strong>人机协同、多模型优势互补，用方法论把复杂工程真正做通、做透。</strong><br/>
-  用系统性思维解决开发中的痛点、堵点与断点——沟通透彻、逻辑通透，帮助普通人稳稳做出完整项目。
-</p>
+<p align="center"><strong>人机协同、多模型优势互补，用方法论把复杂工程真正做通、做透。</strong><br/>用系统性思维解决开发中的痛点、堵点与断点——沟通透彻、逻辑通透，帮助普通人稳稳做出完整项目。</p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>

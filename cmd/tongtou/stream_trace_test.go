@@ -439,3 +439,18 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 	}
 	app.closeLeadPeerBridge(revBridge)
 }
+
+func TestAggregateResultUsageDoesNotOverwritePerStepContext(t *testing.T) {
+	var tokens, cached int
+	var hasCached bool
+	// Real per-step context window reading (~110k)
+	applySeatUsage(&tokens, &cached, &hasCached, seatUsage{InputTokens: 108000, OutputTokens: 2000, CachedTokens: 90000, HasCached: true})
+	if tokens != 110000 || cached != 90000 {
+		t.Fatalf("expected per-step 110000/90000, got %d/%d", tokens, cached)
+	}
+	// Cumulative multi-tool final `result` summary (2,786k) MUST NOT overwrite real context window!
+	applySeatUsage(&tokens, &cached, &hasCached, seatUsage{InputTokens: 2780000, OutputTokens: 6000, CachedTokens: 2500000, HasCached: true, IsAggregate: true})
+	if tokens != 110000 || cached != 90000 {
+		t.Fatalf("aggregate result overwrote per-step context: got %d/%d, want 110000/90000", tokens, cached)
+	}
+}

@@ -23,17 +23,31 @@ type seatUsage struct {
 	CachedTokens        int
 	HasCached           bool
 	CacheCreationTokens int
+	IsAggregate         bool
 }
 
 func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
+	// Never let a final cumulative multi-tool `result` summary (e.g. 2,786k summed
+	// across 25 tool calls) overwrite a real per-step context-window reading.
+	if u.IsAggregate && *tokens > 0 {
+		return
+	}
 	if tot, ok := safeSumTokens(u.InputTokens, u.OutputTokens); ok && tot > 0 {
-		*tokens = max(*tokens, tot)
+		if u.IsAggregate {
+			*tokens = max(*tokens, tot)
+		} else {
+			*tokens = tot
+		}
 	}
 	if u.HasCached {
 		*cached = u.CachedTokens
 		*hasCached = true
 	} else if u.CachedTokens > 0 {
-		*cached = max(*cached, u.CachedTokens)
+		if u.IsAggregate {
+			*cached = max(*cached, u.CachedTokens)
+		} else {
+			*cached = u.CachedTokens
+		}
 		*hasCached = true
 	}
 }
@@ -95,7 +109,7 @@ func roleSystemPrompt(role, mode, locale string) string {
 		}
 		extra := ""
 		if role == "lead" {
-			extra = "\n【并行提速与 L1 斥候瘦身】跨仓/大文件排查优先派生轻模型只读斥候（`research`）并行取证并只回 `file:line` 摘要，禁止主窗串行通读几十个文件撑爆上下文；遇多席联合审查，快速锁定基线后立即调 `tongtou peer --converge` 并行唤醒审席 A/B，边干边收。\n" +
+			extra = "\n【并行提速与 L1 斥候瘦身】跨仓/大文件排查优先派生轻模型只读斥候（`research`）并行取证并只回 `file:line` 摘要，禁止主窗串行通读几十个文件撑爆上下文；遇多席联合审查，快速锁定基线后**同轮并行**派生自己的只读斥候并调用 `tongtou peer --converge` 唤醒审席 A/B，三席同步并跑不要干等。\n" +
 				"【双账本成本纪律】区分单会话上下文水位与 5h/周额度两本账；收口或空闲后按客户端清屏（Codex/AGY 用 `/new`，Grok/Claude 用 `/clear`），避免缓存滚雪球。\n" +
 				"【三档自然对话边界】D1 单席直答（日常问答免走总线）；D2 快速征询（`tongtou peer` 不带 `--converge`，回执标为「未表决」，严禁宣称达成共识）；D3 正式盲审定盘（`tongtou peer --converge`，经交叉质询与口径 A `sha256_16` 全票签批）。"
 		}
@@ -109,7 +123,7 @@ func roleSystemPrompt(role, mode, locale string) string {
 	}
 	extra := ""
 	if role == "lead" {
-		extra = "\n[Parallel Scouts & Fast Peer Dispatch] For multi-file or cross-repo audits, fan out lightweight read-only `research` subagents returning `file:line` summaries instead of serially reading dozens of files in the main context; for joint reviews, lock the baseline quickly and invoke `tongtou peer --converge` early so Deputy A/B run in parallel.\n" +
+		extra = "\n[Parallel Scouts & Fast Peer Dispatch] For multi-file or cross-repo audits, fan out lightweight read-only `research` subagents returning `file:line` summaries instead of serially reading dozens of files in the main context; for joint reviews, lock the baseline quickly and invoke your own `research` scout in parallel alongside `tongtou peer --converge` so all three seats work concurrently instead of idling.\n" +
 			"[Two-Ledger Cost Discipline] Separate per-session context level from 5h/weekly quota; reset idle or post-slice sessions with `/new` (Codex/AGY) or `/clear` (Grok/Claude) to prevent cache snowballing.\n" +
 			"[3-Tier Natural Speech Boundary] D1 solo direct reply (skip bus overhead); D2 quick consult (`tongtou peer` without `--converge`, explicitly labeled Unvoted and never claiming consensus); D3 formal blind review & convergence (`tongtou peer --converge`, cross-exam + Caliber-A `sha256_16` sign-off)."
 	}

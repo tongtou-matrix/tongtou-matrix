@@ -230,6 +230,7 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			}
 		} else if ev.Event == "result" {
 			u, _, ok := parseAGYUsageRaw(ev.Result.Usage)
+			u.IsAggregate = true
 			noteUsage(u, ok)
 			if !*emittedText && ev.Result.Response != "" {
 				emit(ev.Result.Response, false)
@@ -257,6 +258,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteSession(ev.SessionID)
 		}
 		u, ok := parseGrokUsageRaw(ev.Usage)
+		if ev.Type == "result" || ev.Type == "done" || ev.Type == "summary" || ev.Type == "session_end" {
+			u.IsAggregate = true
+		}
 		noteUsage(u, ok)
 		switch ev.Type {
 		case "thought":
@@ -353,8 +357,10 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteUsage(u2, ok2)
 		case "result":
 			u1, ok1 := parseClaudeUsageRaw(ev.Usage)
+			u1.IsAggregate = true
 			noteUsage(u1, ok1)
 			u2, ok2 := parseClaudeUsageRaw(ev.Message.Usage)
+			u2.IsAggregate = true
 			noteUsage(u2, ok2)
 			if !*emittedText && ev.Result != "" {
 				emit(ev.Result, false)

@@ -1,11 +1,6 @@
-<h1 align="center">
-  <img src="web/logo.jpg" alt="Tongtou Matrix" width="44" align="absmiddle" />&nbsp;Tongtou Matrix
-</h1>
+<h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix</h1>
 
-<p align="center">
-  <strong>Human + multi-model teamwork: combine each model's strengths to ship complex engineering end to end.</strong><br/>
-  Systematic engineering to clear coding bottlenecks — thorough communication, clear logic, helping anyone ship complete projects.
-</p>
+<p align="center"><strong>Human + multi-model teamwork: combine each model's strengths to ship complex engineering end to end.</strong><br/>Systematic engineering to clear coding bottlenecks — thorough communication, clear logic, helping anyone ship complete projects.</p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>

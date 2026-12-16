@@ -85,7 +85,7 @@ tongtou transcript status
 | --- | --- | --- |
 | `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | 启动本机一窗三屏可视化工作台（固定 `127.0.0.1:17788`，内置 5 步定盘） | 正常退出 / 非回环地址或参数错误 |
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | 启动原生 macOS iTerm2 或 `tmux` 一窗三屏工作区（出厂三分屏自检） | 会话结束 / 缺终端后端或席位 CLI |
-| `tongtou watch --session SID [--worktree DIR] [--autonomous]` | 零 Token 纯 Go 会话守望进程（默认只读守望，按工作区确认开启受控自主模式） | 正常退出 / 会话或参数错误 |
+| `tongtou watch --session <sid> [--autonomous \| --no-autonomous]` | 零 Token 纯 Go 会话守望进程（默认只读守望，按工作区确认开启受控自主模式） | 正常退出 / 会话或参数错误 |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 多向 `pkg/protocol.Envelope` 通信总线与口径 A `sha256_16` 封印 | 执行成功 / 会话或参数错误 |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<题面>"` | 网页多屏会话内 `A ↔ B ↔ C` 实时直通桥接（`--converge` 自动升档五步交叉盲审与全票定盘） | 派发成功 / 会话未活跃或参数错误 |
 | `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | 按需唤起左下扩展屏（Claude Sonnet/Opus 5.5 规划与独立终审专席） | 输出结论 / 路由或输入错误 |

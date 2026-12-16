@@ -166,15 +166,22 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
   const evasions = Array.isArray(opts.evasions) ? opts.evasions : [];
   const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
   const isConfirmedPass = opts.converged === true && opts.persisted !== false && evasions.length === 0 && allAccept;
-  let titleText = ['表决统计中 · 等待服务端确认', 'Tallying Votes · Awaiting Server Confirmation'];
+  const srvLabel = typeof opts.verdictLabel === 'string' ? opts.verdictLabel.trim() : '';
+  let titleText = srvLabel || ['表决统计中 · 等待服务端确认', 'Tallying Votes · Awaiting Server Confirmation'];
   if (isConfirmedPass) {
-    titleText = [`全席签批通过 (${votes.length}/${votes.length} ACCEPT · blockers=0)`, `All Seats Signed Off (${votes.length}/${votes.length} ACCEPT · blockers=0)`];
+    titleText = srvLabel
+      ? `${srvLabel} (${votes.length}/${votes.length} ACCEPT · blockers=0)`
+      : [`全席签批通过 (${votes.length}/${votes.length} ACCEPT · blockers=0)`, `All Seats Signed Off (${votes.length}/${votes.length} ACCEPT · blockers=0)`];
   } else if (opts.persisted === false) {
-    titleText = ['未收敛 · 落盘失败', 'Unconverged · Persistence Failed'];
+    titleText = srvLabel
+      ? [`${srvLabel} · 落盘失败`, `${srvLabel} · Persistence Failed`]
+      : ['未收敛 · 落盘失败', 'Unconverged · Persistence Failed'];
   } else if (evasions.length > 0) {
-    titleText = [`未收敛 · 命中回避词 (${evasions.join(', ')})`, `Unconverged · Evasion phrase (${evasions.join(', ')})`];
+    titleText = srvLabel
+      ? [`${srvLabel} · 命中回避词 (${evasions.join(', ')})`, `${srvLabel} · Evasion phrase (${evasions.join(', ')})`]
+      : [`未收敛 · 命中回避词 (${evasions.join(', ')})`, `Unconverged · Evasion phrase (${evasions.join(', ')})`];
   } else if (opts.converged === false) {
-    titleText = ['未收敛 · 待续商', 'Unconverged · Pending Re-Negotiation'];
+    titleText = srvLabel || ['未收敛 · 待续商', 'Unconverged · Pending Re-Negotiation'];
   }
   const strip = el('div', 'seal-receipt vote-strip-latest ' + (isConfirmedPass ? 'is-ok' : 'is-warn'),
     el('div', 'row spread wrap',

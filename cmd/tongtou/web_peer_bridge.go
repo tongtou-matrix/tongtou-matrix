@@ -466,7 +466,11 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 					sess.sse.send("envelope", rEnv)
 				}
 			}
-			sess.sse.send("seat_done", map[string]any{"role": seat.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "peer", "exec_id": execID})
+			donePayload := map[string]any{"role": seat.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "peer", "exec_id": execID}
+			if voteLabel != "" {
+				donePayload["vote_status"] = voteLabel
+			}
+			sess.sse.send("seat_done", donePayload)
 			sess.emitCallerTrace(formatPeerResultLine(sess.locale, seat.Role, status, errMsg, timedOut || reqDropped, elapsed))
 		}()
 	}

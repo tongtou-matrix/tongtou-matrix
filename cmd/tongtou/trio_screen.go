@@ -371,6 +371,9 @@ func classifyPaneScreen(paneText string) (status, detail string) {
 			return seatStatusAwaitingUser, ap[1]
 		}
 	}
+	if isCompactingScreen(clean) {
+		return seatStatusBusy, "compacting context"
+	}
 	for _, bp := range busyPanePatterns {
 		if strings.Contains(zoneJoined, bp) {
 			return seatStatusBusy, "active indicator: " + bp

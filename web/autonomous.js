@@ -1,6 +1,8 @@
 (() => {
   const BTN_ID = 'autonomous-toggle-btn';
   const MODAL_ID = 'autonomous-confirm-modal';
+  const TAB_WORKTREE_KEY = 'tongtou.tab_worktree';
+  let reqSeq = 0;
   const state = {
     known: false,
     enabled: false,
@@ -40,13 +42,23 @@
     return data;
   }
 
-  async function resolveWorktree() {
+  function readActiveTabWorktree() {
+    const inp = document.querySelector('#worktree-input, [data-worktree-input]');
+    if (inp && typeof inp.value === 'string' && inp.value.trim()) return inp.value.trim();
     try {
-      const saved = sessionStorage.getItem('tongtou.tab.worktree') || '';
-      const ws = await authedJSON('/api/v1/workspace' + (saved ? '?worktree=' + encodeURIComponent(saved) : ''));
+      const saved = sessionStorage.getItem(TAB_WORKTREE_KEY) || '';
+      if (saved.trim()) return saved.trim();
+    } catch { /* ignore */ }
+    return '';
+  }
+
+  async function resolveWorktree() {
+    const active = readActiveTabWorktree();
+    try {
+      const ws = await authedJSON('/api/v1/workspace' + (active ? '?worktree=' + encodeURIComponent(active) : ''));
       if (ws && typeof ws.path === 'string' && ws.path) return ws.path;
-    } catch { /* fallback to server default */ }
-    return state.worktree || '';
+    } catch { /* fallback to active tab worktree */ }
+    return active || state.worktree || '';
   }
 
   function renderButton() {
@@ -74,14 +86,18 @@
   }
 
   async function refreshState() {
+    const seq = ++reqSeq;
     try {
       const wt = await resolveWorktree();
+      if (seq !== reqSeq) return;
       const data = await authedJSON('/api/autonomous' + (wt ? '?worktree=' + encodeURIComponent(wt) : ''));
+      if (seq !== reqSeq) return;
       state.known = true;
       state.enabled = Boolean(data.enabled);
       state.worktree = data.worktree || wt || '';
       if (data.guardrails) state.guardrails = data.guardrails;
     } catch {
+      if (seq !== reqSeq) return;
       state.known = false;
       state.enabled = false;
     }
@@ -94,28 +110,33 @@
   };
 
   async function submitToggle(enabled, confirmed) {
+    const seq = ++reqSeq;
     state.busy = true;
     renderButton();
     try {
-      const wt = state.worktree || (await resolveWorktree());
+      const wt = await resolveWorktree();
       const data = await authedJSON('/api/autonomous', { worktree: wt, enabled, confirmed });
+      if (seq !== reqSeq) return;
       state.known = true;
       state.enabled = Boolean(data.enabled);
       state.worktree = data.worktree || wt;
       if (data.guardrails) state.guardrails = data.guardrails;
     } catch {
+      if (seq !== reqSeq) return;
       state.known = false;
     } finally {
-      state.busy = false;
-      renderButton();
+      if (seq === reqSeq) {
+        state.busy = false;
+        renderButton();
+      }
     }
   }
 
-  function openConfirmModal() {
+  async function openConfirmModal() {
     closeConfirmModal();
     const g = state.guardrails;
     const deny = (g.deny_summary || []).join(', ');
-    const wt = state.worktree || t('当前工作区', 'current worktree');
+    const wt = (await resolveWorktree()) || state.worktree || t('当前工作区', 'current worktree');
     const backdrop = document.createElement('div');
     backdrop.id = MODAL_ID;
     backdrop.className = 'auto-modal-backdrop';
@@ -189,6 +210,8 @@
     if (toolbar) new MutationObserver(ensureButtonMounted).observe(toolbar, { childList: true, subtree: true });
     new MutationObserver(renderButton).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshState(); });
+    window.addEventListener('tongtou:worktree-changed', () => refreshState());
+    window.addEventListener('storage', (e) => { if (!e.key || e.key === TAB_WORKTREE_KEY) refreshState(); });
     setTimeout(refreshState, 120);
   }
 

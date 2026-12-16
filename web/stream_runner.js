@@ -290,7 +290,7 @@ export function createStreamRunner(deps) {
     const markUnconverged = persisted => {
       if (!lastVoteInfo) return;
       renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
-        evasions: lastVoteInfo.evasions || [], converged: false, persisted
+        evasions: lastVoteInfo.evasions || [], converged: false, persisted, verdictLabel: lastVoteInfo.verdict_label || ''
       });
       if (lastVerdictBlk?.metaLabelEl) lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
     };
@@ -445,7 +445,7 @@ export function createStreamRunner(deps) {
             blk.mdBody.append(el('div', 'pane-error', ev.error || t('调用失败', 'Request failed')));
             ui.stream.scrollTop = ui.stream.scrollHeight;
           } else if (ev.status === 'done') {
-            blk.workedFoot.textContent = `Worked for ${sec}`;
+            blk.workedFoot.textContent = ev.vote_status ? `Worked for ${sec} · ${ev.vote_status}` : `Worked for ${sec}`;
             blk.workedFoot.hidden = false;
           }
           ui.releaseBusy(tok, ev.status === 'done' ? thisRunId : '');
@@ -458,7 +458,7 @@ export function createStreamRunner(deps) {
           const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
           const okPass = info.converged === true && info.persisted !== false && evs.length === 0 && allAccept;
           renderVoteStrip(state.paneUI, info.sha256_16, votes, {
-            evasions: evs, converged: info.converged === true, persisted: info.persisted !== false
+            evasions: evs, converged: info.converged === true, persisted: info.persisted !== false, verdictLabel: info.verdict_label || ''
           });
           if (lastVerdictBlk?.metaLabelEl) {
             lastVerdictBlk.metaLabelEl.textContent = okPass

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -344,6 +345,11 @@ func saveAutonomousPrefWithState(stateDirOverride, worktree string, enabled bool
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return autonomousPrefEntry{}, err
 	}
+	unlock, lerr := acquireFileLock(filepath.Join(filepath.Dir(p), "autonomous.lock"), 5*time.Second)
+	if lerr != nil {
+		return autonomousPrefEntry{}, fmt.Errorf("lock autonomous prefs: %w", lerr)
+	}
+	defer unlock()
 	store, err := readAutonomousPrefStore(p)
 	if err != nil {
 		store = autonomousPrefStore{Version: 1, Worktrees: map[string]autonomousPrefEntry{}}

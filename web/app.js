@@ -159,6 +159,7 @@ async function start() {
         if (next?.path) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path);
         else sessionStorage.removeItem(TAB_WORKTREE_KEY);
       } catch {}
+      window.dispatchEvent(new CustomEvent('tongtou:worktree-changed', { detail: { worktree: next?.path || '' } }));
       wb?.onWorkspaceChanged?.(prevPath, next?.path || '', Boolean(opts.explicitRebind));
       wb?.syncProjectTitle?.();
     },

@@ -23,10 +23,12 @@ type watchAuditEntry struct {
 	Role       string    `json:"role"`
 	CLI        string    `json:"cli"`
 	PaneID     string    `json:"pane_id"`
+	FgPID      int       `json:"fg_pid,omitempty"`
 	Action     string    `json:"action"` // "auto_approve" | "auto_restart"
 	Keys       []string  `json:"keys,omitempty"`
 	Reason     string    `json:"reason"`
 	PromptHash string    `json:"prompt_hash,omitempty"`
+	DedupKey   string    `json:"dedup_key,omitempty"`
 }
 
 type watchSeatSnapshot struct {
@@ -93,18 +95,26 @@ func watchRestartCountsPath(stateDirOverride, session string) (string, error) {
 	return filepath.Join(dir, "watch-restarts-"+session+".json"), nil
 }
 
-func loadWatchRestartCounts(stateDirOverride, session string) map[string]int {
+func loadWatchRestartCounts(stateDirOverride, session string) (map[string]int, error) {
 	out := map[string]int{}
 	p, err := watchRestartCountsPath(stateDirOverride, session)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	raw, err := os.ReadFile(p)
-	if err != nil {
-		return out
+	if os.IsNotExist(err) {
+		return out, nil
 	}
-	_ = json.Unmarshal(raw, &out)
-	return out
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("parse restart counter %s: %w", p, err)
+	}
+	if out == nil {
+		out = map[string]int{}
+	}
+	return out, nil
 }
 
 func saveWatchRestartCount(stateDirOverride, session, role string, count int) error {
@@ -112,7 +122,10 @@ func saveWatchRestartCount(stateDirOverride, session, role string, count int) er
 	if err != nil {
 		return err
 	}
-	counts := loadWatchRestartCounts(stateDirOverride, session)
+	counts, err := loadWatchRestartCounts(stateDirOverride, session)
+	if err != nil {
+		return err
+	}
 	counts[role] = count
 	raw, err := json.MarshalIndent(counts, "", "  ")
 	if err != nil {
@@ -121,10 +134,43 @@ func saveWatchRestartCount(stateDirOverride, session, role string, count int) er
 	return writeAtomicFile(p, raw)
 }
 
+func loadApprovedPromptKeys(stateDirOverride, session string) map[string]bool {
+	out := map[string]bool{}
+	sdir, err := resolveStateDir(stateDirOverride)
+	if err != nil {
+		return out
+	}
+	raw, err := os.ReadFile(filepath.Join(sdir, "watch-audit.jsonl"))
+	if err != nil {
+		return out
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		var ent watchAuditEntry
+		if json.Unmarshal([]byte(ln), &ent) != nil || ent.Action != "auto_approve" {
+			continue
+		}
+		if session != "" && ent.Session != session {
+			continue
+		}
+		if ent.DedupKey != "" {
+			out[ent.DedupKey] = true
+		}
+		if ent.Session != "" && ent.PaneID != "" && ent.PromptHash != "" {
+			out[fmt.Sprintf("%s|%s|%d|%s", ent.Session, ent.PaneID, ent.FgPID, ent.PromptHash)] = true
+			out[fmt.Sprintf("%s|%s|%s", ent.Session, ent.PaneID, ent.PromptHash)] = true
+		}
+	}
+	return out
+}
+
 func worktreesMatchCanonical(a, b string) bool {
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" || b == "" {
-		return true
+		return false
 	}
 	ka, errA := canonicalWorktreeKey(a)
 	kb, errB := canonicalWorktreeKey(b)
@@ -132,6 +178,56 @@ func worktreesMatchCanonical(a, b string) bool {
 		return filepath.Clean(a) == filepath.Clean(b)
 	}
 	return ka == kb
+}
+
+func (w *trioWatchdog) writeAudit(ent watchAuditEntry) error {
+	if ent.Timestamp.IsZero() {
+		ent.Timestamp = w.now().UTC()
+	}
+	if w.AuditWriter != nil {
+		return w.AuditWriter(ent)
+	}
+	sdir, err := resolveStateDir(w.StateDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(sdir, 0o700); err != nil {
+		return err
+	}
+	p := filepath.Join(sdir, "watch-audit.jsonl")
+	raw, err := json.Marshal(ent)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(raw, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func (w *trioWatchdog) emitBus(kind, stage, toRole, summary string) error {
+	if w.BusEmit != nil {
+		return w.BusEmit(kind, stage, toRole, summary)
+	}
+	busPath, err := resolveBusFile(w.StateDir, w.Session)
+	if err != nil {
+		return err
+	}
+	env, ok := mintBusEnvelope(w.Session, stage, "watchdog", toRole, kind, summary)
+	if !ok {
+		return errors.New("failed to mint watchdog bus envelope")
+	}
+	_, err = appendBusEnvelope(busPath, env)
+	return err
 }
 
 const watchUsage = `usage: tongtou watch [--session SID] [--interval 10s] [--stall-timeout 8m] [--compact-timeout 15m] [--autonomous | --no-autonomous] [--once] [--state-dir DIR] [--json]
@@ -198,6 +294,7 @@ func runWatch(args []string) error {
 	}
 	autoEnabled := resolveWatchAutonomous(*stateDir, manifest.Worktree, *autonomous, *noAutonomous)
 	wd := newTrioWatchdog(*stateDir, sid, *interval, *stallTimeout, *compactTimeout, autoEnabled)
+	wd.ForceNoAutonomous = *noAutonomous
 
 	printTick := func(res watchTickResult) error {
 		if *asJSON {

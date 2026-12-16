@@ -300,7 +300,9 @@ func runTrio(args []string) error {
 	}
 
 	if *autonomous && !*dryRun {
-		_, _ = saveAutonomousPrefWithState(*stateDir, plan.Worktree, true, "cli-trio")
+		if _, err := saveAutonomousPrefWithState(*stateDir, plan.Worktree, true, "cli-trio"); err != nil {
+			return fmt.Errorf("persist autonomous preference: %w", err)
+		}
 	}
 	if plan.Backend == "iterm2" {
 		return launchITerm2NativeTrio(plan, *stateDir, *rawMode, contMode, reusedLive, initialPrompt)

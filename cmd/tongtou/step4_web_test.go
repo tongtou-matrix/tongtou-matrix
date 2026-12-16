@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -219,5 +221,38 @@ func TestQuickConsultUnvotedLabelAndLeadSystemPrompt(t *testing.T) {
 		if !strings.Contains(out, tc.want) {
 			t.Fatalf("expected D2 quick consult output (%s) to contain %q, got:\n%s", tc.locale, tc.want, out)
 		}
+		if sseOut := rec.Body.String(); !strings.Contains(sseOut, `"vote_status"`) || !strings.Contains(sseOut, tc.want) {
+			t.Fatalf("expected D2 SSE seat_done payload (%s) to include vote_status=%q, got:\n%s", tc.locale, tc.want, sseOut)
+		}
+	}
+}
+
+func TestStep4ClosureS406AndS403WebWiring(t *testing.T) {
+	readAsset := func(rel string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "..", rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(raw)
+	}
+	autoJS := readAsset("web/autonomous.js")
+	if !strings.Contains(autoJS, "tongtou.tab_worktree") || strings.Contains(autoJS, "tongtou.tab.worktree") {
+		t.Fatalf("web/autonomous.js must use tongtou.tab_worktree (underscore)")
+	}
+	if !strings.Contains(autoJS, "reqSeq") || !strings.Contains(autoJS, "tongtou:worktree-changed") {
+		t.Fatalf("web/autonomous.js missing reqSeq or worktree-changed listener")
+	}
+	appJS := readAsset("web/app.js")
+	if !strings.Contains(appJS, "tongtou:worktree-changed") {
+		t.Fatalf("web/app.js must dispatch tongtou:worktree-changed on workspace change")
+	}
+	srJS := readAsset("web/stream_runner.js")
+	if !strings.Contains(srJS, "verdict_label") || !strings.Contains(srJS, "ev.vote_status") {
+		t.Fatalf("web/stream_runner.js must wire verdict_label and ev.vote_status")
+	}
+	pcJS := readAsset("web/pane_card.js")
+	if !strings.Contains(pcJS, "opts.verdictLabel") {
+		t.Fatalf("web/pane_card.js must render server verdictLabel in renderVoteStrip")
 	}
 }

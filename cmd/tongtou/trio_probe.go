@@ -36,6 +36,7 @@ type seatLiveProbe struct {
 	Status         string `json:"status"`
 	Detail         string `json:"detail,omitempty"`
 	MatchedProcess string `json:"matched_process,omitempty"`
+	MatchedPID     int    `json:"matched_pid,omitempty"`
 	ScreenText     string `json:"-"`
 }
 
@@ -194,10 +195,10 @@ func subtreeHasForeground(root int, byPID map[int]procEntry, children map[int][]
 	return hasStat, fg
 }
 
-func probeLiveCLIProcess(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string, error) {
+func probeLiveCLIProcess(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, int, string, error) {
 	expected, cmdB := strings.ToLower(strings.TrimSpace(expectedCLI)), cmdBaseName(paneCmd)
 	if panePID <= 0 {
-		return false, "", errors.New("missing pane PID for foreground process verification")
+		return false, 0, "", errors.New("missing pane PID for foreground process verification")
 	}
 	if lister == nil {
 		lister = trioProcLister
@@ -207,7 +208,7 @@ func probeLiveCLIProcess(panePID int, paneCmd, expectedCLI string, lister procLi
 	}
 	procs, err := lister()
 	if err != nil {
-		return false, "", err
+		return false, 0, "", err
 	}
 	byPID, children := make(map[int]procEntry, len(procs)), make(map[int][]int, len(procs))
 	for _, p := range procs {
@@ -226,18 +227,18 @@ func probeLiveCLIProcess(panePID int, paneCmd, expectedCLI string, lister procLi
 			hasStat, fg := subtreeHasForeground(cur, byPID, children)
 			if (!hasStat && !isBareShellCmd(cmdB)) || (hasStat && fg) {
 				if ent.Args != "" {
-					return true, ent.Args, nil
+					return true, ent.PID, ent.Args, nil
 				}
-				return true, ent.Comm, nil
+				return true, ent.PID, ent.Comm, nil
 			}
 		}
 		queue = append(queue, children[cur]...)
 	}
-	return false, "", nil
+	return false, 0, "", nil
 }
 
 func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string) {
-	alive, matched, err := probeLiveCLIProcess(panePID, paneCmd, expectedCLI, lister)
+	alive, _, matched, err := probeLiveCLIProcess(panePID, paneCmd, expectedCLI, lister)
 	if err != nil {
 		return false, ""
 	}
@@ -286,7 +287,7 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		res.Status, res.Detail = seatStatusWatermarkMismatch, fmt.Sprintf("expected %s/%s, got %s/%s", expectedSession, expectedRole, res.WatermarkSess, res.WatermarkRole)
 		return res
 	}
-	alive, matched, listErr := probeLiveCLIProcess(res.PanePID, res.PaneCommand, res.ExpectedCLI, lister)
+	alive, matchedPID, matched, listErr := probeLiveCLIProcess(res.PanePID, res.PaneCommand, res.ExpectedCLI, lister)
 	if listErr != nil {
 		res.Status, res.Detail = seatStatusUnknown, fmt.Sprintf("foreground process check unavailable: %v", listErr)
 		return res
@@ -300,6 +301,7 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		return res
 	}
 	res.MatchedProcess = matched
+	res.MatchedPID = matchedPID
 	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-J", "-S", "-40", "-t", res.PaneID)
 	if capErr != nil {
 		res.Status, res.Detail = seatStatusUnknown, "capture-pane failed"

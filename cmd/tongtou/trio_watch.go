@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -25,21 +22,25 @@ type watchSeatState struct {
 	State             string
 	LastHash          string
 	LastProgressAt    time.Time
+	PausedAt          time.Time
 	CompactStartedAt  time.Time
 	CompactAlerted    bool
 	StallAlerted      bool
 	LastNeedsUserHash string
 	ApprovedPrompts   map[string]bool
 	ExitedEmitted     bool
+	LastActivePID     int
+	RestartedShellKey string
 }
 
 type trioWatchdog struct {
-	StateDir       string
-	Session        string
-	Interval       time.Duration
-	StallTimeout   time.Duration
-	CompactTimeout time.Duration
-	Autonomous     bool
+	StateDir          string
+	Session           string
+	Interval          time.Duration
+	StallTimeout      time.Duration
+	CompactTimeout    time.Duration
+	Autonomous        bool
+	ForceNoAutonomous bool
 
 	Now         func() time.Time
 	Runner      tmuxExecFn
@@ -47,7 +48,8 @@ type trioWatchdog struct {
 	AuditWriter func(watchAuditEntry) error
 	BusEmit     func(kind, stage, toRole, summary string) error
 
-	seats map[string]*watchSeatState
+	seats           map[string]*watchSeatState
+	persistedDedup  map[string]bool
 }
 
 func newTrioWatchdog(stateDir, session string, interval, stallTimeout, compactTimeout time.Duration, autonomous bool) *trioWatchdog {
@@ -68,6 +70,7 @@ func newTrioWatchdog(stateDir, session string, interval, stallTimeout, compactTi
 		CompactTimeout: compactTimeout,
 		Autonomous:     autonomous,
 		seats:          map[string]*watchSeatState{},
+		persistedDedup: loadApprovedPromptKeys(stateDir, session),
 	}
 }
 
@@ -91,56 +94,6 @@ func (w *trioWatchdog) seatState(role string) *watchSeatState {
 		w.seats[role] = st
 	}
 	return st
-}
-
-func (w *trioWatchdog) writeAudit(ent watchAuditEntry) error {
-	if ent.Timestamp.IsZero() {
-		ent.Timestamp = w.now().UTC()
-	}
-	if w.AuditWriter != nil {
-		return w.AuditWriter(ent)
-	}
-	sdir, err := resolveStateDir(w.StateDir)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(sdir, 0o700); err != nil {
-		return err
-	}
-	p := filepath.Join(sdir, "watch-audit.jsonl")
-	raw, err := json.Marshal(ent)
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-func (w *trioWatchdog) emitBus(kind, stage, toRole, summary string) error {
-	if w.BusEmit != nil {
-		return w.BusEmit(kind, stage, toRole, summary)
-	}
-	busPath, err := resolveBusFile(w.StateDir, w.Session)
-	if err != nil {
-		return err
-	}
-	env, ok := mintBusEnvelope(w.Session, stage, "watchdog", toRole, kind, summary)
-	if !ok {
-		return errors.New("failed to mint watchdog bus envelope")
-	}
-	_, err = appendBusEnvelope(busPath, env)
-	return err
 }
 
 func (w *trioWatchdog) queryPaneInMode(tmuxBin, paneID string) (bool, error) {
@@ -168,17 +121,31 @@ func (w *trioWatchdog) sendKeys(tmuxBin, paneID string, keys []string) error {
 	return nil
 }
 
+func (w *trioWatchdog) effectiveAutonomous(worktree string) bool {
+	if w.ForceNoAutonomous {
+		return false
+	}
+	if strings.TrimSpace(worktree) != "" {
+		pref, ok, err := loadAutonomousPrefWithState(w.StateDir, worktree)
+		if err != nil {
+			return false
+		}
+		if ok {
+			return pref.Enabled
+		}
+	}
+	return w.Autonomous
+}
+
 func (w *trioWatchdog) Tick() (watchTickResult, error) {
 	now := w.now()
-	res := watchTickResult{
-		Session:    w.Session,
-		Timestamp:  now.UTC(),
-		Autonomous: w.Autonomous,
-	}
+	res := watchTickResult{Session: w.Session, Timestamp: now.UTC()}
 	manifest, err := loadTrioManifestFromState(w.StateDir, w.Session)
 	if err != nil {
 		return res, err
 	}
+	effAuto := w.effectiveAutonomous(manifest.Worktree)
+	res.Autonomous = effAuto
 	tmuxBin := manifest.TmuxPath
 	if tmuxBin != "" && (!filepath.IsAbs(tmuxBin) || filepath.Base(tmuxBin) != "tmux") {
 		tmuxBin = ""
@@ -192,7 +159,7 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 		if strings.TrimSpace(pane.TmuxSession) == "" {
 			continue
 		}
-		snap, reachable := w.inspectSeat(tmuxBin, manifest, pane, now)
+		snap, reachable := w.inspectSeat(tmuxBin, manifest, pane, now, effAuto)
 		if reachable {
 			reachableCount++
 		}
@@ -202,7 +169,7 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 	return res, nil
 }
 
-func (w *trioWatchdog) inspectSeat(tmuxBin string, manifest trioSessionManifest, pane trioPaneManifest, now time.Time) (watchSeatSnapshot, bool) {
+func (w *trioWatchdog) inspectSeat(tmuxBin string, manifest trioSessionManifest, pane trioPaneManifest, now time.Time, autonomous bool) (watchSeatSnapshot, bool) {
 	st := w.seatState(pane.Role)
 	snap := watchSeatSnapshot{Role: pane.Role, CLI: pane.CLI, State: st.State}
 
@@ -249,35 +216,53 @@ func (w *trioWatchdog) inspectSeat(tmuxBin string, manifest trioSessionManifest,
 		return snap, true
 	}
 
+	if (probe.Status == seatStatusBusy || probe.Status == seatStatusUnknown) && isCompactingScreen(probe.ScreenText) {
+		st.RestartedShellKey = ""
+		w.handleCompacting(pane, probe, st, now, &snap)
+		return snap, true
+	}
+
 	switch probe.Status {
 	case seatStatusHasDraft, seatStatusUnknown, seatStatusOffline:
 		st.CompactStartedAt = time.Time{}
+		if probe.Status == seatStatusHasDraft {
+			st.RestartedShellKey = ""
+		}
 		snap.State = st.State
 		return snap, true
 
 	case seatStatusAwaitingUser:
-		w.handleAwaitingUser(tmuxBin, pane, probe, st, &snap)
+		st.RestartedShellKey = ""
+		if pid := probe.MatchedPID; pid > 0 {
+			st.LastActivePID = pid
+		}
+		w.handleAwaitingUser(tmuxBin, pane, probe, st, now, autonomous, &snap)
 		return snap, true
 
 	case seatStatusShellOnly:
-		w.handleShellOnly(tmuxBin, pane, probe, st, &snap)
+		w.handleShellOnly(tmuxBin, pane, probe, st, autonomous, &snap)
 		return snap, true
 
 	case seatStatusReadyIdle:
 		st.State = watchStateWatching
 		st.LastProgressAt = now
+		st.PausedAt = time.Time{}
 		st.CompactStartedAt = time.Time{}
 		st.CompactAlerted = false
 		st.StallAlerted = false
 		st.LastNeedsUserHash = ""
 		st.ExitedEmitted = false
+		st.RestartedShellKey = ""
+		if pid := probe.MatchedPID; pid > 0 {
+			st.LastActivePID = pid
+		}
 		snap.State = st.State
 		return snap, true
 
 	case seatStatusBusy:
-		if isCompactingScreen(probe.ScreenText) {
-			w.handleCompacting(pane, probe, st, now, &snap)
-			return snap, true
+		st.RestartedShellKey = ""
+		if pid := probe.MatchedPID; pid > 0 {
+			st.LastActivePID = pid
 		}
 		w.handleBusy(tmuxBin, pane, probe, st, now, &snap)
 		return snap, true
@@ -287,8 +272,11 @@ func (w *trioWatchdog) inspectSeat(tmuxBin string, manifest trioSessionManifest,
 	return snap, true
 }
 
-func (w *trioWatchdog) handleAwaitingUser(tmuxBin string, pane trioPaneManifest, probe seatLiveProbe, st *watchSeatState, snap *watchSeatSnapshot) {
-	// Freeze stall timer while awaiting user confirmation.
+func (w *trioWatchdog) handleAwaitingUser(tmuxBin string, pane trioPaneManifest, probe seatLiveProbe, st *watchSeatState, now time.Time, autonomous bool, snap *watchSeatSnapshot) {
+	// Pause stall timer while awaiting user confirmation (resumed with offset on BUSY).
+	if !st.LastProgressAt.IsZero() && st.PausedAt.IsZero() {
+		st.PausedAt = now
+	}
 	st.State = watchStateNeedsUser
 	st.StallAlerted = false
 	st.CompactStartedAt = time.Time{}
@@ -300,7 +288,7 @@ func (w *trioWatchdog) handleAwaitingUser(tmuxBin string, pane trioPaneManifest,
 		st.LastNeedsUserHash = promptHash
 		_ = w.emitBus("handoff", "watch", "lead", fmt.Sprintf("SEAT_NEEDS_USER seat=%s pane=%s hash=%s detail=%s", pane.Role, probe.PaneID, promptHash, probe.Detail))
 	}
-	if !w.Autonomous {
+	if !autonomous {
 		return
 	}
 	keySeq, reason, ok := evaluateSafeAutoApproval(pane.CLI, probe.ScreenText)
@@ -308,8 +296,13 @@ func (w *trioWatchdog) handleAwaitingUser(tmuxBin string, pane trioPaneManifest,
 		snap.Detail = "auto-approval declined: " + reason
 		return
 	}
-	dedupKey := w.Session + "|" + probe.PaneID + "|" + promptHash
-	if st.ApprovedPrompts[dedupKey] {
+	fgPID := probe.MatchedPID
+	if fgPID <= 0 {
+		fgPID = probe.PanePID
+	}
+	dedupKey := fmt.Sprintf("%s|%s|%d|%s", w.Session, probe.PaneID, fgPID, promptHash)
+	baseKey := fmt.Sprintf("%s|%s|%s", w.Session, probe.PaneID, promptHash)
+	if st.ApprovedPrompts[dedupKey] || st.ApprovedPrompts[baseKey] || w.persistedDedup[dedupKey] || w.persistedDedup[baseKey] {
 		return
 	}
 	// Fail-closed: write audit log FIRST; if audit write fails, send 0 keys!
@@ -318,15 +311,23 @@ func (w *trioWatchdog) handleAwaitingUser(tmuxBin string, pane trioPaneManifest,
 		Role:       pane.Role,
 		CLI:        pane.CLI,
 		PaneID:     probe.PaneID,
+		FgPID:      fgPID,
 		Action:     "auto_approve",
 		Keys:       keySeq,
 		Reason:     reason,
 		PromptHash: promptHash,
+		DedupKey:   dedupKey,
 	}); err != nil {
 		snap.Detail = "audit write failed; 0 keys sent: " + err.Error()
 		return
 	}
 	st.ApprovedPrompts[dedupKey] = true
+	st.ApprovedPrompts[baseKey] = true
+	if w.persistedDedup == nil {
+		w.persistedDedup = map[string]bool{}
+	}
+	w.persistedDedup[dedupKey] = true
+	w.persistedDedup[baseKey] = true
 	if err := w.sendKeys(tmuxBin, probe.PaneID, keySeq); err != nil {
 		snap.Detail = "auto-approve send-keys failed: " + err.Error()
 		return
@@ -336,6 +337,7 @@ func (w *trioWatchdog) handleAwaitingUser(tmuxBin string, pane trioPaneManifest,
 
 func (w *trioWatchdog) handleCompacting(pane trioPaneManifest, probe seatLiveProbe, st *watchSeatState, now time.Time, snap *watchSeatSnapshot) {
 	st.State = watchStateCompacting
+	st.PausedAt = time.Time{}
 	st.StallAlerted = false
 	st.LastNeedsUserHash = ""
 	if st.CompactStartedAt.IsZero() {
@@ -351,6 +353,14 @@ func (w *trioWatchdog) handleCompacting(pane trioPaneManifest, probe seatLivePro
 }
 
 func (w *trioWatchdog) handleBusy(tmuxBin string, pane trioPaneManifest, probe seatLiveProbe, st *watchSeatState, now time.Time, snap *watchSeatSnapshot) {
+	if !st.PausedAt.IsZero() {
+		if !st.LastProgressAt.IsZero() {
+			if paused := now.Sub(st.PausedAt); paused > 0 {
+				st.LastProgressAt = st.LastProgressAt.Add(paused)
+			}
+		}
+		st.PausedAt = time.Time{}
+	}
 	st.CompactStartedAt = time.Time{}
 	st.CompactAlerted = false
 	st.LastNeedsUserHash = ""
@@ -386,8 +396,9 @@ func (w *trioWatchdog) handleBusy(tmuxBin string, pane trioPaneManifest, probe s
 	snap.State = st.State
 }
 
-func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, probe seatLiveProbe, st *watchSeatState, snap *watchSeatSnapshot) {
+func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, probe seatLiveProbe, st *watchSeatState, autonomous bool, snap *watchSeatSnapshot) {
 	st.State = watchStateExited
+	st.PausedAt = time.Time{}
 	st.CompactStartedAt = time.Time{}
 	st.StallAlerted = false
 	snap.State = st.State
@@ -396,20 +407,29 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		st.ExitedEmitted = true
 		_ = w.emitBus("handoff", "watch", "lead", fmt.Sprintf("SEAT_EXITED seat=%s pane=%s cli=%s", pane.Role, probe.PaneID, pane.CLI))
 	}
-	if !w.Autonomous {
+	if !autonomous {
+		return
+	}
+	shellKey := fmt.Sprintf("%s|%d|%d", probe.PaneID, probe.PanePID, st.LastActivePID)
+	if st.RestartedShellKey == shellKey {
+		snap.Detail = "bare-shell restart already sent; awaiting CLI boot"
 		return
 	}
 	restartCmd := strings.TrimSpace(pane.Command)
 	if restartCmd == "" {
-		_, derived, _, err := trioSeatCommand(pane.CLI, w.Session, pane.Role)
-		if err == nil {
+		if _, derived, _, err := trioSeatCommand(pane.CLI, w.Session, pane.Role); err == nil {
 			restartCmd = derived
 		}
 	}
 	if restartCmd == "" {
 		return
 	}
-	counts := loadWatchRestartCounts(w.StateDir, w.Session)
+	counts, cerr := loadWatchRestartCounts(w.StateDir, w.Session)
+	if cerr != nil {
+		snap.Detail = "restart counter corrupt/unreadable; 0 keys sent: " + cerr.Error()
+		_ = w.emitBus("handoff", "watch", "lead", fmt.Sprintf("RESTART_COUNTER_ERROR seat=%s pane=%s err=%s", pane.Role, probe.PaneID, cerr.Error()))
+		return
+	}
 	cur := counts[pane.Role]
 	if cur >= watchMaxAutoRestarts {
 		snap.Detail = fmt.Sprintf("restart cap (%d) reached; stopped", watchMaxAutoRestarts)
@@ -417,13 +437,9 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 	}
 	// Fail-closed: write audit log BEFORE sending restart command.
 	if err := w.writeAudit(watchAuditEntry{
-		Session: w.Session,
-		Role:    pane.Role,
-		CLI:     pane.CLI,
-		PaneID:  probe.PaneID,
-		Action:  "auto_restart",
-		Keys:    []string{restartCmd, "Enter"},
-		Reason:  fmt.Sprintf("auto-restart %d/%d after bare shell exit", cur+1, watchMaxAutoRestarts),
+		Session: w.Session, Role: pane.Role, CLI: pane.CLI, PaneID: probe.PaneID,
+		Action: "auto_restart", Keys: []string{restartCmd, "Enter"},
+		Reason: fmt.Sprintf("auto-restart %d/%d after bare shell exit", cur+1, watchMaxAutoRestarts),
 	}); err != nil {
 		snap.Detail = "audit write failed; 0 keys sent: " + err.Error()
 		return
@@ -444,6 +460,6 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = "auto-restart Enter failed: " + err.Error()
 		return
 	}
-	st.ExitedEmitted = false
+	st.RestartedShellKey = shellKey
 	snap.Detail = fmt.Sprintf("auto-restarted (%d/%d)", cur+1, watchMaxAutoRestarts)
 }

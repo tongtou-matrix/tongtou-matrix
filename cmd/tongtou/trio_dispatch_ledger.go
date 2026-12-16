@@ -164,3 +164,61 @@ func finalizeDispatchPostEnter(stateDirOverride string, deps trioSendDeps, rec d
 	}
 	return nil
 }
+
+// recoverPendingDispatches reconciles leftover "pending" records from the session
+// dispatch journal across process restarts. If the bus already contains the
+// dispatch_id, it marks the record "sent" with 0 duplicate bus append and 0 Enter;
+// otherwise delivery cannot be proven, so it marks "pending_verify" and never re-sends Enter.
+func recoverPendingDispatches(stateDirOverride, session string, busAppender func(stateDirOverride, sid, kind, stage, fromSeat, toRole, dispatchID, body string) error) (int, error) {
+	_ = busAppender
+	p, err := dispatchJournalPath(stateDirOverride, session)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := os.ReadFile(p)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	var order []string
+	latest := map[string]dispatchJournalRecord{}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		var rec dispatchJournalRecord
+		if uerr := json.Unmarshal([]byte(ln), &rec); uerr != nil || rec.DispatchID == "" {
+			continue
+		}
+		if _, seen := latest[rec.DispatchID]; !seen {
+			order = append(order, rec.DispatchID)
+		}
+		latest[rec.DispatchID] = rec
+	}
+	busPath, err := resolveBusFile(stateDirOverride, session)
+	if err != nil {
+		return 0, err
+	}
+	reconciled := 0
+	for _, id := range order {
+		rec := latest[id]
+		if rec.Status != dispatchStatusPending {
+			continue
+		}
+		next := rec
+		next.UpdatedAt = time.Now().UTC()
+		if busHasDispatchID(busPath, id) {
+			next.Status = dispatchStatusSent
+		} else {
+			next.Status = dispatchStatusPendingVerify
+		}
+		if werr := appendDispatchJournalRecord(stateDirOverride, next); werr != nil {
+			return reconciled, fmt.Errorf("recover pending dispatch %s: %w", id, werr)
+		}
+		reconciled++
+	}
+	return reconciled, nil
+}

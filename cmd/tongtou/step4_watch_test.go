@@ -292,7 +292,7 @@ func TestWatchdogStateMachine(t *testing.T) {
 		t.Fatalf("expected 0 Esc keys during compacting timeout, got keys=%v", sentKeys)
 	}
 
-	// 6. SHELL_ONLY max-2 restart cap (1st & 2nd exit restart; 3rd exit emits SEAT_EXITED and stops).
+	// 6. SHELL_ONLY max-2 restart cap (deduplicated per bare-shell incident; requires observed boot between restarts).
 	liveCLI = false
 	paneCmd = "zsh"
 	screen = "user@host % "
@@ -300,6 +300,14 @@ func TestWatchdogStateMachine(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		if _, err := wd.Tick(); err != nil {
 			t.Fatal(err)
+		}
+		if i < 3 {
+			// Simulate CLI booting back up before next crash.
+			liveCLI, paneCmd, screen = true, "claude", "❯ Type a message\n"
+			if _, err := wd.Tick(); err != nil {
+				t.Fatal(err)
+			}
+			liveCLI, paneCmd, screen = false, "zsh", "user@host % "
 		}
 	}
 	// Each restart sends 2 tmux send-keys (literal cmd + Enter) -> max 2 restarts = 4 send-keys calls.

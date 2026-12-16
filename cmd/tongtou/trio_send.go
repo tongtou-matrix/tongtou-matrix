@@ -318,6 +318,9 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 	if err != nil {
 		return err
 	}
+	if _, rerr := recoverPendingDispatches(stateDirOverride, sid, deps.appendBus); rerr != nil {
+		return fmt.Errorf("ERR_DISPATCH_RECOVERY_FAILED: %w", rerr)
+	}
 	var targetTmux, targetCLI string
 	for _, p := range manifest.Panes {
 		if p.Role == toRole {

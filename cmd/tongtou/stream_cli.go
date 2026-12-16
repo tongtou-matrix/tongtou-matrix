@@ -68,7 +68,10 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "--effort", effort)
 		}
 	case "grok":
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--no-subagents", "--no-plan"}
+		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--no-plan"}
+		if spec.Role != "lead" {
+			args = append(args, "--no-subagents")
+		}
 		if writable {
 			args = append(args, "--always-approve")
 		} else {

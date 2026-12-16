@@ -97,8 +97,8 @@ func TestWebStaticAndEventStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		"/", "/index.html", "/app.css", "/app.css?v=0.6.17", "/logo.jpg", "/hero.jpg",
-		"/api.js", "/app.js", "/app.js?v=0.6.17", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
+		"/", "/index.html", "/app.css", "/app.css?v=0.7.0", "/logo.jpg", "/hero.jpg",
+		"/api.js", "/app.js", "/app.js?v=0.7.0", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
 		"/lifecycle.js", "/lineup.js", "/markdown.js", "/drawers.js", "/palette.js",
 		"/evidence.js", "/history.js", "/connect.js",
 	} {

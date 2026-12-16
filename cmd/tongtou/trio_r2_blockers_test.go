@@ -168,7 +168,7 @@ func TestR2TrioHonestVerifyAndBannerB02(t *testing.T) {
 			return "%2|22|codex|tt-b02-01|deputy_b", nil
 		}
 		if args[0] == "capture-pane" {
-			if args[5] == "%1" {
+			if args[len(args)-1] == "%1" {
 				return "Do you trust the contents of this directory? [y/N]", nil
 			}
 			return "Codex ready\n> ", nil

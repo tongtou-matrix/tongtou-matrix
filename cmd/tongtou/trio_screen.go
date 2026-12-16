@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -22,14 +23,11 @@ var (
 		"enter a prompt": true, "enter a prompt...": true, "enter your prompt": true, "enter message": true, "message...": true, "message…": true, "prompt...": true, "prompt…": true,
 		"what can i help with?": true, "what can i help you with?": true, "what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
 	}
-	statusCtxBarRe     = regexp.MustCompile(`^(?:[•●◆▸▪]\s*(?:\|\s*)?)?ctx\s+\d`)
-	statusPercentBarRe = regexp.MustCompile(`^(?:[•●◆▸▪]\s*(?:\|\s*)?)?\d{1,3}%\s+(?:context\s+)?(?:left|remaining|used|ctx|quota|free)\b`)
-	statusGPTFooterRe  = regexp.MustCompile(`^gpt-\d[^\s]*(?:\s+(?:low|medium|high|xhigh|max|fast|mini|nano|pro)|\s*\([^)]+\))?(?:\s*[·|].*)?$`)
-	statusModelBarRe   = regexp.MustCompile(`^(?:grok|gemini|claude)(?:-[a-z0-9._-]+|\s+(?:\d[a-z0-9._-]*|sonnet|opus|haiku|pro|flash|neon|carbon)(?:\s+[a-z0-9._-]+){0,2})(?:\s+(?:low|medium|high|xhigh|max|fast|mini)|\s*\([^)]+\))?(?:\s*[·|].*)?$`)
-	statusShortcutPfxs = []string{
-		"shift+tab:", "shift+tab ", "← for agents", "? for shortcuts",
-		"ctrl+o to ", "ctrl+c:", "ctrl+x:", "ctrl+g:", "ctrl+d:", "tab:", "esc:",
-	}
+	statusCtxBarRe     = regexp.MustCompile(`^(?:[•●◆▸▪]\s*(?:[|│]\s*)?)?ctx\s+(?:\d|未知)`)
+	statusPercentBarRe = regexp.MustCompile(`^(?:[•●◆▸▪]\s*(?:[|│]\s*)?)?\d{1,3}%\s+(?:context\s+)?(?:left|remaining|used|ctx|quota|free)\b`)
+	statusGPTFooterRe  = regexp.MustCompile(`^gpt-\d[^\s]*(?:\s+(?:low|medium|high|xhigh|max|fast|mini|nano|pro)|\s*\([^)]+\))?(?:\s*[·|│].*)?$`)
+	statusModelBarRe   = regexp.MustCompile(`^(?:grok|gemini|claude)(?:-[a-z0-9._-]+|\s+(?:\d[a-z0-9._-]*|sonnet|opus|haiku|pro|flash|neon|carbon)(?:\s+[a-z0-9._-]+){0,2})(?:\s+(?:low|medium|high|xhigh|max|fast|mini)|\s*\([^)]+\))?(?:\s*[·|│].*)?$`)
+	statusShortcutRe   = regexp.MustCompile(`^(?:←\s*for\s+agents|\?\s*for\s+shortcuts|shift\+tab:mode\b|shift\+tab\s+to\s+cycle\b|shift\+tab:[^│|·]*[│|·]|ctrl\+o\s+to\s+)`)
 	loadingBusyTokens = []string{"loading", "thinking", "working", "connecting", "initializing", "starting", "booting", "generating", "running", "still streaming", "streaming", "waiting for response", "esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "加载中", "思考中", "处理中", "正在生成"}
 	awaitPanePatterns = [][2]string{
 		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"}, {"do you want to proceed", "confirmation prompt"},
@@ -102,23 +100,35 @@ func extractPromptLineContent(line string) (string, bool) {
 	return strings.TrimSpace(content), true
 }
 
-func isBoxBorderLine(s string) bool {
-	hasRule := false
+func isHorizontalSeparatorLine(s string) bool {
+	ruleCount := 0
 	for _, r := range strings.TrimSpace(s) {
 		if r == '─' || r == '═' || r == '━' {
-			hasRule = true
+			ruleCount++
 		} else if !strings.ContainsRune("┄┅┈┉╭╮╰╯┌┐└┘├┤┬┴┼ ", r) {
 			return false
 		}
 	}
-	return hasRule
+	return ruleCount >= 3
 }
 
-// isKnownStatusChromeLine matches ONLY genuine TUI box borders and structurally anchored
-// CLI footer/status bars so arbitrary user prose (e.g. "请检查 Ctrl+S 保存行为") is never
-// mistaken for status chrome.
+// findInputRegionEnd locates the bottom boundary of the active prompt's input area.
+// When a horizontal separator exists below promptIdx, the input region is strictly
+// lines[promptIdx:sepIdx] and no line above sepIdx may ever be classified as status chrome.
+func findInputRegionEnd(lines []string, promptIdx int) (int, bool) {
+	for k := promptIdx + 1; k < len(lines); k++ {
+		if isHorizontalSeparatorLine(lines[k]) {
+			return k, true
+		}
+	}
+	return len(lines), false
+}
+
+// isKnownStatusChromeLine matches ONLY genuine TUI horizontal borders and structurally
+// anchored CLI status footers so arbitrary user prose (e.g. containing "清屏线" or
+// starting with "Tab:") is never mistaken for status chrome.
 func isKnownStatusChromeLine(line string) bool {
-	if isBoxBorderLine(line) {
+	if isHorizontalSeparatorLine(line) {
 		return true
 	}
 	inner, _ := unwrapBoxFrame(line)
@@ -127,26 +137,13 @@ func isKnownStatusChromeLine(line string) bool {
 		return false
 	}
 	low := strings.ToLower(s)
-	if statusCtxBarRe.MatchString(low) || statusPercentBarRe.MatchString(low) {
+	if statusCtxBarRe.MatchString(low) || statusPercentBarRe.MatchString(low) || statusShortcutRe.MatchString(low) {
 		return true
-	}
-	for _, pfx := range statusShortcutPfxs {
-		if strings.HasPrefix(low, pfx) {
-			return true
-		}
 	}
 	modelCandidate := strings.TrimSpace(strings.TrimLeft(low, "•●◆▸▪"))
 	modelCandidate = strings.TrimSpace(strings.TrimPrefix(modelCandidate, "|"))
-	if statusGPTFooterRe.MatchString(modelCandidate) || statusModelBarRe.MatchString(modelCandidate) {
-		return true
-	}
-	if strings.Contains(low, "· always-approve") || strings.Contains(low, "| always-approve") {
-		return true
-	}
-	if strings.Contains(low, "清屏线") {
-		return true
-	}
-	return false
+	modelCandidate = strings.TrimSpace(strings.TrimPrefix(modelCandidate, "│"))
+	return statusGPTFooterRe.MatchString(modelCandidate) || statusModelBarRe.MatchString(modelCandidate)
 }
 
 func isLoadingOrBusyLine(line string) bool {
@@ -173,6 +170,24 @@ func inspectActivePrompt(nonEmpty []string) (state int, content string, promptId
 		}
 		if c != "" && !isPromptPlaceholder(c) {
 			return promptStateDraft, c, i
+		}
+		endIdx, hasSep := findInputRegionEnd(nonEmpty, i)
+		if hasSep {
+			for _, inBox := range nonEmpty[i+1 : endIdx] {
+				if isLoadingOrBusyLine(inBox) {
+					return promptStateNone, "", -1
+				}
+				inner, _ := unwrapBoxFrame(inBox)
+				if strings.TrimSpace(inner) != "" {
+					return promptStateDraft, "", i
+				}
+			}
+			for _, below := range nonEmpty[endIdx+1:] {
+				if isLoadingOrBusyLine(below) || !isKnownStatusChromeLine(below) {
+					return promptStateNone, "", -1
+				}
+			}
+			return promptStateEmpty, "", i
 		}
 		hasUnrecognized := false
 		for _, below := range nonEmpty[i+1:] {
@@ -248,13 +263,39 @@ func findActivePromptRawIndex(rawLines []string) (promptIdx int, content string,
 	return -1, "", 0, false
 }
 
+func terminalCellWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if (r >= 0x1100 && r <= 0x115F) || r == 0x2329 || r == 0x232A ||
+			(r >= 0x2E80 && r <= 0x303E) || (r >= 0x3040 && r <= 0xA4CF) ||
+			(r >= 0xAC00 && r <= 0xD7A3) || (r >= 0xF900 && r <= 0xFAFF) ||
+			(r >= 0xFE10 && r <= 0xFE19) || (r >= 0xFE30 && r <= 0xFE6F) ||
+			(r >= 0xFF00 && r <= 0xFF60) || (r >= 0xFFE0 && r <= 0xFFE6) ||
+			(r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x20000 && r <= 0x3FFFD) {
+			w += 2
+		} else {
+			w++
+		}
+	}
+	return w
+}
+
 // extractStagedInputLines preserves hard newlines, interior blank lines, and exact
-// leading indentation from the active prompt line down to the first strict status-chrome line.
-func extractStagedInputLines(rawLines []string, promptIdx int, promptContent string, boxed bool) []string {
-	lines := make([]string, 0, len(rawLines)-promptIdx)
+// leading indentation inside the input region. When a horizontal separator exists below
+// promptIdx, every line strictly above that separator is treated as user input verbatim.
+func extractStagedInputLines(rawLines []string, promptIdx int, promptContent string, boxed bool) ([]string, int) {
+	endIdx, hasSep := findInputRegionEnd(rawLines, promptIdx)
+	sepWidth := 0
+	if hasSep {
+		sepWidth = terminalCellWidth(strings.TrimSpace(rawLines[endIdx]))
+	}
+	lines := make([]string, 0, endIdx-promptIdx)
 	lines = append(lines, strings.TrimRight(promptContent, " \t"))
-	for k := promptIdx + 1; k < len(rawLines); k++ {
-		if isKnownStatusChromeLine(rawLines[k]) {
+	for k := promptIdx + 1; k < endIdx; k++ {
+		if !hasSep && isKnownStatusChromeLine(rawLines[k]) {
 			break
 		}
 		ln := strings.TrimRight(rawLines[k], " \t")
@@ -266,18 +307,27 @@ func extractStagedInputLines(rawLines []string, promptIdx int, promptContent str
 	for len(lines) > 1 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	return lines
+	return lines, sepWidth
 }
 
 // matchLinesExactOrSoftWrap checks each expected line against either an exact captured
-// line (identical indentation and content) or an exact contiguous concatenation of
-// terminal-width soft-wrapped non-empty segments, never joining across hard newlines
-// and never inventing or dropping spaces.
-func matchLinesExactOrSoftWrap(wantLines, gotLines []string) bool {
+// line (identical indentation and content) or a width-verified terminal soft-wrap where
+// each wrapped row reaches the right edge of effectiveWidth (within 1 cell for wide CJK)
+// and continuation rows preserve exact characters without inventing whitespace.
+func matchLinesExactOrSoftWrap(wantLines, gotLines []string, gutterWidth, effectiveWidth int) bool {
 	if len(wantLines) == 0 || len(gotLines) < len(wantLines) {
 		return false
 	}
-	const minWrapSegmentBytes = 12
+	canSoftWrapAfter := func(gi int) bool {
+		if effectiveWidth <= 0 {
+			return false
+		}
+		w := terminalCellWidth(gotLines[gi])
+		if gi == 0 {
+			w += gutterWidth
+		}
+		return w >= effectiveWidth-1
+	}
 	nW, nG := len(wantLines), len(gotLines)
 	memo := make([]int8, (nW+1)*(nG+1))
 	var dfs func(wi, gi int) bool
@@ -296,7 +346,7 @@ func matchLinesExactOrSoftWrap(wantLines, gotLines []string) bool {
 		matched := false
 		if gotLines[gi] == want {
 			matched = dfs(wi+1, gi+1)
-		} else if want != "" && gotLines[gi] != "" && len(gotLines[gi]) >= minWrapSegmentBytes && strings.HasPrefix(want, gotLines[gi]) {
+		} else if want != "" && gotLines[gi] != "" && canSoftWrapAfter(gi) && strings.HasPrefix(want, gotLines[gi]) {
 			var b strings.Builder
 			b.WriteString(gotLines[gi])
 			for gj := gi + 1; gj < nG; gj++ {
@@ -311,7 +361,7 @@ func matchLinesExactOrSoftWrap(wantLines, gotLines []string) bool {
 						break
 					}
 				}
-				if !strings.HasPrefix(want, cur) || len(gotLines[gj]) < minWrapSegmentBytes {
+				if !strings.HasPrefix(want, cur) || !canSoftWrapAfter(gj) {
 					break
 				}
 			}
@@ -326,39 +376,16 @@ func matchLinesExactOrSoftWrap(wantLines, gotLines []string) bool {
 	return dfs(0, 0)
 }
 
-func linesMatchDisplayWrap(expected string, gotLines []string, gutterWidth int) bool {
+func linesMatchDisplayWrap(expected string, gotLines []string, gutterWidth, effectiveWidth int) bool {
 	norm := strings.ReplaceAll(strings.ReplaceAll(expected, "\r\n", "\n"), "\r", "\n")
 	wantLines := strings.Split(norm, "\n")
 	for i := range wantLines {
 		wantLines[i] = strings.TrimRight(wantLines[i], " \t")
 	}
-	if matchLinesExactOrSoftWrap(wantLines, gotLines) {
-		return true
-	}
-	if gutterWidth > 0 && len(gotLines) > 1 {
-		gutter := strings.Repeat(" ", gutterWidth)
-		unguttered := make([]string, len(gotLines))
-		unguttered[0] = gotLines[0]
-		allHaveGutter := true
-		for i := 1; i < len(gotLines); i++ {
-			if gotLines[i] == "" {
-				unguttered[i] = ""
-				continue
-			}
-			if !strings.HasPrefix(gotLines[i], gutter) {
-				allHaveGutter = false
-				break
-			}
-			unguttered[i] = strings.TrimPrefix(gotLines[i], gutter)
-		}
-		if allHaveGutter && matchLinesExactOrSoftWrap(wantLines, unguttered) {
-			return true
-		}
-	}
-	return false
+	return matchLinesExactOrSoftWrap(wantLines, gotLines, gutterWidth, effectiveWidth)
 }
 
-func screenMatchesStagedInput(screenText, expected string, exactCmd bool) bool {
+func screenMatchesStagedInput(screenText, expected string, exactCmd bool, paneWidth int) bool {
 	clean := ansiEscapeRe.ReplaceAllString(screenText, "")
 	clean = strings.ReplaceAll(strings.ReplaceAll(clean, "\r\n", "\n"), "\r", "\n")
 	rawLines := strings.Split(clean, "\n")
@@ -370,10 +397,21 @@ func screenMatchesStagedInput(screenText, expected string, exactCmd bool) bool {
 	if trimmedPrompt == "" || isPromptPlaceholder(trimmedPrompt) {
 		return false
 	}
-	inputLines := extractStagedInputLines(rawLines, promptIdx, promptContent, boxed)
+	inputLines, sepWidth := extractStagedInputLines(rawLines, promptIdx, promptContent, boxed)
 	if exactCmd {
 		want := strings.TrimSpace(expected)
 		return len(inputLines) == 1 && trimmedPrompt == want && inputLines[0] == want
 	}
-	return linesMatchDisplayWrap(expected, inputLines, gutterWidth)
+	effectiveWidth := paneWidth
+	if effectiveWidth <= 0 && sepWidth >= 20 {
+		effectiveWidth = sepWidth
+	}
+	if boxed {
+		if effectiveWidth > 2 {
+			effectiveWidth -= 2
+		} else {
+			effectiveWidth = 0
+		}
+	}
+	return linesMatchDisplayWrap(expected, inputLines, gutterWidth, effectiveWidth)
 }

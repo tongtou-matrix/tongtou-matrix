@@ -27,6 +27,7 @@ type seatLiveProbe struct {
 	Target         string `json:"target,omitempty"`
 	PaneID         string `json:"pane_id,omitempty"`
 	PanePID        int    `json:"pane_pid,omitempty"`
+	PaneWidth      int    `json:"pane_width,omitempty"`
 	PaneCommand    string `json:"pane_command,omitempty"`
 	WatermarkSess  string `json:"watermark_session,omitempty"`
 	WatermarkRole  string `json:"watermark_role,omitempty"`
@@ -256,13 +257,13 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 	if runner == nil {
 		runner = defaultTmuxRunner
 	}
-	meta, err := runner(tmuxPath, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
+	meta, err := runner(tmuxPath, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}|#{pane_width}")
 	if err != nil {
 		res.Detail = "tmux target unreachable"
 		return res
 	}
 	parts := strings.Split(strings.TrimSpace(meta), "|")
-	if (len(parts) != 5 && len(parts) != 6) || !isTmuxPaneID(parts[0]) {
+	if (len(parts) < 5 || len(parts) > 7) || !isTmuxPaneID(parts[0]) {
 		res.Detail = fmt.Sprintf("unexpected tmux metadata %q", strings.TrimSpace(meta))
 		return res
 	}
@@ -273,8 +274,13 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 	res.PaneID = parts[0]
 	res.PanePID, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
 	res.PaneCommand, res.WatermarkSess, res.WatermarkRole = strings.TrimSpace(parts[2]), strings.TrimSpace(parts[3]), strings.TrimSpace(parts[4])
-	if len(parts) == 6 {
+	if len(parts) >= 6 {
 		res.WatermarkWT = strings.TrimSpace(parts[5])
+	}
+	if len(parts) == 7 {
+		if w, werr := strconv.Atoi(strings.TrimSpace(parts[6])); werr == nil && w > 0 {
+			res.PaneWidth = w
+		}
 	}
 	if (expectedSession != "" && res.WatermarkSess != expectedSession) || (expectedRole != "" && res.WatermarkRole != expectedRole) {
 		res.Status, res.Detail = seatStatusWatermarkMismatch, fmt.Sprintf("expected %s/%s, got %s/%s", expectedSession, expectedRole, res.WatermarkSess, res.WatermarkRole)
@@ -294,7 +300,7 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		return res
 	}
 	res.MatchedProcess = matched
-	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-S", "-40", "-t", res.PaneID)
+	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-J", "-S", "-40", "-t", res.PaneID)
 	if capErr != nil {
 		res.Status, res.Detail = seatStatusUnknown, "capture-pane failed"
 		return res

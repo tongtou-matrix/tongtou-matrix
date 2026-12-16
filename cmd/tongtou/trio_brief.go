@@ -161,30 +161,73 @@ func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) e
 		Session    string `json:"tmux_session,omitempty"`
 		DutyZH     string `json:"duty_zh"`
 		Status     string `json:"status"`
+		Detail     string `json:"detail,omitempty"`
 	}
-	checks := make([]seatCheck, 0, len(m.Panes))
-	allOK := true
+	byRole := make(map[string]trioPaneManifest, len(m.Panes))
 	for _, p := range m.Panes {
-		st := "READY"
-		if p.TmuxSession != "" && tmuxBin != "" {
-			if !tmuxTargetAlive(tmuxBin, p.TmuxSession) {
-				st = "OFFLINE"
+		byRole[p.Role] = p
+	}
+	requiredRoles := []string{"lead", "deputy_a", "deputy_b"}
+	ordered := make([]trioPaneManifest, 0, len(m.Panes)+3)
+	seen := make(map[string]bool, 3)
+	for _, role := range requiredRoles {
+		if p, ok := byRole[role]; ok {
+			ordered = append(ordered, p)
+			seen[role] = true
+		} else {
+			posZH, _ := trioSeatDutySummary(role, "", m.FlagshipDefault)
+			ordered = append(ordered, trioPaneManifest{Role: role, PositionZH: posZH})
+		}
+	}
+	for _, p := range m.Panes {
+		if !seen[p.Role] {
+			ordered = append(ordered, p)
+		}
+	}
+
+	checks := make([]seatCheck, 0, len(ordered))
+	allOK := true
+	for _, p := range ordered {
+		st := seatStatusReadyIdle
+		detail := ""
+		if p.CLI == "" {
+			st = seatStatusOffline
+			detail = "missing seat in manifest"
+			allOK = false
+		} else if p.TmuxSession != "" {
+			if tmuxBin == "" {
+				st = seatStatusOffline
+				detail = "tmux binary not available"
 				allOK = false
+			} else {
+				probe := probeTmuxSeat(tmuxBin, p.TmuxSession, m.Session, p.Role, p.CLI)
+				st = probe.Status
+				detail = probe.Detail
+				if st != seatStatusReadyIdle && st != seatStatusBusy {
+					allOK = false
+				}
 			}
 		} else if _, lerr := exec.LookPath(p.CLI); lerr != nil {
-			st = "MISSING_CLI"
+			st = seatStatusMissingCLI
+			detail = "CLI binary not found in PATH"
 			allOK = false
 		}
 		checks = append(checks, seatCheck{
 			Role: p.Role, PositionZH: p.PositionZH, CLI: p.CLI, ModeBadge: p.ModeBadge,
-			Session: p.TmuxSession, DutyZH: p.DutyZH, Status: st,
+			Session: p.TmuxSession, DutyZH: p.DutyZH, Status: st, Detail: detail,
 		})
 	}
 	if asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		if encErr := json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"ok": allOK, "session": m.Session, "flagship_default": m.FlagshipDefault,
 			"independence_grade": m.IndependenceGrade, "seats": checks,
-		})
+		}); encErr != nil {
+			return encErr
+		}
+		if !allOK {
+			return errors.New("one or more trio seats failed live readiness check")
+		}
+		return nil
 	}
 	provs := make([]string, 0, len(m.Panes))
 	for _, p := range m.Panes {
@@ -192,22 +235,23 @@ func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) e
 	}
 	lineupTitle := "自定义三席通用协同阵容"
 	if m.FlagshipDefault {
-		lineupTitle = "官方默认旗舰三席阵容（含默认分工表与五步工作流）"
+		lineupTitle = "官方默认旗舰三席阵容"
 	}
-	fmt.Fprintf(os.Stdout, "Tongtou Matrix · 一窗三屏实机核验与分工表 [%s · %s]\n", m.Session, lineupTitle)
-	fmt.Fprintln(os.Stdout, "沟通透彻，逻辑通透 —— 以系统性协同弥补单一大模型能力短板；多模型盲审交叉验证，层层抑制幻觉、动态校准方向不跑偏，高自动化归零闭环")
+	fmt.Fprintf(os.Stdout, "Tongtou Matrix · 一窗三屏实机核验 [%s · %s]\n", m.Session, lineupTitle)
 	fmt.Fprintln(os.Stdout, "────────────────────────────────────────────────────────────────────────────────────────")
 	for _, c := range checks {
 		sessTag := "主窗直连"
 		if c.Session != "" {
 			sessTag = c.Session
 		}
-		fmt.Fprintf(os.Stdout, "• %-11s │ %-24s (%s) │ %s │ [%s]\n",
-			c.PositionZH, c.ModeBadge, sessTag, c.DutyZH, c.Status)
+		statusCol := c.Status
+		if c.Detail != "" {
+			statusCol += ": " + c.Detail
+		}
+		fmt.Fprintf(os.Stdout, "• %-11s │ %-22s (%s) │ [%s]\n", c.PositionZH, c.ModeBadge, sessTag, statusCol)
 	}
 	fmt.Fprintln(os.Stdout, "────────────────────────────────────────────────────────────────────────────────────────")
 	fmt.Fprintf(os.Stdout, "• 跨厂独立校验：%s (%s) │ 工作目录：%s\n", m.IndependenceGrade, strings.Join(provs, " / "), m.Worktree)
-	fmt.Fprintln(os.Stdout, "• 默认五步流程：① 规划拆步 › ② 多向盲审互质 › ③ 同轮续商归零 › ④ sha256_16 全员签批 › ⑤ 封存与副席收口")
 	fmt.Fprintf(os.Stdout, "• 多向通信总线：tongtou bus <send|read|wait|seal|status> --session %s\n", m.Session)
 	if !allOK {
 		return errors.New("one or more trio seats failed live readiness check")
@@ -215,42 +259,55 @@ func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) e
 	return nil
 }
 
+func formatTrioReadyBanner(plan trioPlan) string {
+	if len(plan.Panes) == 3 && isFlagshipTrioCLIs(plan.Panes[0].CLI, plan.Panes[1].CLI, plan.Panes[2].CLI) {
+		return "三席已就绪（左 AGY · 右上 Grok 4.7 · 右下 Codex Astra 6.3）。直接问我我来答；需要三席协同随时直说。"
+	}
+	if len(plan.Panes) == 3 {
+		_, b0 := trioSeatDefaultArgs(plan.Panes[0].CLI)
+		_, b1 := trioSeatDefaultArgs(plan.Panes[1].CLI)
+		_, b2 := trioSeatDefaultArgs(plan.Panes[2].CLI)
+		return fmt.Sprintf("三席已就绪（左 %s · 右上 %s · 右下 %s）。直接问我我来答；需要三席协同随时直说。", b0, b1, b2)
+	}
+	return "三席已就绪。直接问我我来答；需要三席协同随时直说。"
+}
+
 func buildTrioLeadBrief(plan trioPlan, subMap map[string]string) string {
+	return buildTrioLeadBriefWithPrompt(plan, subMap, "")
+}
+
+func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initialPrompt string) string {
 	selfBin := selfBinaryPath()
-	flagship := len(plan.Panes) == 3 && isFlagshipTrioCLIs(plan.Panes[0].CLI, plan.Panes[1].CLI, plan.Panes[2].CLI)
 	p0, p1, p2 := plan.Panes[0], plan.Panes[1], plan.Panes[2]
 	_, b0 := trioSeatDefaultArgs(p0.CLI)
 	_, b1 := trioSeatDefaultArgs(p1.CLI)
 	_, b2 := trioSeatDefaultArgs(p2.CLI)
-	_, d0 := trioSeatDutySummary("lead", p0.CLI, flagship)
-	_, d1 := trioSeatDutySummary("deputy_a", p1.CLI, flagship)
-	_, d2 := trioSeatDutySummary("deputy_b", p2.CLI, flagship)
 	sA := subMap["deputy_a"]
 	if sA == "" {
-		sA = plan.Session + " (pane 1)"
+		sA = plan.Session + "-a"
 	}
 	sB := subMap["deputy_b"]
 	if sB == "" {
-		sB = plan.Session + " (pane 2)"
+		sB = plan.Session + "-b"
 	}
-	return fmt.Sprintf(
-		"当前终端已开启 Tongtou Matrix 一窗三屏协同会话（编号 %s，工作目录 %s）。\n"+
-			"【本局三席位置与分工表】\n"+
-			"1. 左席牵头统筹（你，lead）：%s (%s) —— %s\n"+
-			"2. 右上审席 A（deputy_a，tmux 目标 %s）：%s (%s) —— %s\n"+
-			"3. 右下审席 B（deputy_b，tmux 目标 %s）：%s (%s) —— %s\n"+
-			"【默认协同工作流】① 规划分步与三席盲写 → ② 多向总线交叉质询（%s bus send/read/wait --session %s） → ③ 分歧同轮续商归零（禁抛选择题） → ④ 口径 A sha256_16 全员签 ACCEPT（%s bus seal） → ⑤ 单步收口后审席空闲可重置防上下文膨胀、主写席达 60%% 压缩（遇顶层方案首稿可运行 `%s blade --mode plan \"...\"`，重大安全终审可运行 `%s blade --diff` 唤起扩展终审专席 Claude）。\n"+
-			"【反盲从与协同原则】以跨厂系统性协同制衡弥补单一模型能力短板：对用户提议与同伴方案必须坚持实事求是、严禁盲从附和，存在关键缺陷或更优解应直言指出。\n"+
-			"【防串屏硬铁律】向右上/右下席派发指令时，必须调用受控发键门禁 `%s trio --send --to deputy_a|deputy_b --message \"...\"`（Go 引擎自动核验本窗 @tongtou_session 水印并同步记入总线），严禁裸调 tmux send-keys，严禁触碰非本局 %s / %s 的任何其他窗口。\n"+
-			"【首回合动作】请立即执行一次 `%s trio --verify %s` 完成三席实机二次核对，向用户简洁展示三席就绪与分工表，然后提示“请下达本轮任务。”",
+	topo := fmt.Sprintf(
+		"[Tongtou Trio session=%s | dir=%s]\n"+
+			"席位：左 lead=%s(%s) | 右上 deputy_a=%s(%s, %s) | 右下 deputy_b=%s(%s, %s)\n"+
+			"协同：派工 `%s trio --send --session %s --to deputy_a|deputy_b --message \"...\"`（空闲收口重置加 `--reset-idle`，禁裸调 tmux）；总线 `%s bus send|read|wait|seal --session %s`；终审 `%s blade --mode plan --prompt \"...\"` / `--diff`\n"+
+			"原则：跨厂异源盲审、实事求是反盲从、单写手互斥。",
 		plan.Session, plan.Worktree,
-		p0.CLI, b0, d0,
-		sA, p1.CLI, b1, d1,
-		sB, p2.CLI, b2, d2,
-		selfBin, plan.Session, selfBin, selfBin, selfBin,
-		selfBin, sA, sB,
+		p0.CLI, b0,
+		p1.CLI, b1, sA,
+		p2.CLI, b2, sB,
 		selfBin, plan.Session,
+		selfBin, plan.Session,
+		selfBin,
 	)
+	task := strings.TrimSpace(initialPrompt)
+	if task != "" {
+		return topo + "\n任务：" + task
+	}
+	return topo + "\n不要调用工具，简短一句确认就绪即可等待用户提问。"
 }
 
 func trioLeadArgsWithBrief(cliName string, baseArgs []string, brief string, rawMode bool) (args []string, prePrintVerify bool) {

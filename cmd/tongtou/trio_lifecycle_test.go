@@ -355,7 +355,7 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 	// Gate 3: Watermark mismatch must hard-abort
 	badRunner := func(_ string, args ...string) (string, error) {
 		if len(args) > 0 && args[0] == "display-message" {
-			return "%1|tongtou-win-01-a|tongtou-OTHER-WINDOW|deputy_a", nil
+			return "%1|4242|grok|tongtou-OTHER-WINDOW|deputy_a", nil
 		}
 		return "", nil
 	}
@@ -363,20 +363,20 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 		t.Fatalf("expected ERR_TMUX_WATERMARK_MISMATCH, got %v", err)
 	}
 
-	// Gate 4: Exact watermark match -> literal '-l' send + Enter + bus envelope logged
+	// Gate 4: Exact watermark match + live CLI -> literal '-l' send + Enter + bus envelope logged
 	var calls [][]string
 	goodRunner := func(_ string, args ...string) (string, error) {
 		calls = append(calls, args)
 		if len(args) > 0 && args[0] == "display-message" {
-			return "%1|tongtou-win-01-a|tongtou-win-01|deputy_a", nil
+			return "%1|4242|grok|tongtou-win-01|deputy_a", nil
 		}
 		return "", nil
 	}
-	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth\nC-c", goodRunner); err != nil {
+	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth", goodRunner); err != nil {
 		t.Fatalf("expected clean controlled send, got %v", err)
 	}
-	if len(calls) != 3 || calls[1][3] != "-l" || calls[2][3] != "Enter" {
-		t.Fatalf("expected 1 atomic watermark check + literal send + Enter, got %v", calls)
+	if len(calls) != 4 || calls[0][0] != "display-message" || calls[1][0] != "capture-pane" || calls[2][1] != "-l" || calls[3][3] != "Enter" {
+		t.Fatalf("expected probe (display-message + capture-pane) + literal send + Enter, got %v", calls)
 	}
 }
 

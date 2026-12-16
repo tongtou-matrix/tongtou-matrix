@@ -14,14 +14,14 @@ import (
 	"time"
 )
 
-const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE --message TEXT] [--worktree DIR] [--session NAME] [--dry-run] [--json]
+const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE (--message TEXT | --reset-idle)] [--worktree DIR] [--session NAME] [--dry-run] [--json] [initial prompt...]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
       Left pane (52%):         Lead Coordinator (default: agy Gemini 4 Neon · high — decomposition, frontend UI/UX single-writer, bus orchestration, sha256_16 synthesis, 60% compact)
       Right-Top pane (48%):    Architecture Reviewer A (default: grok 4.7 · medium — independent blind review, architecture/protocol edge-case scrutiny, cross-exam & voting, 300k watermark)
       Right-Bottom pane (48%): Backend & Security Reviewer B (default: codex GPT-6.3-Astra · high — backend core/race single-writer handoff, independent security & race audit, 3x cache & /new reset)
-  - Built-in startup check: injects dynamic team brief into Lead (use --raw for blank start) and supports 'tongtou trio --verify <session>'.`
+  - Built-in 0-token startup readiness check: supports optional [initial prompt...], 'tongtou trio --verify <session>', and guarded '--send --reset-idle'.`
 
 var (
 	validTrioSessionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$`)
@@ -154,7 +154,7 @@ func buildTrioPlan(backendReq, session, worktree, lead, depA, depB string) (trio
 	}
 	panes := make([]trioPanePlan, 0, 3)
 	provs := make(map[string]bool)
-	backendReady := (resolvedBackend == "iterm2" && itermOK) || (resolvedBackend == "tmux" && tmuxErr == nil)
+	backendReady := (resolvedBackend == "iterm2" && itermOK && tmuxErr == nil) || (resolvedBackend == "tmux" && tmuxErr == nil)
 	allInstalled := backendReady
 	for _, sp := range specs {
 		prov, cmdStr, instCmd, cerr := trioSeatCommand(sp.cli, session, sp.role)
@@ -201,6 +201,7 @@ func runTrio(args []string) error {
 	sendMode := fs.Bool("send", false, "guarded cross-pane dispatch with anti-cross-window watermark verification")
 	sendTo := fs.String("to", "", "target role for --send (deputy_a or deputy_b)")
 	sendMsg := fs.String("message", "", "prompt text for --send")
+	resetIdle := fs.Bool("reset-idle", false, "safely reset an idle seat (/new or /clear) with READY_IDLE gate")
 	stateDir := fs.String("state-dir", "", "optional state dir override")
 	pick := fs.Bool("pick", false, "interactively choose trio seats before opening")
 	contLong := fs.Bool("continue", false, "resume the last 3-seat conversation in this worktree")
@@ -208,18 +209,28 @@ func runTrio(args []string) error {
 	rawMode := fs.Bool("raw", false, "open blank CLIs without injecting the coordinator team brief")
 	dryRun := fs.Bool("dry-run", false, "verify binaries and print layout plan without splitting")
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+	if err := fs.Parse(args); err != nil {
 		return errors.New(trioUsage)
 	}
+	initialPrompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if *sendMode {
-		return runTrioControlledSend(*stateDir, *session, *sendTo, *sendMsg, nil)
+		if initialPrompt != "" {
+			return errors.New(trioUsage)
+		}
+		return runTrioControlledSendWithOpts(*stateDir, *session, *sendTo, *sendMsg, *resetIdle, nil)
 	}
 	if strings.TrimSpace(*verifySID) != "" {
+		if initialPrompt != "" {
+			return errors.New(trioUsage)
+		}
 		return runTrioVerifyLiveWithState(*stateDir, strings.TrimSpace(*verifySID), *asJSON)
 	}
+	explicitFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 	if *pick && interactiveTerminal(os.Stdin) && interactiveTerminal(os.Stdout) {
 		if l, a, b, perr := interactivePickTrioSeats(*lead, *depA, *depB); perr == nil {
 			*lead, *depA, *depB = l, a, b
+			explicitFlags["lead"], explicitFlags["deputy-a"], explicitFlags["deputy-b"] = true, true, true
 		}
 	}
 
@@ -231,7 +242,12 @@ func runTrio(args []string) error {
 	contMode := *contLong || *contShort
 	reusedLive := false
 	if contMode {
-		reusedLive = applyContinueToPlan(*stateDir, &plan)
+		reusedLive = applyContinueToPlanWithOpts(*stateDir, &plan, trioContinueOpts{
+			ExplicitSession: explicitFlags["session"],
+			ExplicitLead:    explicitFlags["lead"],
+			ExplicitDepA:    explicitFlags["deputy-a"],
+			ExplicitDepB:    explicitFlags["deputy-b"],
+		})
 	}
 	if *dryRun {
 		if *asJSON {
@@ -270,9 +286,9 @@ func runTrio(args []string) error {
 	}
 
 	if plan.Backend == "iterm2" {
-		return launchITerm2NativeTrio(plan, *rawMode, contMode, reusedLive)
+		return launchITerm2NativeTrio(plan, *stateDir, *rawMode, contMode, reusedLive, initialPrompt)
 	}
-	return launchTmuxTrio(plan, *rawMode || contMode)
+	return launchTmuxTrio(plan, *stateDir, *rawMode || contMode, reusedLive, initialPrompt)
 }
 
 // preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a seat with
@@ -320,41 +336,55 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 	return nil
 }
 
-func launchITerm2NativeTrio(plan trioPlan, rawMode, contMode, reusedLive bool) error {
+func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, reusedLive bool, initialPrompt string) error {
 	uuid := detectITermSessionUUID()
 	if uuid == "" {
 		return errors.New("native iTerm2 session not detected; open a fresh iTerm2 tab or pass --backend tmux")
 	}
-	var rightTopExec, rightBotExec string
+	canTmux := plan.TmuxInstalled && plan.TmuxPath != "" && !strings.ContainsAny(plan.TmuxPath, " \"'")
+	if !canTmux {
+		return errors.New("iTerm2 3-pane coordination requires tmux (brew install tmux), or use 'tongtou web'")
+	}
+
 	var subSessions []string
 	var deferredSeats []trioDeferredSeat
 	subMap := map[string]string{}
-	canTmux := plan.TmuxInstalled && plan.TmuxPath != "" && !strings.ContainsAny(plan.TmuxPath, " \"'")
-	if canTmux {
-		sessA, sessB := plan.Session+"-a", plan.Session+"-b"
-		if reusedLive {
-			subMap["deputy_a"], subMap["deputy_b"] = sessA, sessB
-			rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
-			rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
-		} else {
-			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessA, plan.Worktree, plan.Panes[1], true); err == nil {
-				subSessions, subMap["deputy_a"] = append(subSessions, sessA), sessA
-				deferredSeats = append(deferredSeats, trioDeferredSeat{Session: sessA, Command: plan.Panes[1].Command})
-				rightTopExec = plan.TmuxPath + " attach-session -t " + sessA
-			}
-			if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessB, plan.Worktree, plan.Panes[2], true); err == nil {
-				subSessions, subMap["deputy_b"] = append(subSessions, sessB), sessB
-				deferredSeats = append(deferredSeats, trioDeferredSeat{Session: sessB, Command: plan.Panes[2].Command})
-				rightBotExec = plan.TmuxPath + " attach-session -t " + sessB
-			}
+	cleanupSubs := func() {
+		for _, ss := range subSessions {
+			_ = exec.Command(plan.TmuxPath, "kill-session", "-t", "="+ss).Run()
 		}
 	}
-	if rightTopExec == "" {
-		rightTopExec = "/bin/sh -lc " + shellSingleQuote("cd "+shellSingleQuote(plan.Worktree)+" && "+plan.Panes[1].Command)
+	prepDeputy := func(subSess string, pane trioPanePlan) (string, error) {
+		if contMode && (reusedLive || isSeatLiveStatus(probeTmuxSeat(plan.TmuxPath, subSess, plan.Session, pane.Role, pane.CLI).Status)) {
+			subMap[pane.Role] = subSess
+			return plan.TmuxPath + " attach-session -t =" + subSess, nil
+		}
+		if contMode && exec.Command(plan.TmuxPath, "has-session", "-t", "="+subSess).Run() == nil {
+			_ = exec.Command(plan.TmuxPath, "kill-session", "-t", "="+subSess).Run()
+		}
+		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, subSess, plan.Worktree, pane, true); err != nil {
+			return "", err
+		}
+		subSessions = append(subSessions, subSess)
+		subMap[pane.Role] = subSess
+		deferredSeats = append(deferredSeats, trioDeferredSeat{
+			ParentSession: plan.Session, Role: pane.Role, CLI: pane.CLI, Session: subSess, Command: pane.Command,
+		})
+		return plan.TmuxPath + " attach-session -t =" + subSess, nil
 	}
-	if rightBotExec == "" {
-		rightBotExec = "/bin/sh -lc " + shellSingleQuote("cd "+shellSingleQuote(plan.Worktree)+" && "+plan.Panes[2].Command)
+
+	sessA, sessB := plan.Session+"-a", plan.Session+"-b"
+	rightTopExec, err := prepDeputy(sessA, plan.Panes[1])
+	if err != nil {
+		cleanupSubs()
+		return fmt.Errorf("iTerm2 3-pane coordination requires tmux (%v); install tmux (brew install tmux) or use 'tongtou web'", err)
 	}
+	rightBotExec, err := prepDeputy(sessB, plan.Panes[2])
+	if err != nil {
+		cleanupSubs()
+		return fmt.Errorf("iTerm2 3-pane coordination requires tmux (%v); install tmux (brew install tmux) or use 'tongtou web'", err)
+	}
+
 	cmdRightTop := appleScriptEscape(rightTopExec)
 	cmdRightBot := appleScriptEscape(rightBotExec)
 
@@ -386,16 +416,14 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 
 	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
 	if err != nil {
-		for _, ss := range subSessions {
-			_ = exec.Command(plan.TmuxPath, "kill-session", "-t", ss).Run()
-		}
+		cleanupSubs()
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "ALREADY_SPLIT") {
 			return errors.New("current iTerm2 tab already has multiple panes; press ⌘T to open a fresh empty tab and run 'tongtou trio' (or use --backend tmux)")
 		}
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
-	waitAndLaunchTmuxSeats(plan.TmuxPath, deferredSeats)
+	launchErr := waitAndLaunchTmuxSeats(plan.TmuxPath, deferredSeats)
 
 	projTitle := plan.Title
 	if projTitle == "" {
@@ -406,28 +434,37 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		fmt.Fprintf(os.Stdout, "\033]1;%s · 三席\007\033]2;%s · Tongtou Trio\007", projTitle, projTitle)
 	}
 	leadPane := plan.Panes[0]
-	if leadPane.CLI != "agy" && canTmux {
+	if leadPane.CLI != "agy" {
 		subMap["lead"] = plan.Session + "-lead"
 	}
-	_ = saveTrioManifest(plan, subMap)
+	_ = saveTrioManifestWithState(stateDirOverride, plan, subMap)
+	_ = runTrioVerifyLiveWithState(stateDirOverride, plan.Session, false)
+	if launchErr != nil {
+		return launchErr
+	}
+	if !contMode && !rawMode && strings.TrimSpace(initialPrompt) == "" {
+		fmt.Fprintln(os.Stdout, formatTrioReadyBanner(plan))
+	}
+
 	var leadArgs []string
-	var prePrint bool
 	if contMode {
 		leadArgs = trioSeatContinueArgs(leadPane.CLI)
 	} else {
 		baseArgs, _ := trioSeatDefaultArgs(leadPane.CLI)
-		leadArgs, prePrint = trioLeadArgsWithBrief(leadPane.CLI, baseArgs, buildTrioLeadBrief(plan, subMap), rawMode)
-	}
-	if prePrint {
-		_ = runTrioVerifyLive(plan.Session, false)
+		brief := buildTrioLeadBriefWithPrompt(plan, subMap, initialPrompt)
+		leadArgs, _ = trioLeadArgsWithBrief(leadPane.CLI, baseArgs, brief, rawMode && strings.TrimSpace(initialPrompt) == "")
 	}
 	// Wrap non-AGY Lead in a 1-pane tmux session for a live bottom quota bar.
 	if sessLead := subMap["lead"]; sessLead != "" {
 		leadPane.Command = fmt.Sprintf("env TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
 			shellSingleQuote(plan.Session), formatShellArgs(leadPane.CLI, leadArgs))
 		if err := preparePerSeatQuotaTmux(plan.TmuxPath, plan.Session, sessLead, plan.Worktree, leadPane, true); err == nil {
-			go waitAndLaunchTmuxSeats(plan.TmuxPath, []trioDeferredSeat{{Session: sessLead, Command: leadPane.Command}})
-			att := exec.Command(plan.TmuxPath, "attach-session", "-t", sessLead)
+			go func() {
+				_ = waitAndLaunchTmuxSeats(plan.TmuxPath, []trioDeferredSeat{{
+					ParentSession: plan.Session, Role: "lead", CLI: leadPane.CLI, Session: sessLead, Command: leadPane.Command,
+				}})
+			}()
+			att := exec.Command(plan.TmuxPath, "attach-session", "-t", "="+sessLead)
 			att.Stdin, att.Stdout, att.Stderr = os.Stdin, os.Stdout, os.Stderr
 			return att.Run()
 		}

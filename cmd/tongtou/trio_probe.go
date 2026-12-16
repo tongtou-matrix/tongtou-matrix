@@ -1,0 +1,390 @@
+package main
+
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	seatStatusReadyIdle         = "READY_IDLE"
+	seatStatusBusy              = "BUSY"
+	seatStatusAwaitingUser      = "AWAITING_USER"
+	seatStatusShellOnly         = "SHELL_ONLY"
+	seatStatusOffline           = "OFFLINE"
+	seatStatusWatermarkMismatch = "WATERMARK_MISMATCH"
+	seatStatusMissingCLI        = "MISSING_CLI"
+)
+
+type seatLiveProbe struct {
+	Target         string `json:"target,omitempty"`
+	PaneID         string `json:"pane_id,omitempty"`
+	PanePID        int    `json:"pane_pid,omitempty"`
+	PaneCommand    string `json:"pane_command,omitempty"`
+	WatermarkSess  string `json:"watermark_session,omitempty"`
+	WatermarkRole  string `json:"watermark_role,omitempty"`
+	ExpectedCLI    string `json:"expected_cli,omitempty"`
+	Status         string `json:"status"`
+	Detail         string `json:"detail,omitempty"`
+	MatchedProcess string `json:"matched_process,omitempty"`
+}
+
+type procEntry struct {
+	PID  int
+	PPID int
+	Comm string
+	Args string
+}
+
+type tmuxExecFn func(name string, args ...string) (string, error)
+type procListFn func() ([]procEntry, error)
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func defaultTmuxRunner(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	return strings.TrimRight(string(out), "\r\n"), err
+}
+
+func listSystemProcesses() ([]procEntry, error) {
+	out, err := exec.Command("ps", "-eo", "pid=,ppid=,comm=,args=").Output()
+	if err != nil {
+		return nil, err
+	}
+	return parsePSOutput(string(out)), nil
+}
+
+func parsePSOutput(raw string) []procEntry {
+	lines := strings.Split(raw, "\n")
+	entries := make([]procEntry, 0, len(lines))
+	for _, line := range lines {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		pidStr, rest, ok := cutWhitespaceField(s)
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid <= 0 {
+			continue
+		}
+		ppidStr, rest, ok := cutWhitespaceField(rest)
+		if !ok {
+			continue
+		}
+		ppid, err := strconv.Atoi(ppidStr)
+		if err != nil || ppid < 0 {
+			continue
+		}
+		comm, args, _ := cutWhitespaceField(rest)
+		if comm == "" {
+			continue
+		}
+		entries = append(entries, procEntry{
+			PID:  pid,
+			PPID: ppid,
+			Comm: comm,
+			Args: strings.TrimSpace(args),
+		})
+	}
+	return entries
+}
+
+func cutWhitespaceField(s string) (field, rest string, ok bool) {
+	s = strings.TrimLeft(s, " \t")
+	if s == "" {
+		return "", "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' || s[i] == '\t' {
+			return s[:i], strings.TrimLeft(s[i:], " \t"), true
+		}
+	}
+	return s, "", true
+}
+
+func cmdBaseName(s string) string {
+	s = strings.Trim(strings.TrimSpace(s), "\"'")
+	if s == "" {
+		return ""
+	}
+	b := strings.ToLower(filepath.Base(s))
+	return strings.TrimPrefix(b, "-")
+}
+
+func isBareShellCmd(cmd string) bool {
+	switch cmdBaseName(cmd) {
+	case "zsh", "bash", "sh", "fish", "dash", "ksh", "csh", "tcsh", "ash", "login":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRuntimeWrapper(cmd string) bool {
+	b := cmdBaseName(cmd)
+	switch b {
+	case "node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "tsx", "ruby", "perl", "env":
+		return true
+	}
+	return strings.HasPrefix(b, "python3.") || strings.HasPrefix(b, "node")
+}
+
+func tokenMatchesCLI(tok, expected string) bool {
+	expected = strings.ToLower(strings.TrimSpace(expected))
+	if expected == "" {
+		return false
+	}
+	clean := strings.Trim(strings.TrimSpace(tok), "\"'")
+	if clean == "" {
+		return false
+	}
+	b := cmdBaseName(clean)
+	if b == expected ||
+		strings.HasPrefix(b, expected+"-") ||
+		strings.HasPrefix(b, expected+".") ||
+		strings.HasPrefix(b, expected+"_") {
+		return true
+	}
+	low := strings.ToLower(clean)
+	if strings.Contains(low, "/"+expected+"/") ||
+		strings.Contains(low, "/"+expected+"-") ||
+		strings.Contains(low, "/"+expected+"_") {
+		return true
+	}
+	switch expected {
+	case "codex":
+		return strings.Contains(low, "@openai/codex")
+	case "gemini":
+		return strings.Contains(low, "@google/gemini-cli")
+	case "qwen":
+		return strings.Contains(low, "@qwen-code/qwen-code")
+	case "agy":
+		return strings.Contains(low, "antigravity")
+	}
+	return false
+}
+
+func processMatchesCLI(comm, args, expectedCLI string) bool {
+	expected := strings.ToLower(strings.TrimSpace(expectedCLI))
+	argToks := strings.Fields(args)
+	argv0 := comm
+	if len(argToks) > 0 {
+		argv0 = argToks[0]
+	}
+	commBase := cmdBaseName(comm)
+	argv0Base := cmdBaseName(argv0)
+
+	if expected == "" {
+		return !isBareShellCmd(argv0Base) && !isBareShellCmd(commBase)
+	}
+	if !isBareShellCmd(commBase) && tokenMatchesCLI(commBase, expected) {
+		return true
+	}
+	if !isBareShellCmd(argv0Base) && tokenMatchesCLI(argv0, expected) {
+		return true
+	}
+	if isRuntimeWrapper(argv0Base) || isRuntimeWrapper(commBase) {
+		for _, tok := range argToks[1:] {
+			if tok == "" || strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
+				continue
+			}
+			if tokenMatchesCLI(tok, expected) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasLiveCLIProcess verifies via the process tree (`ps -eo pid=,ppid=,comm=,args=`)
+// that the expected CLI binary/runtime is actually alive under panePID, not a bare shell.
+func hasLiveCLIProcess(panePID int, paneCmd, expectedCLI string) bool {
+	ok, _ := hasLiveCLIProcessWithList(panePID, paneCmd, expectedCLI, listSystemProcesses)
+	return ok
+}
+
+func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string) {
+	expected := strings.ToLower(strings.TrimSpace(expectedCLI))
+	cmdB := cmdBaseName(paneCmd)
+	if expected != "" && cmdB != "" && !isBareShellCmd(cmdB) && !isRuntimeWrapper(cmdB) && tokenMatchesCLI(cmdB, expected) {
+		return true, paneCmd
+	}
+	if panePID <= 0 {
+		return false, ""
+	}
+	if lister == nil {
+		lister = listSystemProcesses
+	}
+	procs, err := lister()
+	if err != nil {
+		return false, ""
+	}
+	byPID := make(map[int]procEntry, len(procs))
+	children := make(map[int][]int, len(procs))
+	for _, p := range procs {
+		byPID[p.PID] = p
+		children[p.PPID] = append(children[p.PPID], p.PID)
+	}
+	visited := make(map[int]bool, 16)
+	queue := []int{panePID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		if ent, ok := byPID[cur]; ok {
+			if processMatchesCLI(ent.Comm, ent.Args, expected) {
+				match := ent.Args
+				if match == "" {
+					match = ent.Comm
+				}
+				return true, match
+			}
+		}
+		queue = append(queue, children[cur]...)
+	}
+	return false, ""
+}
+
+func classifyPaneScreen(paneText string) (status, detail string) {
+	clean := ansiEscapeRe.ReplaceAllString(paneText, "")
+	rawLines := strings.Split(clean, "\n")
+	nonEmpty := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		t := strings.TrimSpace(ln)
+		if t != "" {
+			nonEmpty = append(nonEmpty, t)
+		}
+	}
+	tailStart := 0
+	if len(nonEmpty) > 15 {
+		tailStart = len(nonEmpty) - 15
+	}
+	tail := nonEmpty[tailStart:]
+	tailJoined := strings.ToLower(strings.Join(tail, "\n"))
+
+	awaitPatterns := []struct {
+		needle string
+		label  string
+	}{
+		{"do you trust the contents", "trust confirmation prompt"},
+		{"trust this folder", "trust folder prompt"},
+		{"sign in", "sign-in prompt"},
+		{"api key", "API key prompt"},
+		{"allow", "permission prompt"},
+		{"y/n", "y/N confirmation prompt"},
+	}
+	for _, ap := range awaitPatterns {
+		if strings.Contains(tailJoined, ap.needle) {
+			return seatStatusAwaitingUser, ap.label
+		}
+	}
+
+	busyStart := 0
+	if len(tail) > 10 {
+		busyStart = len(tail) - 10
+	}
+	busyLines := tail[busyStart:]
+	busyJoined := strings.ToLower(strings.Join(busyLines, "\n"))
+	busyPatterns := []string{
+		"thinking",
+		"working (",
+		"waiting for response",
+		"running",
+		"esc to interrupt",
+	}
+	for _, bp := range busyPatterns {
+		if strings.Contains(busyJoined, bp) {
+			return seatStatusBusy, "active indicator: " + bp
+		}
+	}
+	const spinnerChars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⣾⣽⣻⢿⡿⣟⣯⣷"
+	for _, ln := range busyLines {
+		if strings.ContainsAny(ln, spinnerChars) {
+			return seatStatusBusy, "active spinner"
+		}
+	}
+	return seatStatusReadyIdle, ""
+}
+
+// probeTmuxSeat inspects pane metadata, live process tree, and recent screen text to
+// determine true seat readiness (READY_IDLE, BUSY, AWAITING_USER, SHELL_ONLY, OFFLINE, or WATERMARK_MISMATCH).
+func probeTmuxSeat(tmuxPath, target, expectedSession, expectedRole, expectedCLI string) seatLiveProbe {
+	return probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expectedCLI, nil, nil)
+}
+
+func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expectedCLI string, runner tmuxExecFn, lister procListFn) seatLiveProbe {
+	res := seatLiveProbe{
+		Target:      target,
+		ExpectedCLI: strings.ToLower(strings.TrimSpace(expectedCLI)),
+		Status:      seatStatusOffline,
+	}
+	if strings.TrimSpace(target) == "" || (tmuxPath == "" && runner == nil) {
+		res.Detail = "missing tmux binary or target"
+		return res
+	}
+	if runner == nil {
+		runner = defaultTmuxRunner
+	}
+	exact := tmuxExactPaneTarget(target)
+	meta, err := runner(tmuxPath, "display-message", "-p", "-t", exact, "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}")
+	if err != nil {
+		res.Detail = "tmux target unreachable"
+		return res
+	}
+	parts := strings.Split(strings.TrimSpace(meta), "|")
+	if len(parts) != 5 || !isTmuxPaneID(parts[0]) {
+		res.Detail = fmt.Sprintf("unexpected tmux metadata %q", strings.TrimSpace(meta))
+		return res
+	}
+	if isTmuxPaneID(target) && parts[0] != target {
+		res.Status = seatStatusWatermarkMismatch
+		res.Detail = fmt.Sprintf("resolved pane %s != target %s", parts[0], target)
+		return res
+	}
+	res.PaneID = parts[0]
+	res.PanePID, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
+	res.PaneCommand = strings.TrimSpace(parts[2])
+	res.WatermarkSess = strings.TrimSpace(parts[3])
+	res.WatermarkRole = strings.TrimSpace(parts[4])
+
+	if (expectedSession != "" && res.WatermarkSess != expectedSession) ||
+		(expectedRole != "" && res.WatermarkRole != expectedRole) {
+		res.Status = seatStatusWatermarkMismatch
+		res.Detail = fmt.Sprintf("expected %s/%s, got %s/%s", expectedSession, expectedRole, res.WatermarkSess, res.WatermarkRole)
+		return res
+	}
+
+	alive, matched := hasLiveCLIProcessWithList(res.PanePID, res.PaneCommand, res.ExpectedCLI, lister)
+	if !alive {
+		if isBareShellCmd(res.PaneCommand) {
+			res.Status = seatStatusShellOnly
+			res.Detail = fmt.Sprintf("bare shell %q without live %s process", res.PaneCommand, res.ExpectedCLI)
+			return res
+		}
+		res.Status = seatStatusOffline
+		res.Detail = fmt.Sprintf("expected CLI %q not running (pane_cmd=%q)", res.ExpectedCLI, res.PaneCommand)
+		return res
+	}
+	res.MatchedProcess = matched
+
+	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-S", "-40", "-t", exact)
+	if capErr == nil && capText != "" {
+		res.Status, res.Detail = classifyPaneScreen(capText)
+		return res
+	}
+	res.Status = seatStatusReadyIdle
+	return res
+}
+
+func isSeatLiveStatus(status string) bool {
+	return status == seatStatusReadyIdle || status == seatStatusBusy || status == seatStatusAwaitingUser
+}

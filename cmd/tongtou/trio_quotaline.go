@@ -5,23 +5,73 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-// readLatestGrokLiveTokens estimates active Grok TUI session context tokens scoped to this window's launch time.
+func worktreeVariants(worktree string) []string {
+	wt := strings.TrimSpace(worktree)
+	if wt == "" {
+		return nil
+	}
+	clean := filepath.Clean(wt)
+	out := []string{clean}
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil && realPath != "" && realPath != clean {
+		out = append(out, filepath.Clean(realPath))
+	}
+	return out
+}
+
+func grokDirMatchesWorktree(root, sessionDir string, variants []string) bool {
+	if len(variants) == 0 {
+		return true
+	}
+	rel, err := filepath.Rel(root, sessionDir)
+	if err == nil && rel != "." && rel != "" {
+		top := strings.Split(filepath.ToSlash(rel), "/")[0]
+		if unesc, uerr := url.PathUnescape(top); uerr == nil && unesc != "" {
+			cleanUnesc := filepath.Clean(unesc)
+			for _, v := range variants {
+				if cleanUnesc == v {
+					return true
+				}
+			}
+		}
+	}
+	for _, metaName := range []string{"metadata.json", "session.json", "state.json"} {
+		if raw, rerr := os.ReadFile(filepath.Join(sessionDir, metaName)); rerr == nil && len(raw) > 0 {
+			text := string(raw)
+			for _, v := range variants {
+				if strings.Contains(text, v) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// readLatestGrokLiveTokens estimates active Grok TUI session context tokens scoped to launch time.
 func readLatestGrokLiveTokens(sinceUnix int64) int {
+	toks, _ := readLatestGrokLiveTokensScoped("", sinceUnix)
+	return toks
+}
+
+// readLatestGrokLiveTokensScoped scopes Grok session logs to worktree + sinceUnix so other windows never pollute this bar.
+func readLatestGrokLiveTokensScoped(worktree string, sinceUnix int64) (int, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return 0
+		return 0, false
 	}
 	root := filepath.Join(home, ".grok", "sessions")
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
-		return 0
+		return 0, false
 	}
+	variants := worktreeVariants(worktree)
 	var newestDir string
 	var newestMod time.Time
 	cutoff := time.Now().Add(-24 * time.Hour)
@@ -32,17 +82,20 @@ func readLatestGrokLiveTokens(sinceUnix int64) int {
 		if werr != nil || d.IsDir() || d.Name() != "chat_history.jsonl" {
 			return nil
 		}
-		if st, serr := d.Info(); serr == nil && st.ModTime().After(cutoff) && st.ModTime().After(newestMod) {
-			newestMod = st.ModTime()
-			newestDir = filepath.Dir(path)
+		st, serr := d.Info()
+		if serr != nil || !st.ModTime().After(cutoff) || !st.ModTime().After(newestMod) {
+			return nil
 		}
+		dir := filepath.Dir(path)
+		if !grokDirMatchesWorktree(root, dir, variants) {
+			return nil
+		}
+		newestMod = st.ModTime()
+		newestDir = dir
 		return nil
 	})
 	if newestDir == "" {
-		if sinceUnix > 0 {
-			return 0
-		}
-		return 1800
+		return 0, false
 	}
 	var totalBytes int64
 	for _, fn := range []string{"system_prompt.txt", "chat_history.jsonl"} {
@@ -50,7 +103,7 @@ func readLatestGrokLiveTokens(sinceUnix int64) int {
 			totalBytes += st.Size()
 		}
 	}
-	return max(1200, int((totalBytes+3)/4))
+	return max(1200, int((totalBytes+3)/4)), true
 }
 
 func scanJSONLLines(path string, maxFileBytes int64, fn func(line string)) {
@@ -239,6 +292,32 @@ func formatClaudeQuotaLine(toks, cachedLow, cachedLatest int, tmuxStyled bool) s
 	return line
 }
 
+func formatGrokQuotaLine(toks int, found, tmuxStyled bool) string {
+	if !found {
+		if !tmuxStyled {
+			return "● | ctx 未知 | 收口线 300k · /usage查总额"
+		}
+		return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=#94a3b8]300k #[fg=#64748b](/usage)"
+	}
+	pct := min(100, (toks*100)/256000)
+	kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
+	warn300k := toks >= 300000
+	if !tmuxStyled {
+		line := fmt.Sprintf("● | ctx %d%% (%s/256k) | 收口线 300k · /usage查总额", pct, kStr)
+		if warn300k {
+			line += " | 达300k建议清屏"
+		}
+		return line
+	}
+	col := tmuxPctColor(pct)
+	line := fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/256k) #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=%s]300k #[fg=#64748b](/usage)",
+		col, pct, kStr, col)
+	if warn300k {
+		line += " #[fg=#475569]│ #[fg=#f59e0b]达300k建议清屏"
+	}
+	return line
+}
+
 func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxStyled bool) string {
 	seat = strings.ToLower(strings.TrimSpace(seat))
 	switch seat {
@@ -249,15 +328,8 @@ func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxS
 		return formatCodexQuotaLine(ctxPct, cachedLow, cachedLatest, q, tmuxStyled)
 
 	case "grok":
-		toks := readLatestGrokLiveTokens(sinceUnix)
-		pct := min(100, (toks*100)/256000)
-		kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
-		if !tmuxStyled {
-			return fmt.Sprintf("● | ctx %d%% (%s/256k) | 收口线 300k · /usage查总额", pct, kStr)
-		}
-		col := tmuxPctColor(pct)
-		return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/256k) #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=%s]300k #[fg=#64748b](/usage)",
-			col, pct, kStr, col)
+		toks, found := readLatestGrokLiveTokensScoped(worktree, sinceUnix)
+		return formatGrokQuotaLine(toks, found, tmuxStyled)
 
 	case "agy":
 		agyQ, _ := readAGYLocalQuota()
@@ -274,7 +346,13 @@ func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxS
 		return "● | AGY Gemini 4 Neon"
 
 	case "claude":
-		toks, cachedLow, cachedLatest := readLatestClaudeLiveMetrics()
+		toks, cachedLow, cachedLatest, found := readLatestClaudeLiveMetrics(worktree, sinceUnix)
+		if !found {
+			if !tmuxStyled {
+				return "● | ctx 未知 | Claude 自动压缩就绪"
+			}
+			return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩"
+		}
 		return formatClaudeQuotaLine(toks, cachedLow, cachedLatest, tmuxStyled)
 
 	default:
@@ -328,35 +406,81 @@ func parseClaudeSessionMetrics(path string, fileSize int64) (ctxTokens, cachedLo
 	return ctxTokens, cachedLow, cachedLatest
 }
 
-func readLatestClaudeLiveMetrics() (ctxTokens, cachedLow, cachedLatest int) {
+func claudeProjectSlug(wt string) string {
+	r := strings.NewReplacer("/", "-", "\\", "-", ".", "-", "_", "-", " ", "-")
+	return r.Replace(filepath.Clean(wt))
+}
+
+func claudeSessionMatchesWorktree(root, path string, variants []string) bool {
+	if len(variants) == 0 {
+		return true
+	}
+	if rel, err := filepath.Rel(root, path); err == nil && rel != "." && rel != "" {
+		top := strings.Split(filepath.ToSlash(rel), "/")[0]
+		for _, v := range variants {
+			if strings.EqualFold(top, claudeProjectSlug(v)) {
+				return true
+			}
+		}
+	}
+	if f, err := os.Open(path); err == nil {
+		head := make([]byte, 4096)
+		n, _ := f.Read(head)
+		_ = f.Close()
+		if n > 0 {
+			text := string(head[:n])
+			for _, v := range variants {
+				if strings.Contains(text, v) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func readLatestClaudeLiveMetrics(worktree string, sinceUnix int64) (ctxTokens, cachedLow, cachedLatest int, found bool) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return 1500, 0, 0
+		return 0, 0, 0, false
 	}
 	root := filepath.Join(home, ".claude", "projects")
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
-		return 1500, 0, 0
+		return 0, 0, 0, false
 	}
+	variants := worktreeVariants(worktree)
 	var newestPath string
 	var newestSize int64
 	var newestMod time.Time
 	cutoff := time.Now().Add(-24 * time.Hour)
+	if sinceUnix > 0 {
+		cutoff = time.Unix(sinceUnix-2, 0)
+	}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
-		if st, serr := d.Info(); serr == nil && st.ModTime().After(cutoff) && st.ModTime().After(newestMod) {
-			newestMod = st.ModTime()
-			newestSize = st.Size()
-			newestPath = path
+		st, serr := d.Info()
+		if serr != nil || !st.ModTime().After(cutoff) || !st.ModTime().After(newestMod) {
+			return nil
 		}
+		if !claudeSessionMatchesWorktree(root, path, variants) {
+			return nil
+		}
+		newestMod = st.ModTime()
+		newestSize = st.Size()
+		newestPath = path
 		return nil
 	})
-	return parseClaudeSessionMetrics(newestPath, newestSize)
+	if newestPath == "" {
+		return 0, 0, 0, false
+	}
+	toks, low, latest := parseClaudeSessionMetrics(newestPath, newestSize)
+	return toks, low, latest, true
 }
 
 func readLatestClaudeLiveTokens() int {
-	toks, _, _ := readLatestClaudeLiveMetrics()
+	toks, _, _, _ := readLatestClaudeLiveMetrics("", 0)
 	return toks
 }

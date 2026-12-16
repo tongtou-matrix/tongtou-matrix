@@ -128,7 +128,7 @@ func normalizeBusSHA16(raw string) (string, error) {
 	return "", fmt.Errorf("invalid --sha16 %q (must be 16 hex characters)", raw)
 }
 
-func resolveVerifiedSeatProvider(stateDir, session, seat, explicit string) (provider string, conflict, fromManifest bool) {
+func resolveVerifiedSeatProvider(stateDir, session, seat, explicit, taskID string) (provider string, conflict, fromManifest bool) {
 	exp, s := strings.ToLower(strings.TrimSpace(explicit)), strings.ToLower(strings.TrimSpace(seat))
 	if session != "" {
 		if m, err := loadTrioManifestFromState(stateDir, session); err == nil {
@@ -145,6 +145,12 @@ func resolveVerifiedSeatProvider(stateDir, session, seat, explicit string) (prov
 				}
 			}
 		}
+		if s == "blade" {
+			if rec, err := loadBladeSeatReceipt(stateDir, session); err == nil && bladeReceiptMatchesTask(rec, taskID) {
+				mProv := strings.ToLower(strings.TrimSpace(rec.Provider))
+				return mProv, exp != "" && exp != mProv, true
+			}
+		}
 	}
 	if exp != "" {
 		return exp, false, false
@@ -158,7 +164,7 @@ func resolveVerifiedSeatProvider(stateDir, session, seat, explicit string) (prov
 }
 
 func inferSeatProvider(stateDir, session, seat, explicit string) string {
-	prov, _, _ := resolveVerifiedSeatProvider(stateDir, session, seat, explicit)
+	prov, _, _ := resolveVerifiedSeatProvider(stateDir, session, seat, explicit, "")
 	return prov
 }
 
@@ -256,7 +262,7 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 			continue
 		}
 		eval.Voters, eval.VoteSeqs[seat] = append(eval.Voters, seat), rec.Seq
-		if prov, pConflict, fromManifest := resolveVerifiedSeatProvider(stateDir, session, seat, rec.Provider); pConflict {
+		if prov, pConflict, fromManifest := resolveVerifiedSeatProvider(stateDir, session, seat, rec.Provider, tid); pConflict {
 			conflictProviders = append(conflictProviders, seat)
 		} else if fromManifest {
 			verifiedProviderSet[prov] = true

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,11 +39,8 @@ type seatLiveProbe struct {
 }
 
 type procEntry struct {
-	PID  int
-	PPID int
-	Stat string
-	Comm string
-	Args string
+	PID, PPID        int
+	Stat, Comm, Args string
 }
 
 type tmuxExecFn func(name string, args ...string) (string, error)
@@ -55,6 +53,10 @@ func defaultTmuxRunner(name string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\r\n"), err
 }
 
+func isDefaultTmuxRunner(fn tmuxExecFn) bool {
+	return fn == nil || reflect.ValueOf(fn).Pointer() == reflect.ValueOf(defaultTmuxRunner).Pointer()
+}
+
 func listSystemProcesses() ([]procEntry, error) {
 	out, err := exec.Command("ps", "-eo", "pid=,ppid=,stat=,comm=,args=").Output()
 	if err != nil {
@@ -64,19 +66,17 @@ func listSystemProcesses() ([]procEntry, error) {
 }
 
 func parsePSOutput(raw string) []procEntry {
-	lines := strings.Split(raw, "\n")
-	entries := make([]procEntry, 0, len(lines))
-	for _, line := range lines {
+	entries := make([]procEntry, 0, 64)
+	for _, line := range strings.Split(raw, "\n") {
 		pidStr, rest, ok := cutWhitespaceField(strings.TrimSpace(line))
 		pid, err1 := strconv.Atoi(pidStr)
 		ppidStr, rest, ok2 := cutWhitespaceField(rest)
 		ppid, err2 := strconv.Atoi(ppidStr)
 		stat, rest, ok3 := cutWhitespaceField(rest)
 		comm, args, _ := cutWhitespaceField(rest)
-		if !ok || !ok2 || !ok3 || err1 != nil || pid <= 0 || err2 != nil || ppid < 0 || comm == "" {
-			continue
+		if ok && ok2 && ok3 && err1 == nil && pid > 0 && err2 == nil && ppid >= 0 && comm != "" {
+			entries = append(entries, procEntry{PID: pid, PPID: ppid, Stat: stat, Comm: comm, Args: strings.TrimSpace(args)})
 		}
-		entries = append(entries, procEntry{PID: pid, PPID: ppid, Stat: stat, Comm: comm, Args: strings.TrimSpace(args)})
 	}
 	return entries
 }
@@ -86,10 +86,8 @@ func cutWhitespaceField(s string) (field, rest string, ok bool) {
 	if s == "" {
 		return "", "", false
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] == ' ' || s[i] == '\t' {
-			return s[:i], strings.TrimLeft(s[i:], " \t"), true
-		}
+	if i := strings.IndexAny(s, " \t"); i >= 0 {
+		return s[:i], strings.TrimLeft(s[i:], " \t"), true
 	}
 	return s, "", true
 }
@@ -99,19 +97,16 @@ func cmdBaseName(s string) string {
 	if s == "" {
 		return ""
 	}
-	b := strings.ToLower(filepath.Base(s))
-	return strings.TrimPrefix(b, "-")
+	return strings.TrimPrefix(strings.ToLower(filepath.Base(s)), "-")
 }
 
 func isBareShellCmd(cmd string) bool {
 	switch cmdBaseName(cmd) {
 	case "zsh", "bash", "sh", "fish", "dash", "ksh", "csh", "tcsh", "ash", "login":
 		return true
-	default:
-		return false
 	}
+	return false
 }
-
 func isRuntimeWrapper(cmd string) bool {
 	b := cmdBaseName(cmd)
 	switch b {
@@ -121,39 +116,26 @@ func isRuntimeWrapper(cmd string) bool {
 	return strings.HasPrefix(b, "python3.") || strings.HasPrefix(b, "node")
 }
 
+var cliPackageHints = map[string]string{
+	"codex": "@openai/codex", "gemini": "@google/gemini-cli", "qwen": "@qwen-code/qwen-code", "agy": "antigravity",
+}
+
 func tokenMatchesCLI(tok, expected string) bool {
 	expected = strings.ToLower(strings.TrimSpace(expected))
-	if expected == "" {
-		return false
-	}
 	clean := strings.Trim(strings.TrimSpace(tok), "\"'")
-	if clean == "" {
+	if expected == "" || clean == "" {
 		return false
 	}
 	b := cmdBaseName(clean)
-	if b == expected ||
-		strings.HasPrefix(b, expected+"-") ||
-		strings.HasPrefix(b, expected+".") ||
-		strings.HasPrefix(b, expected+"_") {
+	if b == expected || strings.HasPrefix(b, expected+"-") || strings.HasPrefix(b, expected+".") || strings.HasPrefix(b, expected+"_") {
 		return true
 	}
 	low := strings.ToLower(clean)
-	if strings.Contains(low, "/"+expected+"/") ||
-		strings.Contains(low, "/"+expected+"-") ||
-		strings.Contains(low, "/"+expected+"_") {
+	if strings.Contains(low, "/"+expected+"/") || strings.Contains(low, "/"+expected+"-") || strings.Contains(low, "/"+expected+"_") {
 		return true
 	}
-	switch expected {
-	case "codex":
-		return strings.Contains(low, "@openai/codex")
-	case "gemini":
-		return strings.Contains(low, "@google/gemini-cli")
-	case "qwen":
-		return strings.Contains(low, "@qwen-code/qwen-code")
-	case "agy":
-		return strings.Contains(low, "antigravity")
-	}
-	return false
+	hint := cliPackageHints[expected]
+	return hint != "" && strings.Contains(low, hint)
 }
 
 func processMatchesCLI(comm, args, expectedCLI string) bool {
@@ -163,35 +145,30 @@ func processMatchesCLI(comm, args, expectedCLI string) bool {
 	if len(argToks) > 0 {
 		argv0 = argToks[0]
 	}
-	commBase := cmdBaseName(comm)
-	argv0Base := cmdBaseName(argv0)
-
+	commBase, argv0Base := cmdBaseName(comm), cmdBaseName(argv0)
 	if expected == "" {
 		return !isBareShellCmd(argv0Base) && !isBareShellCmd(commBase)
 	}
-	if !isBareShellCmd(commBase) && tokenMatchesCLI(commBase, expected) {
+	if (!isBareShellCmd(commBase) && tokenMatchesCLI(commBase, expected)) ||
+		(!isBareShellCmd(argv0Base) && tokenMatchesCLI(argv0, expected)) {
 		return true
 	}
-	if !isBareShellCmd(argv0Base) && tokenMatchesCLI(argv0, expected) {
-		return true
-	}
-	if isRuntimeWrapper(argv0Base) || isRuntimeWrapper(commBase) {
-		if len(argToks) > 1 {
-			for _, tok := range argToks[1:] {
-				if tok == "" || strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
-					continue
-				}
-				if tokenMatchesCLI(tok, expected) {
-					return true
-				}
+	if (isRuntimeWrapper(argv0Base) || isRuntimeWrapper(commBase)) && len(argToks) > 1 {
+		for _, tok := range argToks[1:] {
+			if tok != "" && !strings.HasPrefix(tok, "-") && !strings.Contains(tok, "=") && tokenMatchesCLI(tok, expected) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// hasLiveCLIProcess verifies via the process tree (`ps -eo pid=,ppid=,comm=,args=`)
-// that the expected CLI binary/runtime is actually alive under panePID, not a bare shell.
+func commandMatchesCLI(paneCmd, expectedCLI string) bool {
+	expected := strings.ToLower(strings.TrimSpace(expectedCLI))
+	cmdB := cmdBaseName(paneCmd)
+	return expected != "" && cmdB != "" && !isBareShellCmd(cmdB) && !isRuntimeWrapper(cmdB) && tokenMatchesCLI(cmdB, expected)
+}
+
 func hasLiveCLIProcess(panePID int, paneCmd, expectedCLI string) bool {
 	ok, _ := hasLiveCLIProcessWithList(panePID, paneCmd, expectedCLI, listSystemProcesses)
 	return ok
@@ -218,23 +195,24 @@ func subtreeHasForeground(root int, byPID map[int]procEntry, children map[int][]
 }
 
 func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string) {
-	expected := strings.ToLower(strings.TrimSpace(expectedCLI))
-	cmdB := cmdBaseName(paneCmd)
-	if expected != "" && cmdB != "" && !isBareShellCmd(cmdB) && !isRuntimeWrapper(cmdB) && tokenMatchesCLI(cmdB, expected) {
-		return true, paneCmd
+	expected, cmdB := strings.ToLower(strings.TrimSpace(expectedCLI)), cmdBaseName(paneCmd)
+	fallback := func() (bool, string) {
+		if commandMatchesCLI(paneCmd, expected) {
+			return true, paneCmd
+		}
+		return false, ""
 	}
 	if panePID <= 0 {
-		return false, ""
+		return fallback()
 	}
 	if lister == nil {
 		lister = listSystemProcesses
 	}
 	procs, err := lister()
 	if err != nil {
-		return false, ""
+		return fallback()
 	}
-	byPID := make(map[int]procEntry, len(procs))
-	children := make(map[int][]int, len(procs))
+	byPID, children := make(map[int]procEntry, len(procs)), make(map[int][]int, len(procs))
 	for _, p := range procs {
 		byPID[p.PID] = p
 		children[p.PPID] = append(children[p.PPID], p.PID)
@@ -250,11 +228,10 @@ func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister 
 		if ent, ok := byPID[cur]; ok && processMatchesCLI(ent.Comm, ent.Args, expected) {
 			hasStat, fg := subtreeHasForeground(cur, byPID, children)
 			if (!hasStat && !isBareShellCmd(cmdB)) || (hasStat && fg) {
-				match := ent.Args
-				if match == "" {
-					match = ent.Comm
+				if ent.Args != "" {
+					return true, ent.Args
 				}
-				return true, match
+				return true, ent.Comm
 			}
 		}
 		queue = append(queue, children[cur]...)
@@ -266,23 +243,17 @@ const (
 	promptStateNone  = 0
 	promptStateEmpty = 1
 	promptStateDraft = 2
+	spinnerRunes     = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⣾⣽⣻⢿⡿⣟⣯⣷"
 )
 
 var exactPromptPlaceholders = map[string]bool{
-	"type a message": true, "type a message...": true, "type a message…": true,
-	"type your message": true, "type your message...": true, "type your message…": true,
-	"type here": true, "type here...": true, "type a prompt": true, "type a prompt...": true,
-	"type /help for help": true, "ask anything": true, "ask anything...": true, "ask anything…": true,
-	"ask a question": true, "ask a question...": true, "ask a follow-up": true, "ask a follow-up...": true,
-	"ask codex to do anything": true, "ask codex to do anything...": true, "ask codex anything": true,
-	"ask claude": true, "ask claude...": true, "ask grok": true, "ask grok...": true,
-	"ask grok anything": true, "ask gemini": true, "ask antigravity": true,
-	"send a message": true, "send a message...": true, "send a message…": true,
-	"enter a prompt": true, "enter a prompt...": true, "enter your prompt": true,
-	"enter message": true, "message...": true, "message…": true, "prompt...": true, "prompt…": true,
-	"what can i help with?": true, "what can i help you with?": true,
-	"what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
-	"placeholder": true,
+	"type a message": true, "type a message...": true, "type a message…": true, "type your message": true, "type your message...": true, "type your message…": true,
+	"type here": true, "type here...": true, "type a prompt": true, "type a prompt...": true, "type /help for help": true, "placeholder": true,
+	"ask anything": true, "ask anything...": true, "ask anything…": true, "ask a question": true, "ask a question...": true, "ask a follow-up": true, "ask a follow-up...": true,
+	"ask codex to do anything": true, "ask codex to do anything...": true, "ask codex anything": true, "ask claude": true, "ask claude...": true, "ask grok": true, "ask grok...": true,
+	"ask grok anything": true, "ask gemini": true, "ask antigravity": true, "send a message": true, "send a message...": true, "send a message…": true,
+	"enter a prompt": true, "enter a prompt...": true, "enter your prompt": true, "enter message": true, "message...": true, "message…": true, "prompt...": true, "prompt…": true,
+	"what can i help with?": true, "what can i help you with?": true, "what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
 }
 
 func isPromptPlaceholder(rest string) bool {
@@ -290,28 +261,106 @@ func isPromptPlaceholder(rest string) bool {
 	return low == "" || exactPromptPlaceholders[low]
 }
 
-func extractPromptLineContent(line string) (content string, isPrompt bool) {
+func extractPromptLineContent(line string) (string, bool) {
 	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃"))
-	if s == "" {
+	switch {
+	case s == "":
 		return "", false
-	}
-	if strings.HasPrefix(s, "❯") {
+	case strings.HasPrefix(s, "❯"):
 		return strings.TrimSpace(strings.TrimPrefix(s, "❯")), true
-	}
-	if strings.HasPrefix(s, "›") {
+	case strings.HasPrefix(s, "›"):
 		return strings.TrimSpace(strings.TrimPrefix(s, "›")), true
-	}
-	if s[0] == '>' && (len(s) == 1 || s[1] == ' ' || s[1] == '\t') {
+	case s[0] == '>' && (len(s) == 1 || s[1] == ' ' || s[1] == '\t'):
 		return strings.TrimSpace(s[1:]), true
 	}
 	return "", false
 }
 
-func inspectActivePrompt(nonEmpty []string) (state int, content string, promptIdx int) {
-	start := 0
-	if len(nonEmpty) > 25 {
-		start = len(nonEmpty) - 25
+var (
+	statusChromeTokens = []string{"? for shortcuts", "← for agents", "shift+tab", "ctrl+", "tab:", "always-approve", "tok/s", "清屏线", "已用"}
+	statusModelMarkers = []string{"gpt-", "grok-", "gemini-", "claude-", "· gpt-", "· grok ", "· grok-", "· gemini ", "· gemini-", "· claude ", "· claude-"}
+	statusModelTiers   = []string{"sonnet", "opus", "haiku", "pro", "flash", "neon", "carbon", "medium", "high", "low", "fast", "mini"}
+	statusCtxRe        = regexp.MustCompile(`(?i)(?:^|[·|•]\s*)ctx\s+\d`)
+	statusPercentRe    = regexp.MustCompile(`(?i)(?:^|[·|•(]\s*)\d{1,3}%\b|\b\d{1,3}%\s*(?:left|used|context|ctx|remaining|quota|free)\b`)
+	loadingBusyTokens  = []string{"loading", "thinking", "working", "connecting", "initializing", "starting", "booting", "generating", "running", "still streaming", "streaming", "waiting for response", "esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "加载中", "思考中", "处理中", "正在生成"}
+	awaitPanePatterns  = [][2]string{
+		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"}, {"do you want to proceed", "confirmation prompt"},
+		{"please sign in", "sign-in prompt"}, {"sign in to", "sign-in prompt"}, {"sign in with", "sign-in prompt"}, {"login required", "sign-in prompt"},
+		{"enter api key", "API key prompt"}, {"enter your api key", "API key prompt"}, {"paste your api key", "API key prompt"}, {"api key:", "API key prompt"}, {"api key required", "API key prompt"},
+		{"allow once", "permission prompt"}, {"allow always", "permission prompt"}, {"allow for this session", "permission prompt"}, {"do you want to allow", "permission prompt"},
+		{"allow this command", "permission prompt"}, {"allow this tool", "permission prompt"}, {"[y/n]", "y/N confirmation prompt"}, {"(y/n)", "y/N confirmation prompt"},
+		{" y/n?", "y/N confirmation prompt"}, {"press enter to continue", "enter confirmation prompt"}, {"press enter to confirm", "enter confirmation prompt"},
 	}
+	busyPanePatterns = []string{"esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "working (", "waiting for response", "thinking...", "thinking…", "running tool", "running command", "running...", "running…", "generating...", "generating…"}
+)
+
+func isBoxBorderLine(s string) bool {
+	hasRule := false
+	for _, r := range strings.TrimSpace(s) {
+		if r == '─' || r == '═' || r == '━' {
+			hasRule = true
+		} else if !strings.ContainsRune("┄┅┈┉╭╮╰╯┌┐└┘├┤┬┴┼ ", r) {
+			return false
+		}
+	}
+	return hasRule
+}
+
+func isKnownStatusChromeLine(line string) bool {
+	if isBoxBorderLine(line) {
+		return true
+	}
+	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃•●◆▸▪"))
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	for _, tok := range statusChromeTokens {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	if statusCtxRe.MatchString(low) || statusPercentRe.MatchString(low) {
+		return true
+	}
+	for _, m := range statusModelMarkers {
+		if (strings.HasPrefix(m, "·") && strings.Contains(low, m)) || (!strings.HasPrefix(m, "·") && strings.HasPrefix(low, m)) {
+			return true
+		}
+	}
+	for _, pfx := range []string{"grok ", "gemini ", "claude "} {
+		if rest, ok := strings.CutPrefix(low, pfx); ok {
+			rest = strings.TrimSpace(rest)
+			if rest != "" && ((rest[0] >= '0' && rest[0] <= '9') || strings.ContainsAny(rest, "·|")) {
+				return true
+			}
+			for _, tier := range statusModelTiers {
+				if strings.HasPrefix(rest, tier) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isLoadingOrBusyLine(line string) bool {
+	if strings.ContainsAny(line, spinnerRunes) {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃•●◆▸▪")))
+	trimmed := strings.TrimRight(low, ".… ")
+	for _, tok := range loadingBusyTokens {
+		if trimmed == tok || strings.HasPrefix(low, tok+" ") || strings.HasPrefix(low, tok+"(") ||
+			strings.HasPrefix(low, tok+"...") || strings.HasPrefix(low, tok+"…") || (len(tok) >= 10 && strings.Contains(low, tok)) {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectActivePrompt(nonEmpty []string) (state int, content string, promptIdx int) {
+	start := max(0, len(nonEmpty)-25)
 	for i := len(nonEmpty) - 1; i >= start; i-- {
 		c, ok := extractPromptLineContent(nonEmpty[i])
 		if !ok {
@@ -320,71 +369,52 @@ func inspectActivePrompt(nonEmpty []string) (state int, content string, promptId
 		if c != "" && !isPromptPlaceholder(c) {
 			return promptStateDraft, c, i
 		}
-		if len(nonEmpty)-1-i <= 3 {
-			return promptStateEmpty, "", i
+		hasUnrecognized := false
+		for _, below := range nonEmpty[i+1:] {
+			if isLoadingOrBusyLine(below) {
+				return promptStateNone, "", -1
+			}
+			if !isKnownStatusChromeLine(below) {
+				hasUnrecognized = true
+			}
 		}
-		return promptStateNone, "", -1
+		if hasUnrecognized {
+			return promptStateDraft, "", i
+		}
+		return promptStateEmpty, "", i
 	}
 	return promptStateNone, "", -1
 }
 
 func classifyPaneScreen(paneText string) (status, detail string) {
 	clean := ansiEscapeRe.ReplaceAllString(paneText, "")
-	rawLines := strings.Split(clean, "\n")
-	nonEmpty := make([]string, 0, len(rawLines))
-	for _, ln := range rawLines {
-		t := strings.TrimSpace(ln)
-		if t != "" {
+	var nonEmpty []string
+	for _, ln := range strings.Split(clean, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
 			nonEmpty = append(nonEmpty, t)
 		}
 	}
 	if len(nonEmpty) == 0 {
 		return seatStatusUnknown, "blank pane screen"
 	}
-	zoneStart := 0
-	if len(nonEmpty) > 10 {
-		zoneStart = len(nonEmpty) - 10
-	}
-	zone := nonEmpty[zoneStart:]
+	zone := nonEmpty[max(0, len(nonEmpty)-10):]
 	zoneJoined := strings.ToLower(strings.Join(zone, "\n"))
-
-	awaitPatterns := [][2]string{
-		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"},
-		{"do you want to proceed", "confirmation prompt"}, {"please sign in", "sign-in prompt"},
-		{"sign in to", "sign-in prompt"}, {"sign in with", "sign-in prompt"}, {"login required", "sign-in prompt"},
-		{"enter api key", "API key prompt"}, {"enter your api key", "API key prompt"},
-		{"paste your api key", "API key prompt"}, {"api key:", "API key prompt"}, {"api key required", "API key prompt"},
-		{"allow once", "permission prompt"}, {"allow always", "permission prompt"},
-		{"allow for this session", "permission prompt"}, {"do you want to allow", "permission prompt"},
-		{"allow this command", "permission prompt"}, {"allow this tool", "permission prompt"},
-		{"[y/n]", "y/N confirmation prompt"}, {"(y/n)", "y/N confirmation prompt"}, {" y/n?", "y/N confirmation prompt"},
-		{"press enter to continue", "enter confirmation prompt"}, {"press enter to confirm", "enter confirmation prompt"},
-	}
-	for _, ap := range awaitPatterns {
+	for _, ap := range awaitPanePatterns {
 		if strings.Contains(zoneJoined, ap[0]) {
 			return seatStatusAwaitingUser, ap[1]
 		}
 	}
-
-	busyPatterns := []string{
-		"esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel",
-		"working (", "waiting for response",
-		"thinking...", "thinking…",
-		"running tool", "running command", "running...", "running…",
-		"generating...", "generating…",
-	}
-	for _, bp := range busyPatterns {
+	for _, bp := range busyPanePatterns {
 		if strings.Contains(zoneJoined, bp) {
 			return seatStatusBusy, "active indicator: " + bp
 		}
 	}
-	const spinnerChars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⣾⣽⣻⢿⡿⣟⣯⣷"
 	for _, ln := range zone {
 		low := strings.ToLower(ln)
 		if low == "thinking" || strings.HasPrefix(low, "thinking ") || strings.HasPrefix(low, "thinking(") {
 			return seatStatusBusy, "active indicator: thinking"
 		}
-		if strings.ContainsAny(ln, spinnerChars) {
+		if strings.ContainsAny(ln, spinnerRunes) {
 			return seatStatusBusy, "active spinner"
 		}
 	}
@@ -398,27 +428,22 @@ func classifyPaneScreen(paneText string) (status, detail string) {
 	}
 }
 
-// probeTmuxSeat inspects pane metadata, live process tree, and recent screen text to
-// determine true seat readiness (READY_IDLE, BUSY, AWAITING_USER, SHELL_ONLY, OFFLINE, or WATERMARK_MISMATCH).
 func probeTmuxSeat(tmuxPath, target, expectedSession, expectedRole, expectedCLI string) seatLiveProbe {
 	return probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expectedCLI, nil, nil)
 }
 
 func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expectedCLI string, runner tmuxExecFn, lister procListFn) seatLiveProbe {
-	res := seatLiveProbe{
-		Target:      target,
-		ExpectedCLI: strings.ToLower(strings.TrimSpace(expectedCLI)),
-		Status:      seatStatusOffline,
-	}
+	res := seatLiveProbe{Target: target, ExpectedCLI: strings.ToLower(strings.TrimSpace(expectedCLI)), Status: seatStatusOffline}
 	if strings.TrimSpace(target) == "" || (tmuxPath == "" && runner == nil) {
 		res.Detail = "missing tmux binary or target"
 		return res
 	}
 	if runner == nil {
 		runner = defaultTmuxRunner
+	} else if !isDefaultTmuxRunner(runner) && lister == nil {
+		lister = func() ([]procEntry, error) { return nil, fmt.Errorf("mock tmux runner without process table") }
 	}
-	exact := tmuxExactPaneTarget(target)
-	meta, err := runner(tmuxPath, "display-message", "-p", "-t", exact, "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
+	meta, err := runner(tmuxPath, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
 	if err != nil {
 		res.Detail = "tmux target unreachable"
 		return res
@@ -429,59 +454,45 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		return res
 	}
 	if isTmuxPaneID(target) && parts[0] != target {
-		res.Status = seatStatusWatermarkMismatch
-		res.Detail = fmt.Sprintf("resolved pane %s != target %s", parts[0], target)
+		res.Status, res.Detail = seatStatusWatermarkMismatch, fmt.Sprintf("resolved pane %s != target %s", parts[0], target)
 		return res
 	}
 	res.PaneID = parts[0]
 	res.PanePID, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
-	res.PaneCommand = strings.TrimSpace(parts[2])
-	res.WatermarkSess = strings.TrimSpace(parts[3])
-	res.WatermarkRole = strings.TrimSpace(parts[4])
+	res.PaneCommand, res.WatermarkSess, res.WatermarkRole = strings.TrimSpace(parts[2]), strings.TrimSpace(parts[3]), strings.TrimSpace(parts[4])
 	if len(parts) == 6 {
 		res.WatermarkWT = strings.TrimSpace(parts[5])
 	}
-
-	if (expectedSession != "" && res.WatermarkSess != expectedSession) ||
-		(expectedRole != "" && res.WatermarkRole != expectedRole) {
-		res.Status = seatStatusWatermarkMismatch
-		res.Detail = fmt.Sprintf("expected %s/%s, got %s/%s", expectedSession, expectedRole, res.WatermarkSess, res.WatermarkRole)
+	if (expectedSession != "" && res.WatermarkSess != expectedSession) || (expectedRole != "" && res.WatermarkRole != expectedRole) {
+		res.Status, res.Detail = seatStatusWatermarkMismatch, fmt.Sprintf("expected %s/%s, got %s/%s", expectedSession, expectedRole, res.WatermarkSess, res.WatermarkRole)
 		return res
 	}
-
 	alive, matched := hasLiveCLIProcessWithList(res.PanePID, res.PaneCommand, res.ExpectedCLI, lister)
 	if !alive {
 		if isBareShellCmd(res.PaneCommand) {
-			res.Status = seatStatusShellOnly
-			res.Detail = fmt.Sprintf("bare shell %q without live %s process", res.PaneCommand, res.ExpectedCLI)
-			return res
+			res.Status, res.Detail = seatStatusShellOnly, fmt.Sprintf("bare shell %q without live %s process", res.PaneCommand, res.ExpectedCLI)
+		} else {
+			res.Status, res.Detail = seatStatusOffline, fmt.Sprintf("expected CLI %q not running (pane_cmd=%q)", res.ExpectedCLI, res.PaneCommand)
 		}
-		res.Status = seatStatusOffline
-		res.Detail = fmt.Sprintf("expected CLI %q not running (pane_cmd=%q)", res.ExpectedCLI, res.PaneCommand)
 		return res
 	}
 	res.MatchedProcess = matched
-
 	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-S", "-40", "-t", res.PaneID)
 	if capErr != nil {
-		res.Status = seatStatusUnknown
-		res.Detail = "capture-pane failed"
+		res.Status, res.Detail = seatStatusUnknown, "capture-pane failed"
 		return res
 	}
-	res.ScreenText = ansiEscapeRe.ReplaceAllString(capText, "")
-	if strings.TrimSpace(res.ScreenText) == "" {
-		res.Status = seatStatusUnknown
-		res.Detail = "blank pane screen"
+	if res.ScreenText = ansiEscapeRe.ReplaceAllString(capText, ""); strings.TrimSpace(res.ScreenText) == "" {
+		res.Status, res.Detail = seatStatusUnknown, "blank pane screen"
 		return res
 	}
 	res.Status, res.Detail = classifyPaneScreen(res.ScreenText)
 	return res
 }
 
-func isSeatLiveStatus(status string) bool {
-	return status == seatStatusReadyIdle || status == seatStatusBusy || status == seatStatusHasDraft || status == seatStatusAwaitingUser
+func isSeatLiveStatus(s string) bool {
+	return s == seatStatusReadyIdle || s == seatStatusBusy || s == seatStatusHasDraft || s == seatStatusAwaitingUser
 }
-
-func isSeatBootedStatus(status string) bool {
-	return status == seatStatusReadyIdle || status == seatStatusBusy || status == seatStatusHasDraft
+func isSeatBootedStatus(s string) bool {
+	return s == seatStatusReadyIdle || s == seatStatusBusy || s == seatStatusHasDraft
 }

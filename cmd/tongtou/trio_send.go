@@ -70,17 +70,8 @@ func tmuxTargetAlive(tmuxBin, target string) bool {
 		return false
 	}
 	out, err := exec.Command(tmuxBin, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}").Output()
-	if err != nil {
-		return false
-	}
 	got := strings.TrimSpace(string(out))
-	if !isTmuxPaneID(got) {
-		return false
-	}
-	if isTmuxPaneID(target) && got != target {
-		return false
-	}
-	return true
+	return err == nil && isTmuxPaneID(got) && (!isTmuxPaneID(target) || got == target)
 }
 
 // wrapTmuxShellFallback keeps a tmux pane open in an interactive login shell if the
@@ -220,10 +211,8 @@ func loadTrioManifestFromState(stateDirOverride, session string) (trioSessionMan
 }
 
 func sanitizeDispatchMessage(raw string) string {
-	var st *studioState
-	clean := st.scrubLocalText(raw)
-	clean = strings.ReplaceAll(clean, "\r\n", "\n")
-	clean = strings.ReplaceAll(clean, "\r", "\n")
+	clean := (&studioState{}).scrubLocalText(raw)
+	clean = strings.ReplaceAll(strings.ReplaceAll(clean, "\r\n", "\n"), "\r", "\n")
 	var b strings.Builder
 	for _, r := range clean {
 		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
@@ -237,8 +226,6 @@ func trioSeatResetCommand(cliName string) string {
 	switch strings.ToLower(strings.TrimSpace(cliName)) {
 	case "codex", "agy":
 		return "/new"
-	case "grok", "claude":
-		return "/clear"
 	default:
 		return "/clear"
 	}
@@ -341,7 +328,7 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 		execFn = defaultTmuxRunner
 	}
 
-	probe := probeTmuxSeatWithDeps(tmuxBin, targetTmux, sid, toRole, targetCLI, execFn, nil)
+	probe := probeTmuxSeatWithDeps(tmuxBin, targetTmux, sid, toRole, targetCLI, runner, nil)
 	if probe.Status != seatStatusReadyIdle {
 		return rejectNonIdleSeat(toRole, targetTmux, probe)
 	}
@@ -357,7 +344,7 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 	}
 
 	verifyBeforeEnter := func(expectedInput string, exactCmd bool) error {
-		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, execFn, nil)
+		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, runner, nil)
 		if reprobe.PaneID != pinnedPane || reprobe.PanePID != pinnedPID {
 			return fmt.Errorf("ERR_PANE_INSTANCE_CHANGED: pinned pane %s (pid=%d) changed to %q (pid=%d) before Enter; aborted without Enter", pinnedPane, pinnedPID, reprobe.PaneID, reprobe.PanePID)
 		}
@@ -446,6 +433,45 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 	return nil
 }
 
+func normalizeInlineSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func extractStagedInputLines(nonEmpty []string, promptIdx int, promptContent string) []string {
+	lines := make([]string, 0, len(nonEmpty)-promptIdx)
+	if t := strings.TrimSpace(promptContent); t != "" {
+		lines = append(lines, t)
+	}
+	for k := promptIdx + 1; k < len(nonEmpty); k++ {
+		if isKnownStatusChromeLine(nonEmpty[k]) {
+			break
+		}
+		if t := strings.TrimSpace(strings.Trim(nonEmpty[k], "│┃")); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	return lines
+}
+
+func linesMatchDisplayWrap(wantNorm string, gotLines []string) bool {
+	if wantNorm == "" || len(gotLines) == 0 {
+		return false
+	}
+	pos := 0
+	for idx, ln := range gotLines {
+		part := normalizeInlineSpaces(ln)
+		if part == "" {
+			continue
+		}
+		if idx > 0 && pos < len(wantNorm) && wantNorm[pos] == ' ' {
+			pos++
+		}
+		if !strings.HasPrefix(wantNorm[pos:], part) {
+			return false
+		}
+		pos += len(part)
+	}
+	return pos == len(wantNorm)
+}
+
 func screenMatchesStagedInput(screenText, expected string, exactCmd bool) bool {
 	clean := ansiEscapeRe.ReplaceAllString(screenText, "")
 	var nonEmpty []string
@@ -458,29 +484,10 @@ func screenMatchesStagedInput(screenText, expected string, exactCmd bool) bool {
 	if st != promptStateDraft || promptIdx < 0 {
 		return false
 	}
+	inputLines := extractStagedInputLines(nonEmpty, promptIdx, promptContent)
 	if exactCmd {
-		return strings.TrimSpace(promptContent) == strings.TrimSpace(expected)
+		want := strings.TrimSpace(expected)
+		return len(inputLines) == 1 && strings.TrimSpace(promptContent) == want && inputLines[0] == want
 	}
-	firstLine := ""
-	for _, ln := range strings.Split(expected, "\n") {
-		if t := strings.TrimSpace(ln); t != "" {
-			firstLine = t
-			break
-		}
-	}
-	if firstLine == "" {
-		return false
-	}
-	normFirst := strings.Join(strings.Fields(firstLine), " ")
-	normPrompt := strings.Join(strings.Fields(promptContent), " ")
-	if !strings.Contains(strings.TrimSpace(expected), "\n") && len([]rune(normFirst)) <= 24 {
-		return normPrompt == normFirst
-	}
-	wantCompact := strings.Join(strings.Fields(normFirst), "")
-	if wr := []rune(wantCompact); len(wr) > 24 {
-		wantCompact = string(wr[:24])
-	}
-	gotParts := append([]string{promptContent}, nonEmpty[promptIdx+1:]...)
-	gotCompact := strings.Join(strings.Fields(strings.Join(gotParts, "")), "")
-	return wantCompact != "" && strings.HasPrefix(gotCompact, wantCompact)
+	return linesMatchDisplayWrap(normalizeInlineSpaces(expected), inputLines)
 }

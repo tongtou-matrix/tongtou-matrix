@@ -192,10 +192,27 @@ func collectBladeGitDiff(ctx context.Context, dir, stateDir string, maxBytes int
 	}
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	runGit := func(args ...string) (string, error) { return bladeGitRunner(tctx, dir, args...) }
-	if inside, err := runGit("rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(inside) != "true" {
+	runGitDir := func(args ...string) (string, error) { return bladeGitRunner(tctx, dir, args...) }
+	if inside, err := runGitDir("rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(inside) != "true" {
 		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff: worktree is not a git repository")
 	}
+	topOut, err := runGitDir("rev-parse", "--show-toplevel")
+	if err != nil {
+		return bladeDiffMaterial{}, fmt.Errorf("failed to resolve git repository root: %w", err)
+	}
+	gitRootRaw := filepath.FromSlash(strings.TrimRight(topOut, "\r\n"))
+	if gitRootRaw == "" {
+		return bladeDiffMaterial{}, errors.New("failed to resolve git repository root: empty toplevel")
+	}
+	gitRoot, err := filepath.EvalSymlinks(filepath.Clean(gitRootRaw))
+	if err != nil {
+		return bladeDiffMaterial{}, fmt.Errorf("failed to canonicalize git repository root: %w", err)
+	}
+	dirReal, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err != nil || !withinDir(dirReal, gitRoot) {
+		return bladeDiffMaterial{}, errors.New("failed to align worktree directory with git repository root")
+	}
+	runGit := func(args ...string) (string, error) { return bladeGitRunner(tctx, gitRoot, args...) }
 	staged, err := runGit("diff", "--cached", "--no-color")
 	if err != nil {
 		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect staged git diff: %w", err)
@@ -235,7 +252,7 @@ func collectBladeGitDiff(ctx context.Context, dir, stateDir string, maxBytes int
 		}
 		b.WriteString("# Untracked files\n")
 		for _, rel := range untracked {
-			if text, reason := readBladeUntrackedText(dir, stateDir, rel, bladeMaxUntrackedFileBytes); reason != "" {
+			if text, reason := readBladeUntrackedText(gitRoot, stateDir, rel, bladeMaxUntrackedFileBytes); reason != "" {
 				omittedSet[rel+" ("+reason+")"] = true
 				fmt.Fprintf(&b, "?? %s [omitted: %s]\n", rel, reason)
 			} else {

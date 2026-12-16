@@ -11,24 +11,27 @@ import (
 )
 
 func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
-	// 1. No recognized prompt line -> UNKNOWN (NEVER READY_IDLE).
+	// 1. No recognized prompt line or loading cue below empty prompt -> UNKNOWN (NEVER READY_IDLE).
 	for _, screen := range []string{
 		"Loading…",
+		"> \nLoading…",
+		"> \nWorking",
 		"Initializing workspace...\nConnecting to API",
 		"Output line 1\nOutput line 2\nDone.",
 		"> \nline 1\nline 2\nline 3\nline 4\nstill streaming output",
 	} {
 		if st, _ := classifyPaneScreen(screen); st != seatStatusUnknown {
-			t.Fatalf("expected UNKNOWN for promptless screen %q, got %s", screen, st)
+			t.Fatalf("expected UNKNOWN for promptless/loading screen %q, got %s", screen, st)
 		}
 	}
 
-	// 2. Placeholder-like real user input and >5-line draft -> HAS_DRAFT (NEVER READY_IDLE).
+	// 2. Placeholder-like input, unrecognized line below empty prompt, and >5-line draft -> HAS_DRAFT.
 	multilineDraft := "Grok 4.7 (medium)\n> line 1 of long draft\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nctx 4k"
 	for _, screen := range []string{
 		"Codex\n› Ask Codex to check X",
 		"Codex\n› Type a message to verify auth",
 		"Grok\n> Ask anything about race in bus.go",
+		"Codex\n› \n用户尚未提交的第二行",
 		multilineDraft,
 	} {
 		if st, _ := classifyPaneScreen(screen); st != seatStatusHasDraft {
@@ -36,9 +39,10 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 		}
 	}
 
-	// 3. Exact known TUI placeholders and empty prompt -> READY_IDLE.
+	// 3. Exact known TUI placeholders + recognized status chrome -> READY_IDLE.
 	for _, screen := range []string{
 		"Codex\n› Ask Codex to do anything\nctx 1k",
+		"Codex\n› Ask Codex to do anything\n───\n  gpt-6.3-astra high · ? for shortcuts",
 		"Grok\n> Type a message...",
 		"Claude\n❯ Message...",
 		"AGY\n> Send a message...",
@@ -48,7 +52,7 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 		}
 	}
 
-	// 4. Backgrounded / stopped CLI under bare shell must be rejected as SHELL_ONLY.
+	// 4. Backgrounded / stopped CLI rejected even when pane_current_command matches CLI name.
 	bgRunner := func(_ string, args ...string) (string, error) {
 		if args[0] == "display-message" {
 			return "%8|800|zsh|tt-b01-fg|deputy_a", nil
@@ -63,6 +67,18 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 	}
 	if p := probeTmuxSeatWithDeps("/usr/bin/tmux", "%8", "tt-b01-fg", "deputy_a", "grok", bgRunner, bgProcs); p.Status != seatStatusShellOnly {
 		t.Fatalf("backgrounded CLI under zsh must be SHELL_ONLY, got %+v", p)
+	}
+	stoppedDirectRunner := func(_ string, args ...string) (string, error) {
+		if args[0] == "display-message" {
+			return "%8|801|grok|tt-b01-fg|deputy_a", nil
+		}
+		return "Grok 4.7\n> ", nil
+	}
+	stoppedDirectProcs := func() ([]procEntry, error) {
+		return []procEntry{{PID: 801, PPID: 800, Stat: "T", Comm: "grok", Args: "grok -m grok-4.7"}}, nil
+	}
+	if p := probeTmuxSeatWithDeps("/usr/bin/tmux", "%8", "tt-b01-fg", "deputy_a", "grok", stoppedDirectRunner, stoppedDirectProcs); p.Status != seatStatusOffline {
+		t.Fatalf("stopped CLI with matching paneCmd must NOT bypass foreground check, got %+v", p)
 	}
 	// Foreground CLI under shell (Stat has '+') is live.
 	fgRunner := func(_ string, args ...string) (string, error) {
@@ -96,6 +112,8 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 		name, screen, wantErr string
 	}{
 		{"loading", "Loading…", "ERR_SEAT_UNKNOWN"},
+		{"empty_prompt_loading", "> \nLoading…", "ERR_SEAT_UNKNOWN"},
+		{"empty_prompt_line2_draft", "Codex\n› \n用户尚未提交的第二行", "ERR_SEAT_HAS_DRAFT"},
 		{"ask_codex_draft", "Codex\n› Ask Codex to check X", "ERR_SEAT_HAS_DRAFT"},
 		{"multiline_gt5_draft", multilineDraft, "ERR_SEAT_HAS_DRAFT"},
 	} {
@@ -219,6 +237,10 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 	}{
 		{"msg_unrelated_draft", "deputy_a", "grok", "check auth", false, "Grok 4.7\n> user typed completely unrelated draft"},
 		{"msg_still_empty", "deputy_a", "grok", "check auth", false, "Grok 4.7\n> "},
+		{"msg_multiline_rewritten_line2", "deputy_b", "codex", "核对\n只看 A", false, "Codex\n› 核对\n用户改写 B\n───\nctx 1k"},
+		{"msg_multiline_truncated_line1", "deputy_b", "codex", "核对\n只看 A", false, "Codex\n› 核对\n───\nctx 1k"},
+		{"msg_long_tail_altered", "deputy_a", "grok", "123456789012345678901234-A", false, "Grok 4.7\n> 123456789012345678901234-B"},
+		{"msg_collapsed_paste", "deputy_b", "codex", "核对\n只看 A", false, "Codex\n› [Pasted text #1 +2 lines]\n───\nctx 1k"},
 		{"reset_unrelated_draft", "deputy_b", "codex", "", true, "Codex\n> user typed draft before reset"},
 		{"reset_still_empty", "deputy_b", "codex", "", true, "Codex\n> "},
 	} {
@@ -249,6 +271,37 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 	busPath, _ := resolveBusFile(sdir, sid)
 	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
 		t.Fatalf("aborted sends must write 0 bus records, got %d", len(recs))
+	}
+
+	// 3. Positive controls: exact multiline + soft-wrapped >24-char message with chrome pass and write bus records.
+	for i, tc := range []struct{ role, cli, msg, afterCap string }{
+		{"deputy_b", "codex", "核对\n只看 A", "Codex\n› 核对\n  只看 A\n───\n  gpt-6.3-astra high · ? for shortcuts"},
+		{"deputy_a", "grok", "123456789012345678901234-A", "Grok 4.7\n> 1234567890123456\n78901234-A\nctx 2k"},
+	} {
+		caps, enters := 0, 0
+		r := func(_ string, args ...string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "%23|401|" + tc.cli + "|" + sid + "|" + tc.role, nil
+			case "capture-pane":
+				caps++
+				if caps == 1 {
+					return tc.cli + "\n› Ask Codex to do anything\n───\n  gpt-6.3-astra high · ? for shortcuts", nil
+				}
+				return tc.afterCap, nil
+			case "send-keys":
+				if slices.Contains(args, "Enter") {
+					enters++
+				}
+			}
+			return "", nil
+		}
+		if err := runTrioControlledSendWithOpts(sdir, sid, tc.role, tc.msg, false, r); err != nil || enters != 1 {
+			t.Fatalf("positive control %d failed: err=%v enters=%d", i, err, enters)
+		}
+	}
+	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 2 {
+		t.Fatalf("expected 2 bus records for 2 positive controls, got %d", len(recs))
 	}
 }
 

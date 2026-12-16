@@ -374,17 +374,15 @@ func TestBladeB12StrictVerdictGrammarAndTargetSynthesisBinding(t *testing.T) {
 		}
 	}
 
-	// 3. Valid --target-file + matching --target-sha16 embeds exact synthesis into model input and passes end-to-end seal!
-	trioDir := filepath.Join(sdir, "trio")
-	_ = os.MkdirAll(trioDir, 0o700)
-	manifestRaw, _ := json.Marshal(trioSessionManifest{
-		Session: sid, Backend: "tmux", Worktree: repo,
-		Panes: []trioPaneManifest{
-			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
-			{Role: "blade", CLI: "claude", Provider: "anthropic"},
-		},
-	})
-	_ = os.WriteFile(filepath.Join(trioDir, sid+".json"), manifestRaw, 0o600)
+	// 3. Valid --target-file + matching --target-sha16 embeds exact synthesis into model input and passes end-to-end seal
+	//    starting from a REAL default 3-seat manifest (lead/agy, deputy_a/grok, deputy_b/codex — NO hand-written 4th seat)!
+	trioPlan3, perr := buildTrioPlan("tmux", sid, repo, "agy", "grok", "codex")
+	if perr != nil {
+		t.Fatalf("buildTrioPlan failed: %v", perr)
+	}
+	if serr := saveTrioManifestWithState(sdir, trioPlan3, map[string]string{"lead": "%0", "deputy_a": "%1", "deputy_b": "%2"}); serr != nil {
+		t.Fatalf("saveTrioManifestWithState failed: %v", serr)
+	}
 
 	stubOutput = "Verified Target Synthesis B12.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
 	code, out, diag := captureRun(t, "blade", "--worktree", repo, "--diff",

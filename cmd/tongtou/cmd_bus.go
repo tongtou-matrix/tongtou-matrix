@@ -403,7 +403,7 @@ func runBusWait(rest []string) error {
 			return err
 		}
 	}
-	startAfter, err := resolveWaitStartAfter(busPath, cursorPath, *after, afterSet, *fromTail)
+	curState, floorAfter, initTailBase, err := resolveWaitStartState(busPath, cursorPath, *after, afterSet, *fromTail)
 	if err != nil {
 		return err
 	}
@@ -426,14 +426,14 @@ func runBusWait(rest []string) error {
 	deadline := time.Now().Add(min(10*time.Minute, max(100*time.Millisecond, *timeout)))
 	for {
 		if multiMode {
-			recs, maxSeq, rerr := readBusRecords(busPath, "", startAfter)
+			recs, maxSeq, rerr := readBusRecords(busPath, "", cursorReadFloor(curState, floorAfter))
 			if rerr != nil {
 				return rerr
 			}
-			_, received, missing := evalMultiSeatWait(recs, requiredSenders, recipientFilter, tid, allowedKinds)
+			_, received, missing := evalMultiSeatWait(filterUnconsumedRecords(recs, curState, floorAfter), requiredSenders, recipientFilter, tid, allowedKinds)
 			if len(missing) == 0 {
-				claimed, nextAfter, cerr := claimAndEmitWait(cursorPath, startAfter, *asJSON, func(minSeq int) ([]busRecord, any, bool) {
-					m, recv, miss := evalMultiSeatWait(filterRecordsAfterSeq(recs, minSeq), requiredSenders, recipientFilter, tid, allowedKinds)
+				claimed, nextState, cerr := claimAndEmitWait(cursorPath, initTailBase, *asJSON, func(st busCursorState) ([]busRecord, any, bool) {
+					m, recv, miss := evalMultiSeatWait(filterUnconsumedRecords(recs, st, floorAfter), requiredSenders, recipientFilter, tid, allowedKinds)
 					if len(miss) > 0 {
 						return nil, nil, false
 					}
@@ -445,20 +445,20 @@ func runBusWait(rest []string) error {
 				if claimed {
 					return nil
 				}
-				startAfter = nextAfter
-				_, received, missing = evalMultiSeatWait(filterRecordsAfterSeq(recs, startAfter), requiredSenders, recipientFilter, tid, allowedKinds)
+				curState = nextState
+				_, received, missing = evalMultiSeatWait(filterUnconsumedRecords(recs, curState, floorAfter), requiredSenders, recipientFilter, tid, allowedKinds)
 			}
 			if time.Now().After(deadline) {
 				return fmt.Errorf("WAIT_TIMEOUT: received=%v missing=%v", received, missing)
 			}
 		} else {
-			recs, maxSeq, rerr := readBusRecords(busPath, singleTarget, startAfter)
+			recs, maxSeq, rerr := readBusRecords(busPath, singleTarget, cursorReadFloor(curState, floorAfter))
 			if rerr != nil {
 				return rerr
 			}
-			if len(filterSingleSeatWait(recs, singleTarget, tid, allowedKinds)) > 0 {
-				claimed, nextAfter, cerr := claimAndEmitWait(cursorPath, startAfter, *asJSON, func(minSeq int) ([]busRecord, any, bool) {
-					inc := filterSingleSeatWait(filterRecordsAfterSeq(recs, minSeq), singleTarget, tid, allowedKinds)
+			if len(filterSingleSeatWait(filterUnconsumedRecords(recs, curState, floorAfter), singleTarget, tid, allowedKinds)) > 0 {
+				claimed, nextState, cerr := claimAndEmitWait(cursorPath, initTailBase, *asJSON, func(st busCursorState) ([]busRecord, any, bool) {
+					inc := filterSingleSeatWait(filterUnconsumedRecords(recs, st, floorAfter), singleTarget, tid, allowedKinds)
 					if len(inc) == 0 {
 						return nil, nil, false
 					}
@@ -470,7 +470,7 @@ func runBusWait(rest []string) error {
 				if claimed {
 					return nil
 				}
-				startAfter = nextAfter
+				curState = nextState
 			}
 			if time.Now().After(deadline) {
 				miss := singleTarget

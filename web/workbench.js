@@ -302,7 +302,7 @@ export function createWorkbench(ctx) {
       btnNewWin,
       lineup.button,
       lampPill),
-    el('div', 'toolbar-right', permBtn, lifecycle.decomposeBtn, btnSeal, btnExport, btnCmdK, btnHelp)
+    el('div', 'toolbar-right', permBtn, btnSeal, btnExport, btnCmdK, btnHelp)
   );
 
   function updateLamp(gradeOverride = '') {

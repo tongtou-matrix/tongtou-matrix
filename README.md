@@ -27,26 +27,26 @@
 
 ## Why This Exists
 
-- **One model writing and grading its own patch leaves hallucinations, drift, and bugs intact.** Ask a single model to check its own code and it mostly nods along. Tongtou combines Google (AGY), xAI (Grok), and OpenAI (Codex) — plus Claude on demand as a 4th seat — into one forged multi-model blade: independent blind review first, then cross-examination until they converge on one unanimous synthesis with zero open blockers.
+- **One model writing and grading its own patch leaves hallucinations, drift, and bugs intact.** Ask a single model to check its own code and it mostly nods along. Tongtou combines Google (AGY), xAI (Grok), and OpenAI (Codex) — plus Claude on demand as a 4th seat — into one forged multi-model blade: independent blind review first, then cross-examination (up to 3 renegotiation rounds in Web) until blockers hit zero or unresolved gaps are reported honestly.
 - **Stop ferrying text between three terminal windows.** Run `tongtou trio` inside iTerm2, Ghostty, Terminal.app, or any tmux-capable terminal — or run `tongtou web --open` for the local three-pane browser workbench. Ask a small question and one seat answers. Ask for a review and all three lock in.
-- **Your weekly quota shouldn't die on round eight of "one more thing."** Reviewers are required to list every known blocker in Round 1 on the frozen diff. Follow-up passes check closure only. Zero idle token burn, clean per-step context resets, and live vendor quotas right in the footer.
-- **Bring your own official subscriptions, API keys, or local models.** No relay, no second membership, no telemetry, one pure-Go binary. The workbench listens only on `127.0.0.1` — your code, keys, and local transcripts stay on your machine. *(When you call cloud models, the prompts and context you send go directly to the provider you chose.)*
-- **Step away during heavy tasks with confidence.** As long as a model is streaming output or running tools, the turn stays alive; true stalls trigger local watchdog alerts and bounded recovery. Optional per-folder autonomous mode hard-stops `rm -rf`, `sudo`, `git push`, `git commit`, folder-trust, and billing/login prompts so they always wait for you.
+- **Your weekly quota shouldn't die on round eight of "one more thing."** Reviewers list every known blocker in Round 1 on the frozen baseline; follow-up passes check closure and newly introduced regressions only. Zero idle token burn, clean per-step context resets, and live vendor quotas/countdowns in the footer where supported (check `/usage` for Grok totals).
+- **Bring your own official subscriptions, API keys, or local Ollama.** No relay, no second membership, zero telemetry, one pure-Go binary. The workbench listens only on `127.0.0.1` with local key storage; when you call cloud models, your prompts and attached context go directly to the official provider you chose.
+- **Step away during heavy tasks with confidence.** Web CLI turns stay alive while streaming output (truly silent tools still time out); terminal watchdog alerts on stalls without killing active work, and in optional per-directory autonomous mode restarts bare-shell exits up to 2 times per seat while sending zero keys on `rm -rf`, `sudo`, `git push`, `git commit`, folder-trust, or login/billing prompts.
 
 > **How does this compare to parallel-agent tools?**  
 > You can already open multiple independent 3-pane tabs (`Ctrl+T` in Web or separate terminal tabs) to run different projects in parallel — and inside *each* window, Tongtou puts different vendors on the same hard problem: independent blind review and cross-examination until blockers hit zero.
 
 ---
 
-## Quick Start (30 Seconds)
+## Quick Start
 
-**Prerequisites:** macOS (primary, battle-tested daily; Linux/Windows builds compile cleanly and are experimental), plus at least one official CLI already logged in (`agy`, `grok`, `codex`, or `claude`).
+**Prerequisites:** macOS (primary, battle-tested daily; Linux/Windows builds compile cleanly and are experimental). `tongtou demo` needs no login; `tongtou trio` requires `tmux` plus your chosen CLIs (iTerm2 starts from an unsplit tab); `tongtou web` works with any installed CLI, API key, or local Ollama.
 
 ```bash
-# 1. Verify offline in 4 seconds (zero API keys, zero network)
+# 1. Run 4 offline proofs (zero login, zero network)
 tongtou demo
 
-# 2. Option A — Local 3-pane browser workbench (auto-opens browser)
+# 2. Option A — Local 3-pane browser workbench (attempts to open browser)
 tongtou web --open
 
 # 3. Option B — Native 1-window 3-pane inside iTerm2 / Ghostty / Terminal.app & other terminals
@@ -58,18 +58,18 @@ tongtou trio
 
 ---
 
-## Default Seats (Fully Swappable)
+## Default Seats (Swappable)
 
 | Seat | Default CLI | Role |
 | --- | --- | --- |
 | **Left · Lead** | `agy` (Gemini 4 Neon) | Breaks down work, leads frontend/coordination, synthesizes final draft |
 | **Right-Top · Reviewer A** | `grok` (Grok 4.7) | Independent architecture & protocol-boundary blind review |
 | **Right-Bottom · Reviewer B** | `codex` (GPT-6.3-Astra) | Backend/concurrency implementation & adversarial security review |
-| **Extension · 4th Seat (On Demand)** | `AGY built-in Claude` / official `claude` (Sonnet · Opus 5.5) | Summoned on demand when sharing AGY's built-in Claude quota (plans & pre-release audits); with a standalone Claude subscription, swap it into any main seat full-time |
+| **Extension · 4th Seat (On Demand)** | `AGY built-in Claude` / official `claude` | Summoned on demand when sharing AGY's built-in Claude quota (plans & pre-release audits); with a standalone Claude subscription, swap it into any main seat full-time |
 
-*Zero vendor lock-in — built-in support for **11 major global & China AI providers + local Ollama**, mix and match any seat anytime:*  
+*Built-in support for **10 major global & China cloud providers + local Ollama** (strict read-only review seats require CLIs with verified read-only flags or API/Ollama routes):*  
 - **Official Subscription CLIs:** AGY (Google) · Grok (xAI) · Codex (OpenAI) · Claude Code (Anthropic) · Gemini CLI · Qwen CLI · Kimi CLI  
-- **Global & China APIs + Local:** DeepSeek · Qwen · Kimi · Zhipu GLM · MiniMax · Doubao · OpenAI · xAI Grok · Google Gemini · Local Ollama (zero API key, any OpenAI-compatible endpoint)
+- **Global & China APIs + Local:** DeepSeek · Qwen · Kimi · Zhipu GLM · MiniMax · Doubao · OpenAI · xAI Grok · Google Gemini · Local Ollama (`127.0.0.1:11434`, zero API key)
 
 ---
 
@@ -77,14 +77,14 @@ tongtou trio
 
 | Command | Purpose |
 | --- | --- |
-| `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | Launch local 3-pane workbench (`127.0.0.1:17788`, auto-detects browser language) |
-| `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--autonomous]` | Launch or resume native 1-window 3-pane workspace in any supported terminal (zero-token launch) |
-| `tongtou watch --session SID [--autonomous \| --no-autonomous]` | Zero-token pure-Go watchdog for a live `trio` session |
-| `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | Zero-token local multi-directional message bus & SHA-256 tamper-evident sealer |
-| `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<brief>"` | Live `A ↔ B ↔ C` consult (`未表决/Unvoted`) or 5-step convergence (`--converge`) |
-| `tongtou blade [--mode audit\|plan] [--diff]` | Summon on-demand 4th seat with lean diff input |
-| `tongtou demo [--json]` | Run 4 offline proofs (redaction, cross-vendor gate, tamper detection, signed pack) |
-| `tongtou update [--check] [--source auto\|global\|cn]` | Ed25519-verified atomic self-upgrade (Global + China mirror) |
+| `tongtou web --open` | Start local 3-pane workbench (default `127.0.0.1:17788`; `--locale en` or `zh-CN`, respects saved preference) |
+| `tongtou trio [-c] [--autonomous]` | Launch or resume native 1-window 3-pane workspace in supported terminals (zero-token launch) |
+| `tongtou watch --session SID [--autonomous]` | Zero-token pure-Go watchdog for a live `trio` session |
+| `tongtou bus send / read / wait / seal / status` | Zero-token local bus (`send --summary`, `seal --file`, `wait --timeout` up to 60m) |
+| `tongtou peer "<brief>" [--converge]` | Consult active Web multi-seat session (`Unvoted`) or escalate to 5-step convergence (`--converge`) |
+| `tongtou blade --diff` | Summon on-demand 4th seat (requires `--diff`, `--prompt`, `--prompt-file`, or `--target-file`) |
+| `tongtou demo [--json]` | Run 4 offline proofs (redaction, cross-vendor gate, 1-byte tamper rejection, signed pack verification) |
+| `tongtou update [--check]` | Ed25519-verified atomic self-upgrade (Global + China mirror) |
 
 ---
 
@@ -93,16 +93,16 @@ tongtou trio
 
 - **Tier 1 — Solo Q&A:** Ask a factual question or small edit; only the Lead answers (zero deputy spend).
 - **Tier 2 — Quick Consult:** Say *"ask the other two"* (`tongtou peer`); one round of opinions, explicitly labeled **`Unvoted`** — never disguised as consensus.
-- **Tier 3 — Full Blind Review & Freeze:** Give a real engineering/architecture task or *"review and freeze it"* (`tongtou peer --converge`). Runs Blind Draft → Cross-Exam → Consolidated Fix → Unanimous `ACCEPT (blockers=0)` bound to the exact same SHA-256 content digest (change one byte and verification fails). Web shows **`Lead Adopted + 2-Seat Review`** only when both reviewers signed, otherwise **`Incomplete Review`**.
+- **Tier 3 — Full Blind Review & Freeze:** Give a real engineering/architecture task or *"review and freeze it"* (`tongtou peer --converge`). Runs Blind Draft → Cross-Exam (up to 3 bounded rounds in Web) → Consolidated Fix → `ACCEPT (blockers=0)` verified against the normalized summary's 16-hex SHA-256 digest. Web shows **`Lead Adopted + 2-Seat Review`** only when both reviewers signed, otherwise **`Incomplete Review`**.
 
 </details>
 
 <details>
 <summary><strong>Guardrailed Autonomous Mode & Cost Controls</strong></summary>
 
-- **Default Safe Mode (`Auto: Off`):** Watchdog is strictly read-only — detects crashes, user prompts, compacting, and stalls without sending keys.
-- **Opt-In Autonomous Mode (`--autonomous` / toolbar `Auto: On`):** Scoped strictly to the confirmed working directory (never global). Allows safe read-only/local-test single approvals per CLI (Codex `y+Enter`, Claude `1`; AGY/Grok run workspace-scoped; never `"2"`/always). Hard-stops `rm -rf`, `sudo`, `chmod`, `chown`, `curl | sh`, `git push`, `git reset`, `git clean`, `git rebase`, `git commit`, `git add`, `tmux kill-session`, folder-trust, login, and billing prompts. Caps bare-shell crash restarts at 2 per seat.
-- **Cost Discipline:** 0-token blank launch, 0-token `bus wait` (up to 60m), 60% Lead auto-compaction, per-CLI reset commands (`/new` for Codex/AGY, `/clear` for Grok/Claude), and single-pass full-element review rules.
+- **Default Safe Mode (`Auto: Off`):** Watchdog is strictly read-only — observes crashes, user prompts, compacting, and stalls without sending keys.
+- **Opt-In Autonomous Mode (`--autonomous` / toolbar `Auto: On`):** Preference is stored per canonical working directory (never global). Watchdog sends safe read-only/local-test single approvals per CLI (Codex `y+Enter`, Claude `1`; AGY/Grok run workspace-scoped; never `"2"`/always). When a prompt hits `rm -rf`, `sudo`, `chmod`, `chown`, `curl | sh`, `git push`, `git reset`, `git clean`, `git rebase`, `git commit`, `git add`, `tmux kill-session`, folder-trust, login, or billing, the watchdog sends zero keys and waits for you. Bare-shell crash restarts are capped at 2 per seat.
+- **Cost Discipline:** Zero-token blank launch, zero-token `bus wait` (up to 60m), 60% Lead auto-compaction, per-CLI reset commands (`/new` for Codex/AGY, `/clear` for Grok/Claude), and single-pass full-element review rules.
 
 </details>
 
@@ -118,4 +118,4 @@ tongtou trio
 
 ## License
 
-See [LICENSE](LICENSE) for full terms.
+See [LICENSE](LICENSE) for full terms (`FSL-1.1-Apache-2.0`).

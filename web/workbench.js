@@ -40,7 +40,6 @@ export function createWorkbench(ctx) {
     seatConfig: pickDefaults(ctx.models),
     quotaMap: {},
     lifecycle: null,
-    convergeMode: false,
     leadCtxPct: 0,
     threadGeneration: 0,
     execTokenSeq: 0,
@@ -288,7 +287,6 @@ export function createWorkbench(ctx) {
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
-      if (ui.convergeBtn) ui.convergeBtn.disabled = anyBusy;
       ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
     }
     lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
@@ -447,7 +445,6 @@ export function createWorkbench(ctx) {
     btnBlade.classList.toggle('active', state.mode === 'quad');
     btnBlade.hidden = state.mode === 'solo';
     lineup.button.hidden = state.mode === 'solo';
-    if (state.paneUI.lead?.convergeBtn) state.paneUI.lead.convergeBtn.hidden = state.mode === 'solo';
     btnNewWin.href = buildNewTabHref(state.mode);
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);

@@ -44,6 +44,10 @@ func peerToolSchemaDefinition() []map[string]any {
 							"type":        "string",
 							"description": "Natural message or neutral option-free blind-review brief for teammates.",
 						},
+						"converge": map[string]any{
+							"type":        "boolean",
+							"description": "Set true for formal 3-seat blind review, architectural planning, or consensus sign-off to auto-escalate into Go-enforced 5-step cross-exam, bounded 3-round reconciliation, and Caliber-A sha256_16 unanimous sign-off (default false for quick consultations).",
+						},
 					},
 					"required": []string{"task"},
 				},
@@ -164,14 +168,15 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 				continue
 			}
 			var args struct {
-				To   string `json:"to"`
-				Task string `json:"task"`
+				To       string `json:"to"`
+				Task     string `json:"task"`
+				Converge bool   `json:"converge"`
 			}
 			if uerr := json.Unmarshal([]byte(tc.Function.Arguments), &args); uerr != nil || strings.TrimSpace(args.Task) == "" {
 				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": callID, "content": "ERROR: invalid tongtou_peer arguments (task is required)"})
 				continue
 			}
-			peerOut, perr := spec.PeerTool(ctx, args.To, args.Task)
+			peerOut, perr := spec.PeerTool(ctx, args.To, args.Task, args.Converge)
 			if perr != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()

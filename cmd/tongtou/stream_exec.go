@@ -54,7 +54,7 @@ type seatExecSpec struct {
 	WorkDir    string
 	Locale     string
 	ExtraEnv   []string
-	PeerTool   func(ctx context.Context, to, task string) (string, error)
+	PeerTool   func(ctx context.Context, to, task string, converge bool) (string, error)
 }
 
 func validEffort(e string) string {

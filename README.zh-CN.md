@@ -22,7 +22,7 @@
 ## 核心亮点
 
 - **一窗三屏 + 左下扩展屏工作台（`web` · `trio` · `blade`）**：浏览端固定回环端口 `127.0.0.1:17788`（`tongtou web`），终端端原生支持 macOS iTerm2 分屏与 `tmux` 三屏（`tongtou trio`），并可按需唤起左下扩展屏（`tongtou blade`，规划与独立终审）。支持拖拽分屏比例、席位独立 `⌘+` / `⌘-` / `⌘0` 缩放（同步等比缩放对话内容与底部额度条）、单席精读（`⤢`）、`@席位` 追问、`⇄` 点对点转交、三套主题与 `⌘K` 命令面板。
-- **内置「5 步定盘」收敛开关**：在主写席输入栏开启 **`5步定盘`**，流式全自动走完 **`① 独立盲写 → ② 交叉质询 → ③ 最多 3 轮有界续商收敛 → ④ 全席对同一口径 A sha256_16 投出一致 ACCEPT blockers=0 → ⑤ 全票通过后自动收口并重置审席上下文`**；如需 Ed25519 离线证据包，点击顶部「封存证明」并确认返回包编号。
+- **零开关自然升档五步定盘**：无需记忆或拨动任何模式开关，在主写席自然表达即可——单席问题直接回答；打招呼或快速核对经 `tongtou peer` 一轮征询队友；正式三席盲审、架构方案或一致性定盘由主写席经 `tongtou peer --converge`（或 `tongtou_peer` `converge: true`）自动升档，流式走完 **`① 独立盲写 → ② 交叉质询 → ③ 最多 3 轮有界续商收敛 → ④ 全席对同一口径 A sha256_16 投出一致 ACCEPT blockers=0 → ⑤ 全票通过后自动收口并重置审席上下文`**；如需 Ed25519 离线证据包，点击顶部「封存证明」并确认返回包编号。
 - **无损软重置分隔线与缓存 TTL 倒计时**：输入 `/clear` 触发**无损软重置分隔线**——0 Token 清空模型上下文，同时在本地保留上限内（最多保留 50 条会话，合计上限 12 MiB，超限时可能提前淘汰旧会话或旧轮次）保留上方历史对话方便随时回看复盘；Claude 席位内置 **5 分钟提示缓存 TTL 倒计时**（到期前 `3:20` 琥珀色提醒）；主写席达 60% 自动压缩、Grok 监测 300k 上下文水位（达 300k 建议收口清屏）、Codex 监测 3× 缓存倍率并支持单步收口重置。
 - **5 大本机官方 CLI 免 Key 直连 + 10 大国内外 API**：自动发现并驱动本机已登录的 **`AGY`、`Claude Code`、`Grok CLI`、`Codex CLI`、`Gemini CLI`**（厂商→型号→档位三级联动 + 热会话续接），同时内置 **DeepSeek、通义千问 Qwen、Kimi、智谱 GLM、MiniMax、豆包 Doubao、OpenAI、Grok API、Gemini API** 与零 Key **本地 Ollama**。
 - **实时 Git Diff 抽屉与安全 `@文件` 上下文**：侧栏直接绑定本地项目目录，实时预览分支与未提交 Diff，或通过 `@文件` 精准附加源码（自动拒绝符号链接越界、`.env` 与私钥）。
@@ -84,7 +84,7 @@ tongtou transcript status
 | `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | 启动本机一窗三屏可视化工作台（固定 `127.0.0.1:17788`，内置 5 步定盘） | 正常退出 / 非回环地址或参数错误 |
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | 启动原生 macOS iTerm2 或 `tmux` 一窗三屏工作区（出厂三分屏自检） | 会话结束 / 缺终端后端或席位 CLI |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 多向 `pkg/protocol.Envelope` 通信总线与口径 A `sha256_16` 封印 | 执行成功 / 会话或参数错误 |
-| `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] "<题面>"` | 网页多屏会话内 `A ↔ B ↔ C` 实时直通桥接 | 派发成功 / 会话未活跃或参数错误 |
+| `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<题面>"` | 网页多屏会话内 `A ↔ B ↔ C` 实时直通桥接（`--converge` 自动升档五步交叉盲审与全票定盘） | 派发成功 / 会话未活跃或参数错误 |
 | `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | 按需唤起左下扩展屏（Claude Sonnet/Opus 5.5 规划与独立终审专席） | 输出结论 / 路由或输入错误 |
 | `tongtou update [--check] [--source auto\|global\|cn] [--json]` | 国际 + 国内双源 Ed25519 验签原子自升级 | 最新或升级成功 / 验签或下载失败 |
 | `tongtou demo [--json]` | 四项离线密码学与防自审真假验证 | 四项全过 / 任一校验失败 |

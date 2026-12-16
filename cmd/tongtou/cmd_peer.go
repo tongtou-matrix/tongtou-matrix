@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -22,30 +21,16 @@ func runPeerCLI(args []string) error {
 		fmt.Fprintln(os.Stdout, peerCLIUsage)
 		return nil
 	}
-	fs := flag.NewFlagSet("peer", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	to := fs.String("to", "all", "all, lead, deputy_a, deputy_b, or blade")
-	task := fs.String("task", "", "message or neutral blind-review brief")
-	msgAlias := fs.String("message", "", "alias for --task")
-	if err := fs.Parse(args); err != nil {
-		return errors.New(peerCLIUsage)
-	}
-	bodyText := strings.TrimSpace(*task)
-	if bodyText == "" {
-		bodyText = strings.TrimSpace(*msgAlias)
-	}
-	if bodyText == "" && fs.NArg() > 0 {
-		bodyText = strings.TrimSpace(strings.Join(fs.Args(), " "))
-	}
-	if bodyText == "" {
-		return errors.New(peerCLIUsage)
+	to, bodyText, converge, err := parsePeerCLIArgs(args)
+	if err != nil {
+		return err
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("TONGTOU_PEER_URL")), "/")
 	tok := strings.TrimSpace(os.Getenv("TONGTOU_PEER_CAP"))
 	if baseURL == "" || len(tok) != 64 {
 		return errors.New("tongtou peer requires an active Web multi-pane session")
 	}
-	payload, _ := json.Marshal(map[string]string{"to": *to, "task": bodyText})
+	payload, _ := json.Marshal(peerBridgeReq{To: to, Task: bodyText, Converge: converge})
 	client := &http.Client{Timeout: peerDispatchTimeout + 30*time.Second}
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/peer/dispatch", bytes.NewReader(payload))
 	if err != nil {

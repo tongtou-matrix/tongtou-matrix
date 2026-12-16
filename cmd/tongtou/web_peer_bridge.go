@@ -16,8 +16,8 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
-const peerCLIUsage = `usage: tongtou peer [--to all|lead|deputy_a|deputy_b|blade] "<message or neutral blind-review brief>"
-Send a direct multi-directional message or independent blind-review brief from any active seat to teammate panes.`
+const peerCLIUsage = `usage: tongtou peer [--to all|lead|deputy_a|deputy_b|blade] [--converge] "<message or neutral blind-review brief>"
+Send a direct multi-directional message or independent blind-review brief from any active seat to teammate panes (--converge escalates to 5-step cross-exam & unanimous sign-off).`
 
 const maxPeerCallsPerTurn = 4
 
@@ -37,9 +37,10 @@ type peerBridgeSession struct {
 	byRoute     map[string]studioModel
 	closeOnce   sync.Once
 
-	mu            sync.Mutex
-	closing       bool
-	acceptedCalls int
+	mu                sync.Mutex
+	closing           bool
+	convergeRequested bool
+	acceptedCalls     int
 	callerExecID  string
 	onCallerTrace func(string)
 	priorByRole   map[string][]chatMessage
@@ -168,27 +169,27 @@ func (b *peerBridgeSession) augmentLeadSpec(listenAddr string, spec *seatExecSpe
 		)
 		if b.locale == "zh-CN" {
 			spec.System += fmt.Sprintf(
-				"\n【多屏协同环境】当前工作台同在席队友：%s。当用户希望向队友打招呼、征询意见或联合协作时，可使用命令 `%q peer \"<中立题面或消息>\"`（可选 `--to <role>`）直通对端分屏并回收真实回复。",
-				peersDesc, exe,
+				"\n【多屏协同环境】当前工作台同在席队友：%s。日常寒暄或单轮征询使用 `%q peer \"<中立题面或消息>\"`（可选 `--to <role>`）；正式三席独立盲审、方案评审或一致性定盘使用 `%q peer --converge \"<中立题面>\"`（将自动触发服务端强制执行的交叉质询、最多 3 轮有界续商与口径 A `sha256_16` 全票签批收口）。",
+				peersDesc, exe, exe,
 			)
 		} else {
 			spec.System += fmt.Sprintf(
-				"\n[Multi-Pane Workbench] Active teammate panes: %s. When the user asks to consult, greet, or collaborate with teammates, you have `%q peer \"<neutral brief or message>\"` (optional `--to <role>`) available to stream teammate panes live and receive their replies.",
-				peersDesc, exe,
+				"\n[Multi-Pane Workbench] Active teammate panes: %s. For quick consultation or greetings use `%q peer \"<neutral question>\"` (optional `--to <role>`); for formal 3-seat blind review, planning, or consensus decisions use `%q peer --converge \"<neutral task>\"` (automatically triggers Go-enforced cross-exam, up to 3-round reconciliation, and Caliber-A `sha256_16` unanimous sign-off).",
+				peersDesc, exe, exe,
 			)
 		}
 		return
 	}
 	spec.PeerTool = b.invokeNativeTool
 	if b.locale == "zh-CN" {
-		spec.System += fmt.Sprintf("\n【多屏协同环境】当前工作台同在席队友：%s。当用户希望向队友打招呼、征询意见或联合协作时，可调用工具 `tongtou_peer`（参数 `to` 与中立 `task`）直通对端分屏并回收真实回复。", peersDesc)
+		spec.System += fmt.Sprintf("\n【多屏协同环境】当前工作台同在席队友：%s。日常寒暄或单轮征询可调用工具 `tongtou_peer`（参数 `to`、`task`）；正式三席独立盲审、方案评审或一致性定盘请附加 `converge: true`（将自动触发服务端强制执行的交叉质询、最多 3 轮有界续商与口径 A `sha256_16` 全票签批收口）。", peersDesc)
 	} else {
-		spec.System += fmt.Sprintf("\n[Mesh Bus] Active teammate panes: %s. When the user asks to consult, greet, or collaborate with teammates, you have the `tongtou_peer` tool (`to`, `task`) available to stream teammate panes live and receive their replies.", peersDesc)
+		spec.System += fmt.Sprintf("\n[Mesh Bus] Active teammate panes: %s. For quick consultation or greetings call `tongtou_peer` (`to`, `task`); for formal 3-seat blind review, planning, or consensus decisions pass `converge: true` (automatically triggers Go-enforced cross-exam, up to 3-round reconciliation, and Caliber-A `sha256_16` unanimous sign-off).", peersDesc)
 	}
 }
 
-func (b *peerBridgeSession) invokeNativeTool(ctx context.Context, to, task string) (string, error) {
-	replies, _, err := b.dispatchPeers(ctx, to, task)
+func (b *peerBridgeSession) invokeNativeTool(ctx context.Context, to, task string, converge bool) (string, error) {
+	replies, _, err := b.dispatchPeers(ctx, to, task, converge)
 	if err != nil {
 		return "", err
 	}
@@ -228,7 +229,8 @@ func (b *peerBridgeSession) mergeIntoTurn(results []threadSeatTurn, envs []proto
 	return results, envs
 }
 
-func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawTask string) ([]peerDispatchReply, int, error) {
+func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawTask string, convergeOpt ...bool) ([]peerDispatchReply, int, error) {
+	converge := len(convergeOpt) > 0 && convergeOpt[0]
 	if sess == nil {
 		return nil, http.StatusUnauthorized, errors.New("expired or invalid peer bridge token")
 	}
@@ -316,6 +318,15 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 		acquiredRoles = append(acquiredRoles, seat.Role)
 	}
 	if len(acquiredRoles) > 0 {
+		if converge {
+			sess.mu.Lock()
+			firstEsc := !sess.convergeRequested
+			sess.convergeRequested = true
+			sess.mu.Unlock()
+			if firstEsc {
+				sess.emitCallerTrace(formatPeerConvergeEscalationLine(sess.locale))
+			}
+		}
 		sess.emitCallerTrace(formatPeerDispatchStartLine(sess.locale, acquiredRoles))
 	}
 

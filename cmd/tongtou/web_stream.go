@@ -440,7 +440,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Files:     attachedFiles,
 		Redacted:  redactedChanged,
 		Mode:      mode,
-		Pipeline:  in.Pipeline,
+		Pipeline:  effectiveTurnPipeline(in.Pipeline, peerBridge),
 		Grade:     grade,
 		CreatedAt: time.Now().UTC(),
 		Seats:     results,
@@ -454,7 +454,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(saveErr.Error())})
 	} else {
 		var lcErr error
-		lc, lcErr = a.studio.tryRecordTurnLifecycle(th.ID, cleanPrompt, in.Pipeline, results)
+		lc, lcErr = a.studio.tryRecordTurnLifecycle(th.ID, cleanPrompt, turn.Pipeline, results)
 		if lcErr != nil {
 			allPersisted = false
 			complete = false
@@ -464,7 +464,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			sse.send("error", map[string]string{"message": "lifecycle persistence failed: " + redact.RedactCrashText(lcErr.Error())})
 		}
 	}
-	if allPersisted && in.Pipeline == "converge" && len(results) > 1 {
+	if allPersisted && turn.Pipeline == "converge" && len(results) > 1 {
 		if !complete || r.Context().Err() != nil {
 			complete = false
 		} else {

@@ -264,27 +264,10 @@ export function buildSeatPane(spec, deps) {
   localize(fileBtn, 'title', ['附加当前项目源码文件 (@文件)', 'Attach workspace source files (@file)']);
   fileBtn.onclick = e => filePicker.togglePaneFilePicker(spec.role, fileBtn, e);
 
-  let convergeBtn = null;
-  if (spec.role === 'lead') {
-    convergeBtn = el('button', 'pane-converge-btn', el('span', '', ['5步定盘', '5-Step']));
-    convergeBtn.type = 'button';
-    convergeBtn.setAttribute('aria-pressed', 'false');
-    localize(convergeBtn, 'title', [
-      '开启后发送将自动执行全席 5 步定盘（独立盲写 → 全员互质 → 多轮续商归零 → sha256_16 签票 → 收口重置）',
-      'Toggle full 5-step convergence on submit (Blind Draft → Cross-Exam → Multi-Round Re-Negotiation → sha256_16 Sign-Off → Reset)'
-    ]);
-    convergeBtn.onclick = () => {
-      if (state.activeMasterRun || state.masterStreaming || state.workspaceSwitching || state.closingStep) return;
-      state.convergeMode = !state.convergeMode;
-      convergeBtn.classList.toggle('is-on', state.convergeMode);
-      convergeBtn.setAttribute('aria-pressed', state.convergeMode ? 'true' : 'false');
-    };
-  }
-
   const paneSendBtn = el('button', 'pane-direct-send', icon('send'));
   paneSendBtn.type = 'button';
   localize(paneSendBtn, 'title', [`发送给 ${spec.short[0]} (Enter)`, `Send to ${spec.short[1]} (Enter)`]);
-  const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, convergeBtn, fileBtn, paneSendBtn);
+  const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, fileBtn, paneSendBtn);
   const paneFoot = el('div', 'pane-foot', attachRow, paneInputRow, paneStatusLine);
 
   const head = el('div', 'pane-head',
@@ -387,7 +370,7 @@ export function buildSeatPane(spec, deps) {
   const uiState = {
     el: paneEl, routeSel, modelSel, effortSel, setupBtn, fontBadge, statusBadge, stopSeatBtn,
     copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneQuota, paneClearBadge, paneCacheChip,
-    paneInput, paneSendBtn, convergeBtn, fileBtn, attachRow, growInput,
+    paneInput, paneSendBtn, fileBtn, attachRow, growInput,
     lastText: '', syncControls,
     busy: false, ownerToken: 0, activeRunId: '', activeExecId: '', lastCompletedRunId: '', soloAbort: null,
     claimBusy(token, runId = '', abortCtrl = null, execId = '') {
@@ -482,8 +465,7 @@ export function buildSeatPane(spec, deps) {
       await runner.tryHandleLocalCommand(txt, spec.role);
       return;
     }
-    const useConverge = spec.role === 'lead' && state.mode !== 'solo' && Boolean(state.convergeMode);
-    const masterLocked = Boolean(state.activeMasterRun && (useConverge || state.activeMasterRun.roles?.includes(spec.role)));
+    const masterLocked = Boolean(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role));
     if (uiState.busy || masterLocked) {
       notify([
         masterLocked
@@ -499,23 +481,20 @@ export function buildSeatPane(spec, deps) {
       clearPaneInput();
       return;
     }
-    if (!useConverge) {
-      const seatCfg = state.seatConfig[spec.role];
-      const m = ctx.models.find(x => x.route === seatCfg.route);
-      if (m && !m.ready) {
-        notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
-        ctx.drawer.open('models', m.name);
-        return;
-      }
+    const seatCfg = state.seatConfig[spec.role];
+    const m = ctx.models.find(x => x.route === seatCfg.route);
+    if (m && !m.ready) {
+      notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
+      ctx.drawer.open('models', m.name);
+      return;
     }
     const originWs = ctx.workspace?.path || '';
     const filesForTurn = [...(state.paneAttachments[spec.role] || [])];
     state.paneAttachments[spec.role] = [];
     filePicker.renderPaneAttachChips(spec.role);
     clearPaneInput();
-    const targetSeats = useConverge ? activeSeatPayload() : seatPayloadForRoles([spec.role]);
-    runner.startStream(txt, targetSeats, useConverge ? 'converge' : 'blind', {
-      fromPane: !useConverge,
+    runner.startStream(txt, seatPayloadForRoles([spec.role]), 'blind', {
+      fromPane: true,
       files: filesForTurn,
       restoreOnEarlyFail: () => {
         if (!paneInput.value) {

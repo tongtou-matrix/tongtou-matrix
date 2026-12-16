@@ -1,13 +1,89 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 )
+
+type peerBridgeReq struct {
+	To       string `json:"to"`
+	Task     string `json:"task"`
+	Converge bool   `json:"converge,omitempty"`
+}
+
+func parsePeerCLIArgs(args []string) (string, string, bool, error) {
+	fs := flag.NewFlagSet("peer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	to := fs.String("to", "all", "all, lead, deputy_a, deputy_b, or blade")
+	task := fs.String("task", "", "message or neutral blind-review brief")
+	msgAlias := fs.String("message", "", "alias for --task")
+	converge := fs.Bool("converge", false, "escalate into full 5-step cross-exam convergence")
+	var promoted, rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if a == "--to" || a == "-to" || a == "--task" || a == "-task" || a == "--message" || a == "-message" {
+			rest = append(rest, a)
+			if i+1 < len(args) {
+				i++
+				rest = append(rest, args[i])
+			}
+			continue
+		}
+		if a == "--converge" || a == "-converge" || strings.HasPrefix(a, "--converge=") || strings.HasPrefix(a, "-converge=") {
+			promoted = append(promoted, a)
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if err := fs.Parse(append(promoted, rest...)); err != nil {
+		return "", "", false, errors.New(peerCLIUsage)
+	}
+	bodyText := strings.TrimSpace(*task)
+	if bodyText == "" {
+		bodyText = strings.TrimSpace(*msgAlias)
+	}
+	if bodyText == "" && fs.NArg() > 0 {
+		bodyText = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	}
+	if bodyText == "" {
+		return "", "", false, errors.New(peerCLIUsage)
+	}
+	return *to, bodyText, *converge, nil
+}
+
+func formatPeerConvergeEscalationLine(locale string) string {
+	if locale == "zh-CN" {
+		return "⇄ 协同总线 · 已自动升档至五步交叉盲审定盘…"
+	}
+	return "⇄ Mesh · Escalated to 5-step cross-exam convergence…"
+}
+
+func (sess *peerBridgeSession) ConvergeRequested() bool {
+	if sess == nil {
+		return false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.convergeRequested
+}
+
+func effectiveTurnPipeline(requested string, pb *peerBridgeSession) string {
+	if requested == "converge" || (pb != nil && pb.ConvergeRequested()) {
+		return "converge"
+	}
+	return requested
+}
 
 func appendBoundedLocked(mu *sync.Mutex, dst *strings.Builder, chunk string, limit int) {
 	mu.Lock()
@@ -176,14 +252,11 @@ func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "expired or invalid peer bridge token", http.StatusUnauthorized)
 		return
 	}
-	var in struct {
-		To   string `json:"to"`
-		Task string `json:"task"`
-	}
+	var in peerBridgeReq
 	if !readJSON(w, r, &in) {
 		return
 	}
-	replies, code, derr := sess.dispatchPeers(r.Context(), in.To, in.Task)
+	replies, code, derr := sess.dispatchPeers(r.Context(), in.To, in.Task, in.Converge)
 	if derr != nil {
 		http.Error(w, derr.Error(), code)
 		return

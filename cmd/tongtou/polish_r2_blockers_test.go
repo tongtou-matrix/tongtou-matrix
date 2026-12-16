@@ -80,7 +80,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 				switch spec.Role {
 				case "lead":
 					if spec.PeerTool != nil {
-						_, _ = spec.PeerTool(ctx, "deputy_a", "blind review task")
+						_, _ = spec.PeerTool(ctx, "deputy_a", "blind review task", false)
 					}
 					emit("lead summary", false)
 				case "deputy_a":
@@ -161,7 +161,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 			app.execSeatHook = func(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {
 				switch {
 				case spec.Role == "lead" && spec.PeerTool != nil:
-					_, _ = spec.PeerTool(ctx, "deputy_a", "blind review task")
+					_, _ = spec.PeerTool(ctx, "deputy_a", "blind review task", false)
 					emit("lead final draft", false)
 				case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
 					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok", false)

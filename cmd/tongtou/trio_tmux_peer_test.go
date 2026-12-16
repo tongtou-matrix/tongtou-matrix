@@ -104,31 +104,47 @@ func TestRealTmuxSingleSession3PaneVerifyAndSend(t *testing.T) {
 	t.Setenv("TONGTOU_BUS_SESSION", sid)
 	t.Setenv("TONGTOU_SEAT", "lead")
 
-	// Create CLI-named symlinks to /bin/cat so real ps process probing verifies expected CLIs.
+	// Create CLI-named symlinks to /bin/cat wrapped to print an idle ready prompt before exec.
 	binDir := t.TempDir()
-	fakeBin := func(name string) string {
+	fakeCmd := func(name string) string {
 		p := filepath.Join(binDir, name)
 		if err := os.Symlink("/bin/cat", p); err != nil {
 			t.Fatalf("symlink %s: %v", name, err)
 		}
-		return p
+		return "/bin/sh -c " + shellSingleQuote("printf '"+name+" ready\\n> '; exec "+shellSingleQuote(p))
 	}
 	// Create a real single-session 3-pane tmux layout mirroring launchTmuxTrio.
-	p0Raw, err := exec.Command(tmuxBin, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", sid, "-c", workDir, fakeBin("agy")).CombinedOutput()
+	p0Raw, err := exec.Command(tmuxBin, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", sid, "-c", workDir, fakeCmd("agy")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("tmux new-session failed: %v (%s)", err, p0Raw)
 	}
 	p0 := strings.TrimSpace(string(p0Raw))
-	p1Raw, err := exec.Command(tmuxBin, "split-window", "-h", "-l", "48%", "-P", "-F", "#{pane_id}", "-t", p0, "-c", workDir, fakeBin("grok")).CombinedOutput()
+	p1Raw, err := exec.Command(tmuxBin, "split-window", "-h", "-l", "48%", "-P", "-F", "#{pane_id}", "-t", p0, "-c", workDir, fakeCmd("grok")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("tmux split-window p1 failed: %v (%s)", err, p1Raw)
 	}
 	p1 := strings.TrimSpace(string(p1Raw))
-	p2Raw, err := exec.Command(tmuxBin, "split-window", "-v", "-l", "50%", "-P", "-F", "#{pane_id}", "-t", p1, "-c", workDir, fakeBin("codex")).CombinedOutput()
+	p2Raw, err := exec.Command(tmuxBin, "split-window", "-v", "-l", "50%", "-P", "-F", "#{pane_id}", "-t", p1, "-c", workDir, fakeCmd("codex")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("tmux split-window p2 failed: %v (%s)", err, p2Raw)
 	}
 	p2 := strings.TrimSpace(string(p2Raw))
+
+	waitPaneReady := func(paneID, marker string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-t", paneID).Output()
+			if strings.Contains(string(out), marker) {
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("pane %s did not render %q", paneID, marker)
+	}
+	waitPaneReady(p0, "agy ready")
+	waitPaneReady(p1, "grok ready")
+	waitPaneReady(p2, "codex ready")
 
 	plan := trioPlan{
 		Session: sid, Backend: "tmux", Worktree: workDir,

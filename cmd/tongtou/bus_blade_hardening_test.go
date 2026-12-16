@@ -423,8 +423,8 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	}
 	busPath, _ := resolveBusFile(sdir, "tongtou-blade-01")
 	recs, _, err := readBusRecords(busPath, "", 0)
-	if err != nil || len(recs) != 1 || recs[0].Verdict != "ACCEPT" || recs[0].SHA16 != bResp.SHA16 {
-		t.Fatalf("expected structured blade vote on bus, got err=%v recs=%+v", err, recs)
+	if err != nil || len(recs) != 1 || recs[0].Envelope.Kind != "critique" || recs[0].Verdict != "" || recs[0].SHA16 != bResp.SHA16 {
+		t.Fatalf("expected advisory critique on bus without --target-sha16, got err=%v recs=%+v", err, recs)
 	}
 
 	// Invalid --bus-session must return explicit error instead of discarding it

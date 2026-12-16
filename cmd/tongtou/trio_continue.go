@@ -46,42 +46,168 @@ func trioSeatContinueArgs(cliName string) []string {
 	}
 }
 
-func tmuxLive3PaneSession(tmuxPath, session string) bool {
-	if tmuxPath == "" || strings.TrimSpace(session) == "" {
-		return false
+func inspectTmuxTrioSession(tmuxPath string, plan trioPlan, prev *trioSessionManifest, runner tmuxExecFn, lister procListFn) (state, detail string) {
+	if tmuxPath == "" && runner == nil {
+		return "absent", ""
 	}
-	target := "=" + strings.TrimSpace(session)
-	if err := exec.Command(tmuxPath, "has-session", "-t", target).Run(); err != nil {
-		return false
+	if strings.TrimSpace(plan.Session) == "" {
+		return "absent", ""
 	}
-	out, err := exec.Command(tmuxPath, "list-panes", "-t", target, "-F", "#{pane_id}").Output()
+	if runner == nil {
+		runner = defaultTmuxRunner
+	}
+	target := "=" + strings.TrimSpace(plan.Session)
+	if _, err := runner(tmuxPath, "has-session", "-t", target); err != nil {
+		return "absent", ""
+	}
+	if prev != nil && prev.Backend != "" && prev.Backend != "tmux" {
+		return "degraded", fmt.Sprintf("manifest backend=%q does not match tmux session %q", prev.Backend, plan.Session)
+	}
+	out, err := runner(tmuxPath, "list-panes", "-t", target, "-F", "#{pane_id}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
 	if err != nil {
-		return false
+		return "degraded", "failed to inspect panes of existing session"
 	}
-	count := 0
-	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if strings.TrimSpace(ln) != "" {
-			count++
+	var lines []string
+	for _, ln := range strings.Split(strings.TrimSpace(out), "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			lines = append(lines, t)
 		}
 	}
-	return count == 3
+	if len(lines) != 3 {
+		return "degraded", fmt.Sprintf("expected 3 panes, found %d", len(lines))
+	}
+	expectedPaneByRole := map[string]string{}
+	if prev != nil {
+		for _, pm := range prev.Panes {
+			if isTmuxPaneID(pm.TmuxSession) {
+				expectedPaneByRole[pm.Role] = pm.TmuxSession
+			}
+		}
+	}
+	cliByRole := map[string]string{}
+	for _, p := range plan.Panes {
+		cliByRole[p.Role] = p.CLI
+	}
+	seenRoles := map[string]bool{}
+	var issues []string
+	for _, ln := range lines {
+		parts := strings.Split(ln, "|")
+		if len(parts) < 4 {
+			issues = append(issues, fmt.Sprintf("malformed pane metadata %q", ln))
+			continue
+		}
+		paneID := strings.TrimSpace(parts[0])
+		wmSess := strings.TrimSpace(parts[1])
+		wmRole := strings.TrimSpace(parts[2])
+		wmWT := strings.TrimSpace(parts[3])
+		if !isTmuxPaneID(paneID) {
+			issues = append(issues, fmt.Sprintf("invalid pane id %q", paneID))
+			continue
+		}
+		if wmSess != plan.Session {
+			issues = append(issues, fmt.Sprintf("pane %s watermark session=%q != %q", paneID, wmSess, plan.Session))
+			continue
+		}
+		if wmRole != "lead" && wmRole != "deputy_a" && wmRole != "deputy_b" {
+			issues = append(issues, fmt.Sprintf("pane %s unexpected role=%q", paneID, wmRole))
+			continue
+		}
+		if seenRoles[wmRole] {
+			issues = append(issues, fmt.Sprintf("duplicate role %q on pane %s", wmRole, paneID))
+			continue
+		}
+		seenRoles[wmRole] = true
+		if wmWT != "" && !sameWorktreePath(wmWT, plan.Worktree) {
+			issues = append(issues, fmt.Sprintf("role %s worktree=%q != %q", wmRole, wmWT, plan.Worktree))
+			continue
+		}
+		if expID := expectedPaneByRole[wmRole]; expID != "" && expID != paneID {
+			issues = append(issues, fmt.Sprintf("role %s pane_id=%s != manifest %s", wmRole, paneID, expID))
+			continue
+		}
+		probe := probeTmuxSeatWithDeps(tmuxPath, paneID, plan.Session, wmRole, cliByRole[wmRole], runner, lister)
+		if !isSeatLiveStatus(probe.Status) {
+			issues = append(issues, fmt.Sprintf("%s(%s): %s (%s)", wmRole, paneID, probe.Status, probe.Detail))
+		}
+	}
+	for _, role := range []string{"lead", "deputy_a", "deputy_b"} {
+		if !seenRoles[role] {
+			issues = append(issues, fmt.Sprintf("missing role %s", role))
+		}
+	}
+	if len(issues) > 0 {
+		return "degraded", strings.Join(issues, "; ")
+	}
+	return "live", ""
 }
 
-func applyContinueToPlan(stateDirOverride string, plan *trioPlan) (reusedLive bool) {
+func checkITerm2TabSinglePane(uuid string) error {
+	script := fmt.Sprintf(`tell application "iTerm2"
+	repeat with w in windows
+		repeat with t in tabs of w
+			repeat with s in sessions of t
+				if unique ID of s is "%s" then
+					if (count of sessions of t) > 1 then
+						error "ALREADY_SPLIT"
+					end if
+					return "OK"
+				end if
+			end repeat
+		end repeat
+	end repeat
+	error "SESSION_NOT_FOUND"
+end tell`, appleScriptEscape(uuid))
+	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	msg := strings.TrimSpace(string(out))
+	if strings.Contains(msg, "ALREADY_SPLIT") {
+		return errors.New("current iTerm2 tab already has multiple panes; press ⌘T to open a fresh empty tab and run 'tongtou trio' (or use --backend tmux)")
+	}
+	return fmt.Errorf("iTerm2 tab check failed (%s); try 'tongtou trio --backend tmux'", msg)
+}
+
+// prepareITermTmuxSeat reuses a verified live seat session under -c or creates a fresh
+// one when absent; it NEVER kills an existing tmux session that cannot be safely reused.
+func prepareITermTmuxSeat(tmuxPath, parentSession, subSess, worktree string, pane trioPanePlan, contMode, deferLaunch bool, runner tmuxExecFn, lister procListFn) (attachCmd string, created bool, err error) {
+	execFn := runner
+	if execFn == nil {
+		execFn = defaultTmuxRunner
+	}
+	if _, herr := execFn(tmuxPath, "has-session", "-t", "="+subSess); herr == nil {
+		probe := probeTmuxSeatWithDeps(tmuxPath, subSess, parentSession, pane.Role, pane.CLI, execFn, lister)
+		if contMode && isSeatLiveStatus(probe.Status) {
+			return tmuxPath + " attach-session -t =" + subSess, false, nil
+		}
+		return "", false, fmt.Errorf("ERR_SESSION_CONFLICT: existing tmux session %q cannot be safely reused (status=%s: %s); preserving live session — use a new --session or inspect/close %q manually", subSess, probe.Status, probe.Detail, subSess)
+	}
+	if perr := preparePerSeatQuotaTmux(tmuxPath, parentSession, subSess, worktree, pane, deferLaunch); perr != nil {
+		return "", false, perr
+	}
+	return tmuxPath + " attach-session -t =" + subSess, true, nil
+}
+
+func applyContinueToPlan(stateDirOverride string, plan *trioPlan) (bool, error) {
 	return applyContinueToPlanWithOpts(stateDirOverride, plan, trioContinueOpts{})
 }
 
 // applyContinueToPlanWithOpts rewrites all 3 seat launch commands to resume their last persisted sessions,
-// preserves explicit --session / CLI overrides, restores previous CLIs when unspecified, and reuses
-// genuinely live tmux sessions without crashing on duplicate session names or bare shells.
-func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts trioContinueOpts) (reusedLive bool) {
+// enforces worktree matching, restores previous CLIs when unspecified, and strictly verifies live tmux seats.
+func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts trioContinueOpts) (reusedLive bool, err error) {
 	var prev *trioSessionManifest
 	if opts.ExplicitSession {
-		if m, err := loadTrioManifestFromState(stateDirOverride, plan.Session); err == nil {
+		if m, lerr := loadTrioManifestFromState(stateDirOverride, plan.Session); lerr == nil {
+			if !sameWorktreePath(m.Worktree, plan.Worktree) {
+				return false, fmt.Errorf("ERR_WORKTREE_MISMATCH: session %q belongs to worktree %q, not current %q", m.Session, m.Worktree, plan.Worktree)
+			}
 			prev = &m
 		}
 	} else {
 		if m := findLatestWorktreeManifest(stateDirOverride, plan.Worktree); m != nil {
+			if !sameWorktreePath(m.Worktree, plan.Worktree) {
+				return false, fmt.Errorf("ERR_WORKTREE_MISMATCH: session %q belongs to worktree %q, not current %q", m.Session, m.Worktree, plan.Worktree)
+			}
 			prev = m
 			plan.Session = m.Session
 		}
@@ -103,7 +229,7 @@ func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts t
 			if !explicitRole[role] {
 				if pm, ok := prevByRole[role]; ok && strings.TrimSpace(pm.CLI) != "" {
 					cliName := strings.ToLower(strings.TrimSpace(pm.CLI))
-					if prov, cmdStr, instCmd, err := trioSeatCommand(cliName, plan.Session, role); err == nil {
+					if prov, cmdStr, instCmd, cerr := trioSeatCommand(cliName, plan.Session, role); cerr == nil {
 						binPath, berr := exec.LookPath(cliName)
 						plan.Panes[i].CLI = cliName
 						plan.Panes[i].Provider = prov
@@ -126,8 +252,12 @@ func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts t
 	tmuxBin := plan.TmuxPath
 	if tmuxBin != "" {
 		if plan.Backend == "tmux" {
-			if tmuxLive3PaneSession(tmuxBin, plan.Session) {
+			state, detail := inspectTmuxTrioSession(tmuxBin, *plan, prev, nil, nil)
+			switch state {
+			case "live":
 				reusedLive = true
+			case "degraded":
+				return false, fmt.Errorf("ERR_SESSION_DEGRADED: tmux session %q exists with degraded seats (%s); inspect/close it manually or pass a new --session", plan.Session, detail)
 			}
 		} else if plan.Backend == "iterm2" && len(plan.Panes) == 3 {
 			sA, sB := plan.Session+"-a", plan.Session+"-b"
@@ -157,7 +287,7 @@ func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts t
 		}
 		p.Command = prefix + busEnv + " " + formatShellArgs(p.CLI, cArgs)
 	}
-	return reusedLive
+	return reusedLive, nil
 }
 
 func sameWorktreePath(a, b string) bool {
@@ -287,7 +417,14 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 			var lastProbe seatLiveProbe
 			for time.Now().Before(startDeadline) {
 				lastProbe = probeTmuxSeat(tmuxPath, s.Session, s.ParentSession, s.Role, s.CLI)
-				if isSeatLiveStatus(lastProbe.Status) {
+				if lastProbe.Status == seatStatusAwaitingUser {
+					mu.Lock()
+					errs = append(errs, fmt.Sprintf("seat %s (%s): CLI %s awaits manual confirmation (%s)",
+						s.Role, s.Session, s.CLI, lastProbe.Detail))
+					mu.Unlock()
+					return
+				}
+				if isSeatBootedStatus(lastProbe.Status) {
 					return
 				}
 				time.Sleep(200 * time.Millisecond)

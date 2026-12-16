@@ -168,8 +168,8 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	if pastedContent != msg {
 		t.Fatalf("multiline structure not preserved: got %q, want %q", pastedContent, msg)
 	}
-	if len(pasteCalls) != 5 || pasteCalls[2][0] != "load-buffer" || pasteCalls[3][0] != "paste-buffer" || pasteCalls[3][1] != "-p" || pasteCalls[3][2] != "-d" || pasteCalls[4][0] != "send-keys" || pasteCalls[4][3] != "Enter" {
-		t.Fatalf("expected bracketed paste sequence, got %v", pasteCalls)
+	if len(pasteCalls) != 7 || pasteCalls[2][0] != "load-buffer" || pasteCalls[3][0] != "paste-buffer" || pasteCalls[3][1] != "-p" || pasteCalls[3][2] != "-d" || pasteCalls[3][6] != "%1" || pasteCalls[4][0] != "display-message" || pasteCalls[5][0] != "capture-pane" || pasteCalls[6][0] != "send-keys" || pasteCalls[6][2] != "%1" || pasteCalls[6][3] != "Enter" {
+		t.Fatalf("expected pinned bracketed paste + pre-Enter re-probe + Enter sequence, got %v", pasteCalls)
 	}
 
 	// 4. --reset-idle rejected when BUSY -> ERR_SEAT_BUSY
@@ -198,8 +198,8 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	if err := runTrioControlledSendWithOpts(sdir, sid, "deputy_b", "", true, readyCodexRunner); err != nil {
 		t.Fatalf("expected --reset-idle success on READY_IDLE codex, got %v", err)
 	}
-	if len(resetCalls) != 4 || resetCalls[2][len(resetCalls[2])-1] != "/new" || resetCalls[3][3] != "Enter" {
-		t.Fatalf("expected /new + Enter for codex reset-idle, got %v", resetCalls)
+	if len(resetCalls) != 6 || resetCalls[2][3] != "%2" || resetCalls[2][len(resetCalls[2])-1] != "/new" || resetCalls[3][0] != "display-message" || resetCalls[4][0] != "capture-pane" || resetCalls[5][2] != "%2" || resetCalls[5][3] != "Enter" {
+		t.Fatalf("expected pinned /new + pre-Enter re-probe + Enter for codex reset-idle, got %v", resetCalls)
 	}
 }
 
@@ -223,24 +223,42 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 	wt := t.TempDir()
 	sid := "tongtou-ghostty-live-01"
 
-	// Create a live 3-pane tmux session for Ghostty/tmux backend.
-	p0Raw, err := exec.Command(tmuxBin, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", sid, "-c", wt, "cat").CombinedOutput()
+	// Create a live 3-pane tmux session for Ghostty/tmux backend with real CLI-named processes & watermarks.
+	binDir := t.TempDir()
+	fakeCmd := func(name string) string {
+		p := filepath.Join(binDir, name)
+		if err := os.Symlink("/bin/cat", p); err != nil {
+			t.Fatalf("symlink %s: %v", name, err)
+		}
+		return "/bin/sh -c " + shellSingleQuote("printf '"+name+" ready\\n> '; exec "+shellSingleQuote(p))
+	}
+	p0Raw, err := exec.Command(tmuxBin, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", sid, "-c", wt, fakeCmd("claude")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("new-session: %v (%s)", err, p0Raw)
 	}
 	p0 := strings.TrimSpace(string(p0Raw))
-	p1Raw, err := exec.Command(tmuxBin, "split-window", "-h", "-P", "-F", "#{pane_id}", "-t", p0, "-c", wt, "cat").CombinedOutput()
+	p1Raw, err := exec.Command(tmuxBin, "split-window", "-h", "-P", "-F", "#{pane_id}", "-t", p0, "-c", wt, fakeCmd("gemini")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("split1: %v (%s)", err, p1Raw)
 	}
 	p1 := strings.TrimSpace(string(p1Raw))
-	p2Raw, err := exec.Command(tmuxBin, "split-window", "-v", "-P", "-F", "#{pane_id}", "-t", p1, "-c", wt, "cat").CombinedOutput()
+	p2Raw, err := exec.Command(tmuxBin, "split-window", "-v", "-P", "-F", "#{pane_id}", "-t", p1, "-c", wt, fakeCmd("qwen")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("split2: %v (%s)", err, p2Raw)
 	}
 	p2 := strings.TrimSpace(string(p2Raw))
+	for _, pair := range [][2]string{{p0, "claude ready"}, {p1, "gemini ready"}, {p2, "qwen ready"}} {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-t", pair[0]).Output()
+			if strings.Contains(string(out), pair[1]) {
+				break
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
 
-	// Persist manifest with custom CLIs (claude/gemini/qwen) to verify CLI restoration on -c.
+	// Persist manifest with custom CLIs (claude/gemini/qwen) and apply real pane watermarks.
 	prevPlan := trioPlan{
 		Session: sid, Backend: "tmux", Worktree: wt, TmuxInstalled: true, TmuxPath: tmuxBin,
 		IndependenceGrade: "cross_vendor_independent",
@@ -250,6 +268,7 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 			{Role: "deputy_b", CLI: "qwen", Provider: "qwen"},
 		},
 	}
+	configureTmuxTrioLayout(tmuxBin, prevPlan, [3]string{p0, p1, p2})
 	if err := saveTrioManifestWithState(sdir, prevPlan, map[string]string{"lead": p0, "deputy_a": p1, "deputy_b": p2}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,9 +278,9 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reused := applyContinueToPlanWithOpts(sdir, &plan1, trioContinueOpts{})
-	if !reused {
-		t.Fatal("expected reusedLive=true for live 3-pane Ghostty/tmux session")
+	reused, cerr1 := applyContinueToPlanWithOpts(sdir, &plan1, trioContinueOpts{})
+	if cerr1 != nil || !reused {
+		t.Fatalf("expected reusedLive=true for live 3-pane Ghostty/tmux session, got reused=%v err=%v", reused, cerr1)
 	}
 	if plan1.Session != sid || plan1.Panes[0].CLI != "claude" || plan1.Panes[1].CLI != "gemini" || plan1.Panes[2].CLI != "qwen" {
 		t.Fatalf("expected restored session & CLIs, got session=%s panes=%+v", plan1.Session, plan1.Panes)
@@ -272,9 +291,9 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reused2 := applyContinueToPlanWithOpts(sdir, &plan2, trioContinueOpts{ExplicitSession: true})
-	if reused2 || plan2.Session != "tongtou-explicit-99" {
-		t.Fatalf("explicit --session was overwritten or wrongly reused: reused=%v session=%s", reused2, plan2.Session)
+	reused2, cerr2 := applyContinueToPlanWithOpts(sdir, &plan2, trioContinueOpts{ExplicitSession: true})
+	if cerr2 != nil || reused2 || plan2.Session != "tongtou-explicit-99" {
+		t.Fatalf("explicit --session was overwritten or wrongly reused: reused=%v err=%v session=%s", reused2, cerr2, plan2.Session)
 	}
 
 	// 3. iTerm2 smart reuse must NOT set reusedLive=true if a deputy sub-session is bare zsh (SHELL_ONLY).
@@ -293,8 +312,8 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
 		},
 	}
-	if applyContinueToPlanWithOpts(sdir, &planITerm, trioContinueOpts{ExplicitSession: true}) {
-		t.Fatal("iTerm2 smart reuse must NOT reuse SHELL_ONLY sub-sessions")
+	if reusedITerm, errITerm := applyContinueToPlanWithOpts(sdir, &planITerm, trioContinueOpts{ExplicitSession: true}); errITerm != nil || reusedITerm {
+		t.Fatalf("iTerm2 smart reuse must NOT reuse SHELL_ONLY sub-sessions: reused=%v err=%v", reusedITerm, errITerm)
 	}
 }
 

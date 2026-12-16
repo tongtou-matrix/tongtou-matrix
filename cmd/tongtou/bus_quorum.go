@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
@@ -21,18 +22,28 @@ var (
 	validBusSHA16Re   = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	validBusCursorRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`)
 	summaryVerdictRe  = regexp.MustCompile(`(?i)\bverdict\s*[:=]\s*(ACCEPT|CONTEST)\b`)
-	summaryBlockersRe = regexp.MustCompile(`(?i)\bblockers\s*[:=]\s*([0-9]+)\b`)
+	summaryBlockersRe = regexp.MustCompile(`(?i)\bblockers\s*[:=]\s*([+-]?[0-9]+)\b`)
 	summarySHA16Re    = regexp.MustCompile(`(?i)\bsha256_16\s*[:=]\s*([0-9a-f]{16})\b`)
+	seatProviderHints = map[string]string{
+		"agy": "google", "gemini": "google", "grok": "xai",
+		"codex": "openai", "openai": "openai", "gpt": "openai",
+		"claude": "anthropic", "blade": "anthropic", "anthropic": "anthropic",
+		"qwen": "qwen", "kimi": "kimi", "deepseek": "deepseek",
+	}
 )
 
 type busRecord struct {
-	Seq      int               `json:"seq"`
-	Envelope protocol.Envelope `json:"envelope"`
-	TaskID   string            `json:"task_id,omitempty"`
-	Verdict  string            `json:"verdict,omitempty"`
-	Blockers *int              `json:"blockers,omitempty"`
-	SHA16    string            `json:"sha256_16,omitempty"`
-	Provider string            `json:"provider,omitempty"`
+	Seq               int               `json:"seq"`
+	Envelope          protocol.Envelope `json:"envelope"`
+	TaskID            string            `json:"task_id,omitempty"`
+	Verdict           string            `json:"verdict,omitempty"`
+	Blockers          *int              `json:"blockers,omitempty"`
+	SHA16             string            `json:"sha256_16,omitempty"`
+	Provider          string            `json:"provider,omitempty"`
+	VotesChecked      bool              `json:"votes_checked,omitempty"`
+	ConsensusVerified bool              `json:"consensus_verified,omitempty"`
+	Voters            []string          `json:"voters,omitempty"`
+	VoteSeqs          map[string]int    `json:"vote_seqs,omitempty"`
 }
 
 type busVoteSummary struct {
@@ -54,20 +65,21 @@ type busStatusSummary struct {
 }
 
 type busQuorumEval struct {
-	VotesChecked      bool     `json:"votes_checked"`
-	ConsensusVerified bool     `json:"consensus_verified"`
-	MissingVoters     []string `json:"missing_voters"`
-	ContestingVoters  []string `json:"contesting_voters"`
-	StaleVoters       []string `json:"stale_voters,omitempty"`
-	Providers         []string `json:"providers,omitempty"`
+	VotesChecked      bool           `json:"votes_checked"`
+	ConsensusVerified bool           `json:"consensus_verified"`
+	MissingVoters     []string       `json:"missing_voters"`
+	ContestingVoters  []string       `json:"contesting_voters"`
+	StaleVoters       []string       `json:"stale_voters,omitempty"`
+	Voters            []string       `json:"voters,omitempty"`
+	VoteSeqs          map[string]int `json:"vote_seqs,omitempty"`
+	Providers         []string       `json:"providers,omitempty"`
 }
 
 func normalizeBusRecipient(to string) string {
-	t := strings.TrimSpace(to)
-	if t == "" || strings.EqualFold(t, "all") {
-		return "*"
+	if t := strings.TrimSpace(to); t != "" && !strings.EqualFold(t, "all") {
+		return t
 	}
-	return t
+	return "*"
 }
 
 func parseSeatCSV(raw string) []string {
@@ -82,100 +94,99 @@ func parseSeatCSV(raw string) []string {
 	return out
 }
 
-func hasBusControlChar(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
+func parseKindCSV(raw string) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range parseSeatCSV(raw) {
+		out[strings.ToLower(p)] = true
 	}
-	return false
+	return out
 }
 
+func isAllowedWaitKind(kind string, allowed map[string]bool, multiReply bool) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if len(allowed) > 0 {
+		return allowed[k]
+	}
+	return !multiReply || k == "critique" || k == "vote" || k == "proposal" || k == "verdict" || k == "reply"
+}
+
+func hasBusControlChar(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
+
 func normalizeBusVerdict(raw string) (string, error) {
-	v := strings.ToUpper(strings.TrimSpace(raw))
-	if v == "" || v == "ACCEPT" || v == "CONTEST" {
+	if v := strings.ToUpper(strings.TrimSpace(raw)); v == "" || v == "ACCEPT" || v == "CONTEST" {
 		return v, nil
 	}
 	return "", fmt.Errorf("invalid --verdict %q (must be ACCEPT or CONTEST)", raw)
 }
 
 func normalizeBusSHA16(raw string) (string, error) {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" || validBusSHA16Re.MatchString(s) {
+	if s := strings.ToLower(strings.TrimSpace(raw)); s == "" || validBusSHA16Re.MatchString(s) {
 		return s, nil
 	}
 	return "", fmt.Errorf("invalid --sha16 %q (must be 16 hex characters)", raw)
 }
 
-func inferSeatProvider(stateDir, session, seat, explicit string) string {
-	if p := strings.ToLower(strings.TrimSpace(explicit)); p != "" {
-		return p
-	}
-	s := strings.ToLower(strings.TrimSpace(seat))
+func resolveVerifiedSeatProvider(stateDir, session, seat, explicit string) (provider string, conflict, fromManifest bool) {
+	exp, s := strings.ToLower(strings.TrimSpace(explicit)), strings.ToLower(strings.TrimSpace(seat))
 	if session != "" {
 		if m, err := loadTrioManifestFromState(stateDir, session); err == nil {
 			for _, pane := range m.Panes {
-				if strings.EqualFold(pane.Role, s) || strings.EqualFold(pane.CLI, s) {
-					if prov := strings.ToLower(strings.TrimSpace(pane.Provider)); prov != "" {
-						return prov
-					}
+				if (strings.EqualFold(pane.Role, s) || strings.EqualFold(pane.CLI, s)) && strings.TrimSpace(pane.Provider) != "" {
+					mProv := strings.ToLower(strings.TrimSpace(pane.Provider))
+					return mProv, exp != "" && exp != mProv, true
 				}
 			}
 		}
 	}
-	switch {
-	case s == "agy" || s == "gemini" || strings.HasPrefix(s, "gemini"):
-		return "google"
-	case s == "grok" || strings.HasPrefix(s, "grok"):
-		return "xai"
-	case s == "codex" || s == "openai" || strings.HasPrefix(s, "gpt"):
-		return "openai"
-	case s == "claude" || s == "blade" || s == "anthropic":
-		return "anthropic"
-	case s == "qwen" || strings.HasPrefix(s, "qwen"):
-		return "qwen"
-	case s == "kimi" || strings.HasPrefix(s, "kimi"):
-		return "kimi"
-	case s == "deepseek" || strings.HasPrefix(s, "deepseek"):
-		return "deepseek"
-	default:
-		return ""
+	if exp != "" {
+		return exp, false, false
 	}
+	for prefix, p := range seatProviderHints {
+		if s == prefix || strings.HasPrefix(s, prefix) {
+			return p, false, false
+		}
+	}
+	return "", false, false
+}
+
+func inferSeatProvider(stateDir, session, seat, explicit string) string {
+	prov, _, _ := resolveVerifiedSeatProvider(stateDir, session, seat, explicit)
+	return prov
 }
 
 func busRecordMatchesTask(rec busRecord, taskID string) bool {
-	return taskID == "" || rec.TaskID == taskID || rec.Envelope.TaskID == taskID
+	return taskID == "" || rec.TaskID == taskID
 }
+func isVoteRecord(rec busRecord) bool { return rec.Envelope.Kind == "vote" }
 
-func isVoteRecord(rec busRecord) bool {
-	return rec.Envelope.Kind == "vote" || strings.TrimSpace(rec.Verdict) != ""
-}
-
-func extractRecordVoteMeta(rec busRecord) (verdict string, blockers int, hasBlockers bool, sha16 string) {
-	verdict = strings.ToUpper(strings.TrimSpace(rec.Verdict))
-	if rec.Blockers != nil {
+func extractStructuredVote(rec busRecord) (verdict string, blockers int, hasBlockers bool, sha16, conflict string) {
+	if !isVoteRecord(rec) {
+		return "", 0, false, "", "non-vote record"
+	}
+	if v := strings.ToUpper(strings.TrimSpace(rec.Verdict)); v == "ACCEPT" || v == "CONTEST" {
+		verdict = v
+	}
+	if rec.Blockers != nil && *rec.Blockers >= 0 {
 		blockers, hasBlockers = *rec.Blockers, true
 	}
 	sha16 = strings.ToLower(strings.TrimSpace(rec.SHA16))
 	sum := rec.Envelope.Summary
-	if verdict == "" {
-		if m := summaryVerdictRe.FindStringSubmatch(sum); len(m) == 2 {
-			verdict = strings.ToUpper(m[1])
+	for _, m := range summaryVerdictRe.FindAllStringSubmatch(sum, -1) {
+		if verdict != "" && strings.ToUpper(m[1]) != verdict {
+			conflict = "conflicting verdict in summary"
 		}
 	}
-	if !hasBlockers {
-		if m := summaryBlockersRe.FindStringSubmatch(sum); len(m) == 2 {
-			if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 {
-				blockers, hasBlockers = n, true
-			}
+	for _, m := range summaryBlockersRe.FindAllStringSubmatch(sum, -1) {
+		if n, err := strconv.Atoi(m[1]); err != nil || n < 0 || (hasBlockers && n != blockers) {
+			conflict = "conflicting blockers in summary"
 		}
 	}
-	if sha16 == "" {
-		if m := summarySHA16Re.FindStringSubmatch(sum); len(m) == 2 {
-			sha16 = strings.ToLower(m[1])
+	for _, m := range summarySHA16Re.FindAllStringSubmatch(sum, -1) {
+		if sha16 != "" && strings.ToLower(m[1]) != sha16 {
+			conflict = "conflicting sha256_16 in summary"
 		}
 	}
-	return verdict, blockers, hasBlockers, sha16
+	return verdict, blockers, hasBlockers, sha16, conflict
 }
 
 func resolveBusCursorFile(busPath, cursorName string) (string, error) {
@@ -186,36 +197,48 @@ func resolveBusCursorFile(busPath, cursorName string) (string, error) {
 	return strings.TrimSuffix(busPath, ".jsonl") + ".cursor." + name, nil
 }
 
+func busCursorLockPath(cursorPath string) string {
+	dir, base := filepath.Dir(cursorPath), filepath.Base(cursorPath)
+	if session, name, ok := strings.Cut(base, ".cursor."); ok && session != "" && name != "" {
+		return filepath.Join(dir, "cursor-"+session+"-"+name+".lock")
+	}
+	return cursorPath + ".lock"
+}
+
 func readBusCursor(cursorPath string) (int, bool, error) {
 	raw, err := os.ReadFile(cursorPath)
-	if os.IsNotExist(err) {
-		return 0, false, nil
-	}
 	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, false, nil
+		}
 		return 0, false, err
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || n < 0 {
-		return 0, false, fmt.Errorf("corrupt bus cursor file: %s", filepath.Base(cursorPath))
+	if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && n >= 0 {
+		return n, true, nil
 	}
-	return n, true, nil
+	return 0, false, fmt.Errorf("corrupt bus cursor file: %s", filepath.Base(cursorPath))
 }
 
-func writeBusCursor(cursorPath string, seq int) error {
-	tmp := cursorPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(seq)+"\n"), 0o600); err != nil {
-		return err
+func saveBusCursor(cursorPath string, newSeq int) (int, error) {
+	unlock, err := acquireFileLock(busCursorLockPath(cursorPath), 5*time.Second)
+	if err != nil {
+		return 0, err
 	}
-	return os.Rename(tmp, cursorPath)
+	defer unlock()
+	curSeq, ok, err := readBusCursor(cursorPath)
+	if err != nil {
+		return 0, err
+	}
+	if ok && curSeq > newSeq {
+		newSeq = curSeq
+	}
+	return newSeq, writeAtomicFile(cursorPath, []byte(strconv.Itoa(newSeq)+"\n"))
 }
 
-func evaluateBusSealQuorum(recs []busRecord, sha16 string, requiredVoters []string, requireCrossVendor bool, stateDir, session string) (busQuorumEval, error) {
+func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoters []string, requireCrossVendor bool, stateDir, session string) (busQuorumEval, error) {
 	eval := busQuorumEval{
-		VotesChecked:     len(requiredVoters) > 0,
-		MissingVoters:    []string{},
-		ContestingVoters: []string{},
-		StaleVoters:      []string{},
-		Providers:        []string{},
+		VotesChecked: len(requiredVoters) > 0, MissingVoters: []string{}, ContestingVoters: []string{},
+		StaleVoters: []string{}, Voters: []string{}, VoteSeqs: map[string]int{}, Providers: []string{},
 	}
 	if len(requiredVoters) == 0 {
 		if requireCrossVendor {
@@ -225,32 +248,33 @@ func evaluateBusSealQuorum(recs []busRecord, sha16 string, requiredVoters []stri
 	}
 	latestBySeat := map[string]busRecord{}
 	for _, r := range recs {
-		if !isVoteRecord(r) {
-			continue
-		}
-		if prev, ok := latestBySeat[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
-			latestBySeat[r.Envelope.FromSeat] = r
+		if isVoteRecord(r) && busRecordMatchesTask(r, taskID) {
+			if prev, ok := latestBySeat[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
+				latestBySeat[r.Envelope.FromSeat] = r
+			}
 		}
 	}
 	providerSet := map[string]bool{}
-	var unknownProviders []string
+	var unknownProviders, conflictProviders []string
 	for _, seat := range requiredVoters {
 		rec, ok := latestBySeat[seat]
 		if !ok {
 			eval.MissingVoters = append(eval.MissingVoters, seat)
 			continue
 		}
-		verdict, blockers, hasBlockers, voteSHA := extractRecordVoteMeta(rec)
+		verdict, blockers, hasBlockers, voteSHA, conflict := extractStructuredVote(rec)
 		if voteSHA != sha16 {
-			eval.StaleVoters = append(eval.StaleVoters, seat)
-			eval.MissingVoters = append(eval.MissingVoters, seat)
+			eval.StaleVoters, eval.MissingVoters = append(eval.StaleVoters, seat), append(eval.MissingVoters, seat)
 			continue
 		}
-		if verdict != "ACCEPT" || !hasBlockers || blockers > 0 {
+		if conflict != "" || verdict != "ACCEPT" || !hasBlockers || blockers != 0 {
 			eval.ContestingVoters = append(eval.ContestingVoters, seat)
 			continue
 		}
-		if prov := inferSeatProvider(stateDir, session, seat, rec.Provider); prov != "" {
+		eval.Voters, eval.VoteSeqs[seat] = append(eval.Voters, seat), rec.Seq
+		if prov, pConflict, _ := resolveVerifiedSeatProvider(stateDir, session, seat, rec.Provider); pConflict {
+			conflictProviders = append(conflictProviders, seat)
+		} else if prov != "" {
 			providerSet[prov] = true
 		} else {
 			unknownProviders = append(unknownProviders, seat)
@@ -261,54 +285,42 @@ func evaluateBusSealQuorum(recs []busRecord, sha16 string, requiredVoters []stri
 	}
 	sort.Strings(eval.Providers)
 	if len(eval.MissingVoters) > 0 || len(eval.ContestingVoters) > 0 {
-		var parts []string
-		if len(eval.MissingVoters) > 0 {
-			parts = append(parts, fmt.Sprintf("missing=%v", eval.MissingVoters))
-		}
-		if len(eval.StaleVoters) > 0 {
-			parts = append(parts, fmt.Sprintf("stale_sha16=%v", eval.StaleVoters))
-		}
-		if len(eval.ContestingVoters) > 0 {
-			parts = append(parts, fmt.Sprintf("contesting=%v", eval.ContestingVoters))
-		}
-		return eval, fmt.Errorf("ERR_QUORUM_UNMET: unanimous ACCEPT (blockers=0, sha256_16=%s) not met (%s)", sha16, strings.Join(parts, ", "))
+		return eval, fmt.Errorf("ERR_QUORUM_UNMET: unanimous ACCEPT (blockers=0, sha256_16=%s) not met (missing=%v, stale_sha16=%v, contesting=%v)", sha16, eval.MissingVoters, eval.StaleVoters, eval.ContestingVoters)
 	}
-	if requireCrossVendor {
-		if len(unknownProviders) > 0 {
-			return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: unknown provider for voter(s) %v", unknownProviders)
-		}
-		if len(eval.Providers) < 2 {
-			return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: need >=2 distinct voter providers, got %v", eval.Providers)
-		}
+	if len(conflictProviders) > 0 {
+		return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: provider mismatch with session manifest for voter(s) %v", conflictProviders)
+	}
+	if requireCrossVendor && (len(unknownProviders) > 0 || len(eval.Providers) < 2) {
+		return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: need >=2 distinct known voter providers (got=%v unknown=%v)", eval.Providers, unknownProviders)
 	}
 	eval.ConsensusVerified = true
 	return eval, nil
 }
 
 func summarizeBusStatus(recs []busRecord, maxSeq int) busStatusSummary {
-	seats := map[string]bool{}
-	votes := map[string]busVoteSummary{}
-	latestSHA := ""
+	seats, votes, latestSHA := map[string]bool{}, map[string]busVoteSummary{}, ""
 	for _, r := range recs {
 		seats[r.Envelope.FromSeat] = true
-		verdict, blockers, hasBlockers, sha16 := extractRecordVoteMeta(r)
+		if s := strings.ToLower(strings.TrimSpace(r.SHA16)); s != "" {
+			latestSHA = s
+		}
+		if !isVoteRecord(r) {
+			continue
+		}
+		verdict, blockers, hasBlockers, sha16, conflict := extractStructuredVote(r)
 		if sha16 != "" {
 			latestSHA = sha16
 		}
-		if isVoteRecord(r) {
-			b := blockers
-			if !hasBlockers {
-				b = -1
-			}
-			if verdict == "" {
-				verdict = "UNPARSED"
-			}
-			if prev, ok := votes[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
-				votes[r.Envelope.FromSeat] = busVoteSummary{
-					Seat: r.Envelope.FromSeat, Seq: r.Seq, Verdict: verdict,
-					Blockers: b, SHA16: sha16, Provider: r.Provider,
-				}
-			}
+		if !hasBlockers {
+			blockers = -1
+		}
+		if conflict != "" {
+			verdict = "CONFLICTING"
+		} else if verdict == "" {
+			verdict = "UNPARSED"
+		}
+		if prev, ok := votes[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
+			votes[r.Envelope.FromSeat] = busVoteSummary{Seat: r.Envelope.FromSeat, Seq: r.Seq, Verdict: verdict, Blockers: blockers, SHA16: sha16, Provider: r.Provider}
 		}
 	}
 	sortedVoters := make([]string, 0, len(votes))
@@ -316,23 +328,16 @@ func summarizeBusStatus(recs []busRecord, maxSeq int) busStatusSummary {
 		sortedVoters = append(sortedVoters, s)
 	}
 	sort.Strings(sortedVoters)
-	return busStatusSummary{
-		Messages: len(recs), LatestSeq: maxSeq, ActiveSeats: len(seats),
-		LatestSHA16: latestSHA, LatestVotes: votes, SortedVoters: sortedVoters,
-	}
+	return busStatusSummary{Messages: len(recs), LatestSeq: maxSeq, ActiveSeats: len(seats), LatestSHA16: latestSHA, LatestVotes: votes, SortedVoters: sortedVoters}
 }
 
 func runBusSeal(rest []string) error {
 	fs := flag.NewFlagSet("bus seal", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("state-dir", "", "private state dir")
-	session := fs.String("session", "", "bus session ID")
-	from := fs.String("from", "lead", "chair seat")
-	file := fs.String("file", "", "synthesis markdown file")
-	broadcast := fs.Bool("broadcast", false, "broadcast verdict envelope on bus")
-	requireVotes := fs.String("require-votes", "", "comma-separated voter seats")
-	requireCrossVendor := fs.Bool("require-cross-vendor", false, "require >=2 distinct voter providers")
-	asJSON := fs.Bool("json", false, "JSON output")
+	dir, session, from := fs.String("state-dir", "", ""), fs.String("session", "", ""), fs.String("from", "lead", "")
+	file, taskID := fs.String("file", "", ""), fs.String("task-id", "", "")
+	broadcast, requireVotes := fs.Bool("broadcast", false, ""), fs.String("require-votes", "", "")
+	requireCrossVendor, asJSON := fs.Bool("require-cross-vendor", false, ""), fs.Bool("json", false, "")
 	if fs.Parse(rest) != nil || fs.NArg() != 0 || *file == "" {
 		return errors.New(busUsage)
 	}
@@ -349,66 +354,67 @@ func runBusSeal(rest []string) error {
 	}
 	eval := busQuorumEval{
 		MissingVoters: []string{}, ContestingVoters: []string{},
-		StaleVoters: []string{}, Providers: []string{},
+		StaleVoters: []string{}, Voters: []string{}, VoteSeqs: map[string]int{}, Providers: []string{},
 	}
-	emitJSON := func() {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"digest_sha256_16": sha16, "sha256_16": sha16,
-			"declared_path": "/tongtou/verdict/bus-verdict.md",
-			"evasions":      evasions, "evasions_count": len(evasions), "clean": len(evasions) == 0,
+	emitJSON := func() error {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"digest_sha256_16": sha16, "sha256_16": sha16, "declared_path": "/tongtou/verdict/bus-verdict.md",
+			"evasions": evasions, "evasions_count": len(evasions), "clean": len(evasions) == 0,
 			"votes_checked": eval.VotesChecked, "consensus_verified": eval.ConsensusVerified,
 			"missing_voters": eval.MissingVoters, "contesting_voters": eval.ContestingVoters,
-			"stale_voters": eval.StaleVoters, "providers": eval.Providers,
+			"stale_voters": eval.StaleVoters, "voters": eval.Voters, "vote_seqs": eval.VoteSeqs, "providers": eval.Providers,
 		})
 	}
-	if len(evasions) > 0 {
+	failOut := func(e error) error {
 		if *asJSON {
-			emitJSON()
+			_ = emitJSON()
 		}
-		return fmt.Errorf("ERR_EVASION_DETECTED: synthesis contains %d evasion phrase(s): %s", len(evasions), strings.Join(evasions, ", "))
+		return e
 	}
-	requiredVoters := parseSeatCSV(*requireVotes)
-	if len(requiredVoters) > 0 || *requireCrossVendor {
-		var recs []busRecord
-		sid := resolveBusSessionID(*session)
-		if len(requiredVoters) > 0 {
-			busPath, berr := resolveBusFile(*dir, *session)
-			if berr != nil {
-				return berr
-			}
-			recs, _, berr = readBusRecords(busPath, "", 0)
-			if berr != nil {
-				return berr
-			}
-		}
-		var qerr error
-		eval, qerr = evaluateBusSealQuorum(recs, sha16, requiredVoters, *requireCrossVendor, *dir, sid)
-		if qerr != nil {
-			if *asJSON {
-				emitJSON()
-			}
-			return qerr
-		}
+	if len(evasions) > 0 {
+		return failOut(fmt.Errorf("ERR_EVASION_DETECTED: synthesis contains %d evasion phrase(s): %s", len(evasions), strings.Join(evasions, ", ")))
 	}
-	if *broadcast {
+	requiredVoters, tid := parseSeatCSV(*requireVotes), strings.TrimSpace(*taskID)
+	if len(requiredVoters) == 0 && *requireCrossVendor {
+		return failOut(errors.New("ERR_QUORUM_UNMET: --require-cross-vendor requires --require-votes"))
+	}
+	if len(requiredVoters) > 0 || *broadcast {
 		busPath, berr := resolveBusFile(*dir, *session)
 		if berr != nil {
 			return berr
 		}
 		sid := resolveBusSessionID(*session)
-		env, ok := mintBusEnvelope(sid, "verdict", strings.TrimSpace(*from), "*", "verdict", "sha256_16="+sha16+" "+raw)
-		if !ok {
-			return errors.New("verdict envelope rejected by pkg/protocol validation")
+		unlock, lerr := acquireBusLock(busPath)
+		if lerr != nil {
+			return lerr
 		}
-		if _, aerr := appendBusRecord(busPath, busRecord{
-			Envelope: env, SHA16: sha16, Provider: inferSeatProvider(*dir, sid, strings.TrimSpace(*from), ""),
-		}); aerr != nil {
-			return fmt.Errorf("failed to broadcast sealed verdict: %w", aerr)
+		defer unlock()
+		recs, maxSeq, rerr := readBusRecordsStrict(busPath, "", 0)
+		if rerr != nil {
+			return rerr
+		}
+		if len(requiredVoters) > 0 {
+			if eval, err = evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, *dir, sid); err != nil {
+				return failOut(err)
+			}
+		}
+		if *broadcast {
+			receipt := fmt.Sprintf("sha256_16=%s votes_checked=%t consensus_verified=%t voters=%v vote_seqs=%v %s",
+				sha16, eval.VotesChecked, eval.ConsensusVerified, eval.Voters, eval.VoteSeqs, raw)
+			env, ok := mintBusEnvelope(sid, "verdict", strings.TrimSpace(*from), "*", "verdict", receipt)
+			if !ok {
+				return errors.New("verdict envelope rejected by pkg/protocol validation")
+			}
+			if _, aerr := appendBusRecordLocked(busPath, maxSeq, busRecord{
+				Envelope: env, TaskID: tid, SHA16: sha16, Provider: inferSeatProvider(*dir, sid, strings.TrimSpace(*from), ""),
+				VotesChecked: eval.VotesChecked, ConsensusVerified: eval.ConsensusVerified, Voters: eval.Voters, VoteSeqs: eval.VoteSeqs,
+			}); aerr != nil {
+				return fmt.Errorf("failed to broadcast sealed verdict: %w", aerr)
+			}
 		}
 	}
 	if *asJSON {
-		emitJSON()
-		return nil
+		return emitJSON()
 	}
 	fmt.Fprintf(os.Stdout, "digest_sha256_16=%s evasions_count=%d votes_checked=%t consensus_verified=%t missing_voters=%v contesting_voters=%v (declared_path=/tongtou/verdict/bus-verdict.md)\n",
 		sha16, len(evasions), eval.VotesChecked, eval.ConsensusVerified, eval.MissingVoters, eval.ContestingVoters)
@@ -420,37 +426,37 @@ func resolveWaitStartAfter(busPath, cursorPath string, after int, afterSet, from
 		return after, nil
 	}
 	if cursorPath != "" {
-		saved, ok, err := readBusCursor(cursorPath)
+		unlock, err := acquireFileLockShared(busCursorLockPath(cursorPath), 5*time.Second)
 		if err != nil {
 			return 0, err
 		}
-		if ok {
-			return saved, nil
+		saved, ok, rerr := readBusCursor(cursorPath)
+		unlock()
+		if rerr != nil || ok {
+			return saved, rerr
 		}
 	}
-	if fromTail {
-		_, curMax, err := readBusRecords(busPath, "", 0)
-		return curMax, err
+	if !fromTail {
+		return 0, nil
 	}
-	return 0, nil
+	_, curMax, err := readBusRecords(busPath, "", 0)
+	return curMax, err
 }
 
-func evalMultiSeatWait(recs []busRecord, required []string, recipientFilter, taskID string) (matched []busRecord, received, missing []string) {
+func evalMultiSeatWait(recs []busRecord, required []string, recipientFilter, taskID string, allowedKinds map[string]bool) (matched []busRecord, received, missing []string) {
 	reqSet, seen := map[string]bool{}, map[string]bool{}
 	for _, s := range required {
 		reqSet[s] = true
 	}
 	for _, r := range recs {
-		if !busRecordMatchesTask(r, taskID) {
+		if !busRecordMatchesTask(r, taskID) || !isAllowedWaitKind(r.Envelope.Kind, allowedKinds, true) || !reqSet[r.Envelope.FromSeat] {
 			continue
 		}
-		if recipientFilter != "" && r.Envelope.ToSeat != "*" && r.Envelope.ToSeat != recipientFilter {
+		if (recipientFilter == "*" && r.Envelope.ToSeat != "*") || (recipientFilter != "" && recipientFilter != "*" && r.Envelope.ToSeat != "*" && r.Envelope.ToSeat != recipientFilter) {
 			continue
 		}
-		if reqSet[r.Envelope.FromSeat] {
-			seen[r.Envelope.FromSeat] = true
-			matched = append(matched, r)
-		}
+		seen[r.Envelope.FromSeat] = true
+		matched = append(matched, r)
 	}
 	for _, s := range required {
 		if seen[s] {
@@ -459,15 +465,13 @@ func evalMultiSeatWait(recs []busRecord, required []string, recipientFilter, tas
 			missing = append(missing, s)
 		}
 	}
-	return matched, received, missing
+	return
 }
 
 func runBusStatus(rest []string) error {
 	fs := flag.NewFlagSet("bus status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("state-dir", "", "private state dir")
-	session := fs.String("session", "", "bus session ID")
-	asJSON := fs.Bool("json", false, "JSON output")
+	dir, session, asJSON := fs.String("state-dir", "", ""), fs.String("session", "", ""), fs.Bool("json", false, "")
 	if fs.Parse(rest) != nil || fs.NArg() != 0 {
 		return errors.New(busUsage)
 	}
@@ -483,15 +487,13 @@ func runBusStatus(rest []string) error {
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(st)
 	}
-	shaLabel := st.LatestSHA16
-	if shaLabel == "" {
-		shaLabel = "none"
+	if st.LatestSHA16 == "" {
+		st.LatestSHA16 = "none"
 	}
-	fmt.Fprintf(os.Stdout, "Bus messages: %d (latest_seq: %d, active seats: %d, latest_sha256_16: %s)\n", st.Messages, st.LatestSeq, st.ActiveSeats, shaLabel)
+	fmt.Fprintf(os.Stdout, "Bus messages: %d (latest_seq: %d, active seats: %d, latest_sha256_16: %s)\n", st.Messages, st.LatestSeq, st.ActiveSeats, st.LatestSHA16)
 	for _, seat := range st.SortedVoters {
 		v := st.LatestVotes[seat]
-		fmt.Fprintf(os.Stdout, "  vote %s: verdict=%s blockers=%d sha256_16=%s provider=%s (seq=#%d)\n",
-			v.Seat, v.Verdict, v.Blockers, v.SHA16, v.Provider, v.Seq)
+		fmt.Fprintf(os.Stdout, "  vote %s: verdict=%s blockers=%d sha256_16=%s provider=%s (seq=#%d)\n", v.Seat, v.Verdict, v.Blockers, v.SHA16, v.Provider, v.Seq)
 	}
 	return nil
 }

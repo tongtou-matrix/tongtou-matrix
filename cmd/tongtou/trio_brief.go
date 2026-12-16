@@ -138,30 +138,21 @@ func loadTrioManifest(session string) (trioSessionManifest, string, error) {
 	return m, p, err
 }
 
-// runTrioVerifyLive performs a zero-token (<30ms) post-split live check of all 3 seats
-// and prints a clean, zero-jargon readiness & division-of-labor table.
-func runTrioVerifyLive(session string, asJSON bool) error {
-	return runTrioVerifyLiveWithState("", session, asJSON)
+type trioSeatCheck struct {
+	Role       string `json:"role"`
+	PositionZH string `json:"position_zh"`
+	CLI        string `json:"cli"`
+	ModeBadge  string `json:"mode_badge"`
+	Session    string `json:"tmux_session,omitempty"`
+	DutyZH     string `json:"duty_zh"`
+	Status     string `json:"status"`
+	Detail     string `json:"detail,omitempty"`
 }
 
-func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) error {
-	m, err := loadTrioManifestFromState(stateDirOverride, session)
-	if err != nil {
-		return err
-	}
+func verifyTrioManifestSeats(m trioSessionManifest, runner tmuxExecFn, lister procListFn) ([]trioSeatCheck, bool) {
 	tmuxBin := m.TmuxPath
 	if tmuxBin == "" {
 		tmuxBin, _ = exec.LookPath("tmux")
-	}
-	type seatCheck struct {
-		Role       string `json:"role"`
-		PositionZH string `json:"position_zh"`
-		CLI        string `json:"cli"`
-		ModeBadge  string `json:"mode_badge"`
-		Session    string `json:"tmux_session,omitempty"`
-		DutyZH     string `json:"duty_zh"`
-		Status     string `json:"status"`
-		Detail     string `json:"detail,omitempty"`
 	}
 	byRole := make(map[string]trioPaneManifest, len(m.Panes))
 	for _, p := range m.Panes {
@@ -185,22 +176,22 @@ func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) e
 		}
 	}
 
-	checks := make([]seatCheck, 0, len(ordered))
+	checks := make([]trioSeatCheck, 0, len(ordered))
 	allOK := true
 	for _, p := range ordered {
-		st := seatStatusReadyIdle
+		st := seatStatusDirectUnverified
 		detail := ""
 		if p.CLI == "" {
 			st = seatStatusOffline
 			detail = "missing seat in manifest"
 			allOK = false
 		} else if p.TmuxSession != "" {
-			if tmuxBin == "" {
+			if tmuxBin == "" && runner == nil {
 				st = seatStatusOffline
 				detail = "tmux binary not available"
 				allOK = false
 			} else {
-				probe := probeTmuxSeat(tmuxBin, p.TmuxSession, m.Session, p.Role, p.CLI)
+				probe := probeTmuxSeatWithDeps(tmuxBin, p.TmuxSession, m.Session, p.Role, p.CLI, runner, lister)
 				st = probe.Status
 				detail = probe.Detail
 				if st != seatStatusReadyIdle && st != seatStatusBusy {
@@ -211,23 +202,50 @@ func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) e
 			st = seatStatusMissingCLI
 			detail = "CLI binary not found in PATH"
 			allOK = false
+		} else if p.Role == "lead" {
+			st = seatStatusDirectUnverified
+			detail = "direct terminal pane (unverified)"
+		} else {
+			st = seatStatusOffline
+			detail = "deputy seat has no bound tmux session"
+			allOK = false
 		}
-		checks = append(checks, seatCheck{
+		checks = append(checks, trioSeatCheck{
 			Role: p.Role, PositionZH: p.PositionZH, CLI: p.CLI, ModeBadge: p.ModeBadge,
 			Session: p.TmuxSession, DutyZH: p.DutyZH, Status: st, Detail: detail,
 		})
 	}
+	return checks, allOK
+}
+
+// runTrioVerifyLive performs a zero-token (<30ms) post-split live check of all 3 seats
+// and prints a clean, zero-jargon readiness & division-of-labor table.
+func runTrioVerifyLive(session string, asJSON bool) error {
+	return runTrioVerifyLiveWithState("", session, asJSON)
+}
+
+func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) error {
+	_, err := runTrioVerifyLiveReport(stateDirOverride, session, asJSON)
+	return err
+}
+
+func runTrioVerifyLiveReport(stateDirOverride, session string, asJSON bool) ([]trioSeatCheck, error) {
+	m, err := loadTrioManifestFromState(stateDirOverride, session)
+	if err != nil {
+		return nil, err
+	}
+	checks, allOK := verifyTrioManifestSeats(m, nil, nil)
 	if asJSON {
 		if encErr := json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"ok": allOK, "session": m.Session, "flagship_default": m.FlagshipDefault,
 			"independence_grade": m.IndependenceGrade, "seats": checks,
 		}); encErr != nil {
-			return encErr
+			return checks, encErr
 		}
 		if !allOK {
-			return errors.New("one or more trio seats failed live readiness check")
+			return checks, errors.New("one or more trio seats failed live readiness check")
 		}
-		return nil
+		return checks, nil
 	}
 	provs := make([]string, 0, len(m.Panes))
 	for _, p := range m.Panes {
@@ -254,9 +272,78 @@ func runTrioVerifyLiveWithState(stateDirOverride, session string, asJSON bool) e
 	fmt.Fprintf(os.Stdout, "• 跨厂独立校验：%s (%s) │ 工作目录：%s\n", m.IndependenceGrade, strings.Join(provs, " / "), m.Worktree)
 	fmt.Fprintf(os.Stdout, "• 多向通信总线：tongtou bus <send|read|wait|seal|status> --session %s\n", m.Session)
 	if !allOK {
-		return errors.New("one or more trio seats failed live readiness check")
+		return checks, errors.New("one or more trio seats failed live readiness check")
 	}
-	return nil
+	return checks, nil
+}
+
+func formatTrioSeatStatusZH(status string) string {
+	switch status {
+	case seatStatusReadyIdle:
+		return "就绪"
+	case seatStatusBusy:
+		return "忙碌"
+	case seatStatusAwaitingUser:
+		return "待确认"
+	case seatStatusShellOnly:
+		return "仅壳"
+	case seatStatusOffline:
+		return "离线"
+	case seatStatusUnknown:
+		return "未知"
+	case seatStatusHasDraft:
+		return "含草稿"
+	case seatStatusWatermarkMismatch:
+		return "水印不符"
+	case seatStatusMissingCLI:
+		return "未安装"
+	case seatStatusDirectUnverified:
+		return "直连未核实"
+	default:
+		return "启动失败"
+	}
+}
+
+func formatTrioStartupBanner(plan trioPlan, checks []trioSeatCheck, launchErr error) string {
+	verified := launchErr == nil && len(checks) >= 3
+	if verified {
+		deputiesVerified := 0
+		for _, c := range checks {
+			if c.Role == "deputy_a" || c.Role == "deputy_b" {
+				if c.Status == seatStatusReadyIdle || c.Status == seatStatusBusy {
+					deputiesVerified++
+				} else {
+					verified = false
+				}
+			} else if c.Status != seatStatusReadyIdle && c.Status != seatStatusBusy && c.Status != seatStatusDirectUnverified {
+				verified = false
+			}
+		}
+		if deputiesVerified < 2 {
+			verified = false
+		}
+	}
+	if verified {
+		return formatTrioReadyBanner(plan)
+	}
+	parts := make([]string, 0, len(checks))
+	for _, c := range checks {
+		lbl := c.Role
+		switch c.Role {
+		case "lead":
+			lbl = "左 " + strings.ToUpper(c.CLI)
+		case "deputy_a":
+			lbl = "右上 " + strings.ToUpper(c.CLI)
+		case "deputy_b":
+			lbl = "右下 " + strings.ToUpper(c.CLI)
+		}
+		parts = append(parts, fmt.Sprintf("%s: %s", lbl, formatTrioSeatStatusZH(c.Status)))
+	}
+	msg := "三席状态告警（" + strings.Join(parts, " · ") + "）。"
+	if launchErr != nil {
+		msg += " 启动失败: " + launchErr.Error()
+	}
+	return msg
 }
 
 func formatTrioReadyBanner(plan trioPlan) string {
@@ -293,7 +380,7 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 	topo := fmt.Sprintf(
 		"[Tongtou Trio session=%s | dir=%s]\n"+
 			"席位：左 lead=%s(%s) | 右上 deputy_a=%s(%s, %s) | 右下 deputy_b=%s(%s, %s)\n"+
-			"协同：派工 `%s trio --send --session %s --to deputy_a|deputy_b --message \"...\"`（空闲收口重置加 `--reset-idle`，禁裸调 tmux）；总线 `%s bus send|read|wait|seal --session %s`；终审 `%s blade --mode plan --prompt \"...\"` / `--diff`\n"+
+			"协同：派工 `%s trio --send --session %s --to deputy_a|deputy_b --message \"...\"`，空闲收口重置改用 `--reset-idle`（与 `--message` 互斥，禁裸调 tmux）；总线 `%s bus send|read|wait|seal --session %s`；终审 `%s blade --mode plan --prompt \"...\"` / `--diff`\n"+
 			"原则：跨厂异源盲审、实事求是反盲从、单写手互斥。",
 		plan.Session, plan.Worktree,
 		p0.CLI, b0,
@@ -308,6 +395,23 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 		return topo + "\n任务：" + task
 	}
 	return topo + "\n不要调用工具，简短一句确认就绪即可等待用户提问。"
+}
+
+func trioLeadLaunchArgs(plan trioPlan, subMap map[string]string, cliName string, rawMode, contMode bool, initialPrompt string) (args []string, prePrintVerify bool) {
+	if contMode {
+		return trioSeatContinueArgs(cliName), false
+	}
+	baseArgs, _ := trioSeatDefaultArgs(cliName)
+	task := strings.TrimSpace(initialPrompt)
+	if task == "" {
+		// True 0-token blank launch: do not pass --prompt-interactive or positional prompt.
+		return baseArgs, false
+	}
+	if rawMode {
+		return trioLeadArgsWithBrief(cliName, baseArgs, task, false)
+	}
+	brief := buildTrioLeadBriefWithPrompt(plan, subMap, task)
+	return trioLeadArgsWithBrief(cliName, baseArgs, brief, false)
 }
 
 func trioLeadArgsWithBrief(cliName string, baseArgs []string, brief string, rawMode bool) (args []string, prePrintVerify bool) {

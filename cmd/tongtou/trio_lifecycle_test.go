@@ -347,9 +347,6 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 			{Role: "deputy_b", CLI: "codex", TmuxSession: "tongtou-win-01-b"},
 		},
 	})
-	_, outDir, _ := captureRun(t, "version")
-	_ = outDir
-	// Use runTrioControlledSend with mocked tmux runner to verify Gate 3 watermark rejection & Gate 4 literal dispatch
 	_ = writeManifestForTest(t, sdir, "tongtou-win-01", raw)
 
 	// Gate 3: Watermark mismatch must hard-abort
@@ -363,20 +360,23 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 		t.Fatalf("expected ERR_TMUX_WATERMARK_MISMATCH, got %v", err)
 	}
 
-	// Gate 4: Exact watermark match + live CLI -> literal '-l' send + Enter + bus envelope logged
+	// Gate 4: Exact watermark match + live CLI -> pinned pane literal '-l' send + pre-Enter re-probe + Enter
 	var calls [][]string
 	goodRunner := func(_ string, args ...string) (string, error) {
 		calls = append(calls, args)
-		if len(args) > 0 && args[0] == "display-message" {
+		switch {
+		case len(args) > 0 && args[0] == "display-message":
 			return "%1|4242|grok|tongtou-win-01|deputy_a", nil
+		case len(args) > 0 && args[0] == "capture-pane":
+			return "Grok 4.7 (medium)\n> ", nil
 		}
 		return "", nil
 	}
 	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth", goodRunner); err != nil {
 		t.Fatalf("expected clean controlled send, got %v", err)
 	}
-	if len(calls) != 4 || calls[0][0] != "display-message" || calls[1][0] != "capture-pane" || calls[2][1] != "-l" || calls[3][3] != "Enter" {
-		t.Fatalf("expected probe (display-message + capture-pane) + literal send + Enter, got %v", calls)
+	if len(calls) != 6 || calls[2][1] != "-l" || calls[2][3] != "%1" || calls[3][0] != "display-message" || calls[5][2] != "%1" || calls[5][3] != "Enter" {
+		t.Fatalf("expected probe + pinned literal send + pre-Enter re-probe + pinned Enter, got %v", calls)
 	}
 }
 

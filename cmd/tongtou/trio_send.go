@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -146,7 +145,7 @@ func attachTmuxSession(tmuxPath, session string) error {
 	return attach.Run()
 }
 
-func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, reusedLive bool, initialPrompt string) error {
+func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, reusedLive bool, initialPrompt string) error {
 	if !plan.TmuxInstalled {
 		return errors.New("tmux is required for --backend tmux (install via: brew install tmux, or use 'tongtou web --open')")
 	}
@@ -187,18 +186,22 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, reusedLive 
 	}
 	subMap := map[string]string{"lead": p0, "deputy_a": p1, "deputy_b": p2}
 	configureTmuxTrioLayout(plan.TmuxPath, plan, [3]string{p0, p1, p2})
-	_ = saveTrioManifestWithState(stateDirOverride, plan, subMap)
 
 	leadCmd := plan.Panes[0].Command
-	if !rawMode || strings.TrimSpace(initialPrompt) != "" {
-		baseArgs, _ := trioSeatDefaultArgs(plan.Panes[0].CLI)
-		brief := buildTrioLeadBriefWithPrompt(plan, subMap, initialPrompt)
-		leadArgs, _ := trioLeadArgsWithBrief(plan.Panes[0].CLI, baseArgs, brief, false)
-		leadCmd = fmt.Sprintf("env AGY_CLI_AUTO_COMPACT_OVERRIDE=60%% TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
-			shellSingleQuote(plan.Session), formatShellArgs(plan.Panes[0].CLI, leadArgs))
+	if !contMode && strings.TrimSpace(initialPrompt) != "" {
+		leadArgs, _ := trioLeadLaunchArgs(plan, subMap, plan.Panes[0].CLI, rawMode, false, initialPrompt)
+		prefix := "env "
+		if plan.Panes[0].CLI == "agy" {
+			prefix = "env AGY_CLI_AUTO_COMPACT_OVERRIDE=60% "
+		}
+		leadCmd = fmt.Sprintf("%sTONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
+			prefix, shellSingleQuote(plan.Session), formatShellArgs(plan.Panes[0].CLI, leadArgs))
 	}
 	if respOut, rerr := exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(leadCmd)).CombinedOutput(); rerr != nil {
 		return rollback("failed to launch lead pane: " + strings.TrimSpace(string(respOut)))
+	}
+	if serr := saveTrioManifestWithState(stateDirOverride, plan, subMap); serr != nil {
+		return rollback("failed to save trio manifest: " + serr.Error())
 	}
 	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
 	return attachTmuxSession(plan.TmuxPath, plan.Session)
@@ -241,64 +244,37 @@ func trioSeatResetCommand(cliName string) string {
 	}
 }
 
-func lockPIDAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		return true
-	}
-	return exec.Command("kill", "-0", strconv.Itoa(pid)).Run() == nil
-}
-
-func acquireTrioSendLock(stateDirOverride, sid, role string) (func(), error) {
-	sdir, err := resolveStateDir(stateDirOverride)
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(sdir, "trio")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	lockPath := filepath.Join(dir, fmt.Sprintf("send-%s-%s.lock", sid, role))
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
-			_ = f.Close()
-			return func() { _ = os.Remove(lockPath) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, err
-		}
-		if raw, rerr := os.ReadFile(lockPath); rerr == nil {
-			pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-			stale := pid <= 0 || !lockPIDAlive(pid)
-			if !stale {
-				if st, serr := os.Stat(lockPath); serr == nil && time.Since(st.ModTime()) > 30*time.Second {
-					stale = true
-				}
-			}
-			if stale {
-				_ = os.Remove(lockPath)
-				continue
-			}
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("ERR_SEND_LOCK_TIMEOUT: concurrent dispatch lock held on %s/%s", sid, role)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func runTrioControlledSend(stateDirOverride, sessionArg, toRole, message string, runner func(name string, args ...string) (string, error)) error {
 	return runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message, false, runner)
 }
 
-// runTrioControlledSendWithOpts enforces per-target locking, live seat/watermark probing,
-// safe --reset-idle (READY_IDLE only), and multiline bracketed-paste delivery.
+func rejectNonIdleSeat(toRole, targetTmux string, probe seatLiveProbe) error {
+	switch probe.Status {
+	case seatStatusWatermarkMismatch:
+		return fmt.Errorf("ERR_TMUX_WATERMARK_MISMATCH: refused send to %q (%s)", targetTmux, probe.Detail)
+	case seatStatusOffline:
+		return fmt.Errorf("ERR_SEAT_OFFLINE: target seat %q (%s) is offline (%s)", toRole, targetTmux, probe.Detail)
+	case seatStatusShellOnly:
+		return fmt.Errorf("ERR_SEAT_SHELL_ONLY: refusing to type prompt into bare shell on %q (%s)", targetTmux, probe.Detail)
+	case seatStatusAwaitingUser:
+		return fmt.Errorf("ERR_SEAT_AWAITING_USER: target pane %q awaits manual confirmation (%s); notify user, never auto-Enter", targetTmux, probe.Detail)
+	case seatStatusBusy:
+		return fmt.Errorf("ERR_SEAT_BUSY: target seat %q (%s) is busy (%s); wait until READY_IDLE", toRole, targetTmux, probe.Detail)
+	case seatStatusHasDraft:
+		return fmt.Errorf("ERR_SEAT_HAS_DRAFT: target seat %q (%s) has uncommitted input draft (%s); refusing to overwrite", toRole, targetTmux, probe.Detail)
+	case seatStatusUnknown:
+		return fmt.Errorf("ERR_SEAT_UNKNOWN: target seat %q (%s) screen unreadable/blank (%s)", toRole, targetTmux, probe.Detail)
+	default:
+		return fmt.Errorf("ERR_SEAT_NOT_READY: target seat %q (%s) status=%s (%s)", toRole, targetTmux, probe.Status, probe.Detail)
+	}
+}
+
+// runTrioControlledSendWithOpts enforces OS-locked target pinning, READY_IDLE-only gating,
+// pre-Enter re-verification, multiline bracketed-paste delivery, and post-delivery bus auditing.
 func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, runner func(name string, args ...string) (string, error)) error {
+	if resetIdle && strings.TrimSpace(message) != "" {
+		return errors.New("ERR_CONFLICTING_FLAGS: --message and --reset-idle are mutually exclusive")
+	}
 	toRole = strings.ToLower(strings.TrimSpace(toRole))
 	if toRole != "deputy_a" && toRole != "deputy_b" && toRole != "lead" {
 		return errors.New("--to must be deputy_a, deputy_b, or lead")
@@ -325,6 +301,16 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 	if sid == "" {
 		return errors.New("missing trio session (run inside a 'tongtou trio' pane or pass --session)")
 	}
+	if !validTrioSessionRe.MatchString(sid) {
+		return errors.New("invalid trio session ID")
+	}
+
+	unlock, lerr := acquireTrioSendLock(stateDirOverride, sid, toRole)
+	if lerr != nil {
+		return lerr
+	}
+	defer unlock()
+
 	manifest, err := loadTrioManifestFromState(stateDirOverride, sid)
 	if err != nil {
 		return err
@@ -355,59 +341,62 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 		execFn = defaultTmuxRunner
 	}
 
-	unlock, lerr := acquireTrioSendLock(stateDirOverride, sid, toRole)
-	if lerr != nil {
-		return lerr
-	}
-	defer unlock()
-
 	probe := probeTmuxSeatWithDeps(tmuxBin, targetTmux, sid, toRole, targetCLI, execFn, nil)
-	switch probe.Status {
-	case seatStatusWatermarkMismatch:
-		return fmt.Errorf("ERR_TMUX_WATERMARK_MISMATCH: refused send to %q (%s)", targetTmux, probe.Detail)
-	case seatStatusOffline:
-		return fmt.Errorf("ERR_SEAT_OFFLINE: target seat %q (%s) is offline (%s)", toRole, targetTmux, probe.Detail)
-	case seatStatusShellOnly:
-		return fmt.Errorf("ERR_SEAT_SHELL_ONLY: refusing to type prompt into bare shell on %q (%s)", targetTmux, probe.Detail)
-	case seatStatusAwaitingUser:
-		return fmt.Errorf("ERR_SEAT_AWAITING_USER: target pane %q awaits manual confirmation (%s); notify user, never auto-Enter", targetTmux, probe.Detail)
+	if probe.Status != seatStatusReadyIdle {
+		return rejectNonIdleSeat(toRole, targetTmux, probe)
 	}
+	if !isTmuxPaneID(probe.PaneID) {
+		return fmt.Errorf("ERR_PANE_UNPINNED: probe did not return a valid immutable pane ID for %q", targetTmux)
+	}
+	pinnedPane := probe.PaneID
 
-	exactTarget := tmuxExactPaneTarget(targetTmux)
 	fromSeat := strings.TrimSpace(os.Getenv("TONGTOU_SEAT"))
 	if fromSeat == "" {
 		fromSeat = "lead"
 	}
 
-	if resetIdle {
-		if probe.Status != seatStatusReadyIdle {
-			return fmt.Errorf("ERR_SEAT_BUSY: cannot --reset-idle on %q while seat is %s (%s)", targetTmux, probe.Status, probe.Detail)
+	verifyBeforeEnter := func() error {
+		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, execFn, nil)
+		if reprobe.PaneID != pinnedPane {
+			return fmt.Errorf("ERR_PANE_CHANGED: pinned pane %s changed to %q before Enter", pinnedPane, reprobe.PaneID)
 		}
-		resetCmd := trioSeatResetCommand(targetCLI)
-		if busPath, berr := resolveBusFile(stateDirOverride, sid); berr == nil {
-			if env, ok := mintBusEnvelope(sid, "reset", fromSeat, toRole, "reset", "reset-idle: "+resetCmd); ok {
-				if _, aerr := appendBusEnvelope(busPath, env); aerr != nil {
-					fmt.Fprintf(os.Stderr, "warning: failed to record reset audit event on bus: %v\n", aerr)
-				}
-			}
+		if reprobe.Status != seatStatusReadyIdle && reprobe.Status != seatStatusHasDraft {
+			return fmt.Errorf("ERR_PRE_ENTER_ABORT: pane %s transitioned to %s (%s) before Enter; aborted without Enter", pinnedPane, reprobe.Status, reprobe.Detail)
 		}
-		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", exactTarget, "--", resetCmd); err != nil {
-			return fmt.Errorf("tmux reset send failed: %s", out)
+		return nil
+	}
+	recordBusAudit := func(kind, stage, body string) error {
+		busPath, berr := resolveBusFile(stateDirOverride, sid)
+		if berr != nil {
+			return fmt.Errorf("resolve bus ledger: %w", berr)
 		}
-		time.Sleep(150 * time.Millisecond)
-		if out, err := execFn(tmuxBin, "send-keys", "-t", exactTarget, "Enter"); err != nil {
-			return fmt.Errorf("tmux Enter send failed: %s", out)
+		env, ok := mintBusEnvelope(sid, stage, fromSeat, toRole, kind, body)
+		if !ok {
+			return fmt.Errorf("failed to mint valid protocol envelope (kind=%q, stage=%q)", kind, stage)
 		}
-		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s tmux=%s cmd=%s\n", sid, toRole, targetTmux, resetCmd)
+		if _, aerr := appendBusEnvelope(busPath, env); aerr != nil {
+			return fmt.Errorf("append bus audit record: %w", aerr)
+		}
 		return nil
 	}
 
-	if busPath, berr := resolveBusFile(stateDirOverride, sid); berr == nil {
-		if env, ok := mintBusEnvelope(sid, "brief", fromSeat, toRole, "brief", cleanMsg); ok {
-			if _, aerr := appendBusEnvelope(busPath, env); aerr != nil {
-				fmt.Fprintf(os.Stderr, "warning: failed to record dispatch on bus: %v\n", aerr)
-			}
+	if resetIdle {
+		resetCmd := trioSeatResetCommand(targetCLI)
+		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", resetCmd); err != nil {
+			return fmt.Errorf("tmux reset send failed: %s", out)
 		}
+		time.Sleep(150 * time.Millisecond)
+		if err := verifyBeforeEnter(); err != nil {
+			return err
+		}
+		if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
+			return fmt.Errorf("tmux Enter send failed: %s", out)
+		}
+		if err := recordBusAudit("handoff", "reset", "reset-idle: "+resetCmd); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s pane=%s tmux=%s cmd=%s\n", sid, toRole, pinnedPane, targetTmux, resetCmd)
+		return nil
 	}
 
 	if strings.Contains(cleanMsg, "\n") || len(cleanMsg) > 180 {
@@ -429,23 +418,26 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 		if out, err := execFn(tmuxBin, "load-buffer", "-b", bufName, tmpPath); err != nil {
 			return fmt.Errorf("tmux load-buffer failed: %s", out)
 		}
-		if out, err := execFn(tmuxBin, "paste-buffer", "-p", "-d", "-b", bufName, "-t", exactTarget); err != nil {
+		if out, err := execFn(tmuxBin, "paste-buffer", "-p", "-d", "-b", bufName, "-t", pinnedPane); err != nil {
 			_, _ = execFn(tmuxBin, "delete-buffer", "-b", bufName)
 			return fmt.Errorf("tmux paste-buffer failed: %s", out)
 		}
 		time.Sleep(200 * time.Millisecond)
-		if out, err := execFn(tmuxBin, "send-keys", "-t", exactTarget, "Enter"); err != nil {
-			return fmt.Errorf("tmux Enter send failed: %s", out)
-		}
 	} else {
-		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", exactTarget, "--", cleanMsg); err != nil {
+		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", cleanMsg); err != nil {
 			return fmt.Errorf("tmux literal send failed: %s", out)
 		}
 		time.Sleep(150 * time.Millisecond)
-		if out, err := execFn(tmuxBin, "send-keys", "-t", exactTarget, "Enter"); err != nil {
-			return fmt.Errorf("tmux Enter send failed: %s", out)
-		}
 	}
-	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s tmux=%s\n", sid, toRole, targetTmux)
+	if err := verifyBeforeEnter(); err != nil {
+		return err
+	}
+	if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
+		return fmt.Errorf("tmux Enter send failed: %s", out)
+	}
+	if err := recordBusAudit("brief", "brief", cleanMsg); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s\n", sid, toRole, pinnedPane, targetTmux)
 	return nil
 }

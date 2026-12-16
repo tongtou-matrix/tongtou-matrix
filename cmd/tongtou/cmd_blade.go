@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,64 +22,68 @@ import (
 )
 
 const (
-	bladeMaxDiffBytes = 18000
-	bladeUsage        = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort medium|high]
-                     [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH]
-                     [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]
-Invoke the on-demand Left-Bottom Extension Audit Seat (Claude specialist) from the terminal:
-  - --mode audit (default): Independent contract/security audit using Claude Sonnet 5.5 (medium, concise feed)
-  - --mode plan:            Single-pass top-level architecture Plan using Claude Opus 5.5 (medium)
-  - --via auto (default):   Prefers AGY built-in Claude quota ('agy'), falling back to standalone 'claude' CLI
-  - Slim-feed discipline:   Automatically attaches confined --diff (staged+unstaged+untracked) / --file,
-                            verifies verdict/evasions, seals output with Caliber-A sha256_16, and posts to 'tongtou bus'.`
+	bladeMaxDiffBytes          = 18000
+	bladeMaxUntrackedFileBytes = 6144
+	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort medium|high]
+                     [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-sha16 HEX16] [--task-id ID]
+                     [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]`
 )
 
 var (
 	bladeStreamRunner = runStreamCLI
 	bladeLookPath     = exec.LookPath
 	bladeVerdictRe    = regexp.MustCompile(`(?im)(?:^|[\s*` + "`" + `])verdict\s*[:=]\s*[*` + "`" + `]*(ACCEPT|CONTEST)(?:\s|$|[*` + "`" + `.,;)])`)
-	bladeBlockersRe   = regexp.MustCompile(`(?im)(?:^|[\s*` + "`" + `])blockers\s*[:=]\s*[*` + "`" + `]*([0-9]+)\b`)
+	bladeBlockersRe   = regexp.MustCompile(`(?im)(?:^|[\s*` + "`" + `])blockers\s*[:=]\s*[*` + "`" + `]*([+-]?[0-9]+)\b`)
 )
 
 type bladePlan struct {
-	Mode       string `json:"mode"`
-	ViaCLI     string `json:"via_cli"`
-	Channel    string `json:"channel"`
-	Model      string `json:"model"`
-	Effort     string `json:"effort"`
-	Worktree   string `json:"worktree"`
-	Installed  bool   `json:"installed"`
-	BusSession string `json:"bus_session,omitempty"`
+	Mode          string   `json:"mode"`
+	ViaCLI        string   `json:"via_cli"`
+	Channel       string   `json:"channel"`
+	Model         string   `json:"model"`
+	Effort        string   `json:"effort"`
+	Worktree      string   `json:"worktree"`
+	Installed     bool     `json:"installed"`
+	BusSession    string   `json:"bus_session,omitempty"`
+	TargetSHA16   string   `json:"target_sha16,omitempty"`
+	Coverage      string   `json:"coverage"`
+	IncludedFiles []string `json:"included_files"`
+	OmittedFiles  []string `json:"omitted_files"`
+	DiffTruncated bool     `json:"diff_truncated"`
+}
+
+type bladeDiffMaterial struct {
+	Text, Coverage              string
+	IncludedFiles, OmittedFiles []string
+	DiffTruncated               bool
+}
+
+func normalizeBladeMode(raw string) (string, error) {
+	if m := strings.ToLower(strings.TrimSpace(raw)); m == "" {
+		return "audit", nil
+	} else if m == "audit" || m == "plan" {
+		return m, nil
+	}
+	return "", errors.New("--mode must be audit or plan")
 }
 
 func resolveBladeRoute(mode, via, tier, effort string) (cliName, channel, modelSlug, eff string, installed bool, err error) {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" {
-		mode = "audit"
+	if mode, err = normalizeBladeMode(mode); err != nil {
+		return
 	}
-	if mode != "audit" && mode != "plan" {
-		return "", "", "", "", false, errors.New("--mode must be audit or plan")
-	}
-	tier = strings.ToLower(strings.TrimSpace(tier))
-	if tier == "" {
-		if mode == "plan" {
-			tier = "opus"
-		} else {
-			tier = "sonnet"
-		}
+	if tier = strings.ToLower(strings.TrimSpace(tier)); tier == "" {
+		tier = map[string]string{"plan": "opus", "audit": "sonnet"}[mode]
 	}
 	if tier != "sonnet" && tier != "opus" {
 		return "", "", "", "", false, errors.New("--tier must be sonnet or opus")
 	}
-	eff = strings.ToLower(strings.TrimSpace(effort))
-	if eff == "" {
+	if eff = strings.ToLower(strings.TrimSpace(effort)); eff == "" {
 		eff = "medium"
 	}
 	if validEffort(eff) == "" {
 		return "", "", "", "", false, errors.New("--effort must be low, medium, high, xhigh, or max")
 	}
-	via = strings.ToLower(strings.TrimSpace(via))
-	if via == "" {
+	if via = strings.ToLower(strings.TrimSpace(via)); via == "" {
 		via = "auto"
 	}
 	_, agyErr := bladeLookPath("agy")
@@ -91,7 +95,7 @@ func resolveBladeRoute(mode, via, tier, effort string) (cliName, channel, modelS
 		} else if claudeErr == nil {
 			cliName, installed = "claude", true
 		} else {
-			cliName, installed = "agy", false
+			cliName = "agy"
 		}
 	case "agy":
 		cliName, installed = "agy", agyErr == nil
@@ -100,21 +104,13 @@ func resolveBladeRoute(mode, via, tier, effort string) (cliName, channel, modelS
 	default:
 		return "", "", "", "", false, errors.New("--via must be auto, agy, or claude")
 	}
+	channel, modelSlug = "standalone_claude_cli", tier
 	if cliName == "agy" {
-		channel = "agy_builtin_claude"
-		if tier == "opus" {
-			modelSlug = "claude-opus-5-5"
-		} else {
-			modelSlug = "claude-sonnet-5-5"
-		}
-	} else {
-		channel = "standalone_claude_cli"
-		modelSlug = tier
+		channel, modelSlug = "agy_builtin_claude", map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}[tier]
 	}
-	return cliName, channel, modelSlug, eff, installed, nil
+	return
 }
 
-// truncateBladeUTF8 truncates s to at most maxBytes without ever splitting a UTF-8 rune.
 func truncateBladeUTF8(s string, maxBytes int) (string, bool) {
 	if maxBytes <= 0 {
 		return "", len(s) > 0
@@ -124,108 +120,149 @@ func truncateBladeUTF8(s string, maxBytes int) (string, bool) {
 	}
 	cut := 0
 	for i, r := range s {
-		sz := utf8.RuneLen(r)
-		if i+sz > maxBytes {
+		if sz := utf8.RuneLen(r); i+sz > maxBytes {
 			break
+		} else {
+			cut = i + sz
 		}
-		cut = i + sz
 	}
 	return s[:cut], true
 }
 
-func collectBladeGitDiff(ctx context.Context, dir string, maxBytes int) (string, bool, error) {
+func readBladeUntrackedText(workDir, stateDir, rel string, maxBytes int) (string, string) {
+	content, err := readSafeWorkspaceFile(workDir, stateDir, rel)
+	if err != nil {
+		switch msg := strings.ToLower(err.Error()); {
+		case strings.Contains(msg, "binary"):
+			return "", "binary"
+		case strings.Contains(msg, "limit") || strings.Contains(msg, "large"):
+			return "", "oversized"
+		case strings.Contains(msg, "forbidden") || strings.Contains(msg, "escapes"):
+			return "", "sensitive"
+		default:
+			return "", "omitted"
+		}
+	}
+	if len(content) > maxBytes {
+		return "", "oversized"
+	}
+	return redact.RedactCrashText(content), ""
+}
+
+func collectBladeGitDiff(ctx context.Context, dir, stateDir string, maxBytes int) (bladeDiffMaterial, error) {
 	if strings.TrimSpace(dir) == "" {
-		return "", false, errors.New("no staged, unstaged, or untracked changes found for --diff: empty worktree")
+		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff: empty worktree")
 	}
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	runGit := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(tctx, "git", args...)
 		cmd.Dir = dir
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if err := cmd.Run(); err != nil {
-			return "", err
-		}
-		return out.String(), nil
+		out, err := cmd.Output()
+		return string(out), err
 	}
 	if inside, err := runGit("rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(inside) != "true" {
-		return "", false, errors.New("no staged, unstaged, or untracked changes found for --diff: worktree is not a git repository")
+		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff: worktree is not a git repository")
 	}
 	staged, err := runGit("diff", "--cached", "--no-color")
 	if err != nil {
-		return "", false, fmt.Errorf("failed to inspect staged git diff: %w", err)
+		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect staged git diff: %w", err)
 	}
 	unstaged, err := runGit("diff", "--no-color")
 	if err != nil {
-		return "", false, fmt.Errorf("failed to inspect unstaged git diff: %w", err)
+		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect unstaged git diff: %w", err)
 	}
-	statusOut, err := runGit("status", "--porcelain=v1", "-uall")
+	statusOut, err := runGit("status", "--porcelain=v1", "-uall", "-z")
 	if err != nil {
-		return "", false, fmt.Errorf("failed to inspect git status: %w", err)
+		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect git status: %w", err)
 	}
 	var untracked []string
-	for _, line := range strings.Split(statusOut, "\n") {
-		if strings.HasPrefix(line, "?? ") {
-			untracked = append(untracked, strings.TrimSpace(line[3:]))
+	for _, entry := range strings.Split(statusOut, "\x00") {
+		if strings.HasPrefix(entry, "?? ") && len(entry) > 3 {
+			untracked = append(untracked, entry[3:])
 		}
 	}
 	if strings.TrimSpace(staged) == "" && strings.TrimSpace(unstaged) == "" && len(untracked) == 0 {
-		return "", false, errors.New("no staged, unstaged, or untracked changes found for --diff")
+		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff")
 	}
-
+	includedSet, omittedSet := map[string]bool{}, map[string]bool{}
+	for _, args := range [][]string{{"diff", "--cached", "--numstat"}, {"diff", "--numstat"}} {
+		ns, _ := runGit(args...)
+		for _, line := range strings.Split(ns, "\n") {
+			if p := strings.SplitN(line, "\t", 3); len(p) == 3 && strings.TrimSpace(p[2]) != "" {
+				if p[0] == "-" && p[1] == "-" {
+					omittedSet[strings.TrimSpace(p[2])+" (binary)"] = true
+				} else {
+					includedSet[strings.TrimSpace(p[2])] = true
+				}
+			}
+		}
+	}
 	var b strings.Builder
-	if strings.TrimSpace(staged) != "" {
-		b.WriteString("# Staged changes (git diff --cached)\n")
-		b.WriteString(redact.RedactCrashText(staged))
-		if !strings.HasSuffix(staged, "\n") {
-			b.WriteByte('\n')
-		}
-	}
-	if strings.TrimSpace(unstaged) != "" {
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString("# Unstaged changes (git diff)\n")
-		b.WriteString(redact.RedactCrashText(unstaged))
-		if !strings.HasSuffix(unstaged, "\n") {
-			b.WriteByte('\n')
+	for _, sec := range [][2]string{{"# Staged changes (git diff --cached)", staged}, {"# Unstaged changes (git diff)", unstaged}} {
+		if strings.TrimSpace(sec[1]) != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(sec[0] + "\n" + strings.TrimRight(redact.RedactCrashText(sec[1]), "\n") + "\n")
 		}
 	}
 	if len(untracked) > 0 {
 		if b.Len() > 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString("# Untracked files (git status --porcelain)\n")
-		for _, p := range untracked {
-			b.WriteString("?? ")
-			b.WriteString(p)
-			b.WriteByte('\n')
+		b.WriteString("# Untracked files\n")
+		for _, rel := range untracked {
+			if text, reason := readBladeUntrackedText(dir, stateDir, rel, bladeMaxUntrackedFileBytes); reason != "" {
+				omittedSet[rel+" ("+reason+")"] = true
+				fmt.Fprintf(&b, "?? %s [omitted: %s]\n", rel, reason)
+			} else {
+				includedSet[rel] = true
+				fmt.Fprintf(&b, "--- /dev/null\n+++ b/%s\n%s\n", rel, strings.TrimRight(text, "\n"))
+			}
 		}
 	}
 	trimmed, truncated := truncateBladeUTF8(strings.TrimRight(b.String(), "\n"), maxBytes)
 	if truncated {
 		trimmed += fmt.Sprintf("\n... [slim diff truncated at %d bytes; truncated=true]", maxBytes)
 	}
-	return trimmed, truncated, nil
+	keys := func(m map[string]bool) []string {
+		out := make([]string, 0, len(m))
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	mat := bladeDiffMaterial{Text: trimmed, Coverage: "full", IncludedFiles: keys(includedSet), OmittedFiles: keys(omittedSet), DiffTruncated: truncated}
+	if mat.DiffTruncated || len(mat.OmittedFiles) > 0 {
+		mat.Coverage = "partial"
+	}
+	return mat, nil
 }
 
 func parseBladeVerdict(output string) (verdict string, blockers int, hasBlockers bool) {
+	vMatches, bMatches := bladeVerdictRe.FindAllStringSubmatch(output, -1), bladeBlockersRe.FindAllStringSubmatch(output, -1)
 	verdict = "UNPARSED"
-	if matches := bladeVerdictRe.FindAllStringSubmatch(output, -1); len(matches) > 0 {
-		verdict = strings.ToUpper(matches[len(matches)-1][1])
+	if len(vMatches) == 1 {
+		verdict = strings.ToUpper(vMatches[0][1])
+	} else if len(vMatches) > 1 {
+		verdict = "CONFLICTING"
 	}
-	if matches := bladeBlockersRe.FindAllStringSubmatch(output, -1); len(matches) > 0 {
-		if n, err := strconv.Atoi(matches[len(matches)-1][1]); err == nil && n >= 0 {
-			blockers, hasBlockers = n, true
-		}
+	if len(bMatches) == 0 {
+		return verdict, 0, false
 	}
-	return verdict, blockers, hasBlockers
+	if len(bMatches) > 1 {
+		return "CONFLICTING", 0, false
+	}
+	if n, err := strconv.Atoi(bMatches[0][1]); err == nil && n >= 0 {
+		return verdict, n, true
+	}
+	return "UNPARSED", 0, false
 }
 
 func sanitizeBladeBodyForSeal(raw string) string {
-	norm := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(norm, "\n")
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n")
 	for i, ln := range lines {
 		if strings.HasPrefix(ln, "path:") || strings.HasPrefix(ln, "path=") ||
 			strings.HasPrefix(ln, "sha256_16:") || strings.HasPrefix(ln, "sha256_16=") {
@@ -236,8 +273,7 @@ func sanitizeBladeBodyForSeal(raw string) string {
 }
 
 func writeCanonicalBladeOut(outPath, finalText string) (absOut, sha16 string, err error) {
-	absOut, err = packAbsolute(outPath)
-	if err != nil {
+	if absOut, err = packAbsolute(outPath); err != nil {
 		return "", "", errors.New("invalid --out path")
 	}
 	canonical, res, serr := seal.SealBytes([]byte(sanitizeBladeBodyForSeal(finalText)), absOut)
@@ -247,10 +283,45 @@ func writeCanonicalBladeOut(outPath, finalText string) (absOut, sha16 string, er
 	if _, verr := seal.VerifyCanonicalBytes(canonical, absOut); verr != nil {
 		return "", "", fmt.Errorf("canonical verification failed for --out file: %w", verr)
 	}
-	if werr := os.WriteFile(absOut, canonical, 0o600); werr != nil {
+	if werr := writeAtomicFile(absOut, canonical); werr != nil {
 		return "", "", fmt.Errorf("cannot write --out file: %w", werr)
 	}
+	if verified, verr := seal.VerifyFileTwice(absOut, filepath.Dir(absOut)); verr != nil || verified.SHA256_16 != res.SHA256_16 {
+		return "", "", fmt.Errorf("post-write double verification failed for --out file: %w", verr)
+	}
 	return absOut, res.SHA256_16, nil
+}
+
+func publishBladeToBus(stateDir, busSID, taskID, mode, targetSHA16, artifactSHA16, verdict string, blockers int, hasBlockers, coverageFull bool, evasions []string, finalText string) (string, error) {
+	busPath, err := resolveBusFile(stateDir, busSID)
+	if err != nil {
+		return "", fmt.Errorf("cannot publish blade result to bus: %w", err)
+	}
+	bRec := busRecord{TaskID: taskID, SHA16: artifactSHA16, Provider: "anthropic"}
+	prefix, kind := "artifact_sha256_16="+artifactSHA16+" ", "critique"
+	if mode == "plan" {
+		kind = "proposal"
+	} else if targetSHA16 != "" && coverageFull && verdict == "ACCEPT" && hasBlockers && blockers == 0 && len(evasions) == 0 {
+		zero := 0
+		kind, bRec.Verdict, bRec.Blockers, bRec.SHA16 = "vote", "ACCEPT", &zero, targetSHA16
+		prefix = fmt.Sprintf("sha256_16=%s artifact_sha256_16=%s ", targetSHA16, artifactSHA16)
+	} else if targetSHA16 != "" && verdict == "CONTEST" {
+		kind, bRec.Verdict, bRec.SHA16 = "vote", "CONTEST", targetSHA16
+		if hasBlockers {
+			b := blockers
+			bRec.Blockers = &b
+		}
+		prefix = fmt.Sprintf("sha256_16=%s artifact_sha256_16=%s ", targetSHA16, artifactSHA16)
+	}
+	env, ok := mintBusEnvelope(busSID, "review", "blade", "*", kind, prefix+finalText)
+	if !ok {
+		return "", errors.New("cannot publish blade result to bus: envelope rejected by pkg/protocol validation")
+	}
+	bRec.Envelope = env
+	if _, err := appendBusRecord(busPath, bRec); err != nil {
+		return "", fmt.Errorf("cannot publish blade result to bus: %w", err)
+	}
+	return kind, nil
 }
 
 func runBlade(args []string) error {
@@ -260,34 +331,33 @@ func runBlade(args []string) error {
 	}
 	fs := flag.NewFlagSet("blade", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	mode := fs.String("mode", "audit", "audit or plan")
-	via := fs.String("via", "auto", "auto, agy (AGY built-in Claude), or claude (standalone Claude CLI)")
-	tier := fs.String("tier", "", "sonnet or opus")
-	effort := fs.String("effort", "medium", "reasoning effort")
-	promptText := fs.String("prompt", "", "inline prompt or review brief")
-	promptFile := fs.String("prompt-file", "", "read brief from file")
-	attachDiff := fs.Bool("diff", false, "attach slim uncommitted Git diff from worktree")
-	attachFile := fs.String("file", "", "attach a single confined relative file from worktree")
-	worktree := fs.String("worktree", "", "project directory")
-	outPath := fs.String("out", "", "optional path to write Caliber-A sealed markdown output")
-	session := fs.String("session", "", "optional tongtou bus session ID")
-	busSession := fs.String("bus-session", "", "alias for --session")
-	stateDir := fs.String("state-dir", "", "optional state dir override")
-	dryRun := fs.Bool("dry-run", false, "inspect resolved blade route & quota tier without calling LLM")
-	asJSON := fs.Bool("json", false, "JSON output")
+	mode, via := fs.String("mode", "audit", ""), fs.String("via", "auto", "")
+	tier, effort := fs.String("tier", "", ""), fs.String("effort", "medium", "")
+	promptText, promptFile := fs.String("prompt", "", ""), fs.String("prompt-file", "", "")
+	attachDiff, attachFile := fs.Bool("diff", false, ""), fs.String("file", "", "")
+	targetSHA16Flag, taskIDFlag := fs.String("target-sha16", "", ""), fs.String("task-id", "", "")
+	worktree, outPath := fs.String("worktree", "", ""), fs.String("out", "", "")
+	session, busSession := fs.String("session", "", ""), fs.String("bus-session", "", "")
+	stateDir, dryRun, asJSON := fs.String("state-dir", "", ""), fs.Bool("dry-run", false, ""), fs.Bool("json", false, "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New(bladeUsage)
 	}
 
-	cliName, channel, modelSlug, eff, installed, err := resolveBladeRoute(*mode, *via, *tier, *effort)
+	normMode, err := normalizeBladeMode(*mode)
+	if err != nil {
+		return err
+	}
+	targetSHA16, err := normalizeBusSHA16(*targetSHA16Flag)
+	if err != nil {
+		return err
+	}
+	cliName, channel, modelSlug, eff, installed, err := resolveBladeRoute(normMode, *via, *tier, *effort)
 	if err != nil {
 		return err
 	}
 	root := strings.TrimSpace(*worktree)
 	if root == "" {
-		if wd, werr := os.Getwd(); werr == nil {
-			root = wd
-		}
+		root, _ = os.Getwd()
 	}
 	if abs, aerr := filepath.Abs(root); aerr == nil {
 		root = abs
@@ -296,29 +366,50 @@ func runBlade(args []string) error {
 	if s1 != "" && s2 != "" && s1 != s2 {
 		return errors.New("--session and --bus-session conflict")
 	}
-	busSID := s2
-	if busSID == "" {
+	busSID := strings.TrimSpace(os.Getenv("TONGTOU_BUS_SESSION"))
+	if s1 != "" {
 		busSID = s1
 	}
-	if busSID == "" {
-		busSID = strings.TrimSpace(os.Getenv("TONGTOU_BUS_SESSION"))
+	if s2 != "" {
+		busSID = s2
 	}
+
+	sdir, _ := resolveStateDir(*stateDir)
+	coverage, includedFiles, omittedFiles, diffTruncated := "full", []string{}, []string{}, false
+	attachedFileText, diffText := "", ""
+	if *attachFile != "" && root != "" {
+		content, ferr := readSafeWorkspaceFile(root, sdir, *attachFile)
+		if ferr != nil {
+			return fmt.Errorf("cannot attach --file: %w", ferr)
+		}
+		attachedFileText = redact.RedactCrashText(content)
+		includedFiles = append(includedFiles, *attachFile)
+	}
+	if *attachDiff {
+		mat, derr := collectBladeGitDiff(context.Background(), root, sdir, bladeMaxDiffBytes)
+		if derr != nil {
+			return derr
+		}
+		diffText, coverage, diffTruncated, omittedFiles = mat.Text, mat.Coverage, mat.DiffTruncated, mat.OmittedFiles
+		includedFiles = append(includedFiles, mat.IncludedFiles...)
+	}
+
 	plan := bladePlan{
-		Mode: strings.ToLower(*mode), ViaCLI: cliName, Channel: channel,
-		Model: modelSlug, Effort: eff, Worktree: root, Installed: installed, BusSession: busSID,
+		Mode: normMode, ViaCLI: cliName, Channel: channel, Model: modelSlug, Effort: eff,
+		Worktree: root, Installed: installed, BusSession: busSID, TargetSHA16: targetSHA16,
+		Coverage: coverage, IncludedFiles: includedFiles, OmittedFiles: omittedFiles, DiffTruncated: diffTruncated,
 	}
 	if *dryRun {
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(plan)
 		}
-		fmt.Fprintf(os.Stdout, "Tongtou 4th Blade Plan: mode=%s via=%s (%s) model=%s effort=%s installed=%t worktree=%s\n",
-			plan.Mode, plan.ViaCLI, plan.Channel, plan.Model, plan.Effort, plan.Installed, plan.Worktree)
+		fmt.Fprintf(os.Stdout, "Tongtou 4th Blade Plan: mode=%s via=%s (%s) model=%s effort=%s installed=%t coverage=%s diff_truncated=%t included=%d omitted=%d worktree=%s\n",
+			plan.Mode, plan.ViaCLI, plan.Channel, plan.Model, plan.Effort, plan.Installed, plan.Coverage, plan.DiffTruncated, len(plan.IncludedFiles), len(plan.OmittedFiles), plan.Worktree)
 		return nil
 	}
 	if !installed {
 		return fmt.Errorf("neither 'agy' nor 'claude' CLI is installed for --via=%s", *via)
 	}
-
 	rawBrief := strings.TrimSpace(*promptText)
 	if *promptFile != "" {
 		loaded, rerr := readPrompt(*promptFile)
@@ -328,46 +419,31 @@ func runBlade(args []string) error {
 		rawBrief = strings.TrimSpace(loaded)
 	}
 	if rawBrief == "" && *attachDiff {
+		rawBrief = "请对所附 Git Diff 执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 VERDICT: ACCEPT 与 BLOCKERS: 0。"
 		if plan.Mode == "plan" {
 			rawBrief = "请基于所附 Git Diff 变更上下文，单次成稿输出高内聚低耦合、边界清晰、可分步验证的顶层工程实施方案（含模块切分、契约边界与验证清单）。"
-		} else {
-			rawBrief = "请对所附 Git Diff 执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 VERDICT: ACCEPT 与 BLOCKERS: 0。"
 		}
 	}
 	if rawBrief == "" {
 		return errors.New("provide --prompt, --prompt-file, or --diff")
 	}
-
-	sdir, _ := resolveStateDir(*stateDir)
 	cleanBrief := redact.RedactCrashText(rawBrief)
-	if *attachFile != "" && root != "" {
-		content, ferr := readSafeWorkspaceFile(root, sdir, *attachFile)
-		if ferr != nil {
-			return fmt.Errorf("cannot attach --file: %w", ferr)
-		}
-		cleanBrief += "\n\n[Confined File: " + *attachFile + "]\n```\n" + redact.RedactCrashText(content) + "\n```"
+	if attachedFileText != "" {
+		cleanBrief += "\n\n[Confined File: " + *attachFile + "]\n```\n" + attachedFileText + "\n```"
 	}
-	diffTruncated := false
-	if *attachDiff {
-		diffText, truncated, derr := collectBladeGitDiff(context.Background(), root, bladeMaxDiffBytes)
-		if derr != nil {
-			return derr
-		}
-		diffTruncated = truncated
+	if diffText != "" {
 		cleanBrief += "\n\n[Slim Git Diff]\n```diff\n" + diffText + "\n```"
 	}
-
-	sysPrompt := "【扩展终审专席规范 · 按需唤起 · 实事求是严禁盲从】仅基于提供的精炼上下文直击核心，避免无差别全仓扫描或重复执行耗时全量测试；对方案中的安全漏洞、过度设计或关键缺陷必须直言指出。"
-	if plan.Mode == "plan" {
-		sysPrompt += "\n当前任务为【正式顶层方案首稿】：请以精炼上下文单次成稿，输出高内聚低耦合、边界清晰、可分步验证的工程实施方案。"
-	} else {
-		sysPrompt += "\n当前任务为【独立安全与契约终审】：请直列真实缺陷（file:line + 修复建议），末尾明确给出 VERDICT: ACCEPT|CONTEST 与 BLOCKERS: <数量>。"
-	}
+	sysPrompt := "【扩展终审专席规范 · 按需唤起 · 实事求是严禁盲从】仅基于提供的精炼上下文直击核心，避免无差别全仓扫描或重复执行耗时全量测试；对方案中的安全漏洞、过度设计或关键缺陷必须直言指出。\n" +
+		map[string]string{
+			"plan":  "当前任务为【正式顶层方案首稿】：请以精炼上下文单次成稿，输出高内聚低耦合、边界清晰、可分步验证的工程实施方案。",
+			"audit": "当前任务为【独立安全与契约终审】：请直列真实缺陷（file:line + 修复建议），末尾明确给出 VERDICT: ACCEPT|CONTEST 与 BLOCKERS: <数量>。",
+		}[plan.Mode]
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	var outBuf strings.Builder
-	err = bladeStreamRunner(ctx, cliName, seatExecSpec{
+	if err = bladeStreamRunner(ctx, cliName, seatExecSpec{
 		Role: "blade", Route: "cli:" + cliName, Model: modelSlug, Effort: eff,
 		System: sysPrompt, Prompt: cleanBrief, Permission: "read_only", WorkDir: root, Locale: "zh-CN",
 	}, func(chunk string, reasoning bool) {
@@ -377,81 +453,46 @@ func runBlade(args []string) error {
 				fmt.Fprint(os.Stdout, chunk)
 			}
 		}
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-
 	finalText := strings.TrimSpace(outBuf.String())
-	sha16, evasions := sealCaliberASynthesis("blade", finalText)
+	artifactSHA16, evasions := sealCaliberASynthesis("blade", finalText)
 	if evasions == nil {
 		evasions = []string{}
 	}
 	verdict, blockers, hasBlockers := parseBladeVerdict(finalText)
-	sealed := finalText != "" && len(evasions) == 0 && blockers == 0
-	if plan.Mode == "audit" {
-		sealed = sealed && verdict == "ACCEPT"
-	} else {
-		sealed = sealed && verdict != "CONTEST"
-	}
-
+	coverageFull := coverage == "full" && !diffTruncated && len(omittedFiles) == 0
+	sealed := finalText != "" && len(evasions) == 0 && coverageFull &&
+		((plan.Mode == "audit" && verdict == "ACCEPT" && hasBlockers && blockers == 0) ||
+			(plan.Mode == "plan" && verdict != "CONTEST" && verdict != "CONFLICTING"))
 	declaredPath := "/tongtou/verdict/blade.md"
 	if *outPath != "" {
-		absOut, outSHA, werr := writeCanonicalBladeOut(*outPath, finalText)
-		if werr != nil {
-			return werr
+		if declaredPath, artifactSHA16, err = writeCanonicalBladeOut(*outPath, finalText); err != nil {
+			return err
 		}
-		declaredPath, sha16 = absOut, outSHA
 	}
+	publishedKind := ""
 	if busSID != "" {
-		busPath, berr := resolveBusFile(*stateDir, busSID)
-		if berr != nil {
-			return fmt.Errorf("cannot publish blade result to bus: %w", berr)
-		}
-		kind := "critique"
-		if plan.Mode == "plan" {
-			kind = "proposal"
-		} else if verdict == "ACCEPT" || verdict == "CONTEST" {
-			kind = "vote"
-		}
-		env, ok := mintBusEnvelope(busSID, "review", "blade", "*", kind, "sha256_16="+sha16+" "+finalText)
-		if !ok {
-			return errors.New("cannot publish blade result to bus: envelope rejected by pkg/protocol validation")
-		}
-		bRec := busRecord{Envelope: env, SHA16: sha16, Provider: "anthropic"}
-		if verdict == "ACCEPT" || verdict == "CONTEST" {
-			bRec.Verdict = verdict
-			if hasBlockers {
-				b := blockers
-				bRec.Blockers = &b
-			} else if verdict == "ACCEPT" {
-				zero := 0
-				bRec.Blockers = &zero
-			}
-		}
-		if _, aerr := appendBusRecord(busPath, bRec); aerr != nil {
-			return fmt.Errorf("cannot publish blade result to bus: %w", aerr)
+		if publishedKind, err = publishBladeToBus(*stateDir, busSID, strings.TrimSpace(*taskIDFlag), plan.Mode, targetSHA16, artifactSHA16, verdict, blockers, hasBlockers, coverageFull, evasions, finalText); err != nil {
+			return err
 		}
 	}
 
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"exec_ok": true, "ok": sealed, "sealed": sealed,
-			"mode": plan.Mode, "channel": channel, "model": modelSlug, "effort": eff,
-			"verdict": verdict, "blockers": blockers, "evasions": evasions, "evasions_count": len(evasions),
-			"diff_truncated": diffTruncated, "sha256_16": sha16, "declared_path": declaredPath,
-			"output": finalText,
+			"exec_ok": true, "ok": sealed, "sealed": sealed, "mode": plan.Mode, "channel": channel, "model": modelSlug, "effort": eff,
+			"verdict": verdict, "blockers": blockers, "has_blockers": hasBlockers, "evasions": evasions, "evasions_count": len(evasions),
+			"coverage": coverage, "included_files": includedFiles, "omitted_files": omittedFiles, "diff_truncated": diffTruncated,
+			"sha256_16": artifactSHA16, "artifact_sha256_16": artifactSHA16, "target_sha16": targetSHA16,
+			"declared_path": declaredPath, "bus_kind": publishedKind, "output": finalText,
 		})
 	}
-	banner := "4th Blade Unsealed/Flagged"
-	if sealed {
-		banner = "4th Blade Sealed"
-	}
-	truncNote := ""
-	if diffTruncated {
-		truncNote = " · diff_truncated=true"
+	banner, covNote := map[bool]string{true: "4th Blade Sealed", false: "4th Blade Unsealed/Flagged"}[sealed], ""
+	if !coverageFull {
+		covNote = fmt.Sprintf(" · coverage=%s diff_truncated=%t omitted=%d", coverage, diffTruncated, len(omittedFiles))
 	}
 	fmt.Fprintf(os.Stdout, "\n\n── %s (%s · %s · %s) · verdict=%s blockers=%d evasions=%d%s · sha256_16: %s ──\n",
-		banner, channel, modelSlug, eff, verdict, blockers, len(evasions), truncNote, sha16)
+		banner, channel, modelSlug, eff, verdict, blockers, len(evasions), covNote, artifactSHA16)
 	return nil
 }

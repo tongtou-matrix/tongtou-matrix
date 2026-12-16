@@ -17,14 +17,36 @@ import (
 )
 
 const busUsage = `usage: tongtou bus <send|read|wait|seal|status|quota-line> [options]
-Native pure-Go multi-directional protocol.Envelope bus for terminal 3-pane collaboration:
   tongtou bus send   [--session SID] [--from SEAT] [--to *|all|SEAT] [--kind proposal|critique|verdict|vote|handoff] [--task-id ID] [--verdict ACCEPT|CONTEST] [--blockers N] [--sha16 HEX16] [--provider NAME] --summary TEXT
   tongtou bus read   [--session SID] [--for SEAT] [--after SEQ] [--task-id ID] [--json]
-  tongtou bus wait   [--session SID] [--for SEAT[,SEAT...]] [--require-from SEAT,...] [--task-id ID] [--after SEQ | --cursor NAME] [--from-tail] [--timeout 120s] [--json]
-  tongtou bus seal   [--session SID] [--from lead] --file PATH [--require-votes SEAT,...] [--require-cross-vendor] [--broadcast] [--json]
+  tongtou bus wait   [--session SID] [--for SEAT[,SEAT...]] [--require-from SEAT,...] [--kind KIND,...] [--task-id ID] [--after SEQ | --cursor NAME] [--from-tail] [--timeout 120s] [--json]
+  tongtou bus seal   [--session SID] [--from lead] --file PATH [--task-id ID] [--require-votes SEAT,...] [--require-cross-vendor] [--broadcast] [--json]
   tongtou bus status [--session SID] [--json]
-  tongtou bus quota-line --seat <codex|grok|agy|...> [--tmux]
-Defaults --session to $TONGTOU_BUS_SESSION and --from/--for to $TONGTOU_SEAT.`
+  tongtou bus quota-line --seat <codex|grok|agy|...> [--tmux]`
+
+func writeAtomicFile(destPath string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".tongtou-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err = tmp.Chmod(0o600); err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmpPath, destPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+	}
+	return err
+}
 
 func resolveBusFile(stateDir, session string) (string, error) {
 	if session == "" {
@@ -51,13 +73,14 @@ func busRecordMatchesFor(rec busRecord, forSeat string) bool {
 	return rec.Envelope.ToSeat == "*" || rec.Envelope.ToSeat == forSeat || rec.Envelope.FromSeat == forSeat
 }
 
-func readBusRecords(busPath string, forSeat string, afterSeq int) ([]busRecord, int, error) {
+// readBusRecordsStrict parses the bus JSONL ledger fail-closed without acquiring a lock.
+func readBusRecordsStrict(busPath, forSeat string, afterSeq int) ([]busRecord, int, error) {
 	info, err := os.Lstat(busPath)
 	if os.IsNotExist(err) {
 		return nil, 0, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, errors.New("invalid bus ledger file")
+		return nil, 0, errors.New("ERR_LEDGER_CORRUPT: invalid bus ledger file")
 	}
 	f, err := os.Open(busPath)
 	if err != nil {
@@ -66,21 +89,32 @@ func readBusRecords(busPath string, forSeat string, afterSeq int) ([]busRecord, 
 	defer f.Close()
 
 	var out []busRecord
-	maxSeq := 0
+	prevSeq, lineNum := 0, 0
 	br := bufio.NewReaderSize(f, 64<<10)
 	for {
 		rawLine, rerr := br.ReadBytes('\n')
 		if len(rawLine) > 0 {
-			if line := strings.TrimSpace(string(rawLine)); line != "" {
-				var rec busRecord
-				if json.Unmarshal([]byte(line), &rec) == nil {
-					if rec.Seq > maxSeq {
-						maxSeq = rec.Seq
-					}
-					if rec.Seq > afterSeq && busRecordMatchesFor(rec, forSeat) {
-						out = append(out, rec)
-					}
-				}
+			lineNum++
+			if errors.Is(rerr, io.EOF) && rawLine[len(rawLine)-1] != '\n' {
+				return nil, 0, fmt.Errorf("ERR_LEDGER_CORRUPT: line %d truncated (missing trailing newline)", lineNum)
+			}
+			line := strings.TrimSpace(string(rawLine))
+			if line == "" {
+				return nil, 0, fmt.Errorf("ERR_LEDGER_CORRUPT: line %d empty", lineNum)
+			}
+			var rec busRecord
+			if uerr := json.Unmarshal([]byte(line), &rec); uerr != nil {
+				return nil, 0, fmt.Errorf("ERR_LEDGER_CORRUPT: line %d invalid JSON: %w", lineNum, uerr)
+			}
+			if rec.Seq <= 0 || rec.Seq <= prevSeq {
+				return nil, 0, fmt.Errorf("ERR_LEDGER_CORRUPT: line %d non-monotonic or duplicate seq=%d (prev=%d)", lineNum, rec.Seq, prevSeq)
+			}
+			if strings.TrimSpace(rec.Envelope.FromSeat) == "" || strings.TrimSpace(rec.Envelope.ToSeat) == "" || strings.TrimSpace(rec.Envelope.Kind) == "" {
+				return nil, 0, fmt.Errorf("ERR_LEDGER_CORRUPT: line %d missing envelope routing fields", lineNum)
+			}
+			prevSeq = rec.Seq
+			if rec.Seq > afterSeq && busRecordMatchesFor(rec, forSeat) {
+				out = append(out, rec)
 			}
 		}
 		if rerr != nil {
@@ -90,30 +124,26 @@ func readBusRecords(busPath string, forSeat string, afterSeq int) ([]busRecord, 
 			return nil, 0, fmt.Errorf("read bus ledger: %w", rerr)
 		}
 	}
-	return out, maxSeq, nil
+	return out, prevSeq, nil
+}
+
+func readBusRecords(busPath, forSeat string, afterSeq int) ([]busRecord, int, error) {
+	if _, err := os.Lstat(busPath); os.IsNotExist(err) {
+		return nil, 0, nil
+	}
+	unlock, err := acquireFileLockShared(busPath+".lock", 5*time.Second)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer unlock()
+	return readBusRecordsStrict(busPath, forSeat, afterSeq)
 }
 
 func acquireBusLock(busPath string) (func(), error) {
-	lockPath := busPath + ".lock"
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			_ = lf.Close()
-			return func() { _ = os.Remove(lockPath) }, nil
-		}
-		if st, serr := os.Lstat(lockPath); serr == nil && time.Since(st.ModTime()) > 5*time.Second {
-			_ = os.Remove(lockPath)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("timed out acquiring bus ledger lock")
-		}
-		time.Sleep(12 * time.Millisecond)
-	}
+	return acquireFileLock(busPath+".lock", 5*time.Second)
 }
 
-func appendBusRecord(busPath string, rec busRecord) (busRecord, error) {
+func normalizeBusRecordForAppend(rec busRecord) (busRecord, error) {
 	rec.Envelope.Summary = sanitizeEnvelopeSummary(redact.RedactCrashText(rec.Envelope.Summary))
 	rec.Envelope.ToSeat = normalizeBusRecipient(rec.Envelope.ToSeat)
 	if err := rec.Envelope.Validate(); err != nil {
@@ -139,14 +169,11 @@ func appendBusRecord(busPath string, rec busRecord) (busRecord, error) {
 		}
 		rec.SHA16 = s
 	}
+	return rec, nil
+}
 
-	unlock, lerr := acquireBusLock(busPath)
-	if lerr != nil {
-		return busRecord{}, lerr
-	}
-	defer unlock()
-
-	_, maxSeq, err := readBusRecords(busPath, "", 0)
+func appendBusRecordLocked(busPath string, maxSeq int, rec busRecord) (busRecord, error) {
+	rec, err := normalizeBusRecordForAppend(rec)
 	if err != nil {
 		return busRecord{}, err
 	}
@@ -155,7 +182,7 @@ func appendBusRecord(busPath string, rec busRecord) (busRecord, error) {
 	if err != nil {
 		return busRecord{}, err
 	}
-	f, err := os.OpenFile(busPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	f, err := os.OpenFile(busPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return busRecord{}, err
 	}
@@ -167,6 +194,22 @@ func appendBusRecord(busPath string, rec busRecord) (busRecord, error) {
 		return busRecord{}, err
 	}
 	return rec, nil
+}
+
+func appendBusRecord(busPath string, rec busRecord) (busRecord, error) {
+	if _, err := normalizeBusRecordForAppend(rec); err != nil {
+		return busRecord{}, err
+	}
+	unlock, err := acquireBusLock(busPath)
+	if err != nil {
+		return busRecord{}, err
+	}
+	defer unlock()
+	_, maxSeq, err := readBusRecordsStrict(busPath, "", 0)
+	if err != nil {
+		return busRecord{}, err
+	}
+	return appendBusRecordLocked(busPath, maxSeq, rec)
 }
 
 func appendBusEnvelope(busPath string, env protocol.Envelope) (busRecord, error) {
@@ -207,10 +250,8 @@ func runBus(args []string) error {
 	case "quota-line":
 		fs := flag.NewFlagSet("bus quota-line", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
-		seat := fs.String("seat", "codex", "CLI seat name")
-		worktree := fs.String("worktree", "", "bound window worktree for ctx% isolation")
-		since := fs.Int64("since", 0, "window launch unix timestamp for ctx% isolation")
-		tmuxFmt := fs.Bool("tmux", false, "emit tmux color tags")
+		seat, worktree := fs.String("seat", "codex", ""), fs.String("worktree", "", "")
+		since, tmuxFmt := fs.Int64("since", 0, ""), fs.Bool("tmux", false, "")
 		if fs.Parse(rest) != nil || fs.NArg() != 0 {
 			return errors.New("usage: tongtou bus quota-line --seat <codex|grok|agy> [--worktree DIR] [--since UNIX] [--tmux]")
 		}
@@ -224,29 +265,19 @@ func runBus(args []string) error {
 func runBusSend(rest []string) error {
 	fs := flag.NewFlagSet("bus send", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("state-dir", "", "private state dir")
-	session := fs.String("session", "", "bus session ID")
-	from := fs.String("from", os.Getenv("TONGTOU_SEAT"), "sender seat")
-	to := fs.String("to", "*", "recipient seat or *|all")
-	stage := fs.String("stage", "collab", "stage ID")
-	kind := fs.String("kind", "proposal", "envelope kind")
-	summary := fs.String("summary", "", "message summary")
-	taskID := fs.String("task-id", "", "optional dispatch correlation ID")
-	verdictFlag := fs.String("verdict", "", "optional vote verdict (ACCEPT|CONTEST)")
-	blockersFlag := fs.Int("blockers", -1, "optional blocker count (>= 0)")
-	sha16Flag := fs.String("sha16", "", "optional Caliber-A sha256_16 digest")
-	providerFlag := fs.String("provider", "", "optional explicit provider label")
-	asJSON := fs.Bool("json", false, "JSON output")
+	dir, session := fs.String("state-dir", "", ""), fs.String("session", "", "")
+	from, to := fs.String("from", os.Getenv("TONGTOU_SEAT"), ""), fs.String("to", "*", "")
+	stage, kind := fs.String("stage", "collab", ""), fs.String("kind", "proposal", "")
+	summary, taskID := fs.String("summary", "", ""), fs.String("task-id", "", "")
+	verdictFlag, blockersFlag := fs.String("verdict", "", ""), fs.Int("blockers", -1, "")
+	sha16Flag, providerFlag, asJSON := fs.String("sha16", "", ""), fs.String("provider", "", ""), fs.Bool("json", false, "")
 	if fs.Parse(rest) != nil || fs.NArg() != 0 {
 		return errors.New(busUsage)
 	}
 	kindSet, blockersSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "kind" {
-			kindSet = true
-		} else if f.Name == "blockers" {
-			blockersSet = true
-		}
+		kindSet = kindSet || f.Name == "kind"
+		blockersSet = blockersSet || f.Name == "blockers"
 	})
 
 	fromSeat := strings.TrimSpace(*from)
@@ -261,22 +292,20 @@ func runBusSend(rest []string) error {
 	if blockersSet && *blockersFlag < 0 {
 		return errors.New("--blockers must be >= 0")
 	}
+	if verdict == "ACCEPT" && !blockersSet {
+		return errors.New("ERR_BLOCKERS_REQUIRED: --verdict ACCEPT requires explicit --blockers N")
+	}
 	var blockersPtr *int
 	if blockersSet {
 		b := *blockersFlag
 		blockersPtr = &b
-	} else if verdict == "ACCEPT" {
-		zero := 0
-		blockersPtr = &zero
 	}
-
 	msgSummary := strings.TrimSpace(*summary)
 	if msgSummary == "" && verdict != "" {
-		bVal := 0
+		msgSummary = "VERDICT: " + verdict
 		if blockersPtr != nil {
-			bVal = *blockersPtr
+			msgSummary += fmt.Sprintf(" BLOCKERS: %d", *blockersPtr)
 		}
-		msgSummary = fmt.Sprintf("VERDICT: %s BLOCKERS: %d", verdict, bVal)
 		if sha16 != "" {
 			msgSummary += " sha256_16=" + sha16
 		}
@@ -298,10 +327,13 @@ func runBusSend(rest []string) error {
 	if !ok {
 		return errors.New("envelope rejected by pkg/protocol validation")
 	}
+	prov := strings.ToLower(strings.TrimSpace(*providerFlag))
+	if prov == "" {
+		prov = inferSeatProvider(*dir, sid, fromSeat, "")
+	}
 	rec, err := appendBusRecord(busPath, busRecord{
 		Envelope: env, TaskID: strings.TrimSpace(*taskID),
-		Verdict: verdict, Blockers: blockersPtr, SHA16: sha16,
-		Provider: inferSeatProvider(*dir, sid, fromSeat, *providerFlag),
+		Verdict: verdict, Blockers: blockersPtr, SHA16: sha16, Provider: prov,
 	})
 	if err != nil {
 		return err
@@ -311,11 +343,10 @@ func runBusSend(rest []string) error {
 	}
 	extra := ""
 	if rec.Verdict != "" {
-		bVal := 0
+		extra = " verdict=" + rec.Verdict
 		if rec.Blockers != nil {
-			bVal = *rec.Blockers
+			extra += fmt.Sprintf(" blockers=%d", *rec.Blockers)
 		}
-		extra = fmt.Sprintf(" verdict=%s blockers=%d", rec.Verdict, bVal)
 		if rec.SHA16 != "" {
 			extra += " sha256_16=" + rec.SHA16
 		}
@@ -324,21 +355,21 @@ func runBusSend(rest []string) error {
 	return nil
 }
 
-func printBusMessages(recs []busRecord) {
+func printBusMessages(recs []busRecord) error {
 	for _, r := range recs {
-		fmt.Fprintf(os.Stdout, "[#%d %s] %s -> %s: %s\n", r.Seq, r.Envelope.Kind, r.Envelope.FromSeat, r.Envelope.ToSeat, r.Envelope.Summary)
+		if _, err := fmt.Fprintf(os.Stdout, "[#%d %s] %s -> %s: %s\n", r.Seq, r.Envelope.Kind, r.Envelope.FromSeat, r.Envelope.ToSeat, r.Envelope.Summary); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func runBusRead(rest []string) error {
 	fs := flag.NewFlagSet("bus read", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("state-dir", "", "private state dir")
-	session := fs.String("session", "", "bus session ID")
-	forSeat := fs.String("for", os.Getenv("TONGTOU_SEAT"), "filter recipient seat")
-	after := fs.Int("after", 0, "sequence cursor")
-	taskID := fs.String("task-id", "", "optional correlation task ID filter")
-	asJSON := fs.Bool("json", false, "JSON output")
+	dir, session := fs.String("state-dir", "", ""), fs.String("session", "", "")
+	forSeat, after := fs.String("for", os.Getenv("TONGTOU_SEAT"), ""), fs.Int("after", 0, "")
+	taskID, asJSON := fs.String("task-id", "", ""), fs.Bool("json", false, "")
 	if fs.Parse(rest) != nil || fs.NArg() != 0 {
 		return errors.New(busUsage)
 	}
@@ -362,23 +393,17 @@ func runBusRead(rest []string) error {
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"latest_seq": maxSeq, "messages": recs})
 	}
-	printBusMessages(recs)
-	return nil
+	return printBusMessages(recs)
 }
 
 func runBusWait(rest []string) error {
 	fs := flag.NewFlagSet("bus wait", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("state-dir", "", "private state dir")
-	session := fs.String("session", "", "bus session ID")
-	forSeat := fs.String("for", os.Getenv("TONGTOU_SEAT"), "recipient seat or comma-separated required sender seats")
-	requireFrom := fs.String("require-from", "", "comma-separated sender seats that must all reply")
-	taskID := fs.String("task-id", "", "optional correlation task ID filter")
-	after := fs.Int("after", 0, "sequence cursor")
-	cursor := fs.String("cursor", "", "named persistent cursor")
-	fromTail := fs.Bool("from-tail", false, "start from current tail when --after is omitted")
-	timeout := fs.Duration("timeout", 120*time.Second, "max wait duration")
-	asJSON := fs.Bool("json", false, "JSON output")
+	dir, session := fs.String("state-dir", "", ""), fs.String("session", "", "")
+	forSeat, requireFrom := fs.String("for", os.Getenv("TONGTOU_SEAT"), ""), fs.String("require-from", "", "")
+	kindFilter, taskID := fs.String("kind", "", ""), fs.String("task-id", "", "")
+	after, cursor := fs.Int("after", 0, ""), fs.String("cursor", "", "")
+	fromTail, timeout, asJSON := fs.Bool("from-tail", false, ""), fs.Duration("timeout", 120*time.Second, ""), fs.Bool("json", false, "")
 	if fs.Parse(rest) != nil || fs.NArg() != 0 {
 		return errors.New(busUsage)
 	}
@@ -400,17 +425,33 @@ func runBusWait(rest []string) error {
 	}
 
 	forSeats, reqSeats := parseSeatCSV(*forSeat), parseSeatCSV(*requireFrom)
-	tid := strings.TrimSpace(*taskID)
+	allowedKinds, tid := parseKindCSV(*kindFilter), strings.TrimSpace(*taskID)
 	multiMode := len(reqSeats) > 0 || len(forSeats) > 1
 	requiredSenders, recipientFilter, singleTarget := reqSeats, "", ""
 	if multiMode {
+		recipientFilter = "lead"
 		if len(requiredSenders) == 0 {
 			requiredSenders = forSeats
-		} else if len(forSeats) == 1 && forSeats[0] != "*" && !strings.EqualFold(forSeats[0], "all") {
-			recipientFilter = forSeats[0]
+		} else if len(forSeats) == 1 {
+			recipientFilter = normalizeBusRecipient(forSeats[0])
 		}
 	} else if len(forSeats) == 1 && forSeats[0] != "*" && !strings.EqualFold(forSeats[0], "all") {
 		singleTarget = forSeats[0]
+	}
+
+	emitAndCommit := func(msgs []busRecord, payload any) error {
+		if *asJSON {
+			if err := json.NewEncoder(os.Stdout).Encode(payload); err != nil {
+				return err
+			}
+		} else if err := printBusMessages(msgs); err != nil {
+			return err
+		}
+		if cursorPath != "" && len(msgs) > 0 {
+			_, cerr := saveBusCursor(cursorPath, msgs[len(msgs)-1].Seq)
+			return cerr
+		}
+		return nil
 	}
 
 	deadline := time.Now().Add(min(10*time.Minute, max(100*time.Millisecond, *timeout)))
@@ -420,16 +461,9 @@ func runBusWait(rest []string) error {
 			if rerr != nil {
 				return rerr
 			}
-			matched, received, missing := evalMultiSeatWait(recs, requiredSenders, recipientFilter, tid)
+			matched, received, missing := evalMultiSeatWait(recs, requiredSenders, recipientFilter, tid, allowedKinds)
 			if len(missing) == 0 {
-				if cursorPath != "" && len(matched) > 0 {
-					_ = writeBusCursor(cursorPath, matched[len(matched)-1].Seq)
-				}
-				if *asJSON {
-					return json.NewEncoder(os.Stdout).Encode(map[string]any{"latest_seq": maxSeq, "received": received, "missing": missing, "messages": matched})
-				}
-				printBusMessages(matched)
-				return nil
+				return emitAndCommit(matched, map[string]any{"latest_seq": maxSeq, "received": received, "missing": missing, "messages": matched})
 			}
 			if time.Now().After(deadline) {
 				return fmt.Errorf("WAIT_TIMEOUT: received=%v missing=%v", received, missing)
@@ -441,19 +475,13 @@ func runBusWait(rest []string) error {
 			}
 			var incoming []busRecord
 			for _, r := range recs {
-				if (singleTarget == "" || r.Envelope.FromSeat != singleTarget) && busRecordMatchesTask(r, tid) {
+				if (singleTarget == "" || r.Envelope.FromSeat != singleTarget) &&
+					busRecordMatchesTask(r, tid) && isAllowedWaitKind(r.Envelope.Kind, allowedKinds, false) {
 					incoming = append(incoming, r)
 				}
 			}
 			if len(incoming) > 0 {
-				if cursorPath != "" {
-					_ = writeBusCursor(cursorPath, incoming[len(incoming)-1].Seq)
-				}
-				if *asJSON {
-					return json.NewEncoder(os.Stdout).Encode(map[string]any{"latest_seq": maxSeq, "messages": incoming})
-				}
-				printBusMessages(incoming)
-				return nil
+				return emitAndCommit(incoming, map[string]any{"latest_seq": maxSeq, "messages": incoming})
 			}
 			if time.Now().After(deadline) {
 				miss := singleTarget

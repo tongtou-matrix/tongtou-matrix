@@ -33,8 +33,8 @@
 - **Use the official CLIs you already pay for.** No relay, no second membership, no telemetry, one pure-Go binary. The workbench listens only on `127.0.0.1` — your code, keys, and local transcripts stay on your machine. *(When you call cloud models, the prompts and context you send go directly to the provider you chose.)*
 - **Walk away without getting burned.** While a CLI is still streaming output or running tools, the turn stays alive; silence for 8 minutes (15m for the lead) stops cleanly. Optional per-folder autonomous mode hard-stops `rm -rf`, `sudo`, `git push`, `git commit`, folder-trust, and billing/login prompts so they always wait for you.
 
-> **How does this compare to parallel-worktree tools (like Orca)?**  
-> Parallel-worktree tools run many agents on *different* tasks at once. Tongtou points *different vendors* at the *same* hard problem and makes them argue until blockers hit zero. They complement each other.
+> **How does this compare to parallel-agent tools?**  
+> You can already open multiple independent 3-pane tabs (`Ctrl+T` in Web or separate terminal tabs) to run different projects in parallel — and inside *each* window, Tongtou puts different vendors on the same hard problem until blockers hit zero.
 
 ---
 

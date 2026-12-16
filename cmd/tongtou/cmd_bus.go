@@ -216,13 +216,6 @@ func appendBusEnvelope(busPath string, env protocol.Envelope) (busRecord, error)
 	return appendBusRecord(busPath, busRecord{Envelope: env})
 }
 
-func resolveBusSessionID(session string) string {
-	if sid := strings.TrimSpace(session); sid != "" {
-		return sid
-	}
-	return strings.TrimSpace(os.Getenv("TONGTOU_BUS_SESSION"))
-}
-
 func runBus(args []string) error {
 	if len(args) == 0 || isHelpArg(args) {
 		if len(args) == 0 {
@@ -355,15 +348,6 @@ func runBusSend(rest []string) error {
 	return nil
 }
 
-func printBusMessages(recs []busRecord) error {
-	for _, r := range recs {
-		if _, err := fmt.Fprintf(os.Stdout, "[#%d %s] %s -> %s: %s\n", r.Seq, r.Envelope.Kind, r.Envelope.FromSeat, r.Envelope.ToSeat, r.Envelope.Summary); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func runBusRead(rest []string) error {
 	fs := flag.NewFlagSet("bus read", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -439,21 +423,6 @@ func runBusWait(rest []string) error {
 		singleTarget = forSeats[0]
 	}
 
-	emitAndCommit := func(msgs []busRecord, payload any) error {
-		if *asJSON {
-			if err := json.NewEncoder(os.Stdout).Encode(payload); err != nil {
-				return err
-			}
-		} else if err := printBusMessages(msgs); err != nil {
-			return err
-		}
-		if cursorPath != "" && len(msgs) > 0 {
-			_, cerr := saveBusCursor(cursorPath, msgs[len(msgs)-1].Seq)
-			return cerr
-		}
-		return nil
-	}
-
 	deadline := time.Now().Add(min(10*time.Minute, max(100*time.Millisecond, *timeout)))
 	for {
 		if multiMode {
@@ -461,9 +430,23 @@ func runBusWait(rest []string) error {
 			if rerr != nil {
 				return rerr
 			}
-			matched, received, missing := evalMultiSeatWait(recs, requiredSenders, recipientFilter, tid, allowedKinds)
+			_, received, missing := evalMultiSeatWait(recs, requiredSenders, recipientFilter, tid, allowedKinds)
 			if len(missing) == 0 {
-				return emitAndCommit(matched, map[string]any{"latest_seq": maxSeq, "received": received, "missing": missing, "messages": matched})
+				claimed, nextAfter, cerr := claimAndEmitWait(cursorPath, startAfter, *asJSON, func(minSeq int) ([]busRecord, any, bool) {
+					m, recv, miss := evalMultiSeatWait(filterRecordsAfterSeq(recs, minSeq), requiredSenders, recipientFilter, tid, allowedKinds)
+					if len(miss) > 0 {
+						return nil, nil, false
+					}
+					return m, map[string]any{"latest_seq": maxSeq, "received": recv, "missing": miss, "messages": m}, true
+				})
+				if cerr != nil {
+					return cerr
+				}
+				if claimed {
+					return nil
+				}
+				startAfter = nextAfter
+				_, received, missing = evalMultiSeatWait(filterRecordsAfterSeq(recs, startAfter), requiredSenders, recipientFilter, tid, allowedKinds)
 			}
 			if time.Now().After(deadline) {
 				return fmt.Errorf("WAIT_TIMEOUT: received=%v missing=%v", received, missing)
@@ -473,15 +456,21 @@ func runBusWait(rest []string) error {
 			if rerr != nil {
 				return rerr
 			}
-			var incoming []busRecord
-			for _, r := range recs {
-				if (singleTarget == "" || r.Envelope.FromSeat != singleTarget) &&
-					busRecordMatchesTask(r, tid) && isAllowedWaitKind(r.Envelope.Kind, allowedKinds, false) {
-					incoming = append(incoming, r)
+			if len(filterSingleSeatWait(recs, singleTarget, tid, allowedKinds)) > 0 {
+				claimed, nextAfter, cerr := claimAndEmitWait(cursorPath, startAfter, *asJSON, func(minSeq int) ([]busRecord, any, bool) {
+					inc := filterSingleSeatWait(filterRecordsAfterSeq(recs, minSeq), singleTarget, tid, allowedKinds)
+					if len(inc) == 0 {
+						return nil, nil, false
+					}
+					return inc, map[string]any{"latest_seq": maxSeq, "messages": inc}, true
+				})
+				if cerr != nil {
+					return cerr
 				}
-			}
-			if len(incoming) > 0 {
-				return emitAndCommit(incoming, map[string]any{"latest_seq": maxSeq, "messages": incoming})
+				if claimed {
+					return nil
+				}
+				startAfter = nextAfter
 			}
 			if time.Now().After(deadline) {
 				miss := singleTarget

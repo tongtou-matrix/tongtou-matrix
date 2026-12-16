@@ -10,12 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
@@ -25,15 +21,13 @@ const (
 	bladeMaxDiffBytes          = 18000
 	bladeMaxUntrackedFileBytes = 6144
 	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort medium|high]
-                     [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-sha16 HEX16] [--task-id ID]
+                     [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-file FILE] [--target-sha16 HEX16] [--task-id ID]
                      [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]`
 )
 
 var (
 	bladeStreamRunner = runStreamCLI
 	bladeLookPath     = exec.LookPath
-	bladeVerdictRe    = regexp.MustCompile(`(?im)(?:^|[\s*` + "`" + `])verdict\s*[:=]\s*[*` + "`" + `]*(ACCEPT|CONTEST)(?:\s|$|[*` + "`" + `.,;)])`)
-	bladeBlockersRe   = regexp.MustCompile(`(?im)(?:^|[\s*` + "`" + `])blockers\s*[:=]\s*[*` + "`" + `]*([+-]?[0-9]+)\b`)
 )
 
 type bladePlan struct {
@@ -45,17 +39,13 @@ type bladePlan struct {
 	Worktree      string   `json:"worktree"`
 	Installed     bool     `json:"installed"`
 	BusSession    string   `json:"bus_session,omitempty"`
+	TargetFile    string   `json:"target_file,omitempty"`
 	TargetSHA16   string   `json:"target_sha16,omitempty"`
+	TargetBound   bool     `json:"target_bound"`
 	Coverage      string   `json:"coverage"`
 	IncludedFiles []string `json:"included_files"`
 	OmittedFiles  []string `json:"omitted_files"`
 	DiffTruncated bool     `json:"diff_truncated"`
-}
-
-type bladeDiffMaterial struct {
-	Text, Coverage              string
-	IncludedFiles, OmittedFiles []string
-	DiffTruncated               bool
 }
 
 func normalizeBladeMode(raw string) (string, error) {
@@ -111,156 +101,6 @@ func resolveBladeRoute(mode, via, tier, effort string) (cliName, channel, modelS
 	return
 }
 
-func truncateBladeUTF8(s string, maxBytes int) (string, bool) {
-	if maxBytes <= 0 {
-		return "", len(s) > 0
-	}
-	if len(s) <= maxBytes {
-		return s, false
-	}
-	cut := 0
-	for i, r := range s {
-		if sz := utf8.RuneLen(r); i+sz > maxBytes {
-			break
-		} else {
-			cut = i + sz
-		}
-	}
-	return s[:cut], true
-}
-
-func readBladeUntrackedText(workDir, stateDir, rel string, maxBytes int) (string, string) {
-	content, err := readSafeWorkspaceFile(workDir, stateDir, rel)
-	if err != nil {
-		switch msg := strings.ToLower(err.Error()); {
-		case strings.Contains(msg, "binary"):
-			return "", "binary"
-		case strings.Contains(msg, "limit") || strings.Contains(msg, "large"):
-			return "", "oversized"
-		case strings.Contains(msg, "forbidden") || strings.Contains(msg, "escapes"):
-			return "", "sensitive"
-		default:
-			return "", "omitted"
-		}
-	}
-	if len(content) > maxBytes {
-		return "", "oversized"
-	}
-	return redact.RedactCrashText(content), ""
-}
-
-func collectBladeGitDiff(ctx context.Context, dir, stateDir string, maxBytes int) (bladeDiffMaterial, error) {
-	if strings.TrimSpace(dir) == "" {
-		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff: empty worktree")
-	}
-	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	runGit := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(tctx, "git", args...)
-		cmd.Dir = dir
-		out, err := cmd.Output()
-		return string(out), err
-	}
-	if inside, err := runGit("rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(inside) != "true" {
-		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff: worktree is not a git repository")
-	}
-	staged, err := runGit("diff", "--cached", "--no-color")
-	if err != nil {
-		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect staged git diff: %w", err)
-	}
-	unstaged, err := runGit("diff", "--no-color")
-	if err != nil {
-		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect unstaged git diff: %w", err)
-	}
-	statusOut, err := runGit("status", "--porcelain=v1", "-uall", "-z")
-	if err != nil {
-		return bladeDiffMaterial{}, fmt.Errorf("failed to inspect git status: %w", err)
-	}
-	var untracked []string
-	for _, entry := range strings.Split(statusOut, "\x00") {
-		if strings.HasPrefix(entry, "?? ") && len(entry) > 3 {
-			untracked = append(untracked, entry[3:])
-		}
-	}
-	if strings.TrimSpace(staged) == "" && strings.TrimSpace(unstaged) == "" && len(untracked) == 0 {
-		return bladeDiffMaterial{}, errors.New("no staged, unstaged, or untracked changes found for --diff")
-	}
-	includedSet, omittedSet := map[string]bool{}, map[string]bool{}
-	for _, args := range [][]string{{"diff", "--cached", "--numstat"}, {"diff", "--numstat"}} {
-		ns, _ := runGit(args...)
-		for _, line := range strings.Split(ns, "\n") {
-			if p := strings.SplitN(line, "\t", 3); len(p) == 3 && strings.TrimSpace(p[2]) != "" {
-				if p[0] == "-" && p[1] == "-" {
-					omittedSet[strings.TrimSpace(p[2])+" (binary)"] = true
-				} else {
-					includedSet[strings.TrimSpace(p[2])] = true
-				}
-			}
-		}
-	}
-	var b strings.Builder
-	for _, sec := range [][2]string{{"# Staged changes (git diff --cached)", staged}, {"# Unstaged changes (git diff)", unstaged}} {
-		if strings.TrimSpace(sec[1]) != "" {
-			if b.Len() > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(sec[0] + "\n" + strings.TrimRight(redact.RedactCrashText(sec[1]), "\n") + "\n")
-		}
-	}
-	if len(untracked) > 0 {
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString("# Untracked files\n")
-		for _, rel := range untracked {
-			if text, reason := readBladeUntrackedText(dir, stateDir, rel, bladeMaxUntrackedFileBytes); reason != "" {
-				omittedSet[rel+" ("+reason+")"] = true
-				fmt.Fprintf(&b, "?? %s [omitted: %s]\n", rel, reason)
-			} else {
-				includedSet[rel] = true
-				fmt.Fprintf(&b, "--- /dev/null\n+++ b/%s\n%s\n", rel, strings.TrimRight(text, "\n"))
-			}
-		}
-	}
-	trimmed, truncated := truncateBladeUTF8(strings.TrimRight(b.String(), "\n"), maxBytes)
-	if truncated {
-		trimmed += fmt.Sprintf("\n... [slim diff truncated at %d bytes; truncated=true]", maxBytes)
-	}
-	keys := func(m map[string]bool) []string {
-		out := make([]string, 0, len(m))
-		for k := range m {
-			out = append(out, k)
-		}
-		sort.Strings(out)
-		return out
-	}
-	mat := bladeDiffMaterial{Text: trimmed, Coverage: "full", IncludedFiles: keys(includedSet), OmittedFiles: keys(omittedSet), DiffTruncated: truncated}
-	if mat.DiffTruncated || len(mat.OmittedFiles) > 0 {
-		mat.Coverage = "partial"
-	}
-	return mat, nil
-}
-
-func parseBladeVerdict(output string) (verdict string, blockers int, hasBlockers bool) {
-	vMatches, bMatches := bladeVerdictRe.FindAllStringSubmatch(output, -1), bladeBlockersRe.FindAllStringSubmatch(output, -1)
-	verdict = "UNPARSED"
-	if len(vMatches) == 1 {
-		verdict = strings.ToUpper(vMatches[0][1])
-	} else if len(vMatches) > 1 {
-		verdict = "CONFLICTING"
-	}
-	if len(bMatches) == 0 {
-		return verdict, 0, false
-	}
-	if len(bMatches) > 1 {
-		return "CONFLICTING", 0, false
-	}
-	if n, err := strconv.Atoi(bMatches[0][1]); err == nil && n >= 0 {
-		return verdict, n, true
-	}
-	return "UNPARSED", 0, false
-}
-
 func sanitizeBladeBodyForSeal(raw string) string {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n")
 	for i, ln := range lines {
@@ -292,7 +132,38 @@ func writeCanonicalBladeOut(outPath, finalText string) (absOut, sha16 string, er
 	return absOut, res.SHA256_16, nil
 }
 
-func publishBladeToBus(stateDir, busSID, taskID, mode, targetSHA16, artifactSHA16, verdict string, blockers int, hasBlockers, coverageFull bool, evasions []string, finalText string) (string, error) {
+func resolveBladeTargetBinding(targetFilePath, targetSHA16, attachedFileRaw, promptRaw string) (boundSHA16, synthesisText string, bound bool, err error) {
+	if strings.TrimSpace(targetFilePath) != "" {
+		raw, rerr := readPrompt(targetFilePath)
+		if rerr != nil {
+			return "", "", false, errors.New("ERR_TARGET_SYNTHESIS_INVALID: cannot read --target-file")
+		}
+		if strings.TrimSpace(raw) == "" {
+			return "", "", false, errors.New("ERR_TARGET_SYNTHESIS_INVALID: --target-file is empty or whitespace-only")
+		}
+		computedSHA, _ := sealCaliberASynthesis("bus-verdict", raw)
+		if targetSHA16 != "" && computedSHA != targetSHA16 {
+			return "", "", false, fmt.Errorf("ERR_TARGET_SHA16_MISMATCH: --target-file Caliber-A sha256_16=%s does not match --target-sha16=%s", computedSHA, targetSHA16)
+		}
+		return computedSHA, redact.RedactCrashText(raw), true, nil
+	}
+	if targetSHA16 != "" {
+		if attachedFileRaw != "" {
+			if sha, _ := sealCaliberASynthesis("bus-verdict", attachedFileRaw); sha == targetSHA16 {
+				return targetSHA16, "", true, nil
+			}
+		}
+		if promptRaw != "" {
+			if sha, _ := sealCaliberASynthesis("bus-verdict", promptRaw); sha == targetSHA16 {
+				return targetSHA16, "", true, nil
+			}
+		}
+		return "", "", false, fmt.Errorf("ERR_TARGET_SYNTHESIS_REQUIRED: --target-sha16=%s requires --target-file (or matching --file/--prompt-file) whose Caliber-A sha256_16 matches", targetSHA16)
+	}
+	return "", "", false, nil
+}
+
+func publishBladeToBus(stateDir, busSID, taskID, mode, targetSHA16, artifactSHA16, verdict string, blockers int, hasBlockers, coverageFull, targetBound bool, evasions []string, finalText string) (string, error) {
 	busPath, err := resolveBusFile(stateDir, busSID)
 	if err != nil {
 		return "", fmt.Errorf("cannot publish blade result to bus: %w", err)
@@ -301,11 +172,11 @@ func publishBladeToBus(stateDir, busSID, taskID, mode, targetSHA16, artifactSHA1
 	prefix, kind := "artifact_sha256_16="+artifactSHA16+" ", "critique"
 	if mode == "plan" {
 		kind = "proposal"
-	} else if targetSHA16 != "" && coverageFull && verdict == "ACCEPT" && hasBlockers && blockers == 0 && len(evasions) == 0 {
+	} else if targetBound && targetSHA16 != "" && coverageFull && verdict == "ACCEPT" && hasBlockers && blockers == 0 && len(evasions) == 0 {
 		zero := 0
 		kind, bRec.Verdict, bRec.Blockers, bRec.SHA16 = "vote", "ACCEPT", &zero, targetSHA16
 		prefix = fmt.Sprintf("sha256_16=%s artifact_sha256_16=%s ", targetSHA16, artifactSHA16)
-	} else if targetSHA16 != "" && verdict == "CONTEST" {
+	} else if targetBound && targetSHA16 != "" && verdict == "CONTEST" {
 		kind, bRec.Verdict, bRec.SHA16 = "vote", "CONTEST", targetSHA16
 		if hasBlockers {
 			b := blockers
@@ -335,7 +206,7 @@ func runBlade(args []string) error {
 	tier, effort := fs.String("tier", "", ""), fs.String("effort", "medium", "")
 	promptText, promptFile := fs.String("prompt", "", ""), fs.String("prompt-file", "", "")
 	attachDiff, attachFile := fs.Bool("diff", false, ""), fs.String("file", "", "")
-	targetSHA16Flag, taskIDFlag := fs.String("target-sha16", "", ""), fs.String("task-id", "", "")
+	targetFileFlag, targetSHA16Flag, taskIDFlag := fs.String("target-file", "", ""), fs.String("target-sha16", "", ""), fs.String("task-id", "", "")
 	worktree, outPath := fs.String("worktree", "", ""), fs.String("out", "", "")
 	session, busSession := fs.String("session", "", ""), fs.String("bus-session", "", "")
 	stateDir, dryRun, asJSON := fs.String("state-dir", "", ""), fs.Bool("dry-run", false, ""), fs.Bool("json", false, "")
@@ -374,16 +245,29 @@ func runBlade(args []string) error {
 		busSID = s2
 	}
 
+	rawPromptInput := *promptText
+	if *promptFile != "" {
+		loaded, rerr := readPrompt(*promptFile)
+		if rerr != nil {
+			return errors.New("cannot read --prompt-file")
+		}
+		rawPromptInput = loaded
+	}
+
 	sdir, _ := resolveStateDir(*stateDir)
 	coverage, includedFiles, omittedFiles, diffTruncated := "full", []string{}, []string{}, false
 	attachedFileText, diffText := "", ""
 	if *attachFile != "" && root != "" {
-		content, ferr := readSafeWorkspaceFile(root, sdir, *attachFile)
+		content, ferr := readRawWorkspaceFile(root, sdir, *attachFile, 48<<10)
 		if ferr != nil {
 			return fmt.Errorf("cannot attach --file: %w", ferr)
 		}
 		attachedFileText = redact.RedactCrashText(content)
 		includedFiles = append(includedFiles, *attachFile)
+	}
+	targetSHA16, targetSynthesisText, targetBound, err := resolveBladeTargetBinding(*targetFileFlag, targetSHA16, attachedFileText, rawPromptInput)
+	if err != nil {
+		return err
 	}
 	if *attachDiff {
 		mat, derr := collectBladeGitDiff(context.Background(), root, sdir, bladeMaxDiffBytes)
@@ -396,7 +280,8 @@ func runBlade(args []string) error {
 
 	plan := bladePlan{
 		Mode: normMode, ViaCLI: cliName, Channel: channel, Model: modelSlug, Effort: eff,
-		Worktree: root, Installed: installed, BusSession: busSID, TargetSHA16: targetSHA16,
+		Worktree: root, Installed: installed, BusSession: busSID, TargetFile: strings.TrimSpace(*targetFileFlag),
+		TargetSHA16: targetSHA16, TargetBound: targetBound,
 		Coverage: coverage, IncludedFiles: includedFiles, OmittedFiles: omittedFiles, DiffTruncated: diffTruncated,
 	}
 	if *dryRun {
@@ -410,24 +295,20 @@ func runBlade(args []string) error {
 	if !installed {
 		return fmt.Errorf("neither 'agy' nor 'claude' CLI is installed for --via=%s", *via)
 	}
-	rawBrief := strings.TrimSpace(*promptText)
-	if *promptFile != "" {
-		loaded, rerr := readPrompt(*promptFile)
-		if rerr != nil {
-			return errors.New("cannot read --prompt-file")
-		}
-		rawBrief = strings.TrimSpace(loaded)
-	}
-	if rawBrief == "" && *attachDiff {
-		rawBrief = "请对所附 Git Diff 执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 VERDICT: ACCEPT 与 BLOCKERS: 0。"
+	rawBrief := strings.TrimSpace(rawPromptInput)
+	if rawBrief == "" && (*attachDiff || targetBound) {
+		rawBrief = "请对所附材料与目标综合稿执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 VERDICT: ACCEPT 与 BLOCKERS: 0。"
 		if plan.Mode == "plan" {
-			rawBrief = "请基于所附 Git Diff 变更上下文，单次成稿输出高内聚低耦合、边界清晰、可分步验证的顶层工程实施方案（含模块切分、契约边界与验证清单）。"
+			rawBrief = "请基于所附变更上下文，单次成稿输出高内聚低耦合、边界清晰、可分步验证的顶层工程实施方案（含模块切分、契约边界与验证清单）。"
 		}
 	}
 	if rawBrief == "" {
-		return errors.New("provide --prompt, --prompt-file, or --diff")
+		return errors.New("provide --prompt, --prompt-file, --target-file, or --diff")
 	}
 	cleanBrief := redact.RedactCrashText(rawBrief)
+	if targetSynthesisText != "" {
+		cleanBrief += "\n\n[Target Synthesis (sha256_16=" + targetSHA16 + ")]\n" + targetSynthesisText
+	}
 	if attachedFileText != "" {
 		cleanBrief += "\n\n[Confined File: " + *attachFile + "]\n```\n" + attachedFileText + "\n```"
 	}
@@ -474,7 +355,7 @@ func runBlade(args []string) error {
 	}
 	publishedKind := ""
 	if busSID != "" {
-		if publishedKind, err = publishBladeToBus(*stateDir, busSID, strings.TrimSpace(*taskIDFlag), plan.Mode, targetSHA16, artifactSHA16, verdict, blockers, hasBlockers, coverageFull, evasions, finalText); err != nil {
+		if publishedKind, err = publishBladeToBus(*stateDir, busSID, strings.TrimSpace(*taskIDFlag), plan.Mode, targetSHA16, artifactSHA16, verdict, blockers, hasBlockers, coverageFull, targetBound, evasions, finalText); err != nil {
 			return err
 		}
 	}
@@ -484,7 +365,7 @@ func runBlade(args []string) error {
 			"exec_ok": true, "ok": sealed, "sealed": sealed, "mode": plan.Mode, "channel": channel, "model": modelSlug, "effort": eff,
 			"verdict": verdict, "blockers": blockers, "has_blockers": hasBlockers, "evasions": evasions, "evasions_count": len(evasions),
 			"coverage": coverage, "included_files": includedFiles, "omitted_files": omittedFiles, "diff_truncated": diffTruncated,
-			"sha256_16": artifactSHA16, "artifact_sha256_16": artifactSHA16, "target_sha16": targetSHA16,
+			"sha256_16": artifactSHA16, "artifact_sha256_16": artifactSHA16, "target_sha16": targetSHA16, "target_file": plan.TargetFile, "target_bound": targetBound,
 			"declared_path": declaredPath, "bus_kind": publishedKind, "output": finalText,
 		})
 	}

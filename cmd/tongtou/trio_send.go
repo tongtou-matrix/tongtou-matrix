@@ -272,7 +272,7 @@ func rejectNonIdleSeat(toRole, targetTmux string, probe seatLiveProbe) error {
 // runTrioControlledSendWithOpts enforces OS-locked target pinning, READY_IDLE-only gating,
 // pre-Enter re-verification, multiline bracketed-paste delivery, and post-delivery bus auditing.
 func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, runner func(name string, args ...string) (string, error)) error {
-	if resetIdle && strings.TrimSpace(message) != "" {
+	if resetIdle && message != "" {
 		return errors.New("ERR_CONFLICTING_FLAGS: --message and --reset-idle are mutually exclusive")
 	}
 	toRole = strings.ToLower(strings.TrimSpace(toRole))
@@ -345,23 +345,27 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 	if probe.Status != seatStatusReadyIdle {
 		return rejectNonIdleSeat(toRole, targetTmux, probe)
 	}
-	if !isTmuxPaneID(probe.PaneID) {
-		return fmt.Errorf("ERR_PANE_UNPINNED: probe did not return a valid immutable pane ID for %q", targetTmux)
+	if !isTmuxPaneID(probe.PaneID) || probe.PanePID <= 0 {
+		return fmt.Errorf("ERR_PANE_UNPINNED: probe did not return a valid immutable pane ID/PID for %q", targetTmux)
 	}
-	pinnedPane := probe.PaneID
+	pinnedPane, pinnedPID := probe.PaneID, probe.PanePID
+	dispatchID := fmt.Sprintf("disp-%d", time.Now().UnixNano())
 
 	fromSeat := strings.TrimSpace(os.Getenv("TONGTOU_SEAT"))
 	if fromSeat == "" {
 		fromSeat = "lead"
 	}
 
-	verifyBeforeEnter := func() error {
+	verifyBeforeEnter := func(expectedInput string, exactCmd bool) error {
 		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, execFn, nil)
-		if reprobe.PaneID != pinnedPane {
-			return fmt.Errorf("ERR_PANE_CHANGED: pinned pane %s changed to %q before Enter", pinnedPane, reprobe.PaneID)
+		if reprobe.PaneID != pinnedPane || reprobe.PanePID != pinnedPID {
+			return fmt.Errorf("ERR_PANE_INSTANCE_CHANGED: pinned pane %s (pid=%d) changed to %q (pid=%d) before Enter; aborted without Enter", pinnedPane, pinnedPID, reprobe.PaneID, reprobe.PanePID)
 		}
-		if reprobe.Status != seatStatusReadyIdle && reprobe.Status != seatStatusHasDraft {
+		if reprobe.Status != seatStatusHasDraft && reprobe.Status != seatStatusReadyIdle {
 			return fmt.Errorf("ERR_PRE_ENTER_ABORT: pane %s transitioned to %s (%s) before Enter; aborted without Enter", pinnedPane, reprobe.Status, reprobe.Detail)
+		}
+		if !screenMatchesStagedInput(reprobe.ScreenText, expectedInput, exactCmd) {
+			return fmt.Errorf("ERR_DRAFT_OWNERSHIP_MISMATCH: pane %s prompt does not match staged input (status=%s); aborted without Enter", pinnedPane, reprobe.Status)
 		}
 		return nil
 	}
@@ -386,16 +390,16 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 			return fmt.Errorf("tmux reset send failed: %s", out)
 		}
 		time.Sleep(150 * time.Millisecond)
-		if err := verifyBeforeEnter(); err != nil {
+		if err := verifyBeforeEnter(resetCmd, true); err != nil {
 			return err
 		}
 		if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
 			return fmt.Errorf("tmux Enter send failed: %s", out)
 		}
-		if err := recordBusAudit("handoff", "reset", "reset-idle: "+resetCmd); err != nil {
-			return err
+		if err := recordBusAudit("handoff", "reset", fmt.Sprintf("[%s] reset-idle: %s", dispatchID, resetCmd)); err != nil {
+			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
 		}
-		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s pane=%s tmux=%s cmd=%s\n", sid, toRole, pinnedPane, targetTmux, resetCmd)
+		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s pane=%s tmux=%s cmd=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, resetCmd, dispatchID)
 		return nil
 	}
 
@@ -429,15 +433,54 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	if err := verifyBeforeEnter(); err != nil {
+	if err := verifyBeforeEnter(cleanMsg, false); err != nil {
 		return err
 	}
 	if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
 		return fmt.Errorf("tmux Enter send failed: %s", out)
 	}
-	if err := recordBusAudit("brief", "brief", cleanMsg); err != nil {
-		return err
+	if err := recordBusAudit("brief", "brief", fmt.Sprintf("[%s] %s", dispatchID, cleanMsg)); err != nil {
+		return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
 	}
-	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s\n", sid, toRole, pinnedPane, targetTmux)
+	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, dispatchID)
 	return nil
+}
+
+func screenMatchesStagedInput(screenText, expected string, exactCmd bool) bool {
+	clean := ansiEscapeRe.ReplaceAllString(screenText, "")
+	var nonEmpty []string
+	for _, ln := range strings.Split(clean, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			nonEmpty = append(nonEmpty, t)
+		}
+	}
+	st, promptContent, promptIdx := inspectActivePrompt(nonEmpty)
+	if st != promptStateDraft || promptIdx < 0 {
+		return false
+	}
+	if exactCmd {
+		return strings.TrimSpace(promptContent) == strings.TrimSpace(expected)
+	}
+	firstLine := ""
+	for _, ln := range strings.Split(expected, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			firstLine = t
+			break
+		}
+	}
+	if firstLine == "" {
+		return false
+	}
+	normFirst := strings.Join(strings.Fields(firstLine), " ")
+	normPrompt := strings.Join(strings.Fields(promptContent), " ")
+	if !strings.Contains(strings.TrimSpace(expected), "\n") && len([]rune(normFirst)) <= 24 {
+		return normPrompt == normFirst
+	}
+	wantCompact := strings.Join(strings.Fields(normFirst), "")
+	if wr := []rune(wantCompact); len(wr) > 24 {
+		wantCompact = string(wr[:24])
+	}
+	gotParts := append([]string{promptContent}, nonEmpty[promptIdx+1:]...)
+	gotCompact := strings.Join(strings.Fields(strings.Join(gotParts, "")), "")
+	return wantCompact != "" && strings.HasPrefix(gotCompact, wantCompact)
 }

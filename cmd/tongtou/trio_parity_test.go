@@ -148,13 +148,18 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	// 3. Multiline message -> load-buffer + paste-buffer -p -d + Enter (preserving newlines!)
 	var pasteCalls [][]string
 	var pastedContent string
+	pasteCaps := 0
 	multilineRunner := func(_ string, args ...string) (string, error) {
 		pasteCalls = append(pasteCalls, args)
 		switch args[0] {
 		case "display-message":
 			return "%1|1234|grok|" + sid + "|deputy_a", nil
 		case "capture-pane":
-			return "Grok 4.7\n> ", nil
+			pasteCaps++
+			if pasteCaps == 1 {
+				return "Grok 4.7\n> ", nil
+			}
+			return "Grok 4.7\n> " + pastedContent, nil
 		case "load-buffer":
 			b, _ := os.ReadFile(args[len(args)-1])
 			pastedContent = string(b)
@@ -188,12 +193,20 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 
 	// 5. --reset-idle succeeds on READY_IDLE: /new for codex, /clear for grok
 	var resetCalls [][]string
+	resetCaps := 0
 	readyCodexRunner := func(_ string, args ...string) (string, error) {
 		resetCalls = append(resetCalls, args)
 		if args[0] == "display-message" {
 			return "%2|2222|codex|" + sid + "|deputy_b", nil
 		}
-		return "Codex ready\n> ", nil
+		if args[0] == "capture-pane" {
+			resetCaps++
+			if resetCaps == 1 {
+				return "Codex ready\n> ", nil
+			}
+			return "Codex ready\n> /new", nil
+		}
+		return "", nil
 	}
 	if err := runTrioControlledSendWithOpts(sdir, sid, "deputy_b", "", true, readyCodexRunner); err != nil {
 		t.Fatalf("expected --reset-idle success on READY_IDLE codex, got %v", err)
@@ -286,14 +299,14 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 		t.Fatalf("expected restored session & CLIs, got session=%s panes=%+v", plan1.Session, plan1.Panes)
 	}
 
-	// 2. Explicit --session must NOT be overwritten by latest worktree manifest.
+	// 2. Missing explicit --session must fail closed (ERR_SESSION_NOT_FOUND) without overwriting session.
 	plan2, err := buildTrioPlan("tmux", "tongtou-explicit-99", wt, "agy", "grok", "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reused2, cerr2 := applyContinueToPlanWithOpts(sdir, &plan2, trioContinueOpts{ExplicitSession: true})
-	if cerr2 != nil || reused2 || plan2.Session != "tongtou-explicit-99" {
-		t.Fatalf("explicit --session was overwritten or wrongly reused: reused=%v err=%v session=%s", reused2, cerr2, plan2.Session)
+	if cerr2 == nil || !strings.Contains(cerr2.Error(), "ERR_SESSION_NOT_FOUND") || reused2 || plan2.Session != "tongtou-explicit-99" {
+		t.Fatalf("missing explicit --session must fail closed with ERR_SESSION_NOT_FOUND: reused=%v err=%v session=%s", reused2, cerr2, plan2.Session)
 	}
 
 	// 3. iTerm2 smart reuse must NOT set reusedLive=true if a deputy sub-session is bare zsh (SHELL_ONLY).
@@ -302,8 +315,10 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 	_, _ = exec.Command(tmuxBin, "new-session", "-d", "-s", itermSID+"-b", "-c", wt, "/bin/sh").CombinedOutput()
 	_ = exec.Command(tmuxBin, "set-option", "-t", itermSID+"-a", "@tongtou_session", itermSID).Run()
 	_ = exec.Command(tmuxBin, "set-option", "-t", itermSID+"-a", "@tongtou_role", "deputy_a").Run()
+	_ = exec.Command(tmuxBin, "set-option", "-t", itermSID+"-a", "@tongtou_worktree", wt).Run()
 	_ = exec.Command(tmuxBin, "set-option", "-t", itermSID+"-b", "@tongtou_session", itermSID).Run()
 	_ = exec.Command(tmuxBin, "set-option", "-t", itermSID+"-b", "@tongtou_role", "deputy_b").Run()
+	_ = exec.Command(tmuxBin, "set-option", "-t", itermSID+"-b", "@tongtou_worktree", wt).Run()
 	planITerm := trioPlan{
 		Session: itermSID, Backend: "iterm2", Worktree: wt, TmuxInstalled: true, TmuxPath: tmuxBin,
 		Panes: []trioPanePlan{
@@ -311,6 +326,9 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
 		},
+	}
+	if err := saveTrioManifestWithState(sdir, planITerm, map[string]string{"deputy_a": itermSID + "-a", "deputy_b": itermSID + "-b"}); err != nil {
+		t.Fatal(err)
 	}
 	if reusedITerm, errITerm := applyContinueToPlanWithOpts(sdir, &planITerm, trioContinueOpts{ExplicitSession: true}); errITerm != nil || reusedITerm {
 		t.Fatalf("iTerm2 smart reuse must NOT reuse SHELL_ONLY sub-sessions: reused=%v err=%v", reusedITerm, errITerm)

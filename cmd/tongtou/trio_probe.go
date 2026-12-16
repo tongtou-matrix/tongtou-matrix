@@ -29,15 +29,18 @@ type seatLiveProbe struct {
 	PaneCommand    string `json:"pane_command,omitempty"`
 	WatermarkSess  string `json:"watermark_session,omitempty"`
 	WatermarkRole  string `json:"watermark_role,omitempty"`
+	WatermarkWT    string `json:"watermark_worktree,omitempty"`
 	ExpectedCLI    string `json:"expected_cli,omitempty"`
 	Status         string `json:"status"`
 	Detail         string `json:"detail,omitempty"`
 	MatchedProcess string `json:"matched_process,omitempty"`
+	ScreenText     string `json:"-"`
 }
 
 type procEntry struct {
 	PID  int
 	PPID int
+	Stat string
 	Comm string
 	Args string
 }
@@ -53,7 +56,7 @@ func defaultTmuxRunner(name string, args ...string) (string, error) {
 }
 
 func listSystemProcesses() ([]procEntry, error) {
-	out, err := exec.Command("ps", "-eo", "pid=,ppid=,comm=,args=").Output()
+	out, err := exec.Command("ps", "-eo", "pid=,ppid=,stat=,comm=,args=").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -64,36 +67,16 @@ func parsePSOutput(raw string) []procEntry {
 	lines := strings.Split(raw, "\n")
 	entries := make([]procEntry, 0, len(lines))
 	for _, line := range lines {
-		s := strings.TrimSpace(line)
-		if s == "" {
-			continue
-		}
-		pidStr, rest, ok := cutWhitespaceField(s)
-		if !ok {
-			continue
-		}
-		pid, err := strconv.Atoi(pidStr)
-		if err != nil || pid <= 0 {
-			continue
-		}
-		ppidStr, rest, ok := cutWhitespaceField(rest)
-		if !ok {
-			continue
-		}
-		ppid, err := strconv.Atoi(ppidStr)
-		if err != nil || ppid < 0 {
-			continue
-		}
+		pidStr, rest, ok := cutWhitespaceField(strings.TrimSpace(line))
+		pid, err1 := strconv.Atoi(pidStr)
+		ppidStr, rest, ok2 := cutWhitespaceField(rest)
+		ppid, err2 := strconv.Atoi(ppidStr)
+		stat, rest, ok3 := cutWhitespaceField(rest)
 		comm, args, _ := cutWhitespaceField(rest)
-		if comm == "" {
+		if !ok || !ok2 || !ok3 || err1 != nil || pid <= 0 || err2 != nil || ppid < 0 || comm == "" {
 			continue
 		}
-		entries = append(entries, procEntry{
-			PID:  pid,
-			PPID: ppid,
-			Comm: comm,
-			Args: strings.TrimSpace(args),
-		})
+		entries = append(entries, procEntry{PID: pid, PPID: ppid, Stat: stat, Comm: comm, Args: strings.TrimSpace(args)})
 	}
 	return entries
 }
@@ -214,6 +197,26 @@ func hasLiveCLIProcess(panePID int, paneCmd, expectedCLI string) bool {
 	return ok
 }
 
+func subtreeHasForeground(root int, byPID map[int]procEntry, children map[int][]int) (hasStat, fg bool) {
+	seen := make(map[int]bool, 8)
+	for q := []int{root}; len(q) > 0; {
+		cur := q[0]
+		q = q[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		if ent, ok := byPID[cur]; ok && ent.Stat != "" {
+			hasStat = true
+			if strings.Contains(ent.Stat, "+") && !strings.HasPrefix(ent.Stat, "T") && !strings.HasPrefix(ent.Stat, "Z") {
+				fg = true
+			}
+		}
+		q = append(q, children[cur]...)
+	}
+	return hasStat, fg
+}
+
 func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string) {
 	expected := strings.ToLower(strings.TrimSpace(expectedCLI))
 	cmdB := cmdBaseName(paneCmd)
@@ -237,16 +240,16 @@ func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister 
 		children[p.PPID] = append(children[p.PPID], p.PID)
 	}
 	visited := make(map[int]bool, 16)
-	queue := []int{panePID}
-	for len(queue) > 0 {
+	for queue := []int{panePID}; len(queue) > 0; {
 		cur := queue[0]
 		queue = queue[1:]
 		if visited[cur] {
 			continue
 		}
 		visited[cur] = true
-		if ent, ok := byPID[cur]; ok {
-			if processMatchesCLI(ent.Comm, ent.Args, expected) {
+		if ent, ok := byPID[cur]; ok && processMatchesCLI(ent.Comm, ent.Args, expected) {
+			hasStat, fg := subtreeHasForeground(cur, byPID, children)
+			if (!hasStat && !isBareShellCmd(cmdB)) || (hasStat && fg) {
 				match := ent.Args
 				if match == "" {
 					match = ent.Comm
@@ -259,32 +262,36 @@ func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister 
 	return false, ""
 }
 
-var promptPlaceholders = []string{
-	"type a message", "type your message", "type here", "type a prompt", "type /help",
-	"ask anything", "ask a question", "ask a follow-up", "ask codex", "ask claude",
-	"ask grok", "ask gemini", "ask antigravity", "send a message", "enter a prompt",
-	"enter your prompt", "enter message", "what can i help", "what would you like",
-	"how can i help", `try "`, "placeholder", "message...", "prompt...",
+const (
+	promptStateNone  = 0
+	promptStateEmpty = 1
+	promptStateDraft = 2
+)
+
+var exactPromptPlaceholders = map[string]bool{
+	"type a message": true, "type a message...": true, "type a message…": true,
+	"type your message": true, "type your message...": true, "type your message…": true,
+	"type here": true, "type here...": true, "type a prompt": true, "type a prompt...": true,
+	"type /help for help": true, "ask anything": true, "ask anything...": true, "ask anything…": true,
+	"ask a question": true, "ask a question...": true, "ask a follow-up": true, "ask a follow-up...": true,
+	"ask codex to do anything": true, "ask codex to do anything...": true, "ask codex anything": true,
+	"ask claude": true, "ask claude...": true, "ask grok": true, "ask grok...": true,
+	"ask grok anything": true, "ask gemini": true, "ask antigravity": true,
+	"send a message": true, "send a message...": true, "send a message…": true,
+	"enter a prompt": true, "enter a prompt...": true, "enter your prompt": true,
+	"enter message": true, "message...": true, "message…": true, "prompt...": true, "prompt…": true,
+	"what can i help with?": true, "what can i help you with?": true,
+	"what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
+	"placeholder": true,
 }
 
 func isPromptPlaceholder(rest string) bool {
 	low := strings.ToLower(strings.TrimSpace(rest))
-	if low == "" {
-		return true
-	}
-	for _, ph := range promptPlaceholders {
-		if strings.HasPrefix(low, ph) {
-			return true
-		}
-	}
-	return false
+	return low == "" || exactPromptPlaceholders[low]
 }
 
 func extractPromptLineContent(line string) (content string, isPrompt bool) {
-	s := strings.TrimSpace(line)
-	s = strings.TrimLeft(s, "│┃")
-	s = strings.TrimRight(s, "│┃")
-	s = strings.TrimSpace(s)
+	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃"))
 	if s == "" {
 		return "", false
 	}
@@ -300,22 +307,25 @@ func extractPromptLineContent(line string) (content string, isPrompt bool) {
 	return "", false
 }
 
-func detectActivePromptDraft(zone []string) (string, bool) {
-	limit := 5
-	if len(zone) < limit {
-		limit = len(zone)
+func inspectActivePrompt(nonEmpty []string) (state int, content string, promptIdx int) {
+	start := 0
+	if len(nonEmpty) > 25 {
+		start = len(nonEmpty) - 25
 	}
-	for i := len(zone) - 1; i >= len(zone)-limit; i-- {
-		content, ok := extractPromptLineContent(zone[i])
+	for i := len(nonEmpty) - 1; i >= start; i-- {
+		c, ok := extractPromptLineContent(nonEmpty[i])
 		if !ok {
 			continue
 		}
-		if content == "" || isPromptPlaceholder(content) {
-			return "", false
+		if c != "" && !isPromptPlaceholder(c) {
+			return promptStateDraft, c, i
 		}
-		return content, true
+		if len(nonEmpty)-1-i <= 3 {
+			return promptStateEmpty, "", i
+		}
+		return promptStateNone, "", -1
 	}
-	return "", false
+	return promptStateNone, "", -1
 }
 
 func classifyPaneScreen(paneText string) (status, detail string) {
@@ -338,37 +348,21 @@ func classifyPaneScreen(paneText string) (status, detail string) {
 	zone := nonEmpty[zoneStart:]
 	zoneJoined := strings.ToLower(strings.Join(zone, "\n"))
 
-	awaitPatterns := []struct {
-		needle string
-		label  string
-	}{
-		{"do you trust the contents", "trust confirmation prompt"},
-		{"trust this folder", "trust folder prompt"},
-		{"do you want to proceed", "confirmation prompt"},
-		{"please sign in", "sign-in prompt"},
-		{"sign in to", "sign-in prompt"},
-		{"sign in with", "sign-in prompt"},
-		{"login required", "sign-in prompt"},
-		{"enter api key", "API key prompt"},
-		{"enter your api key", "API key prompt"},
-		{"paste your api key", "API key prompt"},
-		{"api key:", "API key prompt"},
-		{"api key required", "API key prompt"},
-		{"allow once", "permission prompt"},
-		{"allow always", "permission prompt"},
-		{"allow for this session", "permission prompt"},
-		{"do you want to allow", "permission prompt"},
-		{"allow this command", "permission prompt"},
-		{"allow this tool", "permission prompt"},
-		{"[y/n]", "y/N confirmation prompt"},
-		{"(y/n)", "y/N confirmation prompt"},
-		{" y/n?", "y/N confirmation prompt"},
-		{"press enter to continue", "enter confirmation prompt"},
-		{"press enter to confirm", "enter confirmation prompt"},
+	awaitPatterns := [][2]string{
+		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"},
+		{"do you want to proceed", "confirmation prompt"}, {"please sign in", "sign-in prompt"},
+		{"sign in to", "sign-in prompt"}, {"sign in with", "sign-in prompt"}, {"login required", "sign-in prompt"},
+		{"enter api key", "API key prompt"}, {"enter your api key", "API key prompt"},
+		{"paste your api key", "API key prompt"}, {"api key:", "API key prompt"}, {"api key required", "API key prompt"},
+		{"allow once", "permission prompt"}, {"allow always", "permission prompt"},
+		{"allow for this session", "permission prompt"}, {"do you want to allow", "permission prompt"},
+		{"allow this command", "permission prompt"}, {"allow this tool", "permission prompt"},
+		{"[y/n]", "y/N confirmation prompt"}, {"(y/n)", "y/N confirmation prompt"}, {" y/n?", "y/N confirmation prompt"},
+		{"press enter to continue", "enter confirmation prompt"}, {"press enter to confirm", "enter confirmation prompt"},
 	}
 	for _, ap := range awaitPatterns {
-		if strings.Contains(zoneJoined, ap.needle) {
-			return seatStatusAwaitingUser, ap.label
+		if strings.Contains(zoneJoined, ap[0]) {
+			return seatStatusAwaitingUser, ap[1]
 		}
 	}
 
@@ -394,10 +388,14 @@ func classifyPaneScreen(paneText string) (status, detail string) {
 			return seatStatusBusy, "active spinner"
 		}
 	}
-	if _, hasDraft := detectActivePromptDraft(zone); hasDraft {
+	switch st, _, _ := inspectActivePrompt(nonEmpty); st {
+	case promptStateDraft:
 		return seatStatusHasDraft, "uncommitted draft in input prompt"
+	case promptStateEmpty:
+		return seatStatusReadyIdle, ""
+	default:
+		return seatStatusUnknown, "no recognized input prompt in bottom screen"
 	}
-	return seatStatusReadyIdle, ""
 }
 
 // probeTmuxSeat inspects pane metadata, live process tree, and recent screen text to
@@ -420,13 +418,13 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		runner = defaultTmuxRunner
 	}
 	exact := tmuxExactPaneTarget(target)
-	meta, err := runner(tmuxPath, "display-message", "-p", "-t", exact, "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}")
+	meta, err := runner(tmuxPath, "display-message", "-p", "-t", exact, "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
 	if err != nil {
 		res.Detail = "tmux target unreachable"
 		return res
 	}
 	parts := strings.Split(strings.TrimSpace(meta), "|")
-	if len(parts) != 5 || !isTmuxPaneID(parts[0]) {
+	if (len(parts) != 5 && len(parts) != 6) || !isTmuxPaneID(parts[0]) {
 		res.Detail = fmt.Sprintf("unexpected tmux metadata %q", strings.TrimSpace(meta))
 		return res
 	}
@@ -440,6 +438,9 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 	res.PaneCommand = strings.TrimSpace(parts[2])
 	res.WatermarkSess = strings.TrimSpace(parts[3])
 	res.WatermarkRole = strings.TrimSpace(parts[4])
+	if len(parts) == 6 {
+		res.WatermarkWT = strings.TrimSpace(parts[5])
+	}
 
 	if (expectedSession != "" && res.WatermarkSess != expectedSession) ||
 		(expectedRole != "" && res.WatermarkRole != expectedRole) {
@@ -467,12 +468,13 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		res.Detail = "capture-pane failed"
 		return res
 	}
-	if strings.TrimSpace(ansiEscapeRe.ReplaceAllString(capText, "")) == "" {
+	res.ScreenText = ansiEscapeRe.ReplaceAllString(capText, "")
+	if strings.TrimSpace(res.ScreenText) == "" {
 		res.Status = seatStatusUnknown
 		res.Detail = "blank pane screen"
 		return res
 	}
-	res.Status, res.Detail = classifyPaneScreen(capText)
+	res.Status, res.Detail = classifyPaneScreen(res.ScreenText)
 	return res
 }
 

@@ -241,50 +241,68 @@ func TestBusSealFailClosedEvasionsAndQuorum(t *testing.T) {
 
 	// 4. --require-votes with missing deputy_b fails closed
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
-		"--from", "deputy_a", "--to", "all", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", sha16, "--provider", "xai")
+		"--from", "deputy_a", "--to", "all", "--task-id", "round-1", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", sha16, "--provider", "xai")
 	code, out, diag = captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", sid,
-		"--file", cleanFile, "--require-votes", "deputy_a,deputy_b", "--json")
+		"--file", cleanFile, "--task-id", "round-1", "--require-votes", "deputy_a,deputy_b", "--json")
 	if code == 0 || !strings.Contains(diag, "ERR_QUORUM_UNMET") || !strings.Contains(out, `"deputy_b"`) {
 		t.Fatalf("expected missing voter fail-closed, got code=%d out=%q diag=%q", code, out, diag)
 	}
 
 	// 5. Stale sha16 vote from deputy_b fails closed
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
-		"--from", "deputy_b", "--to", "all", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", "0000000000000000", "--provider", "openai")
+		"--from", "deputy_b", "--to", "all", "--task-id", "round-1", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", "0000000000000000", "--provider", "openai")
 	if code, _, diag = captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", sid,
-		"--file", cleanFile, "--require-votes", "deputy_a,deputy_b"); code == 0 || !strings.Contains(diag, "stale_sha16=[deputy_b]") {
+		"--file", cleanFile, "--task-id", "round-1", "--require-votes", "deputy_a,deputy_b"); code == 0 || !strings.Contains(diag, "stale_sha16=[deputy_b]") {
 		t.Fatalf("expected stale sha16 rejection, got code=%d diag=%q", code, diag)
 	}
 
 	// 6. CONTEST vote from deputy_b on matching sha16 fails closed
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
-		"--from", "deputy_b", "--to", "all", "--verdict", "CONTEST", "--blockers", "1", "--sha16", sha16, "--provider", "openai")
+		"--from", "deputy_b", "--to", "all", "--task-id", "round-1", "--verdict", "CONTEST", "--blockers", "1", "--sha16", sha16, "--provider", "openai")
 	if code, _, diag = captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", sid,
-		"--file", cleanFile, "--require-votes", "deputy_a,deputy_b"); code == 0 || !strings.Contains(diag, "contesting=[deputy_b]") {
+		"--file", cleanFile, "--task-id", "round-1", "--require-votes", "deputy_a,deputy_b"); code == 0 || !strings.Contains(diag, "contesting=[deputy_b]") {
 		t.Fatalf("expected CONTEST rejection, got code=%d diag=%q", code, diag)
 	}
 
 	// 7. ACCEPT with blockers=1 fails closed
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
-		"--from", "deputy_b", "--to", "all", "--verdict", "ACCEPT", "--blockers", "1", "--sha16", sha16, "--provider", "xai")
+		"--from", "deputy_b", "--to", "all", "--task-id", "round-1", "--verdict", "ACCEPT", "--blockers", "1", "--sha16", sha16, "--provider", "xai")
 	if code, _, diag = captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", sid,
-		"--file", cleanFile, "--require-votes", "deputy_a,deputy_b"); code == 0 || !strings.Contains(diag, "contesting=[deputy_b]") {
+		"--file", cleanFile, "--task-id", "round-1", "--require-votes", "deputy_a,deputy_b"); code == 0 || !strings.Contains(diag, "contesting=[deputy_b]") {
 		t.Fatalf("expected blockers>0 rejection, got code=%d diag=%q", code, diag)
 	}
 
-	// 8. Same provider with --require-cross-vendor fails closed
+	// 8. Same manifest-verified provider with --require-cross-vendor fails closed
+	trioDir := filepath.Join(sdir, "trio")
+	_ = os.MkdirAll(trioDir, 0o700)
+	sameManifest, _ := json.Marshal(trioSessionManifest{
+		Session: sid, Backend: "tmux", Worktree: tmpDir,
+		Panes: []trioPaneManifest{
+			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
+			{Role: "deputy_b", CLI: "grok", Provider: "xai"},
+		},
+	})
+	_ = os.WriteFile(filepath.Join(trioDir, sid+".json"), sameManifest, 0o600)
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
-		"--from", "deputy_b", "--to", "all", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", sha16, "--provider", "xai")
+		"--from", "deputy_b", "--to", "all", "--task-id", "round-1", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", sha16, "--provider", "xai")
 	if code, _, diag = captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", sid,
-		"--file", cleanFile, "--require-votes", "deputy_a,deputy_b", "--require-cross-vendor"); code == 0 || !strings.Contains(diag, "ERR_CROSS_VENDOR_REQUIRED") {
+		"--file", cleanFile, "--task-id", "round-1", "--require-votes", "deputy_a,deputy_b", "--require-cross-vendor"); code == 0 || !strings.Contains(diag, "ERR_CROSS_VENDOR_REQUIRED") {
 		t.Fatalf("expected cross-vendor rejection for identical providers, got code=%d diag=%q", code, diag)
 	}
 
-	// 9. Unanimous ACCEPT blockers=0 with distinct cross-vendor providers passes & broadcasts
+	// 9. Unanimous ACCEPT blockers=0 with distinct manifest-verified cross-vendor providers passes & broadcasts
+	crossManifest, _ := json.Marshal(trioSessionManifest{
+		Session: sid, Backend: "tmux", Worktree: tmpDir,
+		Panes: []trioPaneManifest{
+			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
+			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
+		},
+	})
+	_ = os.WriteFile(filepath.Join(trioDir, sid+".json"), crossManifest, 0o600)
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
-		"--from", "deputy_b", "--to", "all", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", sha16, "--provider", "openai")
+		"--from", "deputy_b", "--to", "all", "--task-id", "round-1", "--verdict", "ACCEPT", "--blockers", "0", "--sha16", sha16, "--provider", "openai")
 	code, out, diag = captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", sid,
-		"--file", cleanFile, "--require-votes", "deputy_a,deputy_b", "--require-cross-vendor", "--broadcast", "--json")
+		"--file", cleanFile, "--task-id", "round-1", "--require-votes", "deputy_a,deputy_b", "--require-cross-vendor", "--broadcast", "--json")
 	if code != 0 {
 		t.Fatalf("expected unanimous cross-vendor seal pass, got code=%d out=%q diag=%q", code, out, diag)
 	}

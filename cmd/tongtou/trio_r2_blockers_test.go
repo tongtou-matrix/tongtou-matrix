@@ -200,14 +200,27 @@ func TestR2TrioHonestVerifyAndBannerB02(t *testing.T) {
 		t.Fatalf("banner must surface exact per-seat status + launch error: %q", banner)
 	}
 
-	// Only when deputies are READY_IDLE/BUSY and launchErr == nil may 三席已就绪 appear.
-	goodChecks := []trioSeatCheck{
+	// Direct unverified lead + 2 ready deputies must NEVER announce 三席已就绪!
+	directChecks := []trioSeatCheck{
 		{Role: "lead", CLI: "agy", Status: seatStatusDirectUnverified},
 		{Role: "deputy_a", CLI: "grok", Status: seatStatusReadyIdle},
 		{Role: "deputy_b", CLI: "codex", Status: seatStatusBusy},
 	}
-	if okBanner := formatTrioStartupBanner(plan, goodChecks, nil); !strings.Contains(okBanner, "三席已就绪") {
-		t.Fatalf("expected 三席已就绪 when verified live, got %q", okBanner)
+	directBanner := formatTrioStartupBanner(plan, directChecks, nil)
+	if strings.Contains(directBanner, "三席已就绪") {
+		t.Fatalf("DIRECT_UNVERIFIED lead must NEVER announce 三席已就绪, got %q", directBanner)
+	}
+	if !strings.Contains(directBanner, "右两席（Grok / Codex）已实机就绪，正在启动左席主写席") {
+		t.Fatalf("expected honest deputy-ready + launching-lead banner, got %q", directBanner)
+	}
+	// Only when ALL 3 seats are genuinely verified (READY_IDLE/BUSY) may 三席已就绪 appear.
+	allLiveChecks := []trioSeatCheck{
+		{Role: "lead", CLI: "agy", Status: seatStatusReadyIdle},
+		{Role: "deputy_a", CLI: "grok", Status: seatStatusReadyIdle},
+		{Role: "deputy_b", CLI: "codex", Status: seatStatusBusy},
+	}
+	if okBanner := formatTrioStartupBanner(plan, allLiveChecks, nil); !strings.Contains(okBanner, "三席已就绪") {
+		t.Fatalf("expected 三席已就绪 when all 3 seats verified live, got %q", okBanner)
 	}
 }
 
@@ -262,12 +275,17 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 	}
 
 	// 2. --reset-idle success writes valid protocol kind="handoff", stage="reset" AFTER delivery.
+	resetCaps := 0
 	resetRunner := func(_ string, args ...string) (string, error) {
 		if args[0] == "display-message" {
 			return "%55|550|codex|" + sid + "|deputy_b", nil
 		}
 		if args[0] == "capture-pane" {
-			return "Codex ready\n> ", nil
+			resetCaps++
+			if resetCaps == 1 {
+				return "Codex ready\n> ", nil
+			}
+			return "Codex ready\n> /new", nil
 		}
 		return "", nil
 	}
@@ -365,13 +383,14 @@ func TestR2TrioITermSessionProtectionB09(t *testing.T) {
 		t.Fatalf("must NEVER kill or mark pre-existing session as newly created: created=%v killed=%v", created, killed)
 	}
 
-	// Live verified session under contMode=true is safely reused without killing or creating.
+	// Live verified session with matching worktree watermark under contMode=true is safely reused.
+	wtLive := t.TempDir()
 	liveRunner := func(_ string, args ...string) (string, error) {
 		switch args[0] {
 		case "has-session":
 			return "", nil
 		case "display-message":
-			return "%1|999|grok|tt-b09|deputy_a", nil
+			return "%1|999|grok|tt-b09|deputy_a|" + wtLive, nil
 		case "capture-pane":
 			return "Grok 4.7\n> ", nil
 		case "kill-session":
@@ -379,7 +398,7 @@ func TestR2TrioITermSessionProtectionB09(t *testing.T) {
 		}
 		return "", nil
 	}
-	attachCmd, createdLive, errLive := prepareITermTmuxSeat("/usr/bin/tmux", "tt-b09", "tt-b09-a", t.TempDir(), pane, true, true, liveRunner, nil)
+	attachCmd, createdLive, errLive := prepareITermTmuxSeat("/usr/bin/tmux", "tt-b09", "tt-b09-a", wtLive, pane, true, true, liveRunner, nil)
 	if errLive != nil || createdLive || killed || !strings.Contains(attachCmd, "attach-session -t =tt-b09-a") {
 		t.Fatalf("expected safe live reuse, got cmd=%q created=%v killed=%v err=%v", attachCmd, createdLive, killed, errLive)
 	}

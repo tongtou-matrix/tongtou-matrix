@@ -274,7 +274,7 @@ func TestBusB07B08StrictVotingCorruptLedgerAndAtomicSeal(t *testing.T) {
 			t.Fatalf("%s: expected ERR_LEDGER_CORRUPT on append, got %v", name, aerr)
 		}
 		if c, _, d := captureRun(t, "bus", "seal", "--state-dir", sdir, "--session", csid,
-			"--file", synthFile, "--require-votes", "deputy_a"); c == 0 || !strings.Contains(d, "ERR_LEDGER_CORRUPT") {
+			"--file", synthFile, "--task-id", "r1", "--require-votes", "deputy_a"); c == 0 || !strings.Contains(d, "ERR_LEDGER_CORRUPT") {
 			t.Fatalf("%s: expected ERR_LEDGER_CORRUPT on bus seal, got code=%d diag=%q", name, c, d)
 		}
 	}
@@ -325,13 +325,13 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	outFile := filepath.Join(t.TempDir(), "blade-audit.md")
 	stubOutput = "Verified SecretCheck in brand_new.go.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
 	code, out, diag := captureRun(t, "blade", "--mode", "  audit ", "--worktree", repo, "--diff",
-		"--target-sha16", targetSHA, "--task-id", "round-e2e", "--out", outFile,
+		"--target-file", synthFile, "--target-sha16", targetSHA, "--task-id", "round-e2e", "--out", outFile,
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
 		t.Fatalf("blade e2e run failed: %d %s", code, diag)
 	}
-	if !strings.Contains(capturedPrompt, "func SecretCheck() bool") {
-		t.Fatalf("expected actual untracked file content in prompt, got: %q", capturedPrompt)
+	if !strings.Contains(capturedPrompt, "func SecretCheck() bool") || !strings.Contains(capturedPrompt, "# Converged Spec") {
+		t.Fatalf("expected actual untracked file content and target synthesis in prompt, got: %q", capturedPrompt)
 	}
 	var bResp struct {
 		Sealed       bool   `json:"sealed"`
@@ -351,7 +351,17 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	if v, verr := seal.VerifyFileTwice(bResp.DeclaredPath, filepath.Dir(bResp.DeclaredPath)); verr != nil || v.SHA256_16 != bResp.ArtifactSHA {
 		t.Fatalf("atomic --out double verification failed: err=%v res=%+v", verr, v)
 	}
-	// Pair blade's vote with deputy_a (xai) and verify cross-vendor bus seal succeeds!
+	// Pair blade's vote with deputy_a (xai) and verify manifest-backed cross-vendor bus seal succeeds!
+	e2eTrioDir := filepath.Join(sdir, "trio")
+	_ = os.MkdirAll(e2eTrioDir, 0o700)
+	e2eManifest, _ := json.Marshal(trioSessionManifest{
+		Session: sid, Backend: "tmux", Worktree: repo,
+		Panes: []trioPaneManifest{
+			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
+			{Role: "blade", CLI: "claude", Provider: "anthropic"},
+		},
+	})
+	_ = os.WriteFile(filepath.Join(e2eTrioDir, sid+".json"), e2eManifest, 0o600)
 	_, _, _ = captureRun(t, "bus", "send", "--state-dir", sdir, "--session", sid,
 		"--from", "deputy_a", "--to", "all", "--task-id", "round-e2e",
 		"--verdict", "ACCEPT", "--blockers", "0", "--sha16", targetSHA, "--provider", "xai")
@@ -371,7 +381,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	} {
 		stubOutput = tc.body
 		code, out, diag = captureRun(t, "blade", "--worktree", repo, "--diff",
-			"--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
+			"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 		if code != 0 {
 			t.Fatalf("%s run failed: %d %s", tc.name, code, diag)
 		}
@@ -384,7 +394,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	// 4. Plan mode emits proposal (NEVER a vote with Verdict) even if output mentions VERDICT
 	stubOutput = "# Plan\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
 	code, out, diag = captureRun(t, "blade", "--mode", " Plan ", "--worktree", repo, "--diff",
-		"--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
+		"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
 		t.Fatalf("plan mode run failed: %d %s", code, diag)
 	}
@@ -404,7 +414,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	}
 	stubOutput = "All good.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
 	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff",
-		"--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
+		"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || bResp.Sealed || bResp.Coverage != "partial" || bResp.BusKind != "critique" {
 		t.Fatalf("partial coverage must block sealed=true and ACCEPT vote: %+v", bResp)
@@ -418,15 +428,15 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 		t.Fatalf("expected truncated partial coverage in dry-run, got %+v", plan)
 	}
 	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff",
-		"--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
+		"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || bResp.Sealed || bResp.Coverage != "partial" || bResp.BusKind != "critique" {
 		t.Fatalf("truncated diff must block sealed=true and ACCEPT vote: %+v", bResp)
 	}
-	// Explicit CONTEST with --target-sha16 publishes formal CONTEST vote that blocks bus seal
+	// Explicit CONTEST with --target-file + --target-sha16 publishes formal CONTEST vote that blocks bus seal
 	stubOutput = "Race found.\nVERDICT: CONTEST\nBLOCKERS: 1\n"
 	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff",
-		"--target-sha16", targetSHA, "--task-id", "round-e2e", "--state-dir", sdir, "--bus-session", sid, "--json")
+		"--target-file", synthFile, "--target-sha16", targetSHA, "--task-id", "round-e2e", "--state-dir", sdir, "--bus-session", sid, "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || bResp.Sealed || bResp.BusKind != "vote" || bResp.Verdict != "CONTEST" {
 		t.Fatalf("expected formal CONTEST vote on bus, got %+v", bResp)

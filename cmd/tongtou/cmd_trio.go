@@ -212,6 +212,8 @@ func runTrio(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return errors.New(trioUsage)
 	}
+	explicitFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 	initialPrompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if *sendMode {
 		if initialPrompt != "" {
@@ -220,7 +222,7 @@ func runTrio(args []string) error {
 		if strings.TrimSpace(*verifySID) != "" {
 			return errors.New("ERR_CONFLICTING_FLAGS: --send and --verify cannot be combined")
 		}
-		if *resetIdle && strings.TrimSpace(*sendMsg) != "" {
+		if *resetIdle && (explicitFlags["message"] || strings.TrimSpace(*sendMsg) != "") {
 			return errors.New("ERR_CONFLICTING_FLAGS: --message and --reset-idle are mutually exclusive")
 		}
 		if *dryRun {
@@ -234,8 +236,6 @@ func runTrio(args []string) error {
 		}
 		return runTrioVerifyLiveWithState(*stateDir, strings.TrimSpace(*verifySID), *asJSON)
 	}
-	explicitFlags := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 	if *pick && interactiveTerminal(os.Stdin) && interactiveTerminal(os.Stdout) {
 		if l, a, b, perr := interactivePickTrioSeats(*lead, *depA, *depB); perr == nil {
 			*lead, *depA, *depB = l, a, b
@@ -474,7 +474,7 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 			return launchErr
 		}
 	} else if !contMode && !rawMode && strings.TrimSpace(initialPrompt) == "" {
-		fmt.Fprintln(os.Stdout, formatTrioReadyBanner(plan))
+		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
 	}
 	if sessLead != "" {
 		att := exec.Command(plan.TmuxPath, "attach-session", "-t", "="+sessLead)

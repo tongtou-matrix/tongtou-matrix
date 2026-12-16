@@ -56,12 +56,12 @@ func inspectTmuxTrioSession(tmuxPath string, plan trioPlan, prev *trioSessionMan
 	if runner == nil {
 		runner = defaultTmuxRunner
 	}
+	if prev != nil && prev.Backend != "" && prev.Backend != "tmux" {
+		return "degraded", fmt.Sprintf("ERR_BACKEND_MISMATCH: manifest backend=%q does not match tmux session %q", prev.Backend, plan.Session)
+	}
 	target := "=" + strings.TrimSpace(plan.Session)
 	if _, err := runner(tmuxPath, "has-session", "-t", target); err != nil {
 		return "absent", ""
-	}
-	if prev != nil && prev.Backend != "" && prev.Backend != "tmux" {
-		return "degraded", fmt.Sprintf("manifest backend=%q does not match tmux session %q", prev.Backend, plan.Session)
 	}
 	out, err := runner(tmuxPath, "list-panes", "-t", target, "-F", "#{pane_id}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
 	if err != nil {
@@ -117,13 +117,20 @@ func inspectTmuxTrioSession(tmuxPath string, plan trioPlan, prev *trioSessionMan
 			continue
 		}
 		seenRoles[wmRole] = true
-		if wmWT != "" && !sameWorktreePath(wmWT, plan.Worktree) {
+		if wmWT == "" || !sameWorktreePath(wmWT, plan.Worktree) {
 			issues = append(issues, fmt.Sprintf("role %s worktree=%q != %q", wmRole, wmWT, plan.Worktree))
 			continue
 		}
-		if expID := expectedPaneByRole[wmRole]; expID != "" && expID != paneID {
-			issues = append(issues, fmt.Sprintf("role %s pane_id=%s != manifest %s", wmRole, paneID, expID))
-			continue
+		if prev != nil {
+			expID := expectedPaneByRole[wmRole]
+			if expID == "" {
+				issues = append(issues, fmt.Sprintf("role %s missing manifest pane_id", wmRole))
+				continue
+			}
+			if expID != paneID {
+				issues = append(issues, fmt.Sprintf("role %s pane_id=%s != manifest %s", wmRole, paneID, expID))
+				continue
+			}
 		}
 		probe := probeTmuxSeatWithDeps(tmuxPath, paneID, plan.Session, wmRole, cliByRole[wmRole], runner, lister)
 		if !isSeatLiveStatus(probe.Status) {
@@ -177,10 +184,15 @@ func prepareITermTmuxSeat(tmuxPath, parentSession, subSess, worktree string, pan
 	}
 	if _, herr := execFn(tmuxPath, "has-session", "-t", "="+subSess); herr == nil {
 		probe := probeTmuxSeatWithDeps(tmuxPath, subSess, parentSession, pane.Role, pane.CLI, execFn, lister)
-		if contMode && isSeatLiveStatus(probe.Status) {
+		wtOK := probe.WatermarkWT != "" && sameWorktreePath(probe.WatermarkWT, worktree)
+		if contMode && isSeatLiveStatus(probe.Status) && wtOK {
 			return tmuxPath + " attach-session -t =" + subSess, false, nil
 		}
-		return "", false, fmt.Errorf("ERR_SESSION_CONFLICT: existing tmux session %q cannot be safely reused (status=%s: %s); preserving live session — use a new --session or inspect/close %q manually", subSess, probe.Status, probe.Detail, subSess)
+		detail := probe.Detail
+		if isSeatLiveStatus(probe.Status) && !wtOK {
+			detail = fmt.Sprintf("worktree watermark %q != %q", probe.WatermarkWT, worktree)
+		}
+		return "", false, fmt.Errorf("ERR_SESSION_CONFLICT: existing tmux session %q cannot be safely reused (status=%s: %s); preserving live session — use a new --session or inspect/close %q manually", subSess, probe.Status, detail, subSess)
 	}
 	if perr := preparePerSeatQuotaTmux(tmuxPath, parentSession, subSess, worktree, pane, deferLaunch); perr != nil {
 		return "", false, perr
@@ -197,12 +209,14 @@ func applyContinueToPlan(stateDirOverride string, plan *trioPlan) (bool, error) 
 func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts trioContinueOpts) (reusedLive bool, err error) {
 	var prev *trioSessionManifest
 	if opts.ExplicitSession {
-		if m, lerr := loadTrioManifestFromState(stateDirOverride, plan.Session); lerr == nil {
-			if !sameWorktreePath(m.Worktree, plan.Worktree) {
-				return false, fmt.Errorf("ERR_WORKTREE_MISMATCH: session %q belongs to worktree %q, not current %q", m.Session, m.Worktree, plan.Worktree)
-			}
-			prev = &m
+		m, lerr := loadTrioManifestFromState(stateDirOverride, plan.Session)
+		if lerr != nil {
+			return false, fmt.Errorf("ERR_SESSION_NOT_FOUND: %w", lerr)
 		}
+		if !sameWorktreePath(m.Worktree, plan.Worktree) {
+			return false, fmt.Errorf("ERR_WORKTREE_MISMATCH: session %q belongs to worktree %q, not current %q", m.Session, m.Worktree, plan.Worktree)
+		}
+		prev = &m
 	} else {
 		if m := findLatestWorktreeManifest(stateDirOverride, plan.Worktree); m != nil {
 			if !sameWorktreePath(m.Worktree, plan.Worktree) {
@@ -211,6 +225,9 @@ func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts t
 			prev = m
 			plan.Session = m.Session
 		}
+	}
+	if prev != nil && prev.Backend != "" && prev.Backend != plan.Backend {
+		return false, fmt.Errorf("ERR_BACKEND_MISMATCH: session %q uses backend %q, not %q; preserve original session and use a new --session to switch backends", prev.Session, prev.Backend, plan.Backend)
 	}
 
 	if prev != nil && len(prev.Panes) == 3 {
@@ -271,7 +288,9 @@ func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts t
 			}
 			probeA := probeTmuxSeat(tmuxBin, sA, plan.Session, "deputy_a", plan.Panes[1].CLI)
 			probeB := probeTmuxSeat(tmuxBin, sB, plan.Session, "deputy_b", plan.Panes[2].CLI)
-			if isSeatLiveStatus(probeA.Status) && isSeatLiveStatus(probeB.Status) {
+			if isSeatLiveStatus(probeA.Status) && isSeatLiveStatus(probeB.Status) &&
+				probeA.WatermarkWT != "" && sameWorktreePath(probeA.WatermarkWT, plan.Worktree) &&
+				probeB.WatermarkWT != "" && sameWorktreePath(probeB.WatermarkWT, plan.Worktree) {
 				reusedLive = true
 			}
 		}

@@ -205,6 +205,7 @@ func verifyTrioManifestSeats(m trioSessionManifest, runner tmuxExecFn, lister pr
 		} else if p.Role == "lead" {
 			st = seatStatusDirectUnverified
 			detail = "direct terminal pane (unverified)"
+			allOK = false
 		} else {
 			st = seatStatusOffline
 			detail = "deputy seat has no bound tmux session"
@@ -304,27 +305,33 @@ func formatTrioSeatStatusZH(status string) string {
 	}
 }
 
-func formatTrioStartupBanner(plan trioPlan, checks []trioSeatCheck, launchErr error) string {
-	verified := launchErr == nil && len(checks) >= 3
-	if verified {
-		deputiesVerified := 0
-		for _, c := range checks {
-			if c.Role == "deputy_a" || c.Role == "deputy_b" {
-				if c.Status == seatStatusReadyIdle || c.Status == seatStatusBusy {
-					deputiesVerified++
-				} else {
-					verified = false
-				}
-			} else if c.Status != seatStatusReadyIdle && c.Status != seatStatusBusy && c.Status != seatStatusDirectUnverified {
-				verified = false
-			}
-		}
-		if deputiesVerified < 2 {
-			verified = false
-		}
+var trioSeatDisplayNames = map[string]string{
+	"agy": "AGY", "grok": "Grok", "codex": "Codex", "claude": "Claude", "gemini": "Gemini", "qwen": "Qwen", "kimi": "Kimi",
+}
+
+func trioDisplaySeatName(cli string) string {
+	k := strings.ToLower(strings.TrimSpace(cli))
+	if name, ok := trioSeatDisplayNames[k]; ok {
+		return name
 	}
-	if verified {
+	return strings.ToUpper(k)
+}
+
+func formatTrioStartupBanner(plan trioPlan, checks []trioSeatCheck, launchErr error) string {
+	byRole := make(map[string]trioSeatCheck, len(checks))
+	for _, c := range checks {
+		byRole[c.Role] = c
+	}
+	isLive := func(st string) bool { return st == seatStatusReadyIdle || st == seatStatusBusy }
+	lead, hasLead := byRole["lead"]
+	depA, hasA := byRole["deputy_a"]
+	depB, hasB := byRole["deputy_b"]
+	deputiesLive := launchErr == nil && hasA && hasB && isLive(depA.Status) && isLive(depB.Status)
+	if deputiesLive && hasLead && isLive(lead.Status) {
 		return formatTrioReadyBanner(plan)
+	}
+	if deputiesLive && hasLead && lead.Status == seatStatusDirectUnverified {
+		return fmt.Sprintf("右两席（%s / %s）已实机就绪，正在启动左席主写席…", trioDisplaySeatName(depA.CLI), trioDisplaySeatName(depB.CLI))
 	}
 	parts := make([]string, 0, len(checks))
 	for _, c := range checks {

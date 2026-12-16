@@ -7,24 +7,25 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 var (
-	validBusSHA16Re   = regexp.MustCompile(`^[0-9a-f]{16}$`)
-	validBusCursorRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`)
-	summaryVerdictRe  = regexp.MustCompile(`(?i)\bverdict\s*[:=]\s*(ACCEPT|CONTEST)\b`)
-	summaryBlockersRe = regexp.MustCompile(`(?i)\bblockers\s*[:=]\s*([+-]?[0-9]+)\b`)
-	summarySHA16Re    = regexp.MustCompile(`(?i)\bsha256_16\s*[:=]\s*([0-9a-f]{16})\b`)
-	seatProviderHints = map[string]string{
+	validBusSHA16Re        = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	validBusCursorRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$`)
+	strictUnsignedIntRe    = regexp.MustCompile(`^[0-9]+$`)
+	anyVerdictKeyRe        = regexp.MustCompile("(?i)(?:^|[^A-Za-z0-9])[*_`]*verdict[*_`]*\\s*[:=]")
+	anyBlockersKeyRe       = regexp.MustCompile("(?i)(?:^|[^A-Za-z0-9])[*_`]*blockers[*_`]*\\s*[:=]")
+	summaryVerdictTokenRe  = regexp.MustCompile("(?i)(?:^|[^A-Za-z0-9])[*_`]*verdict[*_`]*\\s*[:=][*_`]*\\s*([^\\s,;)]+)")
+	summaryBlockersTokenRe = regexp.MustCompile("(?i)(?:^|[^A-Za-z0-9])[*_`]*blockers[*_`]*\\s*[:=][*_`]*\\s*([^\\s,;)]+)")
+	summarySHA16Re         = regexp.MustCompile(`(?i)\bsha256_16\s*[:=]\s*([0-9a-f]{16})\b`)
+	seatProviderHints      = map[string]string{
 		"agy": "google", "gemini": "google", "grok": "xai",
 		"codex": "openai", "openai": "openai", "gpt": "openai",
 		"claude": "anthropic", "blade": "anthropic", "anthropic": "anthropic",
@@ -65,14 +66,15 @@ type busStatusSummary struct {
 }
 
 type busQuorumEval struct {
-	VotesChecked      bool           `json:"votes_checked"`
-	ConsensusVerified bool           `json:"consensus_verified"`
-	MissingVoters     []string       `json:"missing_voters"`
-	ContestingVoters  []string       `json:"contesting_voters"`
-	StaleVoters       []string       `json:"stale_voters,omitempty"`
-	Voters            []string       `json:"voters,omitempty"`
-	VoteSeqs          map[string]int `json:"vote_seqs,omitempty"`
-	Providers         []string       `json:"providers,omitempty"`
+	VotesChecked        bool           `json:"votes_checked"`
+	ConsensusVerified   bool           `json:"consensus_verified"`
+	CrossVendorVerified bool           `json:"cross_vendor_verified"`
+	MissingVoters       []string       `json:"missing_voters"`
+	ContestingVoters    []string       `json:"contesting_voters"`
+	StaleVoters         []string       `json:"stale_voters,omitempty"`
+	Voters              []string       `json:"voters,omitempty"`
+	VoteSeqs            map[string]int `json:"vote_seqs,omitempty"`
+	Providers           []string       `json:"providers,omitempty"`
 }
 
 func normalizeBusRecipient(to string) string {
@@ -131,7 +133,13 @@ func resolveVerifiedSeatProvider(stateDir, session, seat, explicit string) (prov
 	if session != "" {
 		if m, err := loadTrioManifestFromState(stateDir, session); err == nil {
 			for _, pane := range m.Panes {
-				if (strings.EqualFold(pane.Role, s) || strings.EqualFold(pane.CLI, s)) && strings.TrimSpace(pane.Provider) != "" {
+				if strings.EqualFold(pane.Role, s) && strings.TrimSpace(pane.Provider) != "" {
+					mProv := strings.ToLower(strings.TrimSpace(pane.Provider))
+					return mProv, exp != "" && exp != mProv, true
+				}
+			}
+			for _, pane := range m.Panes {
+				if strings.EqualFold(pane.CLI, s) && strings.TrimSpace(pane.Provider) != "" {
 					mProv := strings.ToLower(strings.TrimSpace(pane.Provider))
 					return mProv, exp != "" && exp != mProv, true
 				}
@@ -159,6 +167,8 @@ func busRecordMatchesTask(rec busRecord, taskID string) bool {
 }
 func isVoteRecord(rec busRecord) bool { return rec.Envelope.Kind == "vote" }
 
+func stripVerdictMarkdown(tok string) string { return strings.Trim(tok, "*_`") }
+
 func extractStructuredVote(rec busRecord) (verdict string, blockers int, hasBlockers bool, sha16, conflict string) {
 	if !isVoteRecord(rec) {
 		return "", 0, false, "", "non-vote record"
@@ -171,13 +181,29 @@ func extractStructuredVote(rec busRecord) (verdict string, blockers int, hasBloc
 	}
 	sha16 = strings.ToLower(strings.TrimSpace(rec.SHA16))
 	sum := rec.Envelope.Summary
-	for _, m := range summaryVerdictRe.FindAllStringSubmatch(sum, -1) {
-		if verdict != "" && strings.ToUpper(m[1]) != verdict {
+	vKeys, vToks := anyVerdictKeyRe.FindAllStringIndex(sum, -1), summaryVerdictTokenRe.FindAllStringSubmatch(sum, -1)
+	if len(vKeys) != len(vToks) {
+		conflict = "malformed verdict in summary"
+	}
+	for _, m := range vToks {
+		tok := strings.ToUpper(stripVerdictMarkdown(m[1]))
+		if tok != "ACCEPT" && tok != "CONTEST" {
+			conflict = "malformed verdict in summary"
+		} else if verdict != "" && tok != verdict {
 			conflict = "conflicting verdict in summary"
 		}
 	}
-	for _, m := range summaryBlockersRe.FindAllStringSubmatch(sum, -1) {
-		if n, err := strconv.Atoi(m[1]); err != nil || n < 0 || (hasBlockers && n != blockers) {
+	bKeys, bToks := anyBlockersKeyRe.FindAllStringIndex(sum, -1), summaryBlockersTokenRe.FindAllStringSubmatch(sum, -1)
+	if len(bKeys) != len(bToks) {
+		conflict = "malformed blockers in summary"
+	}
+	for _, m := range bToks {
+		tok := stripVerdictMarkdown(m[1])
+		if !strictUnsignedIntRe.MatchString(tok) {
+			conflict = "malformed blockers in summary"
+			continue
+		}
+		if n, err := strconv.Atoi(tok); err != nil || n < 0 || (hasBlockers && n != blockers) {
 			conflict = "conflicting blockers in summary"
 		}
 	}
@@ -187,52 +213,6 @@ func extractStructuredVote(rec busRecord) (verdict string, blockers int, hasBloc
 		}
 	}
 	return verdict, blockers, hasBlockers, sha16, conflict
-}
-
-func resolveBusCursorFile(busPath, cursorName string) (string, error) {
-	name := strings.TrimSpace(cursorName)
-	if !validBusCursorRe.MatchString(name) {
-		return "", fmt.Errorf("invalid --cursor name %q", cursorName)
-	}
-	return strings.TrimSuffix(busPath, ".jsonl") + ".cursor." + name, nil
-}
-
-func busCursorLockPath(cursorPath string) string {
-	dir, base := filepath.Dir(cursorPath), filepath.Base(cursorPath)
-	if session, name, ok := strings.Cut(base, ".cursor."); ok && session != "" && name != "" {
-		return filepath.Join(dir, "cursor-"+session+"-"+name+".lock")
-	}
-	return cursorPath + ".lock"
-}
-
-func readBusCursor(cursorPath string) (int, bool, error) {
-	raw, err := os.ReadFile(cursorPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, false, nil
-		}
-		return 0, false, err
-	}
-	if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && n >= 0 {
-		return n, true, nil
-	}
-	return 0, false, fmt.Errorf("corrupt bus cursor file: %s", filepath.Base(cursorPath))
-}
-
-func saveBusCursor(cursorPath string, newSeq int) (int, error) {
-	unlock, err := acquireFileLock(busCursorLockPath(cursorPath), 5*time.Second)
-	if err != nil {
-		return 0, err
-	}
-	defer unlock()
-	curSeq, ok, err := readBusCursor(cursorPath)
-	if err != nil {
-		return 0, err
-	}
-	if ok && curSeq > newSeq {
-		newSeq = curSeq
-	}
-	return newSeq, writeAtomicFile(cursorPath, []byte(strconv.Itoa(newSeq)+"\n"))
 }
 
 func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoters []string, requireCrossVendor bool, stateDir, session string) (busQuorumEval, error) {
@@ -246,16 +226,20 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 		}
 		return eval, nil
 	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return eval, errors.New("ERR_TASK_ID_REQUIRED: --require-votes requires explicit --task-id to scope quorum to a single round")
+	}
 	latestBySeat := map[string]busRecord{}
 	for _, r := range recs {
-		if isVoteRecord(r) && busRecordMatchesTask(r, taskID) {
+		if isVoteRecord(r) && r.TaskID == tid {
 			if prev, ok := latestBySeat[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
 				latestBySeat[r.Envelope.FromSeat] = r
 			}
 		}
 	}
-	providerSet := map[string]bool{}
-	var unknownProviders, conflictProviders []string
+	providerSet, verifiedProviderSet := map[string]bool{}, map[string]bool{}
+	var unknownProviders, conflictProviders, unverifiedVoters []string
 	for _, seat := range requiredVoters {
 		rec, ok := latestBySeat[seat]
 		if !ok {
@@ -272,27 +256,44 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 			continue
 		}
 		eval.Voters, eval.VoteSeqs[seat] = append(eval.Voters, seat), rec.Seq
-		if prov, pConflict, _ := resolveVerifiedSeatProvider(stateDir, session, seat, rec.Provider); pConflict {
+		if prov, pConflict, fromManifest := resolveVerifiedSeatProvider(stateDir, session, seat, rec.Provider); pConflict {
 			conflictProviders = append(conflictProviders, seat)
-		} else if prov != "" {
+		} else if fromManifest {
+			verifiedProviderSet[prov] = true
 			providerSet[prov] = true
 		} else {
-			unknownProviders = append(unknownProviders, seat)
+			unverifiedVoters = append(unverifiedVoters, seat)
+			if prov != "" {
+				providerSet[prov] = true
+			} else {
+				unknownProviders = append(unknownProviders, seat)
+			}
 		}
 	}
 	for p := range providerSet {
 		eval.Providers = append(eval.Providers, p)
 	}
 	sort.Strings(eval.Providers)
+	verifiedProviders := make([]string, 0, len(verifiedProviderSet))
+	for p := range verifiedProviderSet {
+		verifiedProviders = append(verifiedProviders, p)
+	}
+	sort.Strings(verifiedProviders)
 	if len(eval.MissingVoters) > 0 || len(eval.ContestingVoters) > 0 {
 		return eval, fmt.Errorf("ERR_QUORUM_UNMET: unanimous ACCEPT (blockers=0, sha256_16=%s) not met (missing=%v, stale_sha16=%v, contesting=%v)", sha16, eval.MissingVoters, eval.StaleVoters, eval.ContestingVoters)
 	}
 	if len(conflictProviders) > 0 {
 		return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: provider mismatch with session manifest for voter(s) %v", conflictProviders)
 	}
-	if requireCrossVendor && (len(unknownProviders) > 0 || len(eval.Providers) < 2) {
-		return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: need >=2 distinct known voter providers (got=%v unknown=%v)", eval.Providers, unknownProviders)
+	if requireCrossVendor {
+		if len(unverifiedVoters) > 0 {
+			return eval, fmt.Errorf("ERR_CROSS_VENDOR_UNVERIFIED: voter(s) %v lack session-manifest-verified provider", unverifiedVoters)
+		}
+		if len(unknownProviders) > 0 || len(verifiedProviders) < 2 {
+			return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: need >=2 distinct manifest-verified voter providers (got=%v unknown=%v)", verifiedProviders, unknownProviders)
+		}
 	}
+	eval.CrossVendorVerified = len(unverifiedVoters) == 0 && len(conflictProviders) == 0 && len(verifiedProviders) >= 2
 	eval.ConsensusVerified = true
 	return eval, nil
 }
@@ -361,6 +362,7 @@ func runBusSeal(rest []string) error {
 			"digest_sha256_16": sha16, "sha256_16": sha16, "declared_path": "/tongtou/verdict/bus-verdict.md",
 			"evasions": evasions, "evasions_count": len(evasions), "clean": len(evasions) == 0,
 			"votes_checked": eval.VotesChecked, "consensus_verified": eval.ConsensusVerified,
+			"cross_vendor_verified": eval.CrossVendorVerified,
 			"missing_voters": eval.MissingVoters, "contesting_voters": eval.ContestingVoters,
 			"stale_voters": eval.StaleVoters, "voters": eval.Voters, "vote_seqs": eval.VoteSeqs, "providers": eval.Providers,
 		})
@@ -377,6 +379,9 @@ func runBusSeal(rest []string) error {
 	requiredVoters, tid := parseSeatCSV(*requireVotes), strings.TrimSpace(*taskID)
 	if len(requiredVoters) == 0 && *requireCrossVendor {
 		return failOut(errors.New("ERR_QUORUM_UNMET: --require-cross-vendor requires --require-votes"))
+	}
+	if len(requiredVoters) > 0 && tid == "" {
+		return failOut(errors.New("ERR_TASK_ID_REQUIRED: --require-votes requires explicit --task-id to scope quorum to a single round"))
 	}
 	if len(requiredVoters) > 0 || *broadcast {
 		busPath, berr := resolveBusFile(*dir, *session)
@@ -419,53 +424,6 @@ func runBusSeal(rest []string) error {
 	fmt.Fprintf(os.Stdout, "digest_sha256_16=%s evasions_count=%d votes_checked=%t consensus_verified=%t missing_voters=%v contesting_voters=%v (declared_path=/tongtou/verdict/bus-verdict.md)\n",
 		sha16, len(evasions), eval.VotesChecked, eval.ConsensusVerified, eval.MissingVoters, eval.ContestingVoters)
 	return nil
-}
-
-func resolveWaitStartAfter(busPath, cursorPath string, after int, afterSet, fromTail bool) (int, error) {
-	if afterSet {
-		return after, nil
-	}
-	if cursorPath != "" {
-		unlock, err := acquireFileLockShared(busCursorLockPath(cursorPath), 5*time.Second)
-		if err != nil {
-			return 0, err
-		}
-		saved, ok, rerr := readBusCursor(cursorPath)
-		unlock()
-		if rerr != nil || ok {
-			return saved, rerr
-		}
-	}
-	if !fromTail {
-		return 0, nil
-	}
-	_, curMax, err := readBusRecords(busPath, "", 0)
-	return curMax, err
-}
-
-func evalMultiSeatWait(recs []busRecord, required []string, recipientFilter, taskID string, allowedKinds map[string]bool) (matched []busRecord, received, missing []string) {
-	reqSet, seen := map[string]bool{}, map[string]bool{}
-	for _, s := range required {
-		reqSet[s] = true
-	}
-	for _, r := range recs {
-		if !busRecordMatchesTask(r, taskID) || !isAllowedWaitKind(r.Envelope.Kind, allowedKinds, true) || !reqSet[r.Envelope.FromSeat] {
-			continue
-		}
-		if (recipientFilter == "*" && r.Envelope.ToSeat != "*") || (recipientFilter != "" && recipientFilter != "*" && r.Envelope.ToSeat != "*" && r.Envelope.ToSeat != recipientFilter) {
-			continue
-		}
-		seen[r.Envelope.FromSeat] = true
-		matched = append(matched, r)
-	}
-	for _, s := range required {
-		if seen[s] {
-			received = append(received, s)
-		} else {
-			missing = append(missing, s)
-		}
-	}
-	return
 }
 
 func runBusStatus(rest []string) error {

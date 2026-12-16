@@ -360,15 +360,19 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 		t.Fatalf("expected ERR_TMUX_WATERMARK_MISMATCH, got %v", err)
 	}
 
-	// Gate 4: Exact watermark match + live CLI -> pinned pane literal '-l' send + pre-Enter re-probe + Enter
 	var calls [][]string
+	goodCaps := 0
 	goodRunner := func(_ string, args ...string) (string, error) {
 		calls = append(calls, args)
-		switch {
-		case len(args) > 0 && args[0] == "display-message":
+		if len(args) > 0 && args[0] == "display-message" {
 			return "%1|4242|grok|tongtou-win-01|deputy_a", nil
-		case len(args) > 0 && args[0] == "capture-pane":
-			return "Grok 4.7 (medium)\n> ", nil
+		}
+		if len(args) > 0 && args[0] == "capture-pane" {
+			goodCaps++
+			if goodCaps == 1 {
+				return "Grok 4.7 (medium)\n> ", nil
+			}
+			return "Grok 4.7 (medium)\n> audit auth", nil
 		}
 		return "", nil
 	}
@@ -442,7 +446,8 @@ func TestGitFileRevertConfinement(t *testing.T) {
 }
 
 func TestTrioContinueResumeFlags(t *testing.T) {
-	code, out, diag := captureRun(t, "trio", "-c", "--dry-run", "--json", "--session", "tongtou-cont-01")
+	sdir := testStateDir(t)
+	code, out, diag := captureRun(t, "trio", "-c", "--dry-run", "--json", "--state-dir", sdir)
 	if code != 0 {
 		t.Fatalf("trio -c dry-run failed: %d %q %q", code, out, diag)
 	}

@@ -179,11 +179,11 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	effort := validEffort(spec.Effort)
 	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)
 
-	cliTimeout := 15 * time.Minute
+	idleDur := cliIdleTimeout
 	if spec.Role == "lead" {
-		cliTimeout = 25 * time.Minute
+		idleDur = cliLeadIdleTimeout
 	}
-	runCtx, cancel := context.WithTimeout(ctx, cliTimeout)
+	runCtx, touchActivity, idleTimedOut, cancel := newActivityIdleContext(ctx, idleDur)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, binPath, args...)
 	configureSubprocessGroup(cmd)
@@ -199,13 +199,14 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if chunk == "" {
 			return
 		}
+		touchActivity()
 		emittedAny = true
 		if !reasoning && strings.TrimSpace(chunk) != "" {
 			emittedText = true
 		}
 		emit(chunk, reasoning)
 	}
-	stderrText, readErr, waitErr := drainCommandPipesConcurrently(cmd, func(stdout io.Reader) error {
+	stderrText, readErr, waitErr := drainCommandPipesConcurrentlyWithTouch(cmd, touchActivity, func(stdout io.Reader) error {
 		if jsonMode {
 			return readBoundedNDJSONLines(stdout, func(line string) {
 				if line[0] != '{' {
@@ -234,8 +235,8 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%s timed out after 8m: %w", name, context.DeadlineExceeded)
+		if idleTimedOut() || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%s idle timed out after %s with no output: %w", name, idleDur, context.DeadlineExceeded)
 		}
 		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
 		if msg == "" && waitErr != nil {
@@ -273,6 +274,10 @@ func drainBoundedPipe(r io.Reader, max int) (string, error) {
 // drains both pipes concurrently from process start to avoid 64KB OS pipe deadlocks,
 // and waits for both drain goroutines before calling cmd.Wait().
 func drainCommandPipesConcurrently(cmd *exec.Cmd, onStdout func(io.Reader) error, stderrMax int) (stderrText string, readErr error, waitErr error) {
+	return drainCommandPipesConcurrentlyWithTouch(cmd, nil, onStdout, stderrMax)
+}
+
+func drainCommandPipesConcurrentlyWithTouch(cmd *exec.Cmd, touch func(), onStdout func(io.Reader) error, stderrMax int) (stderrText string, readErr error, waitErr error) {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err, nil
@@ -284,17 +289,100 @@ func drainCommandPipesConcurrently(cmd *exec.Cmd, onStdout func(io.Reader) error
 	if err := cmd.Start(); err != nil {
 		return "", nil, fmt.Errorf("failed to start %s: %w", cmd.Path, err)
 	}
+	var outReader io.Reader = stdout
+	var errReader io.Reader = stderrPipe
+	if touch != nil {
+		outReader = &activityReader{r: stdout, touch: touch}
+		errReader = &activityReader{r: stderrPipe, touch: touch}
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		stderrText, _ = drainBoundedPipe(stderrPipe, stderrMax)
+		stderrText, _ = drainBoundedPipe(errReader, stderrMax)
 	}()
 	if onStdout != nil {
-		readErr = onStdout(stdout)
+		readErr = onStdout(outReader)
 	}
-	_, _ = io.Copy(io.Discard, stdout)
+	_, _ = io.Copy(io.Discard, outReader)
 	wg.Wait()
 	waitErr = cmd.Wait()
 	return stderrText, readErr, waitErr
+}
+
+var (
+	cliIdleTimeout     = 8 * time.Minute
+	cliLeadIdleTimeout = 15 * time.Minute
+)
+
+type activityReader struct {
+	r     io.Reader
+	touch func()
+}
+
+func (a *activityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 && a.touch != nil {
+		a.touch()
+	}
+	return n, err
+}
+
+// newActivityIdleContext returns a child context that stays alive indefinitely while
+// touch() is called within idleDur, and cancels only after idleDur of total silence.
+func newActivityIdleContext(parent context.Context, idleDur time.Duration) (context.Context, func(), func() bool, context.CancelFunc) {
+	runCtx, cancel := context.WithCancel(parent)
+	if idleDur <= 0 {
+		return runCtx, func() {}, func() bool { return false }, cancel
+	}
+	touchCh := make(chan struct{}, 1)
+	doneCh := make(chan struct{})
+	var mu sync.Mutex
+	var fired bool
+	touch := func() {
+		select {
+		case touchCh <- struct{}{}:
+		default:
+		}
+	}
+	go func() {
+		timer := time.NewTimer(idleDur)
+		defer timer.Stop()
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-parent.Done():
+				return
+			case <-touchCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(idleDur)
+			case <-timer.C:
+				mu.Lock()
+				fired = true
+				mu.Unlock()
+				cancel()
+				return
+			}
+		}
+	}()
+	cleanup := func() {
+		select {
+		case <-doneCh:
+		default:
+			close(doneCh)
+		}
+		cancel()
+	}
+	timedOut := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return fired
+	}
+	return runCtx, touch, timedOut, cleanup
 }

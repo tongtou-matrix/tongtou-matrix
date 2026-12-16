@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -336,5 +339,41 @@ func TestStep4ClosureS404CrossProcessPendingRecovery(t *testing.T) {
 	}
 	if latest["dsp-unproven"] != dispatchStatusPendingVerify {
 		t.Fatalf("expected dsp-unproven -> pending_verify, got %q", latest["dsp-unproven"])
+	}
+}
+
+func TestActivityIdleContextRenewsOnOutputAndKillsHungProcess(t *testing.T) {
+	// 1. Active streaming subprocess outlives idleDur (200ms) while emitting every 60ms (~420ms total).
+	runCtx, touch, timedOut, cleanup := newActivityIdleContext(context.Background(), 200*time.Millisecond)
+	defer cleanup()
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", "for i in 1 2 3 4 5 6 7; do echo tick$i; sleep 0.06; done")
+	var got string
+	_, readErr, waitErr := drainCommandPipesConcurrentlyWithTouch(cmd, touch, func(r io.Reader) error {
+		b, err := io.ReadAll(r)
+		got = string(b)
+		return err
+	}, 1024)
+	if readErr != nil || waitErr != nil || timedOut() {
+		t.Fatalf("active process should survive past idleDur: readErr=%v waitErr=%v timedOut=%v", readErr, waitErr, timedOut())
+	}
+	if !strings.Contains(got, "tick7") {
+		t.Fatalf("expected full streamed output including tick7, got %q", got)
+	}
+
+	// 2. Truly silent/hung subprocess is killed promptly once idleDur elapses with zero bytes.
+	hungCtx, touchHung, hungTimedOut, cleanupHung := newActivityIdleContext(context.Background(), 150*time.Millisecond)
+	defer cleanupHung()
+	start := time.Now()
+	hungCmd := exec.CommandContext(hungCtx, "/bin/sh", "-c", "sleep 5")
+	_, _, hungWaitErr := drainCommandPipesConcurrentlyWithTouch(hungCmd, touchHung, func(r io.Reader) error {
+		_, err := io.ReadAll(r)
+		return err
+	}, 1024)
+	elapsed := time.Since(start)
+	if hungWaitErr == nil || !hungTimedOut() {
+		t.Fatalf("hung process should be killed on idle timeout: waitErr=%v timedOut=%v", hungWaitErr, hungTimedOut())
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("hung process took too long to cancel: %v", elapsed)
 	}
 }

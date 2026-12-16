@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -187,16 +188,6 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	}
 	cmd.Env = append(filteredCLIEnv(name), spec.ExtraEnv...)
 	cmd.Stdin = strings.NewReader("")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &limitedWriter{buf: &stderr, max: 8192}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start %s: %v", name, err)
-	}
-
 	emittedText := false
 	emittedAny := false
 	emittedThought := false
@@ -210,18 +201,17 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		}
 		emit(chunk, reasoning)
 	}
-
-	var readErr error
-	if jsonMode {
-		readErr = readBoundedNDJSONLines(stdout, func(line string) {
-			if line[0] != '{' {
-				return
-			}
-			parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
-		}, func() {
-			wrapEmit("○ [Skipped oversized CLI JSON frame >4 MiB]\n", true)
-		})
-	} else {
+	stderrText, readErr, waitErr := drainCommandPipesConcurrently(cmd, func(stdout io.Reader) error {
+		if jsonMode {
+			return readBoundedNDJSONLines(stdout, func(line string) {
+				if line[0] != '{' {
+					return
+				}
+				parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
+			}, func() {
+				wrapEmit("○ [Skipped oversized CLI JSON frame >4 MiB]\n", true)
+			})
+		}
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := stdout.Read(buf)
@@ -230,15 +220,12 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			}
 			if rerr != nil {
 				if rerr != io.EOF {
-					readErr = rerr
+					return rerr
 				}
-				break
+				return nil
 			}
 		}
-	}
-	_ = stdout.Close()
-
-	waitErr := cmd.Wait()
+	}, 8192)
 	if waitErr != nil || readErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -246,7 +233,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("%s timed out after 8m: %w", name, context.DeadlineExceeded)
 		}
-		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderr.String())))
+		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
 		if msg == "" && waitErr != nil {
 			msg = waitErr.Error()
 		}
@@ -257,7 +244,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		return fmt.Errorf("%s exited with error: %s", name, msg)
 	}
 	if !emittedText {
-		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderr.String())))
+		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
 		if msg != "" {
 			return fmt.Errorf("%s produced no final answer text: %s", name, truncateUTF8(msg, 320))
 		}
@@ -267,4 +254,43 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		return fmt.Errorf("%s produced no final answer text", name)
 	}
 	return nil
+}
+
+// drainBoundedPipe reads all bytes from r to EOF (preventing pipe-buffer deadlocks)
+// while retaining only up to max bytes in memory.
+func drainBoundedPipe(r io.Reader, max int) (string, error) {
+	var buf bytes.Buffer
+	lw := &limitedWriter{buf: &buf, max: max}
+	_, err := io.Copy(lw, r)
+	return buf.String(), err
+}
+
+// drainCommandPipesConcurrently attaches both stdout and stderr pipes, starts cmd,
+// drains both pipes concurrently from process start to avoid 64KB OS pipe deadlocks,
+// and waits for both drain goroutines before calling cmd.Wait().
+func drainCommandPipesConcurrently(cmd *exec.Cmd, onStdout func(io.Reader) error, stderrMax int) (stderrText string, readErr error, waitErr error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err, nil
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return "", err, nil
+	}
+	if err := cmd.Start(); err != nil {
+		return "", nil, fmt.Errorf("failed to start %s: %w", cmd.Path, err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		stderrText, _ = drainBoundedPipe(stderrPipe, stderrMax)
+	}()
+	if onStdout != nil {
+		readErr = onStdout(stdout)
+	}
+	_, _ = io.Copy(io.Discard, stdout)
+	wg.Wait()
+	waitErr = cmd.Wait()
+	return stderrText, readErr, waitErr
 }

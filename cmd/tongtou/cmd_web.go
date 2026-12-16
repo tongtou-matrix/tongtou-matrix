@@ -172,6 +172,7 @@ func (a *webApp) handler() http.Handler {
 	a.registerWorkbench(mux)
 	a.registerRuns(mux)
 	a.registerStudio(mux)
+	a.registerAutonomous(mux)
 	a.registerEvidence(mux)
 	a.registerHistory(mux)
 	mux.HandleFunc("/api/v1/snapshot", a.serveSnapshot)
@@ -187,7 +188,7 @@ func (a *webApp) handler() http.Handler {
 				}
 			}
 		}
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
 			static.ServeHTTP(w, r)
 			return
 		}
@@ -277,7 +278,7 @@ func staticWorkbench() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg":
-		case "/api.js", "/app.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js":
+		case "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)

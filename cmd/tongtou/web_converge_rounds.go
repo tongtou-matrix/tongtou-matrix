@@ -214,3 +214,17 @@ func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []thre
 	}
 	return b.String()
 }
+
+func convergenceVerdictLabelFromVotes(locale string, leadAdopted bool, votes []seatVoteRecord) string {
+	var deputyAOK, deputyBOK bool
+	for _, v := range votes {
+		if strings.EqualFold(strings.TrimSpace(v.Verdict), "ACCEPT") && v.Blockers == 0 {
+			if v.Role == "deputy_a" {
+				deputyAOK = true
+			} else if v.Role == "deputy_b" {
+				deputyBOK = true
+			}
+		}
+	}
+	return formatConvergenceVerdictLabel(locale, leadAdopted, deputyAOK, deputyBOK)
+}

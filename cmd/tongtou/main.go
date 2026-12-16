@@ -19,8 +19,10 @@ Visual Workbench (Loopback Browser IDE):
                             Serve the 1-Window 3-Pane loopback workbench (persistent token, single-pass 5-step convergence)
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
-  trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--dry-run]
+  trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--autonomous] [--dry-run]
                             Launch a 3-pane workspace (native iTerm2 or tmux; default AGY + Grok 4.7 medium + Codex)
+  watch [--session SID] [--interval 10s] [--stall-timeout 8m] [--compact-timeout 15m] [--autonomous] [--once] [--json]
+                            Zero-token pure-Go per-session watchdog (copy-mode safe, stall/compact alerts, guarded opt-in)
   bus <send|read|wait|seal|status> [--session SID] ...
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
   peer [--to all|lead|deputy_a|deputy_b|blade] [--converge] "<message or neutral brief>"
@@ -124,6 +126,8 @@ func run(args []string) int {
 		err = runWeb(args[1:])
 	case "trio":
 		err = runTrio(args[1:])
+	case "watch":
+		err = runWatch(args[1:])
 	case "bus":
 		err = runBus(args[1:])
 	case "blade":

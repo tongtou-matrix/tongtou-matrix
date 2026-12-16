@@ -22,7 +22,8 @@
 ## 核心亮点
 
 - **一窗三屏 + 左下扩展屏工作台（`web` · `trio` · `blade`）**：浏览端固定回环端口 `127.0.0.1:17788`（`tongtou web`），终端端原生支持 macOS iTerm2 分屏与 `tmux` 三屏（`tongtou trio`），并可按需唤起左下扩展屏（`tongtou blade`，规划与独立终审）。支持拖拽分屏比例、席位独立 `⌘+` / `⌘-` / `⌘0` 缩放（同步等比缩放对话内容与底部额度条）、单席精读（`⤢`）、`@席位` 追问、`⇄` 点对点转交、三套主题与 `⌘K` 命令面板。
-- **零开关自然升档五步定盘**：无需记忆或拨动任何模式开关，在主写席自然表达即可——单席问题直接回答；打招呼或快速核对经 `tongtou peer` 一轮征询队友；正式三席盲审、架构方案或一致性定盘由主写席经 `tongtou peer --converge`（或 `tongtou_peer` `converge: true`）自动升档，流式走完 **`① 独立盲写 → ② 首轮全要素一次性交叉质询 → ③ 集中根因修平与有界续商（二轮起仅验闭合与新回归） → ④ 全席对同一口径 A sha256_16 投出一致 ACCEPT blockers=0 → ⑤ 全票通过后自动收口并重置审席上下文`**；如需 Ed25519 离线证据包，点击顶部「封存证明」并确认返回包编号。
+- **零开关自然升档五步定盘与诚实裁决标签**：无需拨动任何模式开关，在主写席自然表达即可——单席问题直接回答；`tongtou peer` 快速征询显式标为 **「未表决」**（绝不冒充共识）；正式三席盲审由主写席经 `tongtou peer --converge` 自动升档走完五步定盘，仅当主写采纳且两审席均通过时才输出 **「主写采纳 + 两席复核」**（否则标为「复核未齐」）。
+- **按工作区隔离的零 Token 守望与受控自主模式（`tongtou watch` · Web 顶部开关）**：纯 Go 零 Token 会话守望默认只读观察；通过 CLI `tongtou watch --autonomous` 或 Web 顶部 **守望 / 自主开** 鉴权开关（`GET/POST /api/autonomous`，按规范化工作区路径独立持久化且需二次弹窗确认）开启受控自主模式，严守按键白名单（`Claude: 1`、`Codex: y+Enter`）、硬拒绝黑名单（`rm -rf`、`sudo`、`git push`、`git commit`、信任目录、登录计费）与最多 2 次崩溃自愈上限。
 - **无损软重置分隔线与缓存 TTL 倒计时**：输入 `/clear` 触发**无损软重置分隔线**——0 Token 清空模型上下文，同时在本地保留上限内（最多保留 50 条会话，合计上限 12 MiB，超限时可能提前淘汰旧会话或旧轮次）保留上方历史对话方便随时回看复盘；Claude 席位内置 **5 分钟提示缓存 TTL 倒计时**（到期前 `3:20` 琥珀色提醒）；主写席达 60% 自动压缩、Grok 监测 300k 上下文水位（达 300k 建议收口清屏）、Codex 监测 3× 缓存倍率并支持单步收口重置。
 - **5 大本机官方 CLI 免 Key 直连 + 10 大国内外 API**：自动发现并驱动本机已登录的 **`AGY`、`Claude Code`、`Grok CLI`、`Codex CLI`、`Gemini CLI`**（厂商→型号→档位三级联动 + 热会话续接），同时内置 **DeepSeek、通义千问 Qwen、Kimi、智谱 GLM、MiniMax、豆包 Doubao、OpenAI、Grok API、Gemini API** 与零 Key **本地 Ollama**。
 - **实时 Git Diff 抽屉与安全 `@文件` 上下文**：侧栏直接绑定本地项目目录，实时预览分支与未提交 Diff，或通过 `@文件` 精准附加源码（自动拒绝符号链接越界、`.env` 与私钥）。
@@ -84,6 +85,7 @@ tongtou transcript status
 | --- | --- | --- |
 | `tongtou web [--open] [--worktree DIR] [--locale en\|zh-CN]` | 启动本机一窗三屏可视化工作台（固定 `127.0.0.1:17788`，内置 5 步定盘） | 正常退出 / 非回环地址或参数错误 |
 | `tongtou trio [-c] [--backend auto\|iterm2\|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--dry-run]` | 启动原生 macOS iTerm2 或 `tmux` 一窗三屏工作区（出厂三分屏自检） | 会话结束 / 缺终端后端或席位 CLI |
+| `tongtou watch --session SID [--worktree DIR] [--autonomous]` | 零 Token 纯 Go 会话守望进程（默认只读守望，按工作区确认开启受控自主模式） | 正常退出 / 会话或参数错误 |
 | `tongtou bus <send\|read\|wait\|seal\|status> [--session SID]` | 零 Token 多向 `pkg/protocol.Envelope` 通信总线与口径 A `sha256_16` 封印 | 执行成功 / 会话或参数错误 |
 | `tongtou peer [--to all\|lead\|deputy_a\|deputy_b\|blade] [--converge] "<题面>"` | 网页多屏会话内 `A ↔ B ↔ C` 实时直通桥接（`--converge` 自动升档五步交叉盲审与全票定盘） | 派发成功 / 会话未活跃或参数错误 |
 | `tongtou blade [--mode audit\|plan] [--via auto\|agy\|claude] [--diff]` | 按需唤起左下扩展屏（Claude Sonnet/Opus 5.5 规划与独立终审专席） | 输出结论 / 路由或输入错误 |

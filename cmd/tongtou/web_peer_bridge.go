@@ -51,12 +51,20 @@ type peerBridgeSession struct {
 }
 
 type peerDispatchReply struct {
-	Role   string `json:"role"`
-	Label  string `json:"label"`
-	Model  string `json:"model"`
-	Status string `json:"status"`
-	Output string `json:"output"`
-	Error  string `json:"error,omitempty"`
+	Role       string `json:"role"`
+	Label      string `json:"label"`
+	Model      string `json:"model"`
+	Status     string `json:"status"`
+	VoteStatus string `json:"vote_status,omitempty"`
+	Output     string `json:"output"`
+	Error      string `json:"error,omitempty"`
+}
+
+func peerQuickConsultVoteLabel(locale string) string {
+	if locale == "zh-CN" {
+		return "未表决"
+	}
+	return "Unvoted"
 }
 
 func (a *webApp) maybeOpenLeadPeerBridge(
@@ -196,7 +204,11 @@ func (b *peerBridgeSession) invokeNativeTool(ctx context.Context, to, task strin
 	var out strings.Builder
 	anyOK := false
 	for _, r := range replies {
-		fmt.Fprintf(&out, "=== [%s · %s (%s) · status=%s] ===\n", r.Role, r.Label, r.Model, r.Status)
+		if r.VoteStatus != "" {
+			fmt.Fprintf(&out, "=== [%s · %s (%s) · status=%s · %s] ===\n", r.Role, r.Label, r.Model, r.Status, r.VoteStatus)
+		} else {
+			fmt.Fprintf(&out, "=== [%s · %s (%s) · status=%s] ===\n", r.Role, r.Label, r.Model, r.Status)
+		}
 		if r.Status == "done" {
 			anyOK = true
 		}
@@ -426,9 +438,13 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: curClearSeq,
 			}
 			recorded[i] = &turnRec
+			voteLabel := ""
+			if !converge {
+				voteLabel = peerQuickConsultVoteLabel(sess.locale)
+			}
 			replies[i] = peerDispatchReply{
 				Role: seat.Role, Label: m.Label, Model: mdl, Status: status,
-				Output: outBuf.String(), Error: errMsg,
+				VoteStatus: voteLabel, Output: outBuf.String(), Error: errMsg,
 			}
 			if status == "done" && outBuf.Len() > 0 {
 				afterClearSeq := a.studio.seatClearSeq(sess.threadID, seat.Role)

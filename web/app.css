@@ -2205,3 +2205,26 @@ html, body {
     min-height: 280px;
   }
 }
+
+.auto-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.auto-pill .auto-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted, #8b949e); }
+.auto-pill.is-on { border-color: #2ea043; color: #3fb950; }
+.auto-pill.is-on .auto-dot { background: #3fb950; }
+.auto-pill.is-unknown { opacity: 0.72; }
+.auto-modal-backdrop {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.56);
+  display: flex; align-items: center; justify-content: center; z-index: 1200;
+}
+.auto-modal {
+  width: min(480px, calc(100vw - 32px)); background: var(--surface, #161b22);
+  color: var(--fg, #e6edf3); border: 1px solid var(--border, #30363d);
+  border-radius: 12px; padding: 18px 20px;
+}
+.auto-modal h3 { margin: 0 0 10px; font-size: 15px; }
+.auto-modal-list { margin: 0 0 14px; padding-left: 18px; line-height: 1.55; font-size: 13px; }
+.auto-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.auto-modal-confirm { border-color: #2ea043; color: #3fb950; }

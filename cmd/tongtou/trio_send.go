@@ -263,6 +263,18 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 }
 
 func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, runner tmuxExecFn, lister procListFn) error {
+	return runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, message, resetIdle, trioSendDeps{
+		runner: runner,
+		lister: lister,
+	})
+}
+
+func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, deps trioSendDeps) error {
+	runner, lister := deps.runner, deps.lister
+	writeJournal := deps.writeJournal
+	if writeJournal == nil {
+		writeJournal = appendDispatchJournalRecord
+	}
 	if resetIdle && message != "" {
 		return errors.New("ERR_CONFLICTING_FLAGS: --message and --reset-idle are mutually exclusive")
 	}
@@ -340,7 +352,7 @@ func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message
 		return fmt.Errorf("ERR_PANE_UNPINNED: probe did not return a valid immutable pane ID/PID for %q", targetTmux)
 	}
 	pinnedPane, pinnedPID := probe.PaneID, probe.PanePID
-	dispatchID := fmt.Sprintf("disp-%d", time.Now().UnixNano())
+	dispatchID := generateDispatchID()
 
 	fromSeat := strings.TrimSpace(os.Getenv("TONGTOU_SEAT"))
 	if fromSeat == "" {
@@ -360,19 +372,23 @@ func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message
 		}
 		return nil
 	}
-	recordBusAudit := func(kind, stage, body string) error {
-		busPath, berr := resolveBusFile(stateDirOverride, sid)
-		if berr != nil {
-			return fmt.Errorf("resolve bus ledger: %w", berr)
-		}
-		env, ok := mintBusEnvelope(sid, stage, fromSeat, toRole, kind, body)
-		if !ok {
-			return fmt.Errorf("failed to mint valid protocol envelope (kind=%q, stage=%q)", kind, stage)
-		}
-		if _, aerr := appendBusEnvelope(busPath, env); aerr != nil {
-			return fmt.Errorf("append bus audit record: %w", aerr)
-		}
-		return nil
+
+	// Fail-closed pre-key persistence: persist pending dispatch record BEFORE sending ANY keys/Enter.
+	summaryText := cleanMsg
+	if resetIdle {
+		summaryText = "reset-idle: " + trioSeatResetCommand(targetCLI)
+	}
+	pendingRec := dispatchJournalRecord{
+		DispatchID: dispatchID,
+		Session:    sid,
+		Role:       toRole,
+		Target:     pinnedPane,
+		Summary:    truncateUTF8(summaryText, 240),
+		Status:     dispatchStatusPending,
+		UpdatedAt:  time.Now().UTC(),
+	}
+	if jerr := writeJournal(stateDirOverride, pendingRec); jerr != nil {
+		return fmt.Errorf("ERR_DISPATCH_PERSIST_FAILED: aborted with 0 keys sent (dispatch_id=%s): %w", dispatchID, jerr)
 	}
 
 	if resetIdle {
@@ -387,7 +403,7 @@ func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message
 		if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
 			return fmt.Errorf("tmux Enter send failed: %s", out)
 		}
-		if err := recordBusAudit("handoff", "reset", fmt.Sprintf("[%s] reset-idle: %s", dispatchID, resetCmd)); err != nil {
+		if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "handoff", "reset", fromSeat, fmt.Sprintf("[%s] reset-idle: %s", dispatchID, resetCmd)); err != nil {
 			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
 		}
 		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s pane=%s tmux=%s cmd=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, resetCmd, dispatchID)
@@ -430,7 +446,7 @@ func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message
 	if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
 		return fmt.Errorf("tmux Enter send failed: %s", out)
 	}
-	if err := recordBusAudit("brief", "brief", fmt.Sprintf("[%s] %s", dispatchID, cleanMsg)); err != nil {
+	if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "brief", "brief", fromSeat, fmt.Sprintf("[%s] %s", dispatchID, cleanMsg)); err != nil {
 		return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
 	}
 	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, dispatchID)

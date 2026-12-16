@@ -214,12 +214,14 @@ func (a *webApp) runCrossExamAndVerdict(
 	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.sha16, st.evasions, st.votes, st.votesOK
 	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, sha16, evasions) && ctx.Err() == nil
 	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed)
+	verdictLabel := convergenceVerdictLabelFromVotes(locale, converged && saveErr == nil, votes)
 	sse.send("votes", map[string]any{
-		"sha256_16": sha16,
-		"votes":     votes,
-		"evasions":  evasions,
-		"converged": converged && saveErr == nil,
-		"persisted": saveErr == nil,
+		"sha256_16":     sha16,
+		"votes":         votes,
+		"evasions":      evasions,
+		"converged":     converged && saveErr == nil,
+		"persisted":     saveErr == nil,
+		"verdict_label": verdictLabel,
 	})
 	if saveErr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(saveErr.Error())})
@@ -229,6 +231,19 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("lifecycle", lc)
 	}
 	return converged, nil
+}
+
+func formatConvergenceVerdictLabel(locale string, leadAdopted bool, deputyAOK bool, deputyBOK bool) string {
+	if leadAdopted && deputyAOK && deputyBOK {
+		if locale == "zh-CN" {
+			return "主写采纳 + 两席复核"
+		}
+		return "Lead Adopted + 2-Seat Review"
+	}
+	if locale == "zh-CN" {
+		return "复核未齐"
+	}
+	return "Incomplete Review"
 }
 
 func (a *webApp) pollSignOffVotes(

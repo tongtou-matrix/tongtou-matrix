@@ -207,6 +207,7 @@ func runTrio(args []string) error {
 	contLong := fs.Bool("continue", false, "resume the last 3-seat conversation in this worktree")
 	contShort := fs.Bool("c", false, "shorthand for --continue")
 	rawMode := fs.Bool("raw", false, "open blank CLIs without injecting the coordinator team brief")
+	autonomous := fs.Bool("autonomous", false, "persist per-worktree opt-in for guarded autonomous watchdog mode")
 	dryRun := fs.Bool("dry-run", false, "verify binaries and print layout plan without splitting")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil {
@@ -298,6 +299,9 @@ func runTrio(args []string) error {
 		}
 	}
 
+	if *autonomous && !*dryRun {
+		_, _ = saveAutonomousPrefWithState(*stateDir, plan.Worktree, true, "cli-trio")
+	}
 	if plan.Backend == "iterm2" {
 		return launchITerm2NativeTrio(plan, *stateDir, *rawMode, contMode, reusedLive, initialPrompt)
 	}

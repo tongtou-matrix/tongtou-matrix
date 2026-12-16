@@ -93,7 +93,12 @@ func roleSystemPrompt(role, mode, locale string) string {
 		if mode == "solo" {
 			return base
 		}
-		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）\n" + singlePassReviewRuleZH
+		extra := ""
+		if role == "lead" {
+			extra = "\n【双账本成本纪律】区分单会话上下文水位与 5h/周额度两本账；收口或空闲后按客户端清屏（Codex/AGY 用 `/new`，Grok/Claude 用 `/clear`），避免缓存滚雪球。\n" +
+				"【三档自然对话边界】D1 单席直答（日常问答免走总线）；D2 快速征询（`tongtou peer` 不带 `--converge`，回执标为「未表决」，严禁宣称达成共识）；D3 正式盲审定盘（`tongtou peer --converge`，经交叉质询与口径 A `sha256_16` 全票签批）。"
+		}
+		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）\n" + singlePassReviewRuleZH + extra
 	}
 	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript or spawn nested invoke_subagent/run_workflow; `.` is already the project root). " +
 		"Speak in your authentic, natural official CLI/model voice without artificial titles or roleplay templates. " +
@@ -101,7 +106,12 @@ func roleSystemPrompt(role, mode, locale string) string {
 	if mode == "solo" {
 		return base
 	}
-	return base + " (Current pane: " + role + ")\n" + singlePassReviewRuleEN
+	extra := ""
+	if role == "lead" {
+		extra = "\n[Two-Ledger Cost Discipline] Separate per-session context level from 5h/weekly quota; reset idle or post-slice sessions with `/new` (Codex/AGY) or `/clear` (Grok/Claude) to prevent cache snowballing.\n" +
+			"[3-Tier Natural Speech Boundary] D1 solo direct reply (skip bus overhead); D2 quick consult (`tongtou peer` without `--converge`, explicitly labeled Unvoted and never claiming consensus); D3 formal blind review & convergence (`tongtou peer --converge`, cross-exam + Caliber-A `sha256_16` sign-off)."
+	}
+	return base + " (Current pane: " + role + ")\n" + singlePassReviewRuleEN + extra
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {

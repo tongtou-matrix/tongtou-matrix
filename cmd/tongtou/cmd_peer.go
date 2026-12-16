@@ -57,7 +57,11 @@ func runPeerCLI(args []string) error {
 		return err
 	}
 	for _, r := range parsed.Replies {
-		fmt.Fprintf(os.Stdout, "=== [%s · %s (%s) · status=%s] ===\n", r.Role, r.Label, r.Model, r.Status)
+		if r.VoteStatus != "" {
+			fmt.Fprintf(os.Stdout, "=== [%s · %s (%s) · status=%s · %s] ===\n", r.Role, r.Label, r.Model, r.Status, r.VoteStatus)
+		} else {
+			fmt.Fprintf(os.Stdout, "=== [%s · %s (%s) · status=%s] ===\n", r.Role, r.Label, r.Model, r.Status)
+		}
 		if r.Error != "" {
 			fmt.Fprintf(os.Stdout, "ERROR: %s\n\n", r.Error)
 		} else {

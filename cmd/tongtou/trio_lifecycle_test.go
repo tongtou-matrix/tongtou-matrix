@@ -123,18 +123,9 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 		t.Fatalf("expected workspace session, got %q", got)
 	}
 
-	// 3. Simulate high Lead token usage (>= 60% of 200k = 120k tokens -> ~500k chars)
-	hugeText := strings.Repeat("A", 500000)
-	app.studio.upsertTurn(tid, "trio", threadTurn{
-		ID: "turn-1", RunID: "run-1", Prompt: "Step 1 work",
-		Seats: []threadSeatTurn{
-			{Role: "lead", Route: "cli:agy", Status: "done", Output: "Step 1 clean conclusion"},
-			{Role: "deputy_a", Route: "cli:grok", Status: "done", Output: "Arch review ok"},
-			{Role: "deputy_b", Route: "cli:codex", Status: "done", Output: "Sec review ok"},
-		},
-	})
-	lc := app.studio.recordTurnLifecycle(tid, hugeText, "converge", []threadSeatTurn{
-		{Role: "lead", Route: "cli:agy", Status: "done", Output: "Step 1 clean conclusion"},
+	// 3. Simulate high Lead token usage (>= 60% of AGY's real 1M window = 650k tokens)
+	lc := app.studio.recordTurnLifecycle(tid, "Step 1 work", "converge", []threadSeatTurn{
+		{Role: "lead", Route: "cli:agy", Status: "done", Tokens: 650000, Output: "Step 1 clean conclusion"},
 		{Role: "deputy_a", Route: "cli:grok", Status: "done", Output: "Arch review ok"},
 		{Role: "deputy_b", Route: "cli:codex", Status: "done", Output: "Sec review ok"},
 	})

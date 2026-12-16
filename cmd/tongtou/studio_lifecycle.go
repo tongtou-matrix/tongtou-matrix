@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	leadEffectiveWindowTokens = 200000
+	leadEffectiveWindowTokens = 1000000
 	leadAutoCompactThreshold  = 60 // 60% post-slice auto-compact threshold
 	deputyBaselineMultLimit   = 3.0
 	deputyAbsoluteTokenLimit  = 300000
@@ -294,6 +294,7 @@ func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, 
 		}
 		switch sr.Role {
 		case "lead":
+			lc.LeadWindow = leadContextWindowTokens(sr.Route, sr.Model)
 			if sr.Tokens > 0 {
 				lc.LeadTokens = sr.Tokens
 			} else {
@@ -480,4 +481,18 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	lc.ClaudeLastActiveUnix = maxClaudeActiveUnix(lc.ClaudeLastActive)
 	lc.LastEvent = eventMsg
 	return oldLeadSIDs, *cloneLifecycle(lc)
+}
+
+func leadContextWindowTokens(route, model string) int {
+	combined := strings.ToLower(strings.TrimSpace(route + " " + model))
+	switch {
+	case strings.Contains(combined, "claude"):
+		return 200000
+	case strings.Contains(combined, "grok"), strings.Contains(combined, "codex"), strings.Contains(combined, "gpt-"):
+		return 256000
+	case strings.Contains(combined, "agy"), strings.Contains(combined, "gemini"):
+		return 1000000
+	default:
+		return leadEffectiveWindowTokens
+	}
 }

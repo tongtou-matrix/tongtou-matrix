@@ -1,7 +1,6 @@
 package main
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 )
@@ -20,12 +19,7 @@ var (
 		"enter a prompt": true, "enter a prompt...": true, "enter your prompt": true, "enter message": true, "message...": true, "message…": true, "prompt...": true, "prompt…": true,
 		"what can i help with?": true, "what can i help you with?": true, "what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
 	}
-	statusCtxBarRe     = regexp.MustCompile(`^(?:[•●◆▸▪]\s*(?:[|│]\s*)?)?ctx\s+(?:\d|未知)`)
-	statusPercentBarRe = regexp.MustCompile(`^(?:[•●◆▸▪]\s*(?:[|│]\s*)?)?\d{1,3}%\s+(?:context\s+)?(?:left|remaining|used|ctx|quota|free)\b`)
-	statusGPTFooterRe  = regexp.MustCompile(`^gpt-\d[^\s]*(?:\s+(?:low|medium|high|xhigh|max|fast|mini|nano|pro)|\s*\([^)]+\))?(?:\s*[·|│].*)?$`)
-	statusModelBarRe   = regexp.MustCompile(`^(?:grok|gemini|claude)(?:-[a-z0-9._-]+|\s+(?:\d[a-z0-9._-]*|sonnet|opus|haiku|pro|flash|neon|carbon)(?:\s+[a-z0-9._-]+){0,2})(?:\s+(?:low|medium|high|xhigh|max|fast|mini)|\s*\([^)]+\))?(?:\s*[·|│].*)?$`)
-	statusShortcutRe   = regexp.MustCompile(`^(?:←\s*for\s+agents|\?\s*for\s+shortcuts|shift\+tab:mode\b|shift\+tab\s+to\s+cycle\b|shift\+tab:[^│|·]*[│|·]|ctrl\+o\s+to\s+)`)
-	loadingBusyTokens  = []string{"loading", "thinking", "working", "connecting", "initializing", "starting", "booting", "generating", "running", "still streaming", "streaming", "waiting for response", "esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "加载中", "思考中", "处理中", "正在生成"}
+	loadingBusyTokens = []string{"loading", "thinking", "working", "connecting", "initializing", "starting", "booting", "generating", "running", "still streaming", "streaming", "waiting for response", "esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "加载中", "思考中", "处理中", "正在生成"}
 	awaitPanePatterns  = [][2]string{
 		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"}, {"do you want to proceed", "confirmation prompt"},
 		{"please sign in", "sign-in prompt"}, {"sign in to", "sign-in prompt"}, {"sign in with", "sign-in prompt"}, {"login required", "sign-in prompt"},
@@ -119,28 +113,6 @@ func isHorizontalSeparatorLine(s string) bool {
 	return ruleCount >= 3
 }
 
-// isKnownStatusFooterLine matches ONLY structurally anchored CLI status footers
-// (excluding horizontal separators) so arbitrary user prose such as "Tab: ..." or
-// "...清屏线..." is never mistaken for status chrome.
-func isKnownStatusFooterLine(line string) bool {
-	if isHorizontalSeparatorLine(line) {
-		return false
-	}
-	inner, _ := unwrapBoxFrame(line)
-	s := strings.TrimSpace(inner)
-	if s == "" {
-		return false
-	}
-	low := strings.ToLower(s)
-	if statusCtxBarRe.MatchString(low) || statusPercentBarRe.MatchString(low) || statusShortcutRe.MatchString(low) {
-		return true
-	}
-	modelCandidate := strings.TrimSpace(strings.TrimLeft(low, "•●◆▸▪"))
-	modelCandidate = strings.TrimSpace(strings.TrimPrefix(modelCandidate, "|"))
-	modelCandidate = strings.TrimSpace(strings.TrimPrefix(modelCandidate, "│"))
-	return statusGPTFooterRe.MatchString(modelCandidate) || statusModelBarRe.MatchString(modelCandidate)
-}
-
 func isKnownStatusChromeLine(line string) bool {
 	return isHorizontalSeparatorLine(line) || isKnownStatusFooterLine(line)
 }
@@ -209,28 +181,30 @@ func findVerifiedInputBottom(rawLines []string) (endIdx int, hasBottomSep bool, 
 	return bot + 1, false, true
 }
 
+type topBorderCandidate struct {
+	sepIdx        int
+	firstIdx      int
+	promptGlyph   rune
+	promptContent string
+	boxed         bool
+	spoofed       bool
+}
+
 // locateActiveInputRegion is the single input-region locator shared by BOTH first-probe
 // readiness checks and second-probe pre-Enter verification. It anchors the verified bottom
-// border/footer first, then resolves the active prompt line via layout borders or
-// unambiguous prompt candidates, failing closed whenever multiple candidates cannot be
-// safely disambiguated.
+// border/footer first, then scans the full captured buffer above endIdx without arbitrary
+// line-count truncation, failing closed whenever multiple candidate top borders or prompt
+// candidates cannot be safely disambiguated.
 func locateActiveInputRegion(rawLines []string) activeInputRegion {
 	endIdx, hasBottomSep, ok := findVerifiedInputBottom(rawLines)
 	if !ok {
 		return activeInputRegion{promptIdx: -1, reason: "no recognized input prompt in bottom screen"}
 	}
-	winStart := endIdx
-	seenNonEmpty := 0
-	for i := endIdx - 1; i >= 0 && seenNonEmpty < 25; i-- {
-		if strings.TrimSpace(rawLines[i]) != "" {
-			seenNonEmpty++
-		}
-		winStart = i
-	}
 
 	if hasBottomSep {
 		botSepW := terminalCellWidth(strings.TrimSpace(rawLines[endIdx]))
-		for s := endIdx - 1; s >= winStart; s-- {
+		var allTopCands, validTopCands []topBorderCandidate
+		for s := 0; s < endIdx; s++ {
 			if !isHorizontalSeparatorLine(rawLines[s]) {
 				continue
 			}
@@ -252,10 +226,7 @@ func locateActiveInputRegion(rawLines []string) activeInputRegion {
 				continue
 			}
 			spoofed := false
-			for k := s - 1; k >= winStart; k-- {
-				if isKnownStatusFooterLine(rawLines[k]) && k > winStart && isHorizontalSeparatorLine(rawLines[k-1]) {
-					break
-				}
+			for k := s - 1; k >= 0; k-- {
 				ec, eg, _, eok := extractPromptLineRaw(rawLines[k])
 				if !eok {
 					continue
@@ -265,14 +236,44 @@ func locateActiveInputRegion(rawLines []string) activeInputRegion {
 					break
 				}
 			}
-			if spoofed {
-				continue
-			}
-			return activeInputRegion{
-				promptIdx:     firstIdx,
+			cand := topBorderCandidate{
+				sepIdx:        s,
+				firstIdx:      firstIdx,
 				promptGlyph:   glyph,
 				promptContent: content,
 				boxed:         boxed,
+				spoofed:       spoofed,
+			}
+			allTopCands = append(allTopCands, cand)
+			if !spoofed {
+				validTopCands = append(validTopCands, cand)
+			}
+		}
+		if len(validTopCands) >= 2 {
+			return activeInputRegion{
+				promptIdx:    -1,
+				endIdx:       endIdx,
+				hasBottomSep: true,
+				ambiguous:    true,
+				reason:       "ambiguous multiple equal-width candidate input top borders",
+			}
+		}
+		if len(validTopCands) == 1 {
+			v := validTopCands[0]
+			if len(allTopCands) >= 2 && v.sepIdx != allTopCands[0].sepIdx {
+				return activeInputRegion{
+					promptIdx:    -1,
+					endIdx:       endIdx,
+					hasBottomSep: true,
+					ambiguous:    true,
+					reason:       "ambiguous multiple equal-width candidate input top borders",
+				}
+			}
+			return activeInputRegion{
+				promptIdx:     v.firstIdx,
+				promptGlyph:   v.promptGlyph,
+				promptContent: v.promptContent,
+				boxed:         v.boxed,
 				endIdx:        endIdx,
 				hasBottomSep:  true,
 			}
@@ -280,7 +281,7 @@ func locateActiveInputRegion(rawLines []string) activeInputRegion {
 	}
 
 	var cands []promptCandidate
-	for i := winStart; i < endIdx; i++ {
+	for i := 0; i < endIdx; i++ {
 		if strings.TrimSpace(rawLines[i]) == "" {
 			continue
 		}

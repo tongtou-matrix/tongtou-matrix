@@ -152,8 +152,8 @@
     list.className = 'auto-modal-list';
     const items = [
       t(`绑定范围：仅对当前工作区生效（${wt}）`, `Scope: bound strictly to current worktree (${wt})`),
-      t(`按键白名单：Claude 仅发 "${g.claude_key}"，Codex 仅发 "${g.codex_key}"（严禁发 "2"/Always）`,
-        `Per-CLI keys: Claude "${g.claude_key}", Codex "${g.codex_key}" (never "2"/always)`),
+      t(`放行策略：AGY / Grok 走工作区受控模式；本地只读与单测单次确认按对应 CLI 快捷键自动放行（Codex ${g.codex_key}、Claude ${g.claude_key}），严禁永久授权`,
+        `Approval policy: AGY / Grok run workspace-scoped; safe local read/test single-prompts auto-approve per CLI (Codex ${g.codex_key}, Claude ${g.claude_key}), never "2"/always`),
       t(`硬拒绝黑名单：${deny}`, `Hard deny-list: ${deny}`),
       t(`崩溃自愈上限：最多重启 ${g.max_restarts} 次，超限转人工`, `Max crash restarts: ${g.max_restarts}, then escalate to human`)
     ];

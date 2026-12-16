@@ -88,7 +88,6 @@ func agySettingsJSON(writable bool) string {
 		"command(git reset --hard)",
 		"command(git push --force)",
 		"command(git push -f)",
-		"invoke_subagent",
 		"define_subagent",
 		"run_workflow",
 		"browser_subagent",

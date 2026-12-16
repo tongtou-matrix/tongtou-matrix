@@ -87,7 +87,7 @@ func singlePassReviewRule(locale string) string {
 func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
 	if zh {
-		base := "【运行环境与原生输出准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript，也勿派生 invoke_subagent / run_workflow 嵌套子代理；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
+		base := "【运行环境与原生输出准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
 			"请保持官方客户端自然、严谨的工程表达风格，不要自称虚构头衔或套用刻板口号。" +
 			"坚持实事求是、反对盲从：对用户提议与同伴观点基于事实与代码证据评估，发现关键缺陷、矛盾或过度设计直言指出。"
 		if mode == "solo" {
@@ -95,12 +95,13 @@ func roleSystemPrompt(role, mode, locale string) string {
 		}
 		extra := ""
 		if role == "lead" {
-			extra = "\n【双账本成本纪律】区分单会话上下文水位与 5h/周额度两本账；收口或空闲后按客户端清屏（Codex/AGY 用 `/new`，Grok/Claude 用 `/clear`），避免缓存滚雪球。\n" +
+			extra = "\n【并行提速与 L1 斥候瘦身】跨仓/大文件排查优先派生轻模型只读斥候（`research`）并行取证并只回 `file:line` 摘要，禁止主窗串行通读几十个文件撑爆上下文；遇多席联合审查，快速锁定基线后立即调 `tongtou peer --converge` 并行唤醒审席 A/B，边干边收。\n" +
+				"【双账本成本纪律】区分单会话上下文水位与 5h/周额度两本账；收口或空闲后按客户端清屏（Codex/AGY 用 `/new`，Grok/Claude 用 `/clear`），避免缓存滚雪球。\n" +
 				"【三档自然对话边界】D1 单席直答（日常问答免走总线）；D2 快速征询（`tongtou peer` 不带 `--converge`，回执标为「未表决」，严禁宣称达成共识）；D3 正式盲审定盘（`tongtou peer --converge`，经交叉质询与口径 A `sha256_16` 全票签批）。"
 		}
 		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）\n" + singlePassReviewRuleZH + extra
 	}
-	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript or spawn nested invoke_subagent/run_workflow; `.` is already the project root). " +
+	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript; `.` is already the project root). " +
 		"Speak in your authentic, natural official CLI/model voice without artificial titles or roleplay templates. " +
 		"Never blindly flatter or rubber-stamp user or peer ideas; verify facts and point out flaws candidly."
 	if mode == "solo" {
@@ -108,7 +109,8 @@ func roleSystemPrompt(role, mode, locale string) string {
 	}
 	extra := ""
 	if role == "lead" {
-		extra = "\n[Two-Ledger Cost Discipline] Separate per-session context level from 5h/weekly quota; reset idle or post-slice sessions with `/new` (Codex/AGY) or `/clear` (Grok/Claude) to prevent cache snowballing.\n" +
+		extra = "\n[Parallel Scouts & Fast Peer Dispatch] For multi-file or cross-repo audits, fan out lightweight read-only `research` subagents returning `file:line` summaries instead of serially reading dozens of files in the main context; for joint reviews, lock the baseline quickly and invoke `tongtou peer --converge` early so Deputy A/B run in parallel.\n" +
+			"[Two-Ledger Cost Discipline] Separate per-session context level from 5h/weekly quota; reset idle or post-slice sessions with `/new` (Codex/AGY) or `/clear` (Grok/Claude) to prevent cache snowballing.\n" +
 			"[3-Tier Natural Speech Boundary] D1 solo direct reply (skip bus overhead); D2 quick consult (`tongtou peer` without `--converge`, explicitly labeled Unvoted and never claiming consensus); D3 formal blind review & convergence (`tongtou peer --converge`, cross-exam + Caliber-A `sha256_16` sign-off)."
 	}
 	return base + " (Current pane: " + role + ")\n" + singlePassReviewRuleEN + extra

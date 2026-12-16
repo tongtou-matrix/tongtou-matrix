@@ -73,8 +73,8 @@ func stripANSI(s string) string {
 }
 
 const (
-	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。"
-	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic."
+	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平，并举一反三同查全席与终端/Web 双端同类路径不留漏网；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。"
+	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass and generalizes across all seats and Terminal/Web paths so no sibling bug survives; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic."
 )
 
 func singlePassReviewRule(locale string) string {

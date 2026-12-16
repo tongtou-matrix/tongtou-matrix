@@ -423,7 +423,7 @@ func runBusWait(rest []string) error {
 		singleTarget = forSeats[0]
 	}
 
-	deadline := time.Now().Add(min(10*time.Minute, max(100*time.Millisecond, *timeout)))
+	deadline := time.Now().Add(min(60*time.Minute, max(100*time.Millisecond, *timeout)))
 	for {
 		if multiMode {
 			recs, maxSeq, rerr := readBusRecords(busPath, "", cursorReadFloor(curState, floorAfter))

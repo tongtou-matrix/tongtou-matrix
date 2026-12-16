@@ -365,10 +365,21 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		var ev struct {
 			Type     string `json:"type"`
 			ThreadID string `json:"thread_id"`
-			Item     struct {
+			Message  string `json:"message"`
+			Error    struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Item struct {
 				Type    string `json:"type"`
 				Text    string `json:"text"`
+				Message string `json:"message"`
 				Command string `json:"command"`
+				Query   string `json:"query"`
+				Path    string `json:"path"`
+				Changes []struct {
+					Path string `json:"path"`
+					Kind string `json:"kind"`
+				} `json:"changes"`
 			} `json:"item"`
 			Usage json.RawMessage `json:"usage"`
 		}
@@ -382,23 +393,68 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			u, ok := parseCodexUsageRaw(ev.Usage)
 			noteUsage(u, ok)
 		}
-		if ev.Type == "item.started" && ev.Item.Type == "command_execution" && ev.Item.Command != "" {
-			if step := formatTerminalToolStep(workDir, "command_execution", map[string]any{"command": ev.Item.Command}); step != "" {
-				emit(step+"\n", true)
+		if ev.Type == "error" || ev.Type == "turn.failed" {
+			if msg := firstNonEmpty(ev.Message, ev.Error.Message); msg != "" {
+				emit("⚠ "+truncateUTF8(strings.ReplaceAll(msg, "\n", " "), 200)+"\n", true)
 			}
 		}
-		if ev.Type == "item.completed" && ev.Item.Text != "" {
+		if ev.Type == "item.started" {
+			switch ev.Item.Type {
+			case "command_execution":
+				if ev.Item.Command != "" {
+					if step := formatTerminalToolStep(workDir, "command_execution", map[string]any{"command": ev.Item.Command}); step != "" {
+						emit(step+"\n", true)
+					}
+				}
+			case "web_search":
+				if step := formatTerminalToolStep(workDir, "web_search", map[string]any{"query": ev.Item.Query}); step != "" {
+					emit(step+"\n", true)
+				}
+			}
+		}
+		if ev.Type == "item.completed" {
 			switch ev.Item.Type {
 			case "reasoning":
-				txt := strings.TrimSpace(ev.Item.Text)
-				if txt != "" {
+				if txt := strings.TrimSpace(ev.Item.Text); txt != "" {
 					emit("○ "+strings.ReplaceAll(txt, "\n", " ")+"\n", true)
 				}
 			case "agent_message":
-				if *emittedText {
-					emit("\n\n"+ev.Item.Text, false)
-				} else {
-					emit(ev.Item.Text, false)
+				if ev.Item.Text != "" {
+					if *emittedText {
+						emit("\n\n"+ev.Item.Text, false)
+					} else {
+						emit(ev.Item.Text, false)
+					}
+				}
+			case "file_change":
+				var paths []string
+				for _, ch := range ev.Item.Changes {
+					if p := cleanWorkspaceDisplayArg(workDir, ch.Path); p != "" {
+						paths = append(paths, p)
+					}
+				}
+				if len(paths) == 0 {
+					if p := cleanWorkspaceDisplayArg(workDir, ev.Item.Path); p != "" {
+						paths = append(paths, p)
+					}
+				}
+				switch {
+				case len(paths) == 1:
+					emit("● Edited 1 file ("+paths[0]+")\n", true)
+				case len(paths) > 1:
+					shown := paths
+					suffix := ""
+					if len(shown) > 3 {
+						shown = shown[:3]
+						suffix = ", …"
+					}
+					emit(fmt.Sprintf("● Edited %d files (%s%s)\n", len(paths), strings.Join(shown, ", "), suffix), true)
+				default:
+					emit("● Edited 1 file\n", true)
+				}
+			case "error":
+				if msg := firstNonEmpty(ev.Item.Message, ev.Item.Text); msg != "" {
+					emit("⚠ "+truncateUTF8(strings.ReplaceAll(msg, "\n", " "), 200)+"\n", true)
 				}
 			}
 		}

@@ -68,7 +68,7 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "--effort", effort)
 		}
 	case "grok":
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json", "--no-plan"}
+		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
 		if spec.Role != "lead" {
 			args = append(args, "--no-subagents")
 		}
@@ -147,6 +147,9 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 	case "kimi":
 		jsonMode = false
 		args = []string{"--prompt", fullPrompt}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
 	}
 	return args, jsonMode
 }

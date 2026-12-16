@@ -138,6 +138,9 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 	codexLines := []string{
 		`{"type":"item.completed","item":{"type":"agent_message","text":"Checking go.mod."}}`,
 		`{"type":"item.started","item":{"type":"command_execution","command":"/bin/zsh -lc 'cat /tmp/demo-project/go.mod'"}}`,
+		`{"type":"item.started","item":{"type":"web_search","query":"golang module spec"}}`,
+		`{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"/tmp/demo-project/go.mod","kind":"update"}]}}`,
+		`{"type":"item.completed","item":{"type":"error","message":"transient rate limit"}}`,
 		`{"type":"item.completed","item":{"type":"agent_message","text":"Module verified."}}`,
 		`{"type":"turn.completed","usage":{"input_tokens":48000,"output_tokens":120}}`,
 	}
@@ -145,8 +148,23 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 		parseCLIJSONLine("codex", wd, l, &emittedText, &emittedThought, nil,
 			func(u seatUsage) { gotTok = max(gotTok, u.InputTokens+u.OutputTokens) }, emit)
 	}
-	if reasonBuf.String() != "● Ran (cat go.mod)\n" || textBuf.String() != "Checking go.mod.\n\nModule verified." || gotTok != 48120 {
+	wantCodexTrace := "● Ran (cat go.mod)\n● Searched web (golang module spec)\n● Edited 1 file (go.mod)\n⚠ transient rate limit\n"
+	if reasonBuf.String() != wantCodexTrace || textBuf.String() != "Checking go.mod.\n\nModule verified." || gotTok != 48120 {
 		t.Fatalf("codex trace=%q text=%q tok=%d", reasonBuf.String(), textBuf.String(), gotTok)
+	}
+
+	// 4. Native CLI invocation fidelity for Grok (no --no-plan; --no-subagents only for non-lead) and Kimi (-m model)
+	grokLead, _ := buildCLIInvocationArgs("grok", seatExecSpec{Role: "lead", Permission: "workspace"}, "hi", "", "grok-4.7", "medium")
+	if strings.Contains(strings.Join(grokLead, " "), "--no-plan") || strings.Contains(strings.Join(grokLead, " "), "--no-subagents") {
+		t.Fatalf("grok lead args must omit --no-plan and --no-subagents: %v", grokLead)
+	}
+	grokDep, _ := buildCLIInvocationArgs("grok", seatExecSpec{Role: "deputy_a", Permission: "workspace"}, "hi", "", "grok-4.7", "medium")
+	if strings.Contains(strings.Join(grokDep, " "), "--no-plan") || !strings.Contains(strings.Join(grokDep, " "), "--no-subagents") {
+		t.Fatalf("grok non-lead args must omit --no-plan and keep --no-subagents: %v", grokDep)
+	}
+	kimiArgs, _ := buildCLIInvocationArgs("kimi", seatExecSpec{Permission: "workspace"}, "hi", "", "kimi-k2.5", "")
+	if strings.Join(kimiArgs, " ") != "--prompt hi -m kimi-k2.5" {
+		t.Fatalf("unexpected kimi args: %v", kimiArgs)
 	}
 }
 
@@ -191,7 +209,7 @@ func TestWorkspaceBrowseAndClearSeatEndpoints(t *testing.T) {
 func TestAGYSettingsJSONBlocksNestedSubagents(t *testing.T) {
 	ro := agySettingsJSON(false)
 	rw := agySettingsJSON(true)
-	for _, must := range []string{"command(*)", "invoke_subagent", "run_workflow", "write_file", "replace_file_content", "run_command", "call_mcp_tool", "manage_task"} {
+	for _, must := range []string{"command(*)", "define_subagent", "run_workflow", "write_file", "replace_file_content", "run_command", "call_mcp_tool", "manage_task"} {
 		if !strings.Contains(ro, must) {
 			t.Fatalf("read-only settings missing %q: %s", must, ro)
 		}
@@ -199,8 +217,8 @@ func TestAGYSettingsJSONBlocksNestedSubagents(t *testing.T) {
 	if strings.Contains(ro, `"request-review"`) {
 		t.Fatalf("read-only settings must deny run_command directly without headless request-review abort: %s", ro)
 	}
-	if !strings.Contains(rw, "invoke_subagent") || strings.Contains(rw, `"write_file"`) {
-		t.Fatalf("workspace-write settings should block nested subagents while allowing file edits: %s", rw)
+	if !strings.Contains(rw, "define_subagent") || !strings.Contains(rw, "run_workflow") || strings.Contains(rw, `"write_file"`) || strings.Contains(rw, `"invoke_subagent"`) {
+		t.Fatalf("workspace-write settings should block define_subagent/run_workflow while allowing invoke_subagent and file edits: %s", rw)
 	}
 
 	t.Setenv("GROK_WINDOW_TASK", "demo-window-task-01")

@@ -7,6 +7,10 @@ import (
 
 func TestSinglePassReviewDisciplineBuiltIntoTerminalWebAndBlade(t *testing.T) {
 	// 1. Web multi-seat Lead & Reviewer system prompts include the exact rule in both zh-CN and en.
+	if !strings.Contains(singlePassReviewRuleZH, "「表中一项出错，必查整张表」") ||
+		!strings.Contains(singlePassReviewRuleEN, "when one row in a table/list fails, audit the entire table") {
+		t.Fatalf("singlePassReviewRule missing table-wide generalization phrase")
+	}
 	for _, tc := range []struct {
 		locale string
 		want   string

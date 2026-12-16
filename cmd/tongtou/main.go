@@ -16,7 +16,7 @@ Usage: tongtou <command> [options]
 
 Visual Workbench (Loopback Browser IDE):
   web [--addr 127.0.0.1:17788] [--open] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
-                            Serve the 1-Window 3-Pane loopback workbench (persistent token, 5-step convergence)
+                            Serve the 1-Window 3-Pane loopback workbench (persistent token, single-pass 5-step convergence)
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--dry-run]
@@ -24,7 +24,7 @@ Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   bus <send|read|wait|seal|status> [--session SID] ...
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
   peer [--to all|lead|deputy_a|deputy_b|blade] [--converge] "<message or neutral brief>"
-                            Direct all-seat A<->B<->C live mesh bridge (--converge escalates to 5-step sign-off)
+                            Direct all-seat A<->B<->C live mesh bridge (--converge escalates to single-pass 5-step sign-off)
   blade [--mode audit|plan] [--via auto|agy|claude] [--diff] [--file PATH] [--out FILE]
                             Invoke the on-demand 4th Challenger Blade (Claude Sonnet/Opus 5.5 slim-feed specialist)
   update [--check] [--source auto|global|cn] [--json]

@@ -94,8 +94,8 @@ func defaultRoleCharters() []seatRoleCharter {
 func defaultWorkflowSpec() []workflowStepSpec {
 	return []workflowStepSpec{
 		{Step: 1, NameZH: "① 规划与独立盲写", NameEN: "① Plan & Blind Draft", DescZH: "主写席统筹界定范围（大任务自动分步），各席独立产出首轮方案，避免首轮思路趋同与相互锚定。", DescEN: "Lead defines scope; all seats draft independently without anchoring."},
-		{Step: 2, NameZH: "② 多人多向互审", NameEN: "② All-to-All Cross-Exam", DescZH: "通过 pkg/protocol 信封总线全员交叉质疑架构与安全漏洞（支持点对点任务转交）。", DescEN: "Multi-directional critique over pkg/protocol envelopes plus targeted handoffs."},
-		{Step: 3, NameZH: "③ 分歧归零定盘", NameEN: "③ Zero-Conflict Synthesis", DescZH: "分歧同轮续商直至阻塞归零，严禁搁置分歧或向用户抛选择题，由主写席产出综合定盘稿。", DescEN: "Same-turn re-negotiation until blockers=0; Lead writes unified synthesis."},
+		{Step: 2, NameZH: "② 多人多向互审", NameEN: "② All-to-All Cross-Exam", DescZH: "通过 pkg/protocol 信封总线全员交叉质疑架构与安全漏洞（支持点对点转交）；首轮一次性列清全部已知阻断项与同类边界，严禁多轮挤牙膏。", DescEN: "Multi-directional critique over pkg/protocol envelopes plus targeted handoffs; enumerate all known blockers and same-class edge cases in Round 1 (zero drip-feeding)."},
+		{Step: 3, NameZH: "③ 分歧归零定盘", NameEN: "③ Zero-Conflict Synthesis", DescZH: "主写席集中从根因修平分歧并产出综合定盘稿，二轮起仅做旧项闭合核验与新引入回归检查，严禁搁置分歧或向用户抛选择题。", DescEN: "Lead fixes root causes in one consolidated pass and writes unified synthesis; Round 2+ checks closure and newly introduced regressions only without punting choices."},
 		{Step: 4, NameZH: "④ 口径 A 指纹签批", NameEN: "④ Caliber-A sha256_16 Vote", DescZH: "全席对同一份 sha256_16 指纹实名签 ACCEPT (BLOCKERS: 0)，拦截同源伪独立审查。", DescEN: "Every seat votes ACCEPT (BLOCKERS: 0) on identical sha256_16 digest."},
 		{Step: 5, NameZH: "⑤ 收口重置与按需封存", NameEN: "⑤ Slice Reset & On-Demand Seal", DescZH: "全票通过后自动收口并重置审席（主写席达 60% 自动压缩）；按需点击「封存证明」签发 Ed25519 离线证据包。", DescEN: "Auto-closes slice and resets deputies (Lead auto-compacts >=60%); click Seal Proof on demand to emit an Ed25519 evidence pack."},
 	}

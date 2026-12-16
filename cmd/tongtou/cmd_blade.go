@@ -175,6 +175,23 @@ func publishBladeToBus(stateDir, busSID, taskID, mode, cliName, channel, modelSl
 	return kind, nil
 }
 
+func bladeSystemPrompt(mode, locale string) string {
+	if locale != "zh-CN" {
+		task := "Task [Independent Security & Contract Final Audit]: list real defects directly (file:line + fix) and end with VERDICT: ACCEPT|CONTEST and BLOCKERS: <count>."
+		if mode == "plan" {
+			task = "Task [Top-Level Engineering Plan First Draft]: produce a modular, boundary-clear, step-verifiable implementation plan in a single pass from the provided context."
+		}
+		return "[Extension Final Audit Specialist · On-Demand · Candid Evidence Only] Focus on the provided slim context without redundant full-repo scans or full test reruns; call out security flaws, over-engineering, or critical defects candidly.\n" +
+			singlePassReviewRuleEN + "\n" + task
+	}
+	task := "当前任务为【独立安全与契约终审】：请直列真实缺陷（file:line + 修复建议），末尾明确给出 VERDICT: ACCEPT|CONTEST 与 BLOCKERS: <数量>。"
+	if mode == "plan" {
+		task = "当前任务为【正式顶层方案首稿】：请以精炼上下文单次成稿，输出高内聚低耦合、边界清晰、可分步验证的工程实施方案。"
+	}
+	return "【扩展终审专席规范 · 按需唤起 · 实事求是严禁盲从】仅基于提供的精炼上下文直击核心，避免无差别全仓扫描或重复执行耗时全量测试；对方案中的安全漏洞、过度设计或关键缺陷必须直言指出。\n" +
+		singlePassReviewRuleZH + "\n" + task
+}
+
 func runBlade(args []string) error {
 	if isHelpArg(args) {
 		fmt.Fprintln(os.Stdout, bladeUsage)
@@ -320,11 +337,7 @@ func runBlade(args []string) error {
 			targetRedactedAltered = true
 		}
 	}
-	sysPrompt := "【扩展终审专席规范 · 按需唤起 · 实事求是严禁盲从】仅基于提供的精炼上下文直击核心，避免无差别全仓扫描或重复执行耗时全量测试；对方案中的安全漏洞、过度设计或关键缺陷必须直言指出。\n" +
-		map[string]string{
-			"plan":  "当前任务为【正式顶层方案首稿】：请以精炼上下文单次成稿，输出高内聚低耦合、边界清晰、可分步验证的工程实施方案。",
-			"audit": "当前任务为【独立安全与契约终审】：请直列真实缺陷（file:line + 修复建议），末尾明确给出 VERDICT: ACCEPT|CONTEST 与 BLOCKERS: <数量>。",
-		}[plan.Mode]
+	sysPrompt := bladeSystemPrompt(plan.Mode, "zh-CN")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()

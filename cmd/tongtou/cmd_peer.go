@@ -344,9 +344,9 @@ func (a *webApp) serveStopSeat(w http.ResponseWriter, r *http.Request) {
 func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasions []string) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【同轮续商归零修正】。上一版综合稿未获全席 0 异议通过，请逐条彻底消解以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n\n【待消解阻塞项】\n")
+		b.WriteString("进入【同轮续商归零修正】。上一版综合稿未获全席 0 异议通过，请逐条集中从根因修平以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n" + singlePassReviewRuleZH + "\n\n【待消解阻塞项】\n")
 	} else {
-		b.WriteString("Enter [Same-Turn Zero-Blocker Re-Negotiation]. Resolve every contested blocker and banned evasion phrase below without punting choices, and output the revised Consensus Verdict:\n\n[Open Blockers]\n")
+		b.WriteString("Enter [Same-Turn Zero-Blocker Re-Negotiation]. Fix every contested blocker from root cause in one consolidated pass and clear banned evasion phrases without punting choices, then output the revised Consensus Verdict:\n" + singlePassReviewRuleEN + "\n\n[Open Blockers]\n")
 	}
 	for _, v := range votes {
 		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
@@ -410,12 +410,14 @@ func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole strin
 	var b strings.Builder
 	if locale == "zh-CN" {
 		b.WriteString("进入【第二阶·全员多向交叉质询】。所有席位已完成独立盲写并完整附在下方（无需重复全仓扫描，直接聚焦对比与交叉质疑；严禁客套附和，严禁搁置分歧）：\n")
+		b.WriteString(singlePassReviewRuleZH + "\n")
 		b.WriteString("1. **已确认共识**：1-2 条各方一致成立的核心结论；\n")
 		b.WriteString("2. **多向质询与关键缺陷**：明确点名指出其他席位草案中遗漏的边界、冲突或错误假设；\n")
 		b.WriteString("3. **分歧消解修正项**：给出可直接合入最终综合定盘稿的具体修改方案。\n\n")
 		b.WriteString("【原始任务】\n")
 	} else {
 		b.WriteString("Enter [Phase 2 · All-to-All Multi-Directional Cross-Examination]. Inspect every peer seat's Round-1 proposal and challenge blind spots directly:\n")
+		b.WriteString(singlePassReviewRuleEN + "\n")
 		b.WriteString("1. **Confirmed Consensus**: 1-2 core points verified across seats;\n")
 		b.WriteString("2. **Peer Challenges & Gaps Caught**: Specific flaws, conflicts, or missed edge cases in named peer drafts;\n")
 		b.WriteString("3. **Conflict-Resolving Fixes**: Concrete adjustments to converge on zero blockers.\n\n")

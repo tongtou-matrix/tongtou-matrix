@@ -21,7 +21,7 @@ Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongt
       Left pane (52%):         Lead Coordinator (default: agy Gemini 4 Neon · high — decomposition, frontend UI/UX single-writer, bus orchestration, sha256_16 synthesis, 60% compact)
       Right-Top pane (48%):    Architecture Reviewer A (default: grok 4.7 · medium — independent blind review, architecture/protocol edge-case scrutiny, cross-exam & voting, 300k watermark)
       Right-Bottom pane (48%): Backend & Security Reviewer B (default: codex GPT-6.3-Astra · high — backend core/race single-writer handoff, independent security & race audit, 3x cache & /new reset)
-  - Built-in 0-token startup readiness check: supports optional [initial prompt...], 'tongtou trio --verify <session>', and guarded '--send --reset-idle'.`
+  - Built-in 0-token startup readiness check & single-pass full-element review discipline: supports optional [initial prompt...], 'tongtou trio --verify <session>', and guarded '--send --reset-idle'.`
 
 var (
 	validTrioSessionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$`)

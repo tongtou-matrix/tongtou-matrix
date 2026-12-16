@@ -72,6 +72,18 @@ func stripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
 }
 
+const (
+	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。"
+	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic."
+)
+
+func singlePassReviewRule(locale string) string {
+	if locale == "zh-CN" {
+		return singlePassReviewRuleZH
+	}
+	return singlePassReviewRuleEN
+}
+
 func roleSystemPrompt(role, mode, locale string) string {
 	zh := locale == "zh-CN"
 	if zh {
@@ -81,7 +93,7 @@ func roleSystemPrompt(role, mode, locale string) string {
 		if mode == "solo" {
 			return base
 		}
-		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）"
+		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）\n" + singlePassReviewRuleZH
 	}
 	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript or spawn nested invoke_subagent/run_workflow; `.` is already the project root). " +
 		"Speak in your authentic, natural official CLI/model voice without artificial titles or roleplay templates. " +
@@ -89,7 +101,7 @@ func roleSystemPrompt(role, mode, locale string) string {
 	if mode == "solo" {
 		return base
 	}
-	return base + " (Current pane: " + role + ")"
+	return base + " (Current pane: " + role + ")\n" + singlePassReviewRuleEN
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {

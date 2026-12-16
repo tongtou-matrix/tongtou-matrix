@@ -42,7 +42,7 @@ func summarizeRoundBlockers(round int, votes []seatVoteRecord, evasions []string
 func renegotiatePromptWithHistory(locale string, round, maxRounds int, prevSynth string, votes []seatVoteRecord, evasions []string, priorRounds []string) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString(fmt.Sprintf("进入【同轮续商归零修正 · 第 %d/%d 轮】。上一版综合稿未获全席 0 异议通过，请逐条彻底消解以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n\n", round, maxRounds))
+		b.WriteString(fmt.Sprintf("进入【同轮续商归零修正 · 第 %d/%d 轮】。上一版综合稿未获全席 0 异议通过，请逐条集中从根因修平以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n%s\n\n", round, maxRounds, singlePassReviewRuleZH))
 		if len(priorRounds) > 0 {
 			b.WriteString("【此前轮次阻塞回溯（严禁回退）】\n")
 			for _, pr := range priorRounds {
@@ -52,7 +52,7 @@ func renegotiatePromptWithHistory(locale string, round, maxRounds int, prevSynth
 		}
 		b.WriteString("【本轮待消解阻塞项】\n")
 	} else {
-		b.WriteString(fmt.Sprintf("Enter [Same-Turn Zero-Blocker Re-Negotiation · Round %d/%d]. Resolve every contested blocker and banned evasion phrase below without punting choices, and output the revised Consensus Verdict:\n\n", round, maxRounds))
+		b.WriteString(fmt.Sprintf("Enter [Same-Turn Zero-Blocker Re-Negotiation · Round %d/%d]. Fix every contested blocker from root cause in one consolidated pass and clear banned evasion phrases without punting choices, then output the revised Consensus Verdict:\n%s\n\n", round, maxRounds, singlePassReviewRuleEN))
 		if len(priorRounds) > 0 {
 			b.WriteString("[Prior Round Blockers (Do Not Regress)]\n")
 			for _, pr := range priorRounds {
@@ -117,7 +117,7 @@ func (a *webApp) runBoundedRenegotiation(
 			Route:      lead.Route,
 			Model:      lead.Model,
 			Effort:     lead.Effort,
-			System:     "Resolve every contested blocker without punting choices and produce a zero-conflict Verdict.",
+			System:     "Resolve every contested blocker from root cause in one consolidated pass without punting choices and produce a zero-conflict Verdict.\n" + singlePassReviewRule(locale),
 			Prompt:     renegotiatePromptWithHistory(locale, round, maxRenegotiateRounds, st.synthesis, st.votes, st.evasions, priorRounds),
 			Permission: "read_only",
 			WorkDir:    workDir,
@@ -181,11 +181,11 @@ func (a *webApp) runBoundedRenegotiation(
 func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) string {
 	var b strings.Builder
 	if locale == "zh-CN" {
-		b.WriteString("进入【第三阶·主席无异议综合定盘】。各席一轮草案与二轮多向质询已在下方完整附上（无需重复调用工具扫全仓），请彻底消解所有分歧（严禁抛选择题或写“求同存异”），直接输出结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n")
+		b.WriteString("进入【第三阶·主席无异议综合定盘】。各席一轮草案与二轮多向质询已在下方完整附上（无需重复调用工具扫全仓），请集中从根因彻底消解所有分歧（严禁抛选择题或写“求同存异”），直接输出结构清晰、可直接落地执行的《多席一致定盘综合稿》：\n" + singlePassReviewRuleZH + "\n")
 		b.WriteString("- **一、最终一致决议（Verdict）**\n- **二、已消解的分歧与采纳修正**\n- **三、可执行与验证清单（Checklist）**\n\n")
 		b.WriteString("【原始任务】\n")
 	} else {
-		b.WriteString("Enter [Phase 3 · Zero-Conflict Converged Synthesis]. Merge all Round-1 proposals and Round-2 multi-directional critiques, resolve every conflict without punting choices back to the user, and produce the unified Consensus Verdict:\n")
+		b.WriteString("Enter [Phase 3 · Zero-Conflict Converged Synthesis]. Merge all Round-1 proposals and Round-2 multi-directional critiques, fix root causes in one consolidated pass without punting choices back to the user, and produce the unified Consensus Verdict:\n" + singlePassReviewRuleEN + "\n")
 		b.WriteString("- **1. Final Converged Decision**\n- **2. Resolved Conflicts & Adopted Fixes**\n- **3. Step-by-Step Execution & Verification Checklist**\n\n")
 		b.WriteString("[Original Task]\n")
 	}

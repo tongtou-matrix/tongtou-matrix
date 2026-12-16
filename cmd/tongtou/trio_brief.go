@@ -388,7 +388,7 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 		"[Tongtou Trio session=%s | dir=%s]\n"+
 			"席位：左 lead=%s(%s) | 右上 deputy_a=%s(%s, %s) | 右下 deputy_b=%s(%s, %s)\n"+
 			"协同：派工 `%s trio --send --session %s --to deputy_a|deputy_b --message \"...\"`，空闲收口重置改用 `--reset-idle`（与 `--message` 互斥，禁裸调 tmux）；总线 `%s bus send|read|wait|seal --session %s`；终审 `%s blade --mode plan --prompt \"...\"` / `--diff`\n"+
-			"原则：跨厂异源盲审、实事求是反盲从、单写手互斥。",
+			"原则：跨厂异源盲审、实事求是反盲从、单写手互斥。\n%s",
 		plan.Session, plan.Worktree,
 		p0.CLI, b0,
 		p1.CLI, b1, sA,
@@ -396,6 +396,7 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 		selfBin, plan.Session,
 		selfBin, plan.Session,
 		selfBin,
+		singlePassReviewRuleZH,
 	)
 	task := strings.TrimSpace(initialPrompt)
 	if task != "" {

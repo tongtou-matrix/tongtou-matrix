@@ -97,7 +97,7 @@ func (a *webApp) runCrossExamAndVerdict(
 				Route:      seat.Route,
 				Model:      seat.Model,
 				Effort:     seat.Effort,
-				System:     "You are participating in multi-directional cross-examination across all seats. Challenge peer blind spots concisely.",
+				System:     "You are participating in multi-directional cross-examination across all seats. Challenge peer blind spots concisely.\n" + singlePassReviewRule(locale),
 				Prompt:     crossExamPrompt(locale, task, draftSeats, seat.Role),
 				Permission: "read_only",
 				WorkDir:    workDir,
@@ -164,7 +164,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		Route:      lead.Route,
 		Model:      lead.Model,
 		Effort:     lead.Effort,
-		System:     "You are the Lead chair producing the zero-conflict Consensus Verdict.",
+		System:     "You are the Lead chair producing the zero-conflict Consensus Verdict.\n" + singlePassReviewRule(locale),
 		Prompt:     verdictPrompt(locale, task, draftSeats, critiques),
 		Permission: "read_only",
 		WorkDir:    workDir,
@@ -266,7 +266,7 @@ func (a *webApp) pollSignOffVotes(
 			voteOverflow := false
 			vErr := a.execSeatStream(ctx, seatExecSpec{
 				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
-				Effort: "low", System: "Cast an explicit sign-off vote on the full Caliber-A sealed synthesis.",
+				Effort: "low", System: "Cast an explicit sign-off vote on the full Caliber-A sealed synthesis.\n" + singlePassReviewRule(locale),
 				Prompt: votePrompt(locale, sha16, synthesis), Permission: "read_only",
 				WorkDir: workDir, Locale: locale,
 			}, func(chunk string, reasoning bool) {

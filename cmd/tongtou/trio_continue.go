@@ -381,6 +381,7 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 		go func(s trioDeferredSeat) {
 			defer wg.Done()
 			exactSess := "=" + s.Session
+			exactPane := tmuxExactPaneTarget(s.Session)
 			attached := false
 			attachDeadline := time.Now().Add(8 * time.Second)
 			for time.Now().Before(attachDeadline) {
@@ -401,7 +402,7 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 			promptOK := false
 			promptDeadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(promptDeadline) {
-				capOut, err := exec.Command(tmuxPath, "capture-pane", "-p", "-t", exactSess).Output()
+				capOut, err := exec.Command(tmuxPath, "capture-pane", "-p", "-t", exactPane).Output()
 				if err == nil && shellPromptReady(string(capOut)) {
 					promptOK = true
 					break
@@ -415,14 +416,14 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 				return
 			}
 
-			if out, err := exec.Command(tmuxPath, "send-keys", "-l", "-t", exactSess, "--", "clear && "+s.Command).CombinedOutput(); err != nil {
+			if out, err := exec.Command(tmuxPath, "send-keys", "-l", "-t", exactPane, "--", "clear && "+s.Command).CombinedOutput(); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Sprintf("seat %s (%s): send-keys failed: %s", s.Role, s.Session, strings.TrimSpace(string(out))))
 				mu.Unlock()
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
-			if out, err := exec.Command(tmuxPath, "send-keys", "-t", exactSess, "Enter").CombinedOutput(); err != nil {
+			if out, err := exec.Command(tmuxPath, "send-keys", "-t", exactPane, "Enter").CombinedOutput(); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Sprintf("seat %s (%s): Enter send failed: %s", s.Role, s.Session, strings.TrimSpace(string(out))))
 				mu.Unlock()

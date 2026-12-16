@@ -123,7 +123,7 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 		if spec.Permission != "workspace" {
 			return "[Read-Only Turn] " + spec.Prompt
 		}
-		return spec.Prompt
+		return "[Workspace Writable] " + spec.Prompt
 	}
 	var b strings.Builder
 	if spec.System != "" {

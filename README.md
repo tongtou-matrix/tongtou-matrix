@@ -105,9 +105,9 @@ tongtou trio
 </details>
 
 <details>
-<summary><strong>Open Core, Roadmap & Origin</strong></summary>
+<summary><strong>Origin & Roadmap</strong></summary>
 
-- **Why Open Core:** Built in one week using the exact multi-model workflow battle-tested across months of real projects. Every safety boundary, redaction filter, evidence verifier, local bus, terminal launcher, and web workbench ships open-source in this repository so you can audit every line that touches your machine. Advanced enterprise policy, multi-seat cost breakers, and managed cloud licensing are reserved for future commercial editions.
+- **Origin:** Built in one week using the exact multi-model workflow battle-tested across months of real projects. Pure Go single binary with zero-build native JS/CSS embedded inside — no Node, Python, or external runtime required, so you can audit every line that touches your machine.
 - **Roadmap (`v0.7.1+`):** Symmetric peer check-in when the Lead stalls (capped at `max_checkin=1`), optional `.tongtou/charter.toml`, deep Windows/Linux parity, and optional isolated git worktree mode.
 
 </details>

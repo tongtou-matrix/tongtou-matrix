@@ -93,7 +93,7 @@ func appendBoundedLocked(mu *sync.Mutex, dst *strings.Builder, chunk string, lim
 	mu.Unlock()
 }
 
-var peerDispatchTimeout = 7 * time.Minute
+var peerDispatchTimeout = 15 * time.Minute
 
 var roleShortZHMap = map[string]string{
 	"lead": "主写席", "deputy_a": "审席 A", "deputy_b": "审席 B", "blade": "第 4 屏",

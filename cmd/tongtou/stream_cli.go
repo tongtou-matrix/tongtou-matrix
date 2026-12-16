@@ -179,7 +179,11 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	effort := validEffort(spec.Effort)
 	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)
 
-	runCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	cliTimeout := 15 * time.Minute
+	if spec.Role == "lead" {
+		cliTimeout = 25 * time.Minute
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cliTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, binPath, args...)
 	configureSubprocessGroup(cmd)

@@ -140,15 +140,21 @@ func TestBusB07R4RealThreeSeatManifestAndBladeReceiptCrossVendor(t *testing.T) {
 		t.Fatalf("forged blade vote without real blade run must fail ERR_CROSS_VENDOR_UNVERIFIED: code=%d diag=%q", code, diag)
 	}
 
-	// 3. Real blade invocation persists <stateDir>/trio/<session>-blade.json WITHOUT mutating <session>.json!
+	// 3. Real blade invocation persists <stateDir>/blade-receipts/<session>.json WITHOUT touching trio/!
 	code, bOut, diag := captureRun(t, "blade", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", sha16, "--task-id", "t-real",
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
 		t.Fatalf("real blade run failed: code=%d out=%s diag=%s", code, bOut, diag)
 	}
+	if _, err := os.Stat(filepath.Join(sdir, "blade-receipts", sid+".json")); err != nil {
+		t.Fatalf("expected dedicated blade-receipts/%s.json, stat err=%v", sid, err)
+	}
+	if _, err := os.Stat(filepath.Join(sdir, "trio", sid+"-blade.json")); !os.IsNotExist(err) {
+		t.Fatalf("blade receipt must NEVER be written under trio/, stat err=%v", err)
+	}
 	receipt, rerr := loadBladeSeatReceipt(sdir, sid)
-	if rerr != nil || receipt.Session != sid || receipt.Role != "blade" || receipt.Provider != "anthropic" || receipt.TaskID != "t-real" {
+	if rerr != nil || receipt.Type != bladeSeatReceiptType || receipt.Session != sid || receipt.Role != "blade" || receipt.Provider != "anthropic" || receipt.TaskID != "t-real" {
 		t.Fatalf("expected verified blade seat receipt, got err=%v rec=%+v", rerr, receipt)
 	}
 	manifest, merr := loadTrioManifestFromState(sdir, sid)

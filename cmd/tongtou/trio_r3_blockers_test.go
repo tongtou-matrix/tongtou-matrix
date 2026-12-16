@@ -108,6 +108,7 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 	})
 	_ = writeManifestForTest(t, sdir, sid, raw)
 
+	codex900 := mockFGProcList(procEntry{PID: 900, PPID: 1, Stat: "S+", Comm: "codex", Args: "codex"})
 	for _, tc := range []struct {
 		name, screen, wantErr string
 	}{
@@ -133,7 +134,7 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 			if reset {
 				msg = ""
 			}
-			err := runTrioControlledSendWithOpts(sdir, sid, "deputy_b", msg, reset, r)
+			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, codex900)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || keys != 0 {
 				t.Fatalf("%s reset=%v: expected %s with 0 keys, got err=%v keys=%d", tc.name, reset, tc.wantErr, err, keys)
 			}
@@ -161,7 +162,10 @@ func TestR3TrioHonestReadinessBannerAndVerifyB02(t *testing.T) {
 		}
 		return "ready\n> ", nil
 	}
-	checks, allOK := verifyTrioManifestSeats(m, runner, nil)
+	checks, allOK := verifyTrioManifestSeats(m, runner, mockFGProcList(
+		procEntry{PID: 11, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
+		procEntry{PID: 22, PPID: 1, Stat: "S+", Comm: "codex", Args: "codex"},
+	))
 	if allOK {
 		t.Fatalf("DIRECT_UNVERIFIED lead must set allOK=false even when both deputies are READY_IDLE: %+v", checks)
 	}
@@ -223,7 +227,11 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 		}
 		return "", nil
 	}
-	if err := runTrioControlledSendWithOpts(sdir, sid, "deputy_a", "check auth", false, pidChangeRunner); err == nil || !strings.Contains(err.Error(), "ERR_PANE_INSTANCE_CHANGED") || sentEnter {
+	b03Procs := mockFGProcList(
+		procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
+		procEntry{PID: 402, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
+	)
+	if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_a", "check auth", false, pidChangeRunner, b03Procs); err == nil || !strings.Contains(err.Error(), "ERR_PANE_INSTANCE_CHANGED") || sentEnter {
 		t.Fatalf("PID 401->402 must abort with ERR_PANE_INSTANCE_CHANGED and 0 Enter; err=%v sentEnter=%v", err, sentEnter)
 	}
 
@@ -263,7 +271,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 			}
 			return "", nil
 		}
-		err := runTrioControlledSendWithOpts(sdir, sid, tc.role, tc.msg, tc.reset, r)
+		err := runTrioControlledSendWithDeps(sdir, sid, tc.role, tc.msg, tc.reset, r, mockFGProcList(procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: tc.cli, Args: tc.cli}))
 		if err == nil || !strings.Contains(err.Error(), "ERR_DRAFT_OWNERSHIP_MISMATCH") || entered {
 			t.Fatalf("%s: expected ERR_DRAFT_OWNERSHIP_MISMATCH with 0 Enter, got err=%v entered=%v", tc.name, err, entered)
 		}
@@ -296,7 +304,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithOpts(sdir, sid, tc.role, tc.msg, false, r); err != nil || enters != 1 {
+		if err := runTrioControlledSendWithDeps(sdir, sid, tc.role, tc.msg, false, r, mockFGProcList(procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: tc.cli, Args: tc.cli})); err != nil || enters != 1 {
 			t.Fatalf("positive control %d failed: err=%v enters=%d", i, err, enters)
 		}
 	}

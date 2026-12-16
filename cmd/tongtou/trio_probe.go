@@ -1,10 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,15 +46,14 @@ type procEntry struct {
 type tmuxExecFn func(name string, args ...string) (string, error)
 type procListFn func() ([]procEntry, error)
 
-var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+var (
+	ansiEscapeRe   = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	trioProcLister procListFn = listSystemProcesses
+)
 
 func defaultTmuxRunner(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	return strings.TrimRight(string(out), "\r\n"), err
-}
-
-func isDefaultTmuxRunner(fn tmuxExecFn) bool {
-	return fn == nil || reflect.ValueOf(fn).Pointer() == reflect.ValueOf(defaultTmuxRunner).Pointer()
 }
 
 func listSystemProcesses() ([]procEntry, error) {
@@ -194,23 +193,20 @@ func subtreeHasForeground(root int, byPID map[int]procEntry, children map[int][]
 	return hasStat, fg
 }
 
-func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string) {
+func probeLiveCLIProcess(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string, error) {
 	expected, cmdB := strings.ToLower(strings.TrimSpace(expectedCLI)), cmdBaseName(paneCmd)
-	fallback := func() (bool, string) {
-		if commandMatchesCLI(paneCmd, expected) {
-			return true, paneCmd
-		}
-		return false, ""
-	}
 	if panePID <= 0 {
-		return fallback()
+		return false, "", errors.New("missing pane PID for foreground process verification")
 	}
 	if lister == nil {
-		lister = listSystemProcesses
+		lister = trioProcLister
+		if lister == nil {
+			lister = listSystemProcesses
+		}
 	}
 	procs, err := lister()
 	if err != nil {
-		return fallback()
+		return false, "", err
 	}
 	byPID, children := make(map[int]procEntry, len(procs)), make(map[int][]int, len(procs))
 	for _, p := range procs {
@@ -229,203 +225,22 @@ func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister 
 			hasStat, fg := subtreeHasForeground(cur, byPID, children)
 			if (!hasStat && !isBareShellCmd(cmdB)) || (hasStat && fg) {
 				if ent.Args != "" {
-					return true, ent.Args
+					return true, ent.Args, nil
 				}
-				return true, ent.Comm
+				return true, ent.Comm, nil
 			}
 		}
 		queue = append(queue, children[cur]...)
 	}
-	return false, ""
+	return false, "", nil
 }
 
-const (
-	promptStateNone  = 0
-	promptStateEmpty = 1
-	promptStateDraft = 2
-	spinnerRunes     = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⣾⣽⣻⢿⡿⣟⣯⣷"
-)
-
-var exactPromptPlaceholders = map[string]bool{
-	"type a message": true, "type a message...": true, "type a message…": true, "type your message": true, "type your message...": true, "type your message…": true,
-	"type here": true, "type here...": true, "type a prompt": true, "type a prompt...": true, "type /help for help": true, "placeholder": true,
-	"ask anything": true, "ask anything...": true, "ask anything…": true, "ask a question": true, "ask a question...": true, "ask a follow-up": true, "ask a follow-up...": true,
-	"ask codex to do anything": true, "ask codex to do anything...": true, "ask codex anything": true, "ask claude": true, "ask claude...": true, "ask grok": true, "ask grok...": true,
-	"ask grok anything": true, "ask gemini": true, "ask antigravity": true, "send a message": true, "send a message...": true, "send a message…": true,
-	"enter a prompt": true, "enter a prompt...": true, "enter your prompt": true, "enter message": true, "message...": true, "message…": true, "prompt...": true, "prompt…": true,
-	"what can i help with?": true, "what can i help you with?": true, "what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
-}
-
-func isPromptPlaceholder(rest string) bool {
-	low := strings.ToLower(strings.TrimSpace(rest))
-	return low == "" || exactPromptPlaceholders[low]
-}
-
-func extractPromptLineContent(line string) (string, bool) {
-	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃"))
-	switch {
-	case s == "":
-		return "", false
-	case strings.HasPrefix(s, "❯"):
-		return strings.TrimSpace(strings.TrimPrefix(s, "❯")), true
-	case strings.HasPrefix(s, "›"):
-		return strings.TrimSpace(strings.TrimPrefix(s, "›")), true
-	case s[0] == '>' && (len(s) == 1 || s[1] == ' ' || s[1] == '\t'):
-		return strings.TrimSpace(s[1:]), true
+func hasLiveCLIProcessWithList(panePID int, paneCmd, expectedCLI string, lister procListFn) (bool, string) {
+	alive, matched, err := probeLiveCLIProcess(panePID, paneCmd, expectedCLI, lister)
+	if err != nil {
+		return false, ""
 	}
-	return "", false
-}
-
-var (
-	statusChromeTokens = []string{"? for shortcuts", "← for agents", "shift+tab", "ctrl+", "tab:", "always-approve", "tok/s", "清屏线", "已用"}
-	statusModelMarkers = []string{"gpt-", "grok-", "gemini-", "claude-", "· gpt-", "· grok ", "· grok-", "· gemini ", "· gemini-", "· claude ", "· claude-"}
-	statusModelTiers   = []string{"sonnet", "opus", "haiku", "pro", "flash", "neon", "carbon", "medium", "high", "low", "fast", "mini"}
-	statusCtxRe        = regexp.MustCompile(`(?i)(?:^|[·|•]\s*)ctx\s+\d`)
-	statusPercentRe    = regexp.MustCompile(`(?i)(?:^|[·|•(]\s*)\d{1,3}%\b|\b\d{1,3}%\s*(?:left|used|context|ctx|remaining|quota|free)\b`)
-	loadingBusyTokens  = []string{"loading", "thinking", "working", "connecting", "initializing", "starting", "booting", "generating", "running", "still streaming", "streaming", "waiting for response", "esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "加载中", "思考中", "处理中", "正在生成"}
-	awaitPanePatterns  = [][2]string{
-		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"}, {"do you want to proceed", "confirmation prompt"},
-		{"please sign in", "sign-in prompt"}, {"sign in to", "sign-in prompt"}, {"sign in with", "sign-in prompt"}, {"login required", "sign-in prompt"},
-		{"enter api key", "API key prompt"}, {"enter your api key", "API key prompt"}, {"paste your api key", "API key prompt"}, {"api key:", "API key prompt"}, {"api key required", "API key prompt"},
-		{"allow once", "permission prompt"}, {"allow always", "permission prompt"}, {"allow for this session", "permission prompt"}, {"do you want to allow", "permission prompt"},
-		{"allow this command", "permission prompt"}, {"allow this tool", "permission prompt"}, {"[y/n]", "y/N confirmation prompt"}, {"(y/n)", "y/N confirmation prompt"},
-		{" y/n?", "y/N confirmation prompt"}, {"press enter to continue", "enter confirmation prompt"}, {"press enter to confirm", "enter confirmation prompt"},
-	}
-	busyPanePatterns = []string{"esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "working (", "waiting for response", "thinking...", "thinking…", "running tool", "running command", "running...", "running…", "generating...", "generating…"}
-)
-
-func isBoxBorderLine(s string) bool {
-	hasRule := false
-	for _, r := range strings.TrimSpace(s) {
-		if r == '─' || r == '═' || r == '━' {
-			hasRule = true
-		} else if !strings.ContainsRune("┄┅┈┉╭╮╰╯┌┐└┘├┤┬┴┼ ", r) {
-			return false
-		}
-	}
-	return hasRule
-}
-
-func isKnownStatusChromeLine(line string) bool {
-	if isBoxBorderLine(line) {
-		return true
-	}
-	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃•●◆▸▪"))
-	if s == "" {
-		return false
-	}
-	low := strings.ToLower(s)
-	for _, tok := range statusChromeTokens {
-		if strings.Contains(low, tok) {
-			return true
-		}
-	}
-	if statusCtxRe.MatchString(low) || statusPercentRe.MatchString(low) {
-		return true
-	}
-	for _, m := range statusModelMarkers {
-		if (strings.HasPrefix(m, "·") && strings.Contains(low, m)) || (!strings.HasPrefix(m, "·") && strings.HasPrefix(low, m)) {
-			return true
-		}
-	}
-	for _, pfx := range []string{"grok ", "gemini ", "claude "} {
-		if rest, ok := strings.CutPrefix(low, pfx); ok {
-			rest = strings.TrimSpace(rest)
-			if rest != "" && ((rest[0] >= '0' && rest[0] <= '9') || strings.ContainsAny(rest, "·|")) {
-				return true
-			}
-			for _, tier := range statusModelTiers {
-				if strings.HasPrefix(rest, tier) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func isLoadingOrBusyLine(line string) bool {
-	if strings.ContainsAny(line, spinnerRunes) {
-		return true
-	}
-	low := strings.ToLower(strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃•●◆▸▪")))
-	trimmed := strings.TrimRight(low, ".… ")
-	for _, tok := range loadingBusyTokens {
-		if trimmed == tok || strings.HasPrefix(low, tok+" ") || strings.HasPrefix(low, tok+"(") ||
-			strings.HasPrefix(low, tok+"...") || strings.HasPrefix(low, tok+"…") || (len(tok) >= 10 && strings.Contains(low, tok)) {
-			return true
-		}
-	}
-	return false
-}
-
-func inspectActivePrompt(nonEmpty []string) (state int, content string, promptIdx int) {
-	start := max(0, len(nonEmpty)-25)
-	for i := len(nonEmpty) - 1; i >= start; i-- {
-		c, ok := extractPromptLineContent(nonEmpty[i])
-		if !ok {
-			continue
-		}
-		if c != "" && !isPromptPlaceholder(c) {
-			return promptStateDraft, c, i
-		}
-		hasUnrecognized := false
-		for _, below := range nonEmpty[i+1:] {
-			if isLoadingOrBusyLine(below) {
-				return promptStateNone, "", -1
-			}
-			if !isKnownStatusChromeLine(below) {
-				hasUnrecognized = true
-			}
-		}
-		if hasUnrecognized {
-			return promptStateDraft, "", i
-		}
-		return promptStateEmpty, "", i
-	}
-	return promptStateNone, "", -1
-}
-
-func classifyPaneScreen(paneText string) (status, detail string) {
-	clean := ansiEscapeRe.ReplaceAllString(paneText, "")
-	var nonEmpty []string
-	for _, ln := range strings.Split(clean, "\n") {
-		if t := strings.TrimSpace(ln); t != "" {
-			nonEmpty = append(nonEmpty, t)
-		}
-	}
-	if len(nonEmpty) == 0 {
-		return seatStatusUnknown, "blank pane screen"
-	}
-	zone := nonEmpty[max(0, len(nonEmpty)-10):]
-	zoneJoined := strings.ToLower(strings.Join(zone, "\n"))
-	for _, ap := range awaitPanePatterns {
-		if strings.Contains(zoneJoined, ap[0]) {
-			return seatStatusAwaitingUser, ap[1]
-		}
-	}
-	for _, bp := range busyPanePatterns {
-		if strings.Contains(zoneJoined, bp) {
-			return seatStatusBusy, "active indicator: " + bp
-		}
-	}
-	for _, ln := range zone {
-		low := strings.ToLower(ln)
-		if low == "thinking" || strings.HasPrefix(low, "thinking ") || strings.HasPrefix(low, "thinking(") {
-			return seatStatusBusy, "active indicator: thinking"
-		}
-		if strings.ContainsAny(ln, spinnerRunes) {
-			return seatStatusBusy, "active spinner"
-		}
-	}
-	switch st, _, _ := inspectActivePrompt(nonEmpty); st {
-	case promptStateDraft:
-		return seatStatusHasDraft, "uncommitted draft in input prompt"
-	case promptStateEmpty:
-		return seatStatusReadyIdle, ""
-	default:
-		return seatStatusUnknown, "no recognized input prompt in bottom screen"
-	}
+	return alive, matched
 }
 
 func probeTmuxSeat(tmuxPath, target, expectedSession, expectedRole, expectedCLI string) seatLiveProbe {
@@ -440,8 +255,6 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 	}
 	if runner == nil {
 		runner = defaultTmuxRunner
-	} else if !isDefaultTmuxRunner(runner) && lister == nil {
-		lister = func() ([]procEntry, error) { return nil, fmt.Errorf("mock tmux runner without process table") }
 	}
 	meta, err := runner(tmuxPath, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@tongtou_session}|#{@tongtou_role}|#{@tongtou_worktree}")
 	if err != nil {
@@ -467,7 +280,11 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 		res.Status, res.Detail = seatStatusWatermarkMismatch, fmt.Sprintf("expected %s/%s, got %s/%s", expectedSession, expectedRole, res.WatermarkSess, res.WatermarkRole)
 		return res
 	}
-	alive, matched := hasLiveCLIProcessWithList(res.PanePID, res.PaneCommand, res.ExpectedCLI, lister)
+	alive, matched, listErr := probeLiveCLIProcess(res.PanePID, res.PaneCommand, res.ExpectedCLI, lister)
+	if listErr != nil {
+		res.Status, res.Detail = seatStatusUnknown, fmt.Sprintf("foreground process check unavailable: %v", listErr)
+		return res
+	}
 	if !alive {
 		if isBareShellCmd(res.PaneCommand) {
 			res.Status, res.Detail = seatStatusShellOnly, fmt.Sprintf("bare shell %q without live %s process", res.PaneCommand, res.ExpectedCLI)

@@ -65,7 +65,8 @@ func TestR2TrioProbeB01PanicUnknownDraftAndProse(t *testing.T) {
 		}
 		return "", errors.New("tmux capture error")
 	}
-	if p := probeTmuxSeatWithDeps("/usr/bin/tmux", "%7", "tt-b01", "deputy_a", "grok", errRunner, nil); p.Status != seatStatusUnknown {
+	grok777 := mockFGProcList(procEntry{PID: 777, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"})
+	if p := probeTmuxSeatWithDeps("/usr/bin/tmux", "%7", "tt-b01", "deputy_a", "grok", errRunner, grok777); p.Status != seatStatusUnknown {
 		t.Fatalf("capture-pane error must return UNKNOWN, got %+v", p)
 	}
 
@@ -76,7 +77,7 @@ func TestR2TrioProbeB01PanicUnknownDraftAndProse(t *testing.T) {
 		}
 		return "   \n\t\n  ", nil
 	}
-	if p := probeTmuxSeatWithDeps("/usr/bin/tmux", "%7", "tt-b01", "deputy_a", "grok", blankRunner, nil); p.Status != seatStatusUnknown {
+	if p := probeTmuxSeatWithDeps("/usr/bin/tmux", "%7", "tt-b01", "deputy_a", "grok", blankRunner, grok777); p.Status != seatStatusUnknown {
 		t.Fatalf("blank screen must return UNKNOWN, got %+v", p)
 	}
 
@@ -112,6 +113,7 @@ func TestR2TrioProbeB01PanicUnknownDraftAndProse(t *testing.T) {
 	})
 	_ = writeManifestForTest(t, sdir, sid, raw)
 
+	grok909 := mockFGProcList(procEntry{PID: 909, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"})
 	for _, tc := range []struct {
 		name    string
 		screen  string
@@ -137,7 +139,7 @@ func TestR2TrioProbeB01PanicUnknownDraftAndProse(t *testing.T) {
 			if resetIdle {
 				msg = ""
 			}
-			err := runTrioControlledSendWithOpts(sdir, sid, "deputy_a", msg, resetIdle, r)
+			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_a", msg, resetIdle, r, grok909)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("%s reset=%v: expected %s, got %v", tc.name, resetIdle, tc.wantErr, err)
 			}
@@ -173,7 +175,10 @@ func TestR2TrioHonestVerifyAndBannerB02(t *testing.T) {
 		}
 		return "", nil
 	}
-	checks, allOK := verifyTrioManifestSeats(m, runner, nil)
+	checks, allOK := verifyTrioManifestSeats(m, runner, mockFGProcList(
+		procEntry{PID: 11, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
+		procEntry{PID: 22, PPID: 1, Stat: "S+", Comm: "codex", Args: "codex"},
+	))
 	if allOK {
 		t.Fatalf("expected allOK=false when deputy_a is AWAITING_USER, checks=%+v", checks)
 	}
@@ -262,7 +267,7 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 		}
 		return "", nil
 	}
-	err := runTrioControlledSendWithOpts(sdir, sid, "deputy_a", "check diff", false, abortRunner)
+	err := runTrioControlledSendWithDeps(sdir, sid, "deputy_a", "check diff", false, abortRunner, mockFGProcList(procEntry{PID: 420, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"}))
 	if err == nil || !strings.Contains(err.Error(), "ERR_PRE_ENTER_ABORT") {
 		t.Fatalf("expected ERR_PRE_ENTER_ABORT, got %v", err)
 	}
@@ -289,7 +294,7 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 		}
 		return "", nil
 	}
-	if err := runTrioControlledSendWithOpts(sdir, sid, "deputy_b", "", true, resetRunner); err != nil {
+	if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", "", true, resetRunner, mockFGProcList(procEntry{PID: 550, PPID: 1, Stat: "S+", Comm: "codex", Args: "codex"})); err != nil {
 		t.Fatalf("reset-idle failed: %v", err)
 	}
 	recs, _, rerr := readBusRecords(busPath, "", 0)
@@ -398,7 +403,7 @@ func TestR2TrioITermSessionProtectionB09(t *testing.T) {
 		}
 		return "", nil
 	}
-	attachCmd, createdLive, errLive := prepareITermTmuxSeat("/usr/bin/tmux", "tt-b09", "tt-b09-a", wtLive, pane, true, true, liveRunner, nil)
+	attachCmd, createdLive, errLive := prepareITermTmuxSeat("/usr/bin/tmux", "tt-b09", "tt-b09-a", wtLive, pane, true, true, liveRunner, mockFGProcList(procEntry{PID: 999, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"}))
 	if errLive != nil || createdLive || killed || !strings.Contains(attachCmd, "attach-session -t =tt-b09-a") {
 		t.Fatalf("expected safe live reuse, got cmd=%q created=%v killed=%v err=%v", attachCmd, createdLive, killed, errLive)
 	}

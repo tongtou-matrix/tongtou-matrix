@@ -146,7 +146,10 @@ func resolveVerifiedSeatProvider(stateDir, session, seat, explicit, taskID strin
 			}
 		}
 		if s == "blade" {
-			if rec, err := loadBladeSeatReceipt(stateDir, session); err == nil && bladeReceiptMatchesTask(rec, taskID) {
+			if rec, err := loadBladeSeatReceipt(stateDir, session); err == nil &&
+				rec.Type == bladeSeatReceiptType && rec.Session == session &&
+				strings.EqualFold(strings.TrimSpace(rec.Role), "blade") &&
+				bladeReceiptMatchesTask(rec, taskID) {
 				mProv := strings.ToLower(strings.TrimSpace(rec.Provider))
 				return mProv, exp != "" && exp != mProv, true
 			}

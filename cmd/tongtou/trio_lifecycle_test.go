@@ -359,7 +359,7 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth", badRunner); err == nil || !strings.Contains(err.Error(), "ERR_TMUX_WATERMARK_MISMATCH") {
 		t.Fatalf("expected ERR_TMUX_WATERMARK_MISMATCH, got %v", err)
 	}
-
+	setTestFGProcs(t, procEntry{PID: 4242, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"})
 	var calls [][]string
 	goodCaps := 0
 	goodRunner := func(_ string, args ...string) (string, error) {

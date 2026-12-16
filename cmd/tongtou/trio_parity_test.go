@@ -61,7 +61,8 @@ func TestProbeTmuxSeatProcessTreeAndScreenStates(t *testing.T) {
 		}
 		return "Working (4s • esc to interrupt)", nil
 	}
-	pBusy := probeTmuxSeatWithDeps("/usr/bin/tmux", "%3", "tt-s1", "deputy_a", "grok", busyRunner, nil)
+	grok700 := mockFGProcList(procEntry{PID: 700, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"})
+	pBusy := probeTmuxSeatWithDeps("/usr/bin/tmux", "%3", "tt-s1", "deputy_a", "grok", busyRunner, grok700)
 	if pBusy.Status != seatStatusBusy {
 		t.Fatalf("expected BUSY, got %+v", pBusy)
 	}
@@ -72,7 +73,7 @@ func TestProbeTmuxSeatProcessTreeAndScreenStates(t *testing.T) {
 		}
 		return "Grok 4.7 (medium)\n> ", nil
 	}
-	pIdle := probeTmuxSeatWithDeps("/usr/bin/tmux", "%3", "tt-s1", "deputy_a", "grok", idleRunner, nil)
+	pIdle := probeTmuxSeatWithDeps("/usr/bin/tmux", "%3", "tt-s1", "deputy_a", "grok", idleRunner, grok700)
 	if pIdle.Status != seatStatusReadyIdle {
 		t.Fatalf("expected READY_IDLE, got %+v", pIdle)
 	}
@@ -114,6 +115,12 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 		},
 	})
 	_ = writeManifestForTest(t, sdir, sid, raw)
+
+	setTestFGProcs(t,
+		procEntry{PID: 999999, PPID: 1, Stat: "Ss+", Comm: "zsh", Args: "-zsh"},
+		procEntry{PID: 1234, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
+		procEntry{PID: 2222, PPID: 1, Stat: "S+", Comm: "codex", Args: "codex"},
+	)
 
 	// 1. Bare zsh shell -> ERR_SEAT_SHELL_ONLY
 	zshRunner := func(_ string, args ...string) (string, error) {

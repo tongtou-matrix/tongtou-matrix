@@ -259,6 +259,10 @@ func rejectNonIdleSeat(toRole, targetTmux string, probe seatLiveProbe) error {
 // runTrioControlledSendWithOpts enforces OS-locked target pinning, READY_IDLE-only gating,
 // pre-Enter re-verification, multiline bracketed-paste delivery, and post-delivery bus auditing.
 func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, runner func(name string, args ...string) (string, error)) error {
+	return runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message, resetIdle, runner, nil)
+}
+
+func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, runner tmuxExecFn, lister procListFn) error {
 	if resetIdle && message != "" {
 		return errors.New("ERR_CONFLICTING_FLAGS: --message and --reset-idle are mutually exclusive")
 	}
@@ -328,7 +332,7 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 		execFn = defaultTmuxRunner
 	}
 
-	probe := probeTmuxSeatWithDeps(tmuxBin, targetTmux, sid, toRole, targetCLI, runner, nil)
+	probe := probeTmuxSeatWithDeps(tmuxBin, targetTmux, sid, toRole, targetCLI, runner, lister)
 	if probe.Status != seatStatusReadyIdle {
 		return rejectNonIdleSeat(toRole, targetTmux, probe)
 	}
@@ -344,7 +348,7 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 	}
 
 	verifyBeforeEnter := func(expectedInput string, exactCmd bool) error {
-		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, runner, nil)
+		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, runner, lister)
 		if reprobe.PaneID != pinnedPane || reprobe.PanePID != pinnedPID {
 			return fmt.Errorf("ERR_PANE_INSTANCE_CHANGED: pinned pane %s (pid=%d) changed to %q (pid=%d) before Enter; aborted without Enter", pinnedPane, pinnedPID, reprobe.PaneID, reprobe.PanePID)
 		}
@@ -431,63 +435,4 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 	}
 	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, dispatchID)
 	return nil
-}
-
-func normalizeInlineSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-func extractStagedInputLines(nonEmpty []string, promptIdx int, promptContent string) []string {
-	lines := make([]string, 0, len(nonEmpty)-promptIdx)
-	if t := strings.TrimSpace(promptContent); t != "" {
-		lines = append(lines, t)
-	}
-	for k := promptIdx + 1; k < len(nonEmpty); k++ {
-		if isKnownStatusChromeLine(nonEmpty[k]) {
-			break
-		}
-		if t := strings.TrimSpace(strings.Trim(nonEmpty[k], "│┃")); t != "" {
-			lines = append(lines, t)
-		}
-	}
-	return lines
-}
-
-func linesMatchDisplayWrap(wantNorm string, gotLines []string) bool {
-	if wantNorm == "" || len(gotLines) == 0 {
-		return false
-	}
-	pos := 0
-	for idx, ln := range gotLines {
-		part := normalizeInlineSpaces(ln)
-		if part == "" {
-			continue
-		}
-		if idx > 0 && pos < len(wantNorm) && wantNorm[pos] == ' ' {
-			pos++
-		}
-		if !strings.HasPrefix(wantNorm[pos:], part) {
-			return false
-		}
-		pos += len(part)
-	}
-	return pos == len(wantNorm)
-}
-
-func screenMatchesStagedInput(screenText, expected string, exactCmd bool) bool {
-	clean := ansiEscapeRe.ReplaceAllString(screenText, "")
-	var nonEmpty []string
-	for _, ln := range strings.Split(clean, "\n") {
-		if t := strings.TrimSpace(ln); t != "" {
-			nonEmpty = append(nonEmpty, t)
-		}
-	}
-	st, promptContent, promptIdx := inspectActivePrompt(nonEmpty)
-	if st != promptStateDraft || promptIdx < 0 {
-		return false
-	}
-	inputLines := extractStagedInputLines(nonEmpty, promptIdx, promptContent)
-	if exactCmd {
-		want := strings.TrimSpace(expected)
-		return len(inputLines) == 1 && strings.TrimSpace(promptContent) == want && inputLines[0] == want
-	}
-	return linesMatchDisplayWrap(normalizeInlineSpaces(expected), inputLines)
 }

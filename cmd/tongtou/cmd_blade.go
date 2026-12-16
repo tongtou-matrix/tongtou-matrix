@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -49,89 +48,6 @@ type bladePlan struct {
 	IncludedFiles      []string `json:"included_files"`
 	OmittedFiles       []string `json:"omitted_files"`
 	DiffTruncated      bool     `json:"diff_truncated"`
-}
-
-type bladeSeatReceipt struct {
-	Session    string    `json:"session"`
-	Role       string    `json:"role"`
-	CLI        string    `json:"cli"`
-	Provider   string    `json:"provider"`
-	Via        string    `json:"via"`
-	Model      string    `json:"model"`
-	TaskID     string    `json:"task_id,omitempty"`
-	TaskIDs    []string  `json:"task_ids,omitempty"`
-	RecordedAt time.Time `json:"recorded_at"`
-}
-
-func saveBladeSeatReceipt(stateDirOverride string, rec bladeSeatReceipt) error {
-	if !validTrioSessionRe.MatchString(rec.Session) || strings.TrimSpace(rec.Provider) == "" {
-		return errors.New("invalid blade seat receipt metadata")
-	}
-	sdir, err := resolveStateDir(stateDirOverride)
-	if err != nil {
-		return err
-	}
-	trioDir := filepath.Join(sdir, "trio")
-	if err := os.MkdirAll(trioDir, 0o700); err != nil {
-		return err
-	}
-	unlock, err := acquireFileLock(filepath.Join(trioDir, rec.Session+"-blade.lock"), 5*time.Second)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	receiptPath := filepath.Join(trioDir, rec.Session+"-blade.json")
-	rec.Role = "blade"
-	rec.Provider = strings.ToLower(strings.TrimSpace(rec.Provider))
-	rec.TaskID = strings.TrimSpace(rec.TaskID)
-	var taskIDs []string
-	if prev, perr := loadBladeSeatReceipt(stateDirOverride, rec.Session); perr == nil && strings.EqualFold(prev.Provider, rec.Provider) {
-		for _, id := range append([]string{prev.TaskID}, prev.TaskIDs...) {
-			if t := strings.TrimSpace(id); t != "" && !slices.Contains(taskIDs, t) {
-				taskIDs = append(taskIDs, t)
-			}
-		}
-	}
-	if rec.TaskID != "" && !slices.Contains(taskIDs, rec.TaskID) {
-		taskIDs = append(taskIDs, rec.TaskID)
-	}
-	rec.TaskIDs = taskIDs
-	rec.RecordedAt = time.Now().UTC()
-	raw, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicFile(receiptPath, append(raw, '\n'))
-}
-
-func loadBladeSeatReceipt(stateDirOverride, session string) (bladeSeatReceipt, error) {
-	if !validTrioSessionRe.MatchString(session) {
-		return bladeSeatReceipt{}, errors.New("invalid blade session ID")
-	}
-	sdir, err := resolveStateDir(stateDirOverride)
-	if err != nil {
-		return bladeSeatReceipt{}, err
-	}
-	raw, err := os.ReadFile(filepath.Join(sdir, "trio", session+"-blade.json"))
-	if err != nil {
-		return bladeSeatReceipt{}, err
-	}
-	var rec bladeSeatReceipt
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return bladeSeatReceipt{}, err
-	}
-	if rec.Session != session || !strings.EqualFold(strings.TrimSpace(rec.Role), "blade") || strings.TrimSpace(rec.Provider) == "" {
-		return bladeSeatReceipt{}, errors.New("invalid blade seat receipt")
-	}
-	return rec, nil
-}
-
-func bladeReceiptMatchesTask(rec bladeSeatReceipt, taskID string) bool {
-	tid := strings.TrimSpace(taskID)
-	if tid == "" {
-		return true
-	}
-	return strings.TrimSpace(rec.TaskID) == tid || slices.Contains(rec.TaskIDs, tid)
 }
 
 func normalizeBladeMode(raw string) (string, error) {
@@ -216,51 +132,6 @@ func writeCanonicalBladeOut(outPath, finalText string) (absOut, sha16 string, er
 		return "", "", fmt.Errorf("post-write double verification failed for --out file: %w", verr)
 	}
 	return absOut, res.SHA256_16, nil
-}
-
-func resolveBladeTargetBinding(targetFilePath, targetSHA16, attachedFileRaw, attachedFileVisible, promptRaw string) (boundSHA16, visibleSHA16, synthesisText string, bound, redactedAltered bool, err error) {
-	if strings.TrimSpace(targetFilePath) != "" {
-		raw, rerr := readPrompt(targetFilePath)
-		if rerr != nil {
-			return "", "", "", false, false, errors.New("ERR_TARGET_SYNTHESIS_INVALID: cannot read --target-file")
-		}
-		if strings.TrimSpace(raw) == "" {
-			return "", "", "", false, false, errors.New("ERR_TARGET_SYNTHESIS_INVALID: --target-file is empty or whitespace-only")
-		}
-		rawSHA, _ := sealCaliberASynthesis("bus-verdict", raw)
-		if targetSHA16 != "" && rawSHA != targetSHA16 {
-			return "", "", "", false, false, fmt.Errorf("ERR_TARGET_SHA16_MISMATCH: --target-file Caliber-A sha256_16=%s does not match --target-sha16=%s", rawSHA, targetSHA16)
-		}
-		visible := redact.RedactCrashText(raw)
-		visSHA, _ := sealCaliberASynthesis("bus-verdict", visible)
-		if visSHA != rawSHA {
-			return rawSHA, visSHA, visible, false, true, nil
-		}
-		return rawSHA, visSHA, visible, true, false, nil
-	}
-	if targetSHA16 != "" {
-		if attachedFileRaw != "" {
-			if rawSHA, _ := sealCaliberASynthesis("bus-verdict", attachedFileRaw); rawSHA == targetSHA16 {
-				visSHA, _ := sealCaliberASynthesis("bus-verdict", attachedFileVisible)
-				return targetSHA16, visSHA, "", visSHA == rawSHA, visSHA != rawSHA, nil
-			}
-			if visSHA, _ := sealCaliberASynthesis("bus-verdict", attachedFileVisible); visSHA == targetSHA16 {
-				return targetSHA16, visSHA, "", true, false, nil
-			}
-		}
-		if promptRaw != "" {
-			visPrompt := redact.RedactCrashText(promptRaw)
-			if rawSHA, _ := sealCaliberASynthesis("bus-verdict", promptRaw); rawSHA == targetSHA16 {
-				visSHA, _ := sealCaliberASynthesis("bus-verdict", visPrompt)
-				return targetSHA16, visSHA, "", visSHA == rawSHA, visSHA != rawSHA, nil
-			}
-			if visSHA, _ := sealCaliberASynthesis("bus-verdict", visPrompt); visSHA == targetSHA16 {
-				return targetSHA16, visSHA, "", true, false, nil
-			}
-		}
-		return "", "", "", false, false, fmt.Errorf("ERR_TARGET_SYNTHESIS_REQUIRED: --target-sha16=%s requires --target-file (or matching --file/--prompt-file) whose Caliber-A sha256_16 matches", targetSHA16)
-	}
-	return "", "", "", false, false, nil
 }
 
 func publishBladeToBus(stateDir, busSID, taskID, mode, cliName, channel, modelSlug, targetSHA16, artifactSHA16, verdict string, blockers int, hasBlockers, coverageFull, targetBound, targetRedactedAltered bool, evasions []string, finalText string) (string, error) {
@@ -362,6 +233,11 @@ func runBlade(args []string) error {
 		}
 		rawPromptInput = loaded
 	}
+	hasPromptInput := strings.TrimSpace(rawPromptInput) != ""
+	visiblePromptInput := ""
+	if hasPromptInput {
+		visiblePromptInput = redact.RedactCrashText(rawPromptInput)
+	}
 
 	sdir, _ := resolveStateDir(*stateDir)
 	coverage, includedFiles, omittedFiles, diffTruncated := "full", []string{}, []string{}, false
@@ -375,10 +251,15 @@ func runBlade(args []string) error {
 		attachedFileText = redact.RedactCrashText(content)
 		includedFiles = append(includedFiles, *attachFile)
 	}
-	targetSHA16, targetVisibleSHA16, targetSynthesisText, targetBound, targetRedactedAltered, err := resolveBladeTargetBinding(*targetFileFlag, targetSHA16, attachedFileRaw, attachedFileText, rawPromptInput)
+	binding, err := resolveBladeTargetBinding(*targetFileFlag, targetSHA16, attachedFileRaw, attachedFileText, rawPromptInput, visiblePromptInput)
 	if err != nil {
 		return err
 	}
+	targetSHA16 = binding.TargetSHA16
+	targetVisibleSHA16 := binding.VisibleSHA16
+	targetSynthesisText := binding.SynthesisText
+	targetBound := binding.Bound
+	targetRedactedAltered := binding.RedactedAltered
 	if *attachDiff {
 		mat, derr := collectBladeGitDiff(context.Background(), root, sdir, bladeMaxDiffBytes)
 		if derr != nil {
@@ -405,17 +286,17 @@ func runBlade(args []string) error {
 	if !installed {
 		return fmt.Errorf("neither 'agy' nor 'claude' CLI is installed for --via=%s", *via)
 	}
-	rawBrief := strings.TrimSpace(rawPromptInput)
-	if rawBrief == "" && (*attachDiff || targetBound || targetRedactedAltered) {
-		rawBrief = "请对所附材料与目标综合稿执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 VERDICT: ACCEPT 与 BLOCKERS: 0。"
+	cleanBrief := visiblePromptInput
+	if !hasPromptInput && (*attachDiff || targetBound || targetRedactedAltered) {
+		defaultBrief := "请对所附材料与目标综合稿执行独立安全与契约终审：聚焦排查安全边界漏洞、契约漂移、竞态与异常回退隐患，无阻塞性缺陷请明确给出 VERDICT: ACCEPT 与 BLOCKERS: 0。"
 		if plan.Mode == "plan" {
-			rawBrief = "请基于所附变更上下文，单次成稿输出高内聚低耦合、边界清晰、可分步验证的顶层工程实施方案（含模块切分、契约边界与验证清单）。"
+			defaultBrief = "请基于所附变更上下文，单次成稿输出高内聚低耦合、边界清晰、可分步验证的顶层工程实施方案（含模块切分、契约边界与验证清单）。"
 		}
+		cleanBrief = redact.RedactCrashText(defaultBrief)
 	}
-	if rawBrief == "" {
+	if strings.TrimSpace(cleanBrief) == "" {
 		return errors.New("provide --prompt, --prompt-file, --target-file, or --diff")
 	}
-	cleanBrief := redact.RedactCrashText(rawBrief)
 	if targetSynthesisText != "" {
 		if targetRedactedAltered {
 			cleanBrief += "\n\n[Target Synthesis (redacted_sha256_16=" + targetVisibleSHA16 + ", altered_from=" + targetSHA16 + "; advisory only)]\n" + targetSynthesisText
@@ -428,6 +309,16 @@ func runBlade(args []string) error {
 	}
 	if diffText != "" {
 		cleanBrief += "\n\n[Slim Git Diff]\n```diff\n" + diffText + "\n```"
+	}
+	// Single-source-of-truth invariant: verify the exact embedded target body inside the
+	// final model prompt still matches targetSHA16; any mismatch downgrades to unsealed critique.
+	if targetSHA16 != "" {
+		recomputedVisSHA, _ := sealCaliberASynthesis("bus-verdict", binding.EmbeddedBody)
+		targetVisibleSHA16 = recomputedVisSHA
+		if binding.EmbeddedBody == "" || !strings.Contains(cleanBrief, binding.EmbeddedBody) || recomputedVisSHA != targetSHA16 {
+			targetBound = false
+			targetRedactedAltered = true
+		}
 	}
 	sysPrompt := "【扩展终审专席规范 · 按需唤起 · 实事求是严禁盲从】仅基于提供的精炼上下文直击核心，避免无差别全仓扫描或重复执行耗时全量测试；对方案中的安全漏洞、过度设计或关键缺陷必须直言指出。\n" +
 		map[string]string{

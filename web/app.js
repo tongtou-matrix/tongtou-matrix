@@ -82,7 +82,9 @@ async function start() {
   applyTheme(savedTheme);
   localize(find('locale'), 'aria-label', ['切换语言', 'Switch language']);
   find('locale').onclick = () => {
-    setLanguage(t('en', 'zh-CN'));
+    const next = t('en', 'zh-CN');
+    try { localStorage.setItem('tongtou_locale_v1', next); } catch {}
+    setLanguage(next);
     wb?.refreshModels();
   };
 
@@ -284,7 +286,10 @@ async function start() {
 
   const initialThreads = threadsResp.threads || [];
   renderThreadList(initialThreads, activeThreadId, openThread, deleteThread);
-  setLanguage(snapResp.locale || 'zh-CN');
+  let savedLocale = '';
+  try { savedLocale = localStorage.getItem('tongtou_locale_v1') || ''; } catch {}
+  const browserLocale = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+  setLanguage(savedLocale || snapResp.locale || browserLocale);
   wb.refreshModels();
 
   if (!isExplicitNewTab && initialThreads.length > 0) {

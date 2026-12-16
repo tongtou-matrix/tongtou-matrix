@@ -355,7 +355,7 @@ func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message
 		if reprobe.Status != seatStatusHasDraft && reprobe.Status != seatStatusReadyIdle {
 			return fmt.Errorf("ERR_PRE_ENTER_ABORT: pane %s transitioned to %s (%s) before Enter; aborted without Enter", pinnedPane, reprobe.Status, reprobe.Detail)
 		}
-		if !screenMatchesStagedInput(reprobe.ScreenText, expectedInput, exactCmd, reprobe.PaneWidth) {
+		if !screenMatchesStagedInput(reprobe.ScreenText, expectedInput, exactCmd) {
 			return fmt.Errorf("ERR_DRAFT_OWNERSHIP_MISMATCH: pane %s prompt does not match staged input (status=%s); aborted without Enter", pinnedPane, reprobe.Status)
 		}
 		return nil

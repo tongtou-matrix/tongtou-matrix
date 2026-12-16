@@ -185,7 +185,7 @@ func TestCodexR5B03WidthVerifiedSoftWrapAndSingleIndentationRule(t *testing.T) {
 		t.Fatalf("all R5 B03 negative counterexamples must write 0 bus records, got %d", len(recs))
 	}
 
-	// 2. Positive controls: exact indented YAML, genuine 40-col full-width soft wrap (44 chars), and CJK right-edge wrap (39 cells on 40-col).
+	// 2. Positive controls: exact indented YAML, tmux -J joined 40-col full-width soft wrap, and CJK right-edge wrap.
 	posCases := []struct {
 		name, msg, afterCap, meta string
 	}{
@@ -196,15 +196,15 @@ func TestCodexR5B03WidthVerifiedSoftWrapAndSingleIndentationRule(t *testing.T) {
 			meta:     "%23|401|codex|" + sid + "|deputy_b|" + sdir + "|40",
 		},
 		{
-			name:     "genuine_40col_full_width_soft_wrap",
+			name:     "genuine_40col_full_width_soft_wrap_tmux_j",
 			msg:      "abcdefghijklmnopqrstuvwxyz0123456789abcd1234",
-			afterCap: "Codex\n› abcdefghijklmnopqrstuvwxyz0123456789ab\ncd1234\n" + sep40 + "\nctx 1k",
+			afterCap: "Codex\n› abcdefghijklmnopqrstuvwxyz0123456789abcd1234\n" + sep40 + "\nctx 1k",
 			meta:     "%23|401|codex|" + sid + "|deputy_b|" + sdir,
 		},
 		{
-			name:     "genuine_40col_cjk_edge_soft_wrap",
+			name:     "genuine_40col_cjk_edge_soft_wrap_tmux_j",
 			msg:      "abcdefghijklmnopqrstuvwxyz0123456789a测试",
-			afterCap: "Codex\n› abcdefghijklmnopqrstuvwxyz0123456789a\n测试\n───\nctx 1k",
+			afterCap: "Codex\n› abcdefghijklmnopqrstuvwxyz0123456789a测试\n───\nctx 1k",
 			meta:     "%23|401|codex|" + sid + "|deputy_b|" + sdir + "|40",
 		},
 	}

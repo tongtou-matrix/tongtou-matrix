@@ -162,14 +162,14 @@ func TestCodexR4B03HardNewlineAndIndentationPreservation(t *testing.T) {
 		t.Fatalf("all 4 B03 counterexamples must write 0 bus records, got %d", len(recs))
 	}
 
-	// Positive controls: exact Python/YAML indentation, blank line, and width-verified soft-wrap PASS.
+	// Positive controls: exact Python/YAML indentation, blank line, and tmux -J joined soft-wrap PASS.
 	posCases := []struct {
 		name, msg, afterCap string
 	}{
 		{"python_exact_raw", "if ok:\n    print(1)\nprint(2)", "Codex\n› if ok:\n    print(1)\nprint(2)\n───\nctx 1k"},
 		{"yaml_exact_indent", "items:\n  value: 1", "Codex\n› items:\n  value: 1\n───\nctx 1k"},
 		{"blank_line_exact", "line 1\n\nline 2", "Codex\n› line 1\n\nline 2\n───\nctx 1k"},
-		{"true_soft_wrap", "abcdefghijklmnopqrstuvwxyz0123456789", "Codex\n› abcdefghijklmnopqrst\nuvwxyz0123456789\n" + strings.Repeat("─", 22) + "\nctx 1k"},
+		{"true_soft_wrap_tmux_j", "abcdefghijklmnopqrstuvwxyz0123456789", "Codex\n› abcdefghijklmnopqrstuvwxyz0123456789\n" + strings.Repeat("─", 22) + "\nctx 1k"},
 	}
 	for _, tc := range posCases {
 		caps, enters := 0, 0

@@ -281,10 +281,10 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 		t.Fatalf("aborted sends must write 0 bus records, got %d", len(recs))
 	}
 
-	// 3. Positive controls: exact multiline + width-verified soft-wrapped >24-char message with chrome pass and write bus records.
+	// 3. Positive controls: exact multiline + tmux -J joined >24-char message with chrome pass and write bus records.
 	for i, tc := range []struct{ role, cli, msg, afterCap string }{
 		{"deputy_b", "codex", "核对\n只看 A", "Codex\n› 核对\n只看 A\n───\n  gpt-6.3-astra high · ? for shortcuts"},
-		{"deputy_a", "grok", "123456789012345678901234-A", "Grok 4.7\n> 123456789012345678\n901234-A\nctx 2k"},
+		{"deputy_a", "grok", "123456789012345678901234-A", "Grok 4.7\n> 123456789012345678901234-A\nctx 2k"},
 	} {
 		caps, enters := 0, 0
 		r := func(_ string, args ...string) (string, error) {

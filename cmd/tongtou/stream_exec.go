@@ -27,28 +27,23 @@ type seatUsage struct {
 }
 
 func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
-	// Never let a final cumulative multi-tool `result` summary (e.g. 2,786k summed
-	// across 25 tool calls) overwrite a real per-step context-window reading.
-	if u.IsAggregate && *tokens > 0 {
+	// Never write a cumulative multi-tool `result` summary (e.g. 2,786k summed
+	// across 25 tool calls) into current context-window telemetry.
+	if u.IsAggregate {
 		return
 	}
 	if tot, ok := safeSumTokens(u.InputTokens, u.OutputTokens); ok && tot > 0 {
-		if u.IsAggregate {
-			*tokens = max(*tokens, tot)
-		} else {
-			*tokens = tot
-		}
+		*tokens = tot
 	}
 	if u.HasCached {
 		*cached = u.CachedTokens
 		*hasCached = true
 	} else if u.CachedTokens > 0 {
-		if u.IsAggregate {
-			*cached = max(*cached, u.CachedTokens)
-		} else {
-			*cached = u.CachedTokens
-		}
+		*cached = u.CachedTokens
 		*hasCached = true
+	} else {
+		*cached = 0
+		*hasCached = false
 	}
 }
 

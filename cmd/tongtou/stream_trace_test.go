@@ -441,16 +441,29 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 }
 
 func TestAggregateResultUsageDoesNotOverwritePerStepContext(t *testing.T) {
+	// CTX-01: Aggregate-only result when tokens==0 must leave context unknown (0), never 2,786k.
+	var zTok, zCached int
+	var zHasCached bool
+	applySeatUsage(&zTok, &zCached, &zHasCached, seatUsage{InputTokens: 2780000, OutputTokens: 6000, CachedTokens: 2500000, HasCached: true, IsAggregate: true})
+	if zTok != 0 || zCached != 0 || zHasCached {
+		t.Fatalf("aggregate-only usage must stay 0/false, got %d/%d/%v", zTok, zCached, zHasCached)
+	}
+
 	var tokens, cached int
 	var hasCached bool
 	// Real per-step context window reading (~110k)
 	applySeatUsage(&tokens, &cached, &hasCached, seatUsage{InputTokens: 108000, OutputTokens: 2000, CachedTokens: 90000, HasCached: true})
-	if tokens != 110000 || cached != 90000 {
-		t.Fatalf("expected per-step 110000/90000, got %d/%d", tokens, cached)
+	if tokens != 110000 || cached != 90000 || !hasCached {
+		t.Fatalf("expected per-step 110000/90000/true, got %d/%d/%v", tokens, cached, hasCached)
 	}
 	// Cumulative multi-tool final `result` summary (2,786k) MUST NOT overwrite real context window!
 	applySeatUsage(&tokens, &cached, &hasCached, seatUsage{InputTokens: 2780000, OutputTokens: 6000, CachedTokens: 2500000, HasCached: true, IsAggregate: true})
-	if tokens != 110000 || cached != 90000 {
-		t.Fatalf("aggregate result overwrote per-step context: got %d/%d, want 110000/90000", tokens, cached)
+	if tokens != 110000 || cached != 90000 || !hasCached {
+		t.Fatalf("aggregate result overwrote per-step context: got %d/%d/%v", tokens, cached, hasCached)
+	}
+	// CTX-02: Local session backfill without cache fields must clear stale cached count & flag.
+	applySeatUsage(&tokens, &cached, &hasCached, seatUsage{InputTokens: 50000})
+	if tokens != 50000 || cached != 0 || hasCached {
+		t.Fatalf("local backfill must clear stale cache: got %d/%d/%v", tokens, cached, hasCached)
 	}
 }

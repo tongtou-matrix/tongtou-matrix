@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
@@ -117,6 +118,9 @@ func effectiveSeatProvider(m studioModel, selectedModel string) string {
 	if strings.HasPrefix(mdl, "claude") || mdl == "sonnet" || mdl == "opus" || mdl == "haiku" {
 		return "anthropic"
 	}
+	if m.Custom || m.VendorFamily != "" {
+		return adapter.InferVendorFamily(adapter.ProviderSpec{ID: m.Name, VendorFamily: m.VendorFamily}, selectedModel)
+	}
 	return m.Provider
 }
 
@@ -175,6 +179,11 @@ func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string
 		seenProv[revProv] = true
 	}
 	if distinctAll {
+		for _, st := range seats {
+			if byRoute[st.Route].Custom {
+				return "custom_gateway_independent"
+			}
+		}
 		return "cross_vendor_independent"
 	}
 	return "assisted_review"

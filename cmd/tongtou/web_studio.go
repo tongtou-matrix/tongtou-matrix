@@ -27,6 +27,7 @@ type studioState struct {
 	runMu            sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
 	stateDir         string
 	workspace        string
+	registry         *adapter.Registry
 	creds            map[string]sessionCred
 	usage            map[string]providerRuntimeUsage
 	vault            keyVaultBackend
@@ -74,6 +75,7 @@ func newStudioState(worktree, stateDir string) *studioState {
 		busySeats:        make(map[string]string),
 		busyWorktrees:    make(map[string]string),
 	}
+	st.initRegistry()
 	st.loadThreadsFromDisk()
 	return st
 }
@@ -207,7 +209,7 @@ func (s *studioState) lookupKey(preset adapter.OpenAICompatPreset) (key, source,
 }
 
 func (s *studioState) setKey(name, apiKey, model string, persistKeychain bool) error {
-	if _, ok := lookupStudioHTTPPreset(name); !ok {
+	if !s.hasProvider(name) {
 		return errors.New("unknown provider preset")
 	}
 	apiKey = strings.TrimSpace(apiKey)
@@ -268,6 +270,7 @@ func (s *studioState) clearKey(name string) {
 }
 
 func (a *webApp) registerStudio(mux *http.ServeMux) {
+	a.registerProviders(mux)
 	mux.HandleFunc("GET /api/v1/models", a.serveModels)
 	mux.HandleFunc("GET /api/v1/lineup", a.serveLineup)
 	mux.HandleFunc("POST /api/v1/seat/swap", a.serveSeatSwap)

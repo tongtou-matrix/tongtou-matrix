@@ -63,6 +63,15 @@ type ConfigProjectionV1 struct {
 	WebListenPort               int    `json:"-"`
 }
 
+// ProviderEgressMeta records non-sensitive outbound provider routing metadata in v2 evidence packs.
+// Secrets and sensitive headers are never stored here.
+type ProviderEgressMeta struct {
+	Seat            string `json:"seat,omitempty"`
+	Protocol        string `json:"protocol"`
+	DestinationHost string `json:"destination_host"`
+	ProviderTrust   string `json:"provider_trust"`
+}
+
 // EvidenceManifestV2 is the strict schema_ver="v2" manifest carrying signed raw facts.
 type EvidenceManifestV2 struct {
 	SchemaVer               string                      `json:"schema_ver"`
@@ -94,6 +103,7 @@ type EvidenceManifestV2 struct {
 	RollbackSHA256          string                      `json:"rollback_sha256"`
 	SummarySHA256           string                      `json:"summary_sha256"`
 	Artifacts               []Artifact                  `json:"artifacts"`
+	ProviderEgress          []ProviderEgressMeta        `json:"provider_egress,omitempty"`
 	ManifestContentSHA256   string                      `json:"manifest_content_sha256"`
 	Signature               string                      `json:"signature,omitempty"`
 }
@@ -119,6 +129,7 @@ type PackInputV2 struct {
 	Rollback                any
 	Summary                 string
 	Attachments             map[string][]byte
+	ProviderEgress          []ProviderEgressMeta
 	PinnedOfficialPubKey    []byte
 	ManifestSigningKey      []byte
 }

@@ -321,7 +321,7 @@ func filteredCLIEnv(cliName string) []string {
 		eq := strings.IndexByte(kv, '=')
 		if eq > 0 {
 			k := strings.ToUpper(kv[:eq])
-			if blocked[k] || isHostTerminalSessionEnv(k) {
+			if blocked[k] || isHostTerminalSessionEnv(k) || (strings.HasPrefix(k, "TONGTOU_") && (strings.HasSuffix(k, "_API_KEY") || strings.HasSuffix(k, "_CODING_KEY"))) {
 				continue
 			}
 		}

@@ -413,17 +413,17 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 
 	// Configured Subscriptions & APIs: live balance (DeepSeek/Kimi) + HTTP rate-limit headers + session tokens
 	for _, m := range a.studio.models() {
-		if m.Group != "subscription" && m.Group != "api" {
+		if m.Group != "subscription" && m.Group != "api" && m.Group != "custom" {
 			continue
 		}
 		if !m.Ready {
 			continue
 		}
-		p, ok := lookupStudioHTTPPreset(m.Name)
+		spec, ok := a.studio.lookupSpec(m.Name)
 		if !ok {
 			continue
 		}
-		key, _, _ := a.studio.lookupKey(p)
+		key, _, _ := a.studio.lookupSpecKey(spec)
 		a.studio.mu.RLock()
 		u := a.studio.usage[m.Name]
 		a.studio.mu.RUnlock()

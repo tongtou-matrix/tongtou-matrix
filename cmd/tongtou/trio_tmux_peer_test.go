@@ -90,6 +90,25 @@ func TestLeadPeerPromptStaysPureSystemOnly(t *testing.T) {
 	}
 }
 
+// buildFakeCatBinary compiles a tiny stdin-to-stdout helper instead of symlinking
+// /bin/cat directly, because multicall coreutils (e.g. Ubuntu 26.04 uutils or
+// BusyBox) reject unknown argv[0] names such as "codex" or "claude".
+func buildFakeCatBinary(t *testing.T, dir string) string {
+	t.Helper()
+	src := filepath.Join(dir, "fakecat.go")
+	bin := filepath.Join(dir, "fakecat")
+	const code = "package main\n\nimport (\n\t\"io\"\n\t\"os\"\n)\n\nfunc main() { _, _ = io.Copy(os.Stdout, os.Stdin) }\n"
+	if err := os.WriteFile(src, []byte(code), 0600); err != nil {
+		t.Fatalf("write fakecat source: %v", err)
+	}
+	cmd := exec.Command("go", "build", "-o", bin, src)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fakecat helper: %v (%s)", err, out)
+	}
+	return bin
+}
+
 func TestRealTmuxSingleSession3PaneVerifyAndSend(t *testing.T) {
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
@@ -112,11 +131,12 @@ func TestRealTmuxSingleSession3PaneVerifyAndSend(t *testing.T) {
 	t.Setenv("TONGTOU_BUS_SESSION", sid)
 	t.Setenv("TONGTOU_SEAT", "lead")
 
-	// Create CLI-named symlinks to /bin/cat wrapped to print an idle ready prompt before exec.
+	// Create CLI-named symlinks to a tiny cat helper wrapped to print an idle ready prompt before exec.
 	binDir := t.TempDir()
+	fakeCat := buildFakeCatBinary(t, binDir)
 	fakeCmd := func(name string) string {
 		p := filepath.Join(binDir, name)
-		if err := os.Symlink("/bin/cat", p); err != nil {
+		if err := os.Symlink(fakeCat, p); err != nil {
 			t.Fatalf("symlink %s: %v", name, err)
 		}
 		return "/bin/sh -c " + shellSingleQuote("printf '"+name+" ready\\n> '; exec "+shellSingleQuote(p))

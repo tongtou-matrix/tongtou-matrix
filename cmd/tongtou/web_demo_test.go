@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -167,5 +168,31 @@ func TestWebDemoBuildFailureRestoresPin(t *testing.T) {
 	defer demoPinMu.Unlock()
 	if evidence.PinnedTrustAnchorPath != oldPath || evidence.PinnedTrustAnchorSHA256 != oldSHA {
 		t.Fatal("temporary trust anchor survived failed build")
+	}
+}
+
+func TestWebDemoFallsBackFromWritableTmpDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ancestor permission checks are Unix-only")
+	}
+	writable := filepath.Join(testStateDir(t), "public-tmp")
+	if err := os.Mkdir(writable, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(writable, 0777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	home := testStateDir(t)
+	t.Setenv("TMPDIR", writable)
+	t.Setenv("HOME", home)
+	res, err := runDemoExperiment(true)
+	if err != nil {
+		t.Fatalf("runDemoExperiment with sticky world-writable TMPDIR: %v", err)
+	}
+	if res.Verified {
+		t.Fatal("expected tampered demo pack to be rejected")
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary demo dir leaked in HOME: %v, %v", entries, err)
 	}
 }

@@ -43,8 +43,25 @@ func runWebTamper(tamper bool) (any, error) {
 	return runDemoExperiment(tamper)
 }
 
+// demoTempDir chooses a temporary directory with safe ancestor permissions so
+// offline demo works out of the box on Linux where default /tmp is 1777.
+// It honors an already-private TMPDIR (matching macOS and test overrides) and
+// falls back to the user's home directory, mirroring transcriptDemo.
+func demoTempDir() (string, error) {
+	if raw := os.TempDir(); raw != "" {
+		if resolved, err := filepath.EvalSymlinks(raw); err == nil && privateDirectory(resolved) == nil {
+			return os.MkdirTemp(resolved, "tongtou-demo-*")
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(home, ".tongtou-demo-*")
+}
+
 func runDemoExperiment(tamper bool) (result demoExperiment, err error) {
-	root, err := os.MkdirTemp("", "tongtou-demo-*")
+	root, err := demoTempDir()
 	if err != nil {
 		return result, fmt.Errorf("create temporary demo: %w", err)
 	}

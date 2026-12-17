@@ -38,7 +38,7 @@ type catalogRoute struct {
 func readRates(dir string) map[string]*routeRate {
 	path := filepath.Join(dir, "rates.json")
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 64<<10 {
+	if err != nil || !info.Mode().IsRegular() || !isSafeFilePerm(info, 0022) || info.Size() > 64<<10 {
 		return nil
 	}
 	f, err := os.Open(path)

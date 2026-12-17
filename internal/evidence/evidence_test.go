@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -125,9 +126,10 @@ func TestV0111_EvidenceVerifyRejectsTamperSymlinkAndSecret(t *testing.T) {
 	}
 	path3 := packFixture(t, root, "link-1", nil)
 	if err := os.Symlink(summary, filepath.Join(path3, "escape.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifyPack(path3); err == nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+	} else if _, err := VerifyPack(path3); err == nil {
 		t.Fatal("symlink accepted")
 	}
 	path4 := packFixture(t, root, "hardlink-1", nil)

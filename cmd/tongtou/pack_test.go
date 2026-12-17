@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -51,8 +52,9 @@ func packFixture(t *testing.T) packResult {
 		r.AnchorSHA256 != digestHex(packRead(t, r.Anchor)) || r.KeyTier != localPackTier || r.OfficialPass {
 		t.Fatalf("invalid pack result: %+v", r)
 	}
-	quoted := "'" + root + "/Alice'\\''s files $HOME/"
-	want := "tongtou verify --dir " + quoted + "evidence/release-1' --anchor " + quoted + "trust-anchor.json' --anchor-sha256 " + r.AnchorSHA256
+	sep := string(filepath.Separator)
+	quoted := "'" + root + sep + "Alice'\\''s files $HOME" + sep
+	want := "tongtou verify --dir " + quoted + "evidence" + sep + "release-1' --anchor " + quoted + "trust-anchor.json' --anchor-sha256 " + r.AnchorSHA256
 	if r.VerifyCommand != want {
 		t.Fatalf("copyable command: %q, want %q", r.VerifyCommand, want)
 	}
@@ -215,6 +217,9 @@ func TestPackRejectsUnsafeInputs(t *testing.T) {
 	link, repo := filepath.Join(root, "link"), filepath.Join(root, "repo")
 	packWrite(t, file, []byte("sample"))
 	if err := os.Symlink(file, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable without Developer Mode: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0700); err != nil {

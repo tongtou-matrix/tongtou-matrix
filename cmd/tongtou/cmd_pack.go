@@ -178,7 +178,7 @@ func preparePackOutput(output string) (string, error) {
 			}
 			continue
 		}
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		if err != nil || !info.IsDir() || !isSafeFilePerm(info, 0022) {
 			return "", errors.New("--out requires real directories without group or world write access")
 		}
 	}

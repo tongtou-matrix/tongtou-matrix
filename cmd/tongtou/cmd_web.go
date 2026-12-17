@@ -312,6 +312,8 @@ func openWorkbench(link string) {
 		opener = "/usr/bin/open"
 	case "linux":
 		opener = "xdg-open"
+	case "windows":
+		opener = "explorer.exe"
 	default:
 		return
 	}
@@ -334,7 +336,7 @@ func loadOrSaveWebToken(stateDir, fallback string) string {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return fallback
 		}
-		if info.Mode().Perm()&0077 == 0 {
+		if isSafeFilePerm(info, 0077) {
 			if raw, err := os.ReadFile(p); err == nil {
 				tok := strings.TrimSpace(string(raw))
 				if len(tok) == 64 && hexDigest.MatchString(tok) {
@@ -398,7 +400,7 @@ func runWeb(args []string) error {
 	if err != nil {
 		return err
 	}
-	app.studio.EnableOSKeychain(macOSKeychainVault{})
+	app.studio.EnableOSKeychain(defaultKeyVault(app.state.dir))
 	app.token = loadOrSaveWebToken(app.state.dir, app.token)
 	listener, err := net.Listen("tcp", cleanAddr)
 	if err != nil && !addrExplicit {

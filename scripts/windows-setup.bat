@@ -58,6 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "  $sc.TargetPath = $env:TONGTOU_START_BAT;" ^
     "  $sc.WorkingDirectory = Split-Path -Parent $env:TONGTOU_START_BAT;" ^
     "  $sc.Description = 'Start Tongtou Matrix Workbench';" ^
+    "  $sc.WindowStyle = 7;" ^
     "  $sc.Save();" ^
     "  Write-Host ('[Tongtou] Created Desktop shortcut: ' + $lnk)" ^
     "}"

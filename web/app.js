@@ -103,7 +103,7 @@ async function start() {
       : { path: '', is_git: false, files: [] }),
     api('/threads').catch(() => ({ threads: [] })),
     api('/history').catch(() => ({ packs: [], audit: { count: 0, valid: true } })),
-    api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.4.0' }))
+    api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.7.0' }))
   ]);
 
   let activeThreadId = '';
@@ -207,7 +207,7 @@ async function start() {
   find('open-guide').onclick = () => ctx.drawer.open('guide');
   updateRailBadges();
 
-  find('version').textContent = snapResp.version || '0.4.0';
+  find('version').textContent = snapResp.version || '0.7.0';
 
   wb = createWorkbench(ctx);
   if (ctx.workspace?.unavailable) {

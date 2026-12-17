@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem in Tongtou Matrix.
+body:
+  - type: markdown
+    attributes:
+      value: "For vulnerabilities, follow [SECURITY.md](https://github.com/tongtou-matrix/tongtou-matrix/blob/HEAD/SECURITY.md). Do not include credentials, private transcripts, or capability-token URLs."
+  - type: input
+    id: version
+    attributes:
+      label: Version and platform
+      description: Include tongtou --version, OS, and architecture.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give a minimal example with synthetic data.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Remove secrets and personal paths before posting.

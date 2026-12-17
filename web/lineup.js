@@ -119,6 +119,13 @@ export function createLineupController(ctx, hooks) {
         el('div', 'lineup-charter-head',
           el('strong', '', [ch.position_zh + ' — ' + ch.title_zh, ch.position_en + ' — ' + ch.title_en]),
           el('span', 'duty-model-tag', `${m?.label || cur.route} (${toolTag})`)),
+        el('div', 'row wrap xs',
+          el('span', '', [
+            `当前：${cur.model || m?.label || cur.route} · ${cur.effort || '默认'}`,
+            `Current: ${cur.model || m?.label || cur.route} · ${cur.effort || 'default'}`]),
+          el('span', 'muted', [
+            `推荐：${ch.default_model} · ${ch.default_effort || '默认'}`,
+            `Recommended: ${ch.default_model} · ${ch.default_effort || 'default'}`])),
         el('p', 'xs', flagship ? [ch.default_duty_zh, ch.default_duty_en] : [ch.universal_duty_zh, ch.universal_duty_en])
       );
     });

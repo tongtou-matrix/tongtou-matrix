@@ -62,16 +62,24 @@ func TestLeadPeerPromptStaysPureSystemOnly(t *testing.T) {
 			t.Fatalf("%s/%s missing %q in spec.System: %q", tc.locale, tc.route, tc.wantIn, spec.System)
 		}
 
-		// Cold Turn 1 CLI prompt includes spec.System; warm Turn 2 resume sends pure user text only.
+		// Cold turns include system context; resumed turns retain only the permission marker and user text.
 		cold := buildCLIFullPrompt(spec)
 		if !strings.Contains(cold, tc.wantIn) || !strings.Contains(cold, origPrompt) {
 			t.Fatalf("cold CLI prompt missing system or user text: %q", cold)
 		}
 		warmSpec := spec
 		warmSpec.SessionID = "sess-warm-123456"
-		warm := buildCLIFullPrompt(warmSpec)
-		if warm != origPrompt {
-			t.Fatalf("warm CLI resume prompt should be pure user text, got %q", warm)
+		for _, permission := range []struct{ mode, marker string }{
+			{"workspace", "[Workspace Writable] "},
+			{"read-only", "[Read-Only Turn] "},
+			{"read_only", "[Read-Only Turn] "},
+			{"", "[Read-Only Turn] "},
+		} {
+			warmSpec.Permission = permission.mode
+			warm := buildCLIFullPrompt(warmSpec)
+			if want := permission.marker + origPrompt; warm != want {
+				t.Fatalf("warm CLI resume must preserve permission without replaying system context: got %q, want %q", warm, want)
+			}
 		}
 		if strings.HasPrefix(tc.route, "api:") {
 			stripped := stripNativeToolHint(spec.System)

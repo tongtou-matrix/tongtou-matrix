@@ -294,7 +294,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 		"Shift+Tab:mode 这是正文",
 		"Claude Sonnet 4.6 请帮我审查",
 		"Gemini 4 Neon 请帮我看看",
-		"~/Desktop/projects2",
+		"~/work",
 		"high",
 		"●",
 		"ctx 1k · ",
@@ -314,7 +314,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 		"● | ctx 12% | Codex 5h 已用 12% · 周 45% | 3×建议/new",
 		"Grok 4.7 (medium) · always-approve",
 		"Grok Build 1.0.112",
-		"gpt-6.3-astra high · ~/Desktop/projects2/TongtouMatrix/tongtou-matrix",
+		"gpt-6.3-astra high · ~/work/demo-repo",
 		"gpt-5.4 high · 95% left · ~/work/repo",
 		"Gemini 4 Neon · high",
 		"← for agents · ? for shortcuts",
@@ -433,7 +433,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 		"ctx 1k",
 		"● | ctx 11% | G5h 已用4.4% G周 已用78% | C5h 已用0% C周 已用65%",
 		"Grok 4.7 (medium) · always-approve",
-		"gpt-6.3-astra high · ~/Desktop/projects2/TongtouMatrix/tongtou-matrix",
+		"gpt-6.3-astra high · ~/work/demo-repo",
 	}
 	for _, ft := range posFooters {
 		firstCap := "Codex\n› \n───\n" + ft

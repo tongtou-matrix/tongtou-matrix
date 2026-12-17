@@ -2,3 +2,6 @@
 /dist/
 .DS_Store
 coverage.out
+
+# Local runtime state
+/data/

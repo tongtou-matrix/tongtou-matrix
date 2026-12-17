@@ -101,8 +101,8 @@ func readAGYLocalQuota() (agyInfo *routeQuotaInfo, agyClaudeInfo *routeQuotaInfo
 		}
 		var snap struct {
 			Quota map[string]struct {
-				RemainingFraction float64 `json:"remaining_fraction"`
-				ResetInSeconds    int64   `json:"reset_in_seconds"`
+				RemainingFraction *float64 `json:"remaining_fraction"`
+				ResetInSeconds    int64    `json:"reset_in_seconds"`
 			} `json:"quota"`
 		}
 		if json.Unmarshal([]byte(ln), &snap) != nil || len(snap.Quota) == 0 {
@@ -110,10 +110,10 @@ func readAGYLocalQuota() (agyInfo *routeQuotaInfo, agyClaudeInfo *routeQuotaInfo
 		}
 		usedPct := func(key string) (int, string, bool) {
 			b, ok := snap.Quota[key]
-			if !ok {
+			if !ok || b.RemainingFraction == nil || *b.RemainingFraction < 0 || *b.RemainingFraction > 1 {
 				return 0, "", false
 			}
-			u := int(math.Round((1.0 - b.RemainingFraction) * 100))
+			u := int(math.Round((1.0 - *b.RemainingFraction) * 100))
 			u = max(0, min(100, u))
 			return u, formatResetCountdown(b.ResetInSeconds), true
 		}
@@ -122,17 +122,39 @@ func readAGYLocalQuota() (agyInfo *routeQuotaInfo, agyClaudeInfo *routeQuotaInfo
 		c5, c5Rst, okC5 := usedPct("3p-5h")
 		cw, cwRst, okCW := usedPct("3p-weekly")
 
-		if okG5 || okGW {
-			zh := fmt.Sprintf("G5h 已用 %d%% · G周 %d%%", g5, gw)
-			en := fmt.Sprintf("G5h %d%% · GWk %d%%", g5, gw)
-			if okCW {
-				zh += fmt.Sprintf(" | C周 %d%%", cw)
-				en += fmt.Sprintf(" | CWk %d%%", cw)
+		pctText := func(pct int, available bool) (string, string) {
+			if !available {
+				return "未知", "unknown"
 			}
-			detZH := fmt.Sprintf("AGY 实时四桶额度：Gemini 5h 已用 %d%% (%s重置) · Gemini 周 已用 %d%% (%s重置) · 内置 Claude 5h 已用 %d%% · 内置 Claude 周 已用 %d%% (%s重置)",
-				g5, g5Rst, gw, gwRst, c5, cw, cwRst)
-			detEN := fmt.Sprintf("AGY 4-Bucket Quota: Gemini 5h %d%% (resets %s) · Gemini Wk %d%% (resets %s) · Built-in Claude 5h %d%% · Claude Wk %d%% (resets %s)",
-				g5, g5Rst, gw, gwRst, c5, cw, cwRst)
+			text := fmt.Sprintf("%d%%", pct)
+			return text, text
+		}
+		resetText := func(reset string) (string, string) {
+			if reset == "" {
+				return "", ""
+			}
+			return " (" + reset + "重置)", " (resets " + reset + ")"
+		}
+		g5ZH, g5EN := pctText(g5, okG5)
+		gwZH, gwEN := pctText(gw, okGW)
+		c5ZH, c5EN := pctText(c5, okC5)
+		cwZH, cwEN := pctText(cw, okCW)
+		g5RZH, g5REN := resetText(g5Rst)
+		gwRZH, gwREN := resetText(gwRst)
+		c5RZH, c5REN := resetText(c5Rst)
+		cwRZH, cwREN := resetText(cwRst)
+
+		if okG5 || okGW {
+			zh := fmt.Sprintf("G5h 已用 %s · G周 %s", g5ZH, gwZH)
+			en := fmt.Sprintf("G5h %s · GWk %s", g5EN, gwEN)
+			if okCW {
+				zh += fmt.Sprintf(" | C周 %s", cwZH)
+				en += fmt.Sprintf(" | CWk %s", cwEN)
+			}
+			detZH := fmt.Sprintf("AGY 实时四桶额度：Gemini 5h 已用 %s%s · Gemini 周 已用 %s%s · 内置 Claude 5h 已用 %s%s · 内置 Claude 周 已用 %s%s",
+				g5ZH, g5RZH, gwZH, gwRZH, c5ZH, c5RZH, cwZH, cwRZH)
+			detEN := fmt.Sprintf("AGY 4-Bucket Quota: Gemini 5h %s%s · Gemini Wk %s%s · Built-in Claude 5h %s%s · Claude Wk %s%s",
+				g5EN, g5REN, gwEN, gwREN, c5EN, c5REN, cwEN, cwREN)
 			agyInfo = &routeQuotaInfo{
 				Route: "cli:agy", BadgeZH: zh, BadgeEN: en,
 				DetailZH: detZH, DetailEN: detEN,
@@ -140,10 +162,10 @@ func readAGYLocalQuota() (agyInfo *routeQuotaInfo, agyClaudeInfo *routeQuotaInfo
 			}
 		}
 		if okC5 || okCW {
-			zh := fmt.Sprintf("C5h 已用 %d%% · C周 %d%%", c5, cw)
-			en := fmt.Sprintf("C5h %d%% · CWk %d%%", c5, cw)
-			detZH := fmt.Sprintf("AGY 内置 Claude 专席额度：5h窗口 已用 %d%% (%s) · 周额度 已用 %d%% (%s重置)", c5, c5Rst, cw, cwRst)
-			detEN := fmt.Sprintf("AGY Built-in Claude Quota: 5h %d%% (%s) · Weekly %d%% (resets %s)", c5, c5Rst, cw, cwRst)
+			zh := fmt.Sprintf("C5h 已用 %s · C周 %s", c5ZH, cwZH)
+			en := fmt.Sprintf("C5h %s · CWk %s", c5EN, cwEN)
+			detZH := fmt.Sprintf("AGY 内置 Claude 专席额度：5h窗口 已用 %s%s · 周额度 已用 %s%s", c5ZH, c5RZH, cwZH, cwRZH)
+			detEN := fmt.Sprintf("AGY Built-in Claude Quota: 5h %s%s · Weekly %s%s", c5EN, c5REN, cwEN, cwREN)
 			agyClaudeInfo = &routeQuotaInfo{
 				Route: "cli:agy-claude", BadgeZH: zh, BadgeEN: en,
 				DetailZH: detZH, DetailEN: detEN,

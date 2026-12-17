@@ -1,0 +1,35 @@
+name: Model adapter request
+description: Request or report compatibility with an official model provider or CLI.
+body:
+  - type: markdown
+    attributes:
+      value: "Use public documentation and synthetic examples. For security issues, follow [SECURITY.md](https://github.com/tongtou-matrix/tongtou-matrix/blob/HEAD/SECURITY.md)."
+  - type: input
+    id: provider
+    attributes:
+      label: Provider, model, and CLI version
+    validations:
+      required: true
+  - type: input
+    id: documentation
+    attributes:
+      label: Official documentation URL
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      options:
+        - Official CLI subscription
+        - Official API
+        - Local model
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Requested behavior or compatibility issue
+      description: Include the Tongtou Matrix version and a minimal example; omit credentials.
+    validations:
+      required: true

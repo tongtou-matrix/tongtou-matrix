@@ -56,6 +56,10 @@ func TestBladeDryRunRoutingAndSeparation(t *testing.T) {
 }
 
 func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
+	// Model an older installed release independently of the build version.
+	originalVersion := Version
+	Version = "0.6.6"
+	t.Cleanup(func() { Version = originalVersion })
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script dummy binary uses POSIX sh")
 	}

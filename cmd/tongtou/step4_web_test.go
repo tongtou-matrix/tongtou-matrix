@@ -251,8 +251,8 @@ func TestStep4ClosureS406AndS403WebWiring(t *testing.T) {
 	if !strings.Contains(srJS, "verdict_label") || !strings.Contains(srJS, "ev.vote_status") {
 		t.Fatalf("web/stream_runner.js must wire verdict_label and ev.vote_status")
 	}
-	pcJS := readAsset("web/pane_card.js")
+	pcJS := readAsset("web/pane_metrics.js")
 	if !strings.Contains(pcJS, "opts.verdictLabel") {
-		t.Fatalf("web/pane_card.js must render server verdictLabel in renderVoteStrip")
+		t.Fatalf("web/pane_metrics.js must render server verdictLabel in renderVoteStrip")
 	}
 }

@@ -15,8 +15,12 @@
 </p>
 
 <p align="center">
-  <img src="web/hero.jpg" alt="Tongtou Matrix 一窗三屏工作台" width="100%" />
+  <a href="docs/media/workbench-zh.mp4">
+    <img src="docs/media/workbench-zh.png" alt="Tongtou Matrix 一窗三屏工作台" width="100%" />
+  </a>
 </p>
+
+<p align="center"><a href="docs/media/workbench-zh.mp4">观看中文界面演示</a></p>
 
 ---
 

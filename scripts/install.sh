@@ -49,4 +49,7 @@ mkdir -p "${INSTALL_DIR}"
 install -m 0755 "${TMP_DIR}/tongtou" "${INSTALL_DIR}/tongtou"
 
 echo "Installed: ${INSTALL_DIR}/tongtou ($("${INSTALL_DIR}/tongtou" --version))"
+if [[ ":${PATH}:" != *":${INSTALL_DIR}:"* ]]; then
+  echo "Add to your shell profile: export PATH=\"${INSTALL_DIR}:\$PATH\""
+fi
 echo "Quick start: tongtou web --open   |   tongtou trio   |   tongtou update"

@@ -15,8 +15,12 @@
 </p>
 
 <p align="center">
-  <img src="web/hero.jpg" alt="Tongtou Matrix 1-Window 3-Pane Workbench" width="100%" />
+  <a href="docs/media/workbench-en.mp4">
+    <img src="docs/media/workbench-en.png" alt="Tongtou Matrix 1-Window 3-Pane Workbench" width="100%" />
+  </a>
 </p>
+
+<p align="center"><a href="docs/media/workbench-en.mp4">Watch the English walkthrough</a></p>
 
 ---
 

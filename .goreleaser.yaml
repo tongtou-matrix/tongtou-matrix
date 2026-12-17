@@ -15,6 +15,7 @@ builds:
     goos:
       - darwin
       - linux
+      - windows
     goarch:
       - arm64
       - amd64
@@ -29,7 +30,10 @@ archives:
       - tongtou
     formats:
       - tar.gz
-    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    name_template: '{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}'
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     files:
       - LICENSE
       - NOTICE
@@ -37,7 +41,7 @@ archives:
       - README.zh-CN.md
 
 checksum:
-  name_template: checksums.txt
+  name_template: SHA256SUMS
 
 homebrew_casks:
   - name: tongtou

@@ -13,10 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -306,20 +304,9 @@ func openWorkbench(link string) {
 	if strings.EqualFold(os.Getenv("CI"), "true") || !interactiveTerminal(os.Stdin) || !interactiveTerminal(os.Stdout) {
 		return
 	}
-	var opener string
-	switch runtime.GOOS {
-	case "darwin":
-		opener = "/usr/bin/open"
-	case "linux":
-		opener = "xdg-open"
-	case "windows":
-		opener = "explorer.exe"
-	default:
-		return
-	}
 	// Do not pass the URL through a shell or include the token in diagnostics.
 	go func() {
-		if err := exec.Command(opener, link).Run(); err != nil {
+		if err := openBrowserURL(link); err != nil {
 			fmt.Fprintln(os.Stderr, "Open the printed URL manually.")
 		}
 	}()

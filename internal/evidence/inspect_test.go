@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -70,17 +71,20 @@ func TestV0112_EvidenceListInspectAndRollbackCheckReadOnly(t *testing.T) {
 		t.Fatalf("missing: %+v %v", check, err)
 	}
 	if err := os.Symlink(root, filepath.Join(target, "escape")); err != nil {
-		t.Fatal(err)
-	}
-	unsafePack, _, err := BuildPack(PackInput{StateDir: root, PackID: "unsafe", RouteMode: "fast",
-		ReviewSourceKind: SourceNone, ReviewOutcome: OutcomeSingleSeat,
-		Summary: "objective: unsafe\n", Rollback: map[string]any{"entries": []RollbackEntry{{Path: "escape/item.txt", SHA256: entry.SHA256}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	check, err = CheckRollback(unsafePack, target)
-	if err != nil || check.ExitCode != 3 || check.SafeToApply || check.Entries[0].Status != "UNSAFE_PATH" {
-		t.Fatalf("escape: %+v %v", check, err)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+	} else {
+		unsafePack, _, err := BuildPack(PackInput{StateDir: root, PackID: "unsafe", RouteMode: "fast",
+			ReviewSourceKind: SourceNone, ReviewOutcome: OutcomeSingleSeat,
+			Summary: "objective: unsafe\n", Rollback: map[string]any{"entries": []RollbackEntry{{Path: "escape/item.txt", SHA256: entry.SHA256}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check, err = CheckRollback(unsafePack, target)
+		if err != nil || check.ExitCode != 3 || check.SafeToApply || check.Entries[0].Status != "UNSAFE_PATH" {
+			t.Fatalf("escape: %+v %v", check, err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(pack, "summary.md"), []byte("tampered"), 0600); err != nil {
 		t.Fatal(err)

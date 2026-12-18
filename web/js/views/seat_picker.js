@@ -64,34 +64,18 @@ export function openSeatModelPicker(anchor, store, seat, { onSelect, onManage })
   }
 
   const box = el('div', 'stack-xs');
-  box.append(el('div', 'picker-section-title', ['切换渠道', 'Switch provider']));
-
-  for (const m of list) {
-    const active = m.route === seat.route;
-    const btn = el('button', 'picker-item' + (active ? ' is-active' : ''),
-      el('div', 'min-zero',
-        el('div', 'picker-item-name truncate', m.label),
-        el('div', 'picker-item-sub mono truncate', m.active_model || m.default_model || '')),
-      active ? icon('check', 'icon-sm') : null);
-    btn.type = 'button';
-    btn.onclick = () => {
-      const def = defaultVariantFor(m);
-      closeOverlay();
-      onSelect({ route: m.route, model: def.model, effort: def.effort });
-    };
-    box.append(btn);
-  }
-
   const variants = Array.isArray(curModelObj?.variants) ? curModelObj.variants : [];
   const choices = Array.isArray(curModelObj?.model_choices) ? curModelObj.model_choices : [];
   const variantItems = variants.length
     ? variants.map(v => ({ id: v.id, label: v.label || v.id, efforts: v.efforts || [], defaultEffort: v.default_effort || '' }))
     : choices.filter(Boolean).map(c => ({ id: c, label: c, efforts: [], defaultEffort: '' }));
 
-  if (variantItems.length > 1) {
-    box.append(el('div', 'menu-sep'), el('div', 'picker-section-title', ['模型版本', 'Model']));
+  let hasSection = false;
+  if (variantItems.length > 0) {
+    hasSection = true;
+    box.append(el('div', 'picker-section-title', ['模型', 'Model']));
     for (const v of variantItems.slice(0, 14)) {
-      const active = v.id === seat.model;
+      const active = v.id === seat.model || (variantItems.length === 1 && !seat.model);
       const btn = el('button', 'picker-item' + (active ? ' is-active' : ''),
         el('span', 'picker-item-name mono truncate', v.label),
         active ? icon('check', 'icon-sm') : null);
@@ -106,7 +90,9 @@ export function openSeatModelPicker(anchor, store, seat, { onSelect, onManage })
 
   const curVariant = variantItems.find(v => v.id === seat.model) || variantItems[0];
   if (curVariant?.efforts?.length > 1) {
-    box.append(el('div', 'menu-sep'), el('div', 'picker-section-title', ['思考深度', 'Reasoning effort']));
+    if (hasSection) box.append(el('div', 'menu-sep'));
+    hasSection = true;
+    box.append(el('div', 'picker-section-title', ['思考等级', 'Reasoning effort']));
     for (const ef of curVariant.efforts) {
       const active = ef.id === seat.effort;
       const btn = el('button', 'picker-item' + (active ? ' is-active' : ''),
@@ -116,6 +102,27 @@ export function openSeatModelPicker(anchor, store, seat, { onSelect, onManage })
       btn.onclick = () => {
         closeOverlay();
         onSelect({ route: seat.route, model: seat.model, effort: ef.id });
+      };
+      box.append(btn);
+    }
+  }
+
+  if (list.length > 1) {
+    if (hasSection) box.append(el('div', 'menu-sep'));
+    hasSection = true;
+    box.append(el('div', 'picker-section-title', ['切换订阅 / 渠道', 'Switch provider']));
+    for (const m of list) {
+      const active = m.route === seat.route;
+      const btn = el('button', 'picker-item' + (active ? ' is-active' : ''),
+        el('div', 'min-zero',
+          el('div', 'picker-item-name truncate', m.label),
+          el('div', 'picker-item-sub mono truncate', m.active_model || m.default_model || '')),
+        active ? icon('check', 'icon-sm') : null);
+      btn.type = 'button';
+      btn.onclick = () => {
+        const def = defaultVariantFor(m);
+        closeOverlay();
+        onSelect({ route: m.route, model: def.model, effort: def.effort });
       };
       box.append(btn);
     }

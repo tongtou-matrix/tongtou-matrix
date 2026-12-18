@@ -83,7 +83,8 @@ async function boot() {
 
   grid = createWorkspaceGrid(store, {
     streamCtrl,
-    onOpenModels: () => drawers.open('models')
+    onOpenModels: () => drawers.open('models'),
+    onOpenWorkspace: () => drawers.open('workspace')
   });
 
   const shell = el('div', 'shell',
@@ -96,7 +97,7 @@ async function boot() {
   store.on('prefs', () => { sidebar.syncMeta(); toolbar.sync(); grid.syncAll(); });
   store.on('theme', () => sidebar.syncMeta());
   store.on('locale', () => { sidebar.syncMeta(); sidebar.renderThreads(); toolbar.sync(); grid.syncAll(); });
-  store.on('workspace', () => toolbar.sync());
+  store.on('workspace', () => { toolbar.sync(); grid.syncAll(); });
   store.on('autonomous', () => toolbar.sync());
   store.on('busy', () => { toolbar.sync(); grid.syncAll(); });
   store.on('quotas', () => grid.syncAll());

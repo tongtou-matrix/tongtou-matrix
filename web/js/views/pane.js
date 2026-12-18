@@ -21,7 +21,7 @@ const QUICK_PROMPTS = [
   }
 ];
 
-export function createPaneView(store, seat, { streamCtrl, onOpenModels, onClose }) {
+export function createPaneView(store, seat, { streamCtrl, onOpenModels, onOpenWorkspace, onClose }) {
   const role = seat.role;
   const isLead = role === 'lead';
   let histIdx = -1;
@@ -63,7 +63,6 @@ export function createPaneView(store, seat, { streamCtrl, onOpenModels, onClose 
     el('div', 'pane-head-left',
       el('span', `role-dot role-${role}`),
       el('span', 'pane-role-name', roleLabel(role)),
-      modelBtn,
       timerEl),
     el('div', 'row-xs', zoomBtn, clearBtn, closeBtn));
 
@@ -78,11 +77,11 @@ export function createPaneView(store, seat, { streamCtrl, onOpenModels, onClose 
 
   const autoResize = () => {
     input.style.height = 'auto';
-    input.style.height = Math.min(180, Math.max(26, input.scrollHeight)) + 'px';
+    input.style.height = Math.min(140, Math.max(24, input.scrollHeight)) + 'px';
   };
   input.addEventListener('input', autoResize);
 
-  const quotaEl = el('span', 'pane-quota-pill truncate');
+  const formatTokens = n => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   const sendModeSel = isLead ? el('select', 'send-mode-select',
     Object.assign(el('option', '', ['仅主对话', 'Primary only']), { value: 'primary' }),
     Object.assign(el('option', '', ['并发盲审', 'Parallel blind']), { value: 'blind' }),
@@ -101,13 +100,51 @@ export function createPaneView(store, seat, { streamCtrl, onOpenModels, onClose 
   stopBtn.hidden = true;
   stopBtn.onclick = () => streamCtrl.stopSeat(role);
 
+  const wsText = isLead ? el('span', 'truncate') : null;
+  const wsBtn = isLead ? Object.assign(
+    el('button', 'composer-meta-btn', icon('folder', 'icon-sm'), wsText),
+    { type: 'button', onclick: () => onOpenWorkspace?.() }
+  ) : null;
+  if (wsBtn) localize(wsBtn, 'title', ['点击切换项目目录', 'Click to switch project folder']);
+
+  const ctxSep = isLead ? el('span', 'composer-meta-sep', '·') : null;
+  const ringNS = 'http://www.w3.org/2000/svg';
+  const ringCirc = 2 * Math.PI * 5.8;
+  const ringSvg = document.createElementNS(ringNS, 'svg');
+  ringSvg.setAttribute('viewBox', '0 0 16 16');
+  ringSvg.setAttribute('class', 'ctx-ring');
+  ringSvg.setAttribute('aria-hidden', 'true');
+  const ringTrack = document.createElementNS(ringNS, 'circle');
+  ringTrack.setAttribute('cx', '8');
+  ringTrack.setAttribute('cy', '8');
+  ringTrack.setAttribute('r', '5.8');
+  ringTrack.setAttribute('class', 'ctx-ring-track');
+  const ringFill = document.createElementNS(ringNS, 'circle');
+  ringFill.setAttribute('cx', '8');
+  ringFill.setAttribute('cy', '8');
+  ringFill.setAttribute('r', '5.8');
+  ringFill.setAttribute('class', 'ctx-ring-fill');
+  ringFill.setAttribute('stroke-dasharray', ringCirc.toFixed(2));
+  ringFill.setAttribute('stroke-dashoffset', ringCirc.toFixed(2));
+  ringSvg.append(ringTrack, ringFill);
+  const ctxText = el('span', 'ctx-text');
+  const ctxEl = el('span', 'pane-quota-pill truncate', ringSvg, ctxText);
+  const setRingPct = pct => {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    ringFill.setAttribute('stroke-dashoffset', (ringCirc * (1 - clamped / 100)).toFixed(2));
+  };
+
+  const composerBelow = el('div', 'composer-below',
+    el('div', 'composer-below-left', modelBtn),
+    el('div', 'composer-below-right', wsBtn, ctxSep, ctxEl));
+
   const composerWrap = el('div', 'pane-composer-wrap',
     el('div', 'composer-box',
       attachRow,
-      input,
-      el('div', 'composer-bar',
-        el('div', 'composer-meta', quotaEl),
-        el('div', 'row-xs', sendModeSel, stopBtn, sendBtn))));
+      el('div', 'composer-row',
+        input,
+        el('div', 'composer-actions', sendModeSel, stopBtn, sendBtn))),
+    composerBelow);
 
   const renderAttachments = () => {
     const files = store.state.attachments[role] || [];
@@ -318,16 +355,51 @@ export function createPaneView(store, seat, { streamCtrl, onOpenModels, onClose 
       ? ['输入消息，@ 引用文件…', 'Message, or type @ for files…']
       : [`单独发给${t(...roleLabel(role))}…`, `Message ${t(...roleLabel(role))}…`]);
 
+    if (wsText) {
+      const ws = store.state.workspace;
+      const name = ws?.name || (ws?.path ? ws.path.split(/[\\/]/).filter(Boolean).pop() : '');
+      wsText.textContent = name || t('未选项目', 'No project');
+    }
+
     const q = store.state.quotas?.[cur.route];
-    if (q) {
-      quotaEl.textContent = t(q.badge_zh || '', q.badge_en || '');
-      const pct = q.used_pct_max || 0;
-      quotaEl.className = 'pane-quota-pill truncate' + (pct >= 85 ? ' is-bad' : (pct >= 60 ? ' is-warn' : ''));
-    } else if (isLead && store.state.lifecycle?.lead_pct > 0) {
-      quotaEl.textContent = `ctx ${store.state.lifecycle.lead_pct}%`;
-      quotaEl.className = 'pane-quota-pill truncate' + (store.state.lifecycle.lead_pct >= 55 ? ' is-warn' : '');
+    const lc = store.state.lifecycle;
+    if (isLead) {
+      const pct = typeof lc?.lead_pct === 'number' ? lc.lead_pct : 0;
+      const toks = typeof lc?.lead_tokens === 'number' ? lc.lead_tokens : 0;
+      setRingPct(pct);
+      ctxText.textContent = toks > 0
+        ? (pct > 0 ? `${formatTokens(toks)} (${pct}%)` : formatTokens(toks))
+        : `${pct}%`;
+      ctxEl.className = 'pane-quota-pill truncate' + (pct >= 80 ? ' is-bad' : (pct >= 55 ? ' is-warn' : ''));
+      const qTip = q ? t(q.detail_zh || q.badge_zh || '', q.detail_en || q.badge_en || '') : '';
+      const baseTip = toks > 0
+        ? t(`当前上下文：${formatTokens(toks)} (${pct}%)`, `Context: ${formatTokens(toks)} (${pct}%)`)
+        : t(`当前上下文：${pct}%`, `Context: ${pct}%`);
+      ctxEl.title = qTip ? `${baseTip} · ${qTip}` : baseTip;
     } else {
-      quotaEl.textContent = '';
+      let lastToks = 0;
+      const turns = store.state.activeThread?.turns || [];
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const st = (turns[i].seats || []).find(s => s.role === role);
+        if (st && st.tokens > 0) { lastToks = st.tokens; break; }
+      }
+      if (lastToks > 0) {
+        setRingPct(0);
+        ctxText.textContent = formatTokens(lastToks);
+        ctxEl.className = 'pane-quota-pill truncate';
+        ctxEl.title = t(`最近一轮上下文：${formatTokens(lastToks)} tokens`, `Last turn: ${formatTokens(lastToks)} tokens`);
+      } else if (q) {
+        const pct = q.used_pct_max || 0;
+        setRingPct(pct);
+        ctxText.textContent = t(q.badge_zh || '', q.badge_en || '');
+        ctxEl.className = 'pane-quota-pill truncate' + (pct >= 85 ? ' is-bad' : (pct >= 60 ? ' is-warn' : ''));
+        ctxEl.title = t(q.detail_zh || q.badge_zh || '', q.detail_en || q.badge_en || '');
+      } else {
+        setRingPct(0);
+        ctxText.textContent = '0%';
+        ctxEl.className = 'pane-quota-pill truncate';
+        ctxEl.title = t('当前上下文：0%', 'Context: 0%');
+      }
     }
   }
 

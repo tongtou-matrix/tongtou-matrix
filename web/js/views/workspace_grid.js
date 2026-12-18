@@ -2,7 +2,7 @@ import { el, icon } from '../dom.js';
 import { createPaneView } from './pane.js';
 import { openAddReviewerPicker } from './seat_picker.js';
 
-export function createWorkspaceGrid(store, { streamCtrl, onOpenModels }) {
+export function createWorkspaceGrid(store, { streamCtrl, onOpenModels, onOpenWorkspace }) {
   const stage = el('main', 'workspace-stage');
   const panes = new Map(); // role -> paneView
 
@@ -45,6 +45,7 @@ export function createWorkspaceGrid(store, { streamCtrl, onOpenModels }) {
     const pv = createPaneView(store, seat, {
       streamCtrl,
       onOpenModels,
+      onOpenWorkspace,
       onClose: role => store.removeSeat(role)
     });
     panes.set(seat.role, pv);

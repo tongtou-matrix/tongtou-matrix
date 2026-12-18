@@ -1,3 +1,5 @@
+import { t } from '../i18n.js';
+
 export const ROLE_SLOTS = ['lead', 'deputy_a', 'deputy_b', 'blade'];
 
 export function nextAvailableRole(activeSeats) {
@@ -72,13 +74,26 @@ export function shortModelDisplay(modelObj, seat) {
   const base = (modelObj?.label || seat?.route || '').replace(/\s*\([^)]*\)\s*/g, '').trim();
   const mdl = seat?.model || '';
   const eff = seat?.effort || '';
+  const variants = Array.isArray(modelObj?.variants) ? modelObj.variants : [];
+  const variant = variants.find(v => v.id === mdl) || (mdl ? null : (variants.find(v => v.default) || variants[0]));
+
   const parts = [];
-  if (mdl && mdl !== 'offline' && !base.toLowerCase().includes(mdl.toLowerCase())) {
+  if (variant?.label) {
+    parts.push(variant.label);
+  } else if (mdl && mdl !== 'offline' && !base.toLowerCase().includes(mdl.toLowerCase())) {
     parts.push(mdl);
   } else {
     parts.push(base || mdl || 'Unconfigured');
   }
-  if (eff) parts.push(eff);
+
+  if (eff) {
+    const effObj = (variant?.efforts || []).find(e => e.id === eff);
+    if (effObj) {
+      parts.push(t(effObj.label_zh || effObj.id, effObj.label_en || effObj.id));
+    } else {
+      parts.push(eff);
+    }
+  }
   return parts.join(' · ');
 }
 

@@ -153,8 +153,8 @@ export function openPopover(anchor, contentNode, { align = 'left' } = {}) {
     const r = anchor.getBoundingClientRect();
     const pr = pop.getBoundingClientRect();
     let top = r.bottom + 6;
-    if (top + pr.height > window.innerHeight - 12 && r.top - pr.height - 6 > 12) {
-      top = r.top - pr.height - 6;
+    if (top + pr.height > window.innerHeight - 12) {
+      top = Math.max(12, r.top - pr.height - 6);
     }
     let left = align === 'right' ? r.right - pr.width : r.left;
     left = Math.max(8, Math.min(left, window.innerWidth - pr.width - 8));

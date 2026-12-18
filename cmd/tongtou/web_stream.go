@@ -247,13 +247,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	flagshipTrio := isDefaultFlagshipTrio(in.Seats)
 	mode := in.Mode
 	if mode == "" {
-		if len(in.Seats) == 1 {
-			mode = "solo"
-		} else if len(in.Seats) == 4 {
-			mode = "quad"
-		} else {
-			mode = "trio"
-		}
+		mode = deriveModeFromSeatCount(len(in.Seats))
 	}
 	locale := in.Locale
 	if locale == "" {

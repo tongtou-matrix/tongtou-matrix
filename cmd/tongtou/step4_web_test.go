@@ -122,9 +122,9 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 	}
 
 	// 7. Embedded autonomous.js is served
-	jsRes := autonomousHTTPReq(app, http.MethodGet, "/autonomous.js", "", "")
-	if jsRes.Code != http.StatusOK || !bytes.Contains(jsRes.Body.Bytes(), []byte("autonomous-toggle-btn")) {
-		t.Fatalf("expected embedded /autonomous.js, got code=%d", jsRes.Code)
+	jsRes := autonomousHTTPReq(app, http.MethodGet, "/js/views/autonomous.js", "", "")
+	if jsRes.Code != http.StatusOK || !bytes.Contains(jsRes.Body.Bytes(), []byte("createAutonomousController")) {
+		t.Fatalf("expected embedded /js/views/autonomous.js, got code=%d", jsRes.Code)
 	}
 }
 
@@ -236,23 +236,19 @@ func TestStep4ClosureS406AndS403WebWiring(t *testing.T) {
 		}
 		return string(raw)
 	}
-	autoJS := readAsset("web/autonomous.js")
+	autoJS := readAsset("web/js/views/autonomous.js")
 	if !strings.Contains(autoJS, "tongtou.tab_worktree") || strings.Contains(autoJS, "tongtou.tab.worktree") {
-		t.Fatalf("web/autonomous.js must use tongtou.tab_worktree (underscore)")
+		t.Fatalf("web/js/views/autonomous.js must use tongtou.tab_worktree (underscore)")
 	}
 	if !strings.Contains(autoJS, "reqSeq") || !strings.Contains(autoJS, "tongtou:worktree-changed") {
-		t.Fatalf("web/autonomous.js missing reqSeq or worktree-changed listener")
+		t.Fatalf("web/js/views/autonomous.js missing reqSeq or worktree-changed listener")
 	}
-	appJS := readAsset("web/app.js")
-	if !strings.Contains(appJS, "tongtou:worktree-changed") {
-		t.Fatalf("web/app.js must dispatch tongtou:worktree-changed on workspace change")
+	storeJS := readAsset("web/js/store.js")
+	if !strings.Contains(storeJS, "tongtou:worktree-changed") {
+		t.Fatalf("web/js/store.js must dispatch tongtou:worktree-changed on workspace change")
 	}
-	srJS := readAsset("web/stream_runner.js")
-	if !strings.Contains(srJS, "verdict_label") || !strings.Contains(srJS, "ev.vote_status") {
-		t.Fatalf("web/stream_runner.js must wire verdict_label and ev.vote_status")
-	}
-	pcJS := readAsset("web/pane_metrics.js")
-	if !strings.Contains(pcJS, "opts.verdictLabel") {
-		t.Fatalf("web/pane_metrics.js must render server verdictLabel in renderVoteStrip")
+	streamJS := readAsset("web/js/views/stream.js")
+	if !strings.Contains(streamJS, "verdict_label") || !strings.Contains(streamJS, "ev.vote_status") || !strings.Contains(streamJS, "opts.verdictLabel") {
+		t.Fatalf("web/js/views/stream.js must wire verdict_label, ev.vote_status, and opts.verdictLabel")
 	}
 }

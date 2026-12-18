@@ -42,6 +42,9 @@ func cloneStudioThread(th *studioThread) *studioThread {
 	}
 	cp := *th
 	cp.CLISessions = maps.Clone(th.CLISessions)
+	if th.ActiveSeats != nil {
+		cp.ActiveSeats = append([]streamSeatReq(nil), th.ActiveSeats...)
+	}
 	cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
 	cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
 	cp.ClearSeq = maps.Clone(th.ClearSeq)

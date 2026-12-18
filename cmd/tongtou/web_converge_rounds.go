@@ -215,6 +215,35 @@ func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []thre
 	return b.String()
 }
 
+func convergenceVerdictLabelForSeats(locale string, leadAdopted bool, draftSeats []threadSeatTurn, votes []seatVoteRecord) string {
+	expected := make(map[string]bool)
+	for _, st := range draftSeats {
+		if st.Role != "" && st.Role != "lead" {
+			expected[st.Role] = true
+		}
+	}
+	if len(expected) == 0 || !leadAdopted {
+		return formatConvergenceVerdictLabel(locale, false, false, false)
+	}
+	accepted := make(map[string]bool)
+	for _, v := range votes {
+		if expected[v.Role] && strings.EqualFold(strings.TrimSpace(v.Verdict), "ACCEPT") && v.Blockers == 0 {
+			accepted[v.Role] = true
+		}
+	}
+	if len(accepted) != len(expected) {
+		return formatConvergenceVerdictLabel(locale, false, false, false)
+	}
+	n := len(expected)
+	if n == 2 && expected["deputy_a"] && expected["deputy_b"] {
+		return formatConvergenceVerdictLabel(locale, true, true, true)
+	}
+	if locale == "zh-CN" {
+		return fmt.Sprintf("主写采纳 + %d 席复核", n)
+	}
+	return fmt.Sprintf("Lead Adopted + %d-Seat Review", n)
+}
+
 func convergenceVerdictLabelFromVotes(locale string, leadAdopted bool, votes []seatVoteRecord) string {
 	var deputyAOK, deputyBOK bool
 	for _, v := range votes {

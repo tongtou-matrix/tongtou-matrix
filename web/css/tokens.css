@@ -1,0 +1,119 @@
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Light (default) */
+  --bg: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --bg-sidebar: #f4f4f5;
+  --bg-hover: #eaecef;
+  --bg-active: #e4e4e7;
+  --bg-code: #f4f4f5;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+
+  --text: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: rgba(79, 70, 229, 0.09);
+  --accent-fg: #ffffff;
+
+  --good: #15803d;
+  --good-soft: #dcfce7;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --bad: #b91c1c;
+  --bad-soft: #fee2e2;
+
+  --role-lead: #4f46e5;
+  --role-deputy-a: #0891b2;
+  --role-deputy-b: #059669;
+  --role-blade: #d97706;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.14);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --sidebar-w: 240px;
+  --toolbar-h: 48px;
+  --pane-head-h: 42px;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0c0c0e;
+  --bg-surface: #131316;
+  --bg-subtle: #1a1a1f;
+  --bg-sidebar: #101013;
+  --bg-hover: #222228;
+  --bg-active: #2a2a32;
+  --bg-code: #0e0e12;
+  --border: #24242b;
+  --border-strong: #353540;
+
+  --text: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-fg: #ffffff;
+
+  --good: #4ade80;
+  --good-soft: rgba(74, 222, 128, 0.12);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.13);
+  --bad: #f87171;
+  --bad-soft: rgba(248, 113, 113, 0.14);
+
+  --role-lead: #818cf8;
+  --role-deputy-a: #22d3ee;
+  --role-deputy-b: #34d399;
+  --role-blade: #fbbf24;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.6);
+}
+
+:root[data-theme="morandi"] {
+  --bg: #f1eee8;
+  --bg-surface: #faf8f4;
+  --bg-subtle: #e9e5dc;
+  --bg-sidebar: #e7e3da;
+  --bg-hover: #dfd9ce;
+  --bg-active: #d5cec2;
+  --bg-code: #ede9e0;
+  --border: #dad4c8;
+  --border-strong: #c7c0b2;
+
+  --text: #262420;
+  --text-secondary: #5c574e;
+  --text-muted: #7c766b;
+
+  --accent: #4a6375;
+  --accent-hover: #3c5160;
+  --accent-soft: rgba(74, 99, 117, 0.12);
+  --accent-fg: #ffffff;
+
+  --good: #3c6e47;
+  --good-soft: rgba(60, 110, 71, 0.12);
+  --warn: #9a6720;
+  --warn-soft: rgba(154, 103, 32, 0.13);
+  --bad: #9e3f3f;
+  --bad-soft: rgba(158, 63, 63, 0.13);
+
+  --role-lead: #4a6375;
+  --role-deputy-a: #5a7d7c;
+  --role-deputy-b: #5c7a52;
+  --role-blade: #9a6720;
+}

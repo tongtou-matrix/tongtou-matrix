@@ -275,8 +275,15 @@ func staticWorkbench() http.Handler {
 	static := http.FileServer(http.FS(web.Assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg":
-		case "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/connect_custom.js", "/markdown.js", "/drawers.js", "/palette.js":
+		case "/", "/index.html", "/logo.jpg":
+		case "/css/tokens.css", "/css/base.css", "/css/onboarding.css", "/css/layout.css", "/css/pane.css", "/css/markdown.css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		case "/js/main.js", "/js/store.js", "/js/api.js", "/js/i18n.js", "/js/dom.js", "/js/markdown.js",
+			"/js/utils/seats.js", "/js/utils/files.js", "/js/utils/export.js",
+			"/js/views/onboarding.js", "/js/views/provider_card.js", "/js/views/custom_provider.js",
+			"/js/views/sidebar.js", "/js/views/toolbar.js", "/js/views/workspace_grid.js",
+			"/js/views/pane.js", "/js/views/seat_picker.js", "/js/views/stream.js",
+			"/js/views/autonomous.js", "/js/views/drawers.js", "/js/views/palette.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)

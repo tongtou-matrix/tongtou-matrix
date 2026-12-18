@@ -143,5 +143,12 @@
   "evidence.freshness.stale": "Stale",
   "evidence.freshness.unknown": "Unknown",
   "evidence.official_pass.true": "Official check passed",
-  "evidence.official_pass.false": "Not officially verified"
+  "evidence.official_pass.false": "Not officially verified",
+  "provider.custom.title": "Custom API / URL Providers",
+  "provider.custom.add": "Add Custom API",
+  "provider.custom.test": "Test & Fetch Models",
+  "provider.trust.official": "Official",
+  "provider.trust.custom_remote": "Custom (Remote)",
+  "provider.trust.custom_local": "Local",
+  "provider.gateway.badge": "Custom Gateway"
 }

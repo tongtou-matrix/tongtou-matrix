@@ -114,7 +114,9 @@ export function createLineupController(ctx, hooks) {
       const m = ctx.models.find(x => x.route === cur.route);
       const toolTag = m?.has_local_tools
         ? t('本机 CLI · 受控读写', 'Local CLI · Controlled R/W')
-        : t('云端只读审查 API', 'Cloud Read-Only Advisory API');
+        : (m?.custom
+          ? (m.trust === 'custom_local' ? t('本地自定义 API', 'Local Custom API') : t('自定义网关 API', 'Custom Gateway API'))
+          : t('云端只读审查 API', 'Cloud Read-Only Advisory API'));
       return el('div', 'lineup-charter-item',
         el('div', 'lineup-charter-head',
           el('strong', '', [ch.position_zh + ' — ' + ch.title_zh, ch.position_en + ' — ' + ch.title_en]),

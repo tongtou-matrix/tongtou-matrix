@@ -2246,3 +2246,26 @@ html, body {
 .pane-activity-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-activity-elapsed { flex-shrink: 0; opacity: 0.78; }
 @keyframes activityPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* Custom API provider badges & form */
+.trust-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.trust-pill.is-official { background: var(--good-bg, #e6f4ea); color: var(--good, #137333); }
+.trust-pill.is-custom-remote { background: var(--warn-bg, #fef7e0); color: var(--warn, #b06000); }
+.trust-pill.is-custom-local { background: var(--surface-2, #f1f3f4); color: var(--text-muted, #5f6368); }
+.model-combo-wrap { display: inline-flex; }
+.model-combo { min-width: 190px; }
+.custom-provider-form .form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 12px;
+}
+.template-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.template-chip { font-size: 11px; padding: 2px 8px; }

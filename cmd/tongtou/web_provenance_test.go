@@ -32,13 +32,13 @@ func assertPreview(t *testing.T, in provenanceRequest, want string) {
 }
 
 func TestProvenancePreview(t *testing.T) {
-	codex := provenanceSeat{"codex", "openai", "official_cli"}
-	gpt := provenanceSeat{"openai", "openai", "official_api"}
-	agy := provenanceSeat{"agy", "google", "official_cli"}
-	gemini := provenanceSeat{"gemini", "google", "official_api"}
-	grok := provenanceSeat{"grok", "xai", "official_cli"}
-	custom := provenanceSeat{"some-private-name", "anthropic", "custom"}
-	local := provenanceSeat{"ollama", "ollama", "local"}
+	codex := provenanceSeat{Name: "codex", Provider: "openai", RouteType: "official_cli"}
+	gpt := provenanceSeat{Name: "openai", Provider: "openai", RouteType: "official_api"}
+	agy := provenanceSeat{Name: "agy", Provider: "google", RouteType: "official_cli"}
+	gemini := provenanceSeat{Name: "gemini", Provider: "google", RouteType: "official_api"}
+	grok := provenanceSeat{Name: "grok", Provider: "xai", RouteType: "official_cli"}
+	custom := provenanceSeat{Name: "some-private-name", Provider: "anthropic", RouteType: "custom"}
+	local := provenanceSeat{Name: "ollama", Provider: "ollama", RouteType: "local"}
 	for _, tc := range []struct {
 		name    string
 		author  provenanceSeat
@@ -63,7 +63,7 @@ func TestProvenancePreview(t *testing.T) {
 		{"conflict after custom", codex, []provenanceSeat{custom, gpt}, nil, "self_review_blocked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertPreview(t, provenanceRequest{"multi", tc.author, tc.reviews, tc.blade}, tc.want)
+			assertPreview(t, provenanceRequest{Mode: "multi", Author: tc.author, Reviewers: tc.reviews, FourthBlade: tc.blade}, tc.want)
 		})
 	}
 	assertPreview(t, provenanceRequest{Mode: "solo", Author: custom}, "solo_draft")
@@ -84,44 +84,44 @@ func TestProvenancePreviewJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPreview(t, in, "self_review_blocked")
-	in.FourthBlade = &provenanceSeat{"claude", "anthropic", "official_cli"}
+	in.FourthBlade = &provenanceSeat{Name: "claude", Provider: "anthropic", RouteType: "official_cli"}
 	assertPreview(t, in, "cross_vendor_eligible")
 }
 
 func TestProvenanceCatalog(t *testing.T) {
 	for _, p := range adapter.OpenAICompatPresets() {
-		seat := provenanceSeat{p.Name, p.Provider, "official_api"}
+		seat := provenanceSeat{Name: p.Name, Provider: p.Provider, RouteType: "official_api"}
 		if seat.official() == p.LocalLoopback {
 			t.Errorf("unexpected official API classification for %s", p.Name)
 		}
 	}
-	codex := provenanceSeat{"codex", "openai", "official_cli"}
-	grok := provenanceSeat{"grok", "xai", "official_api"}
+	codex := provenanceSeat{Name: "codex", Provider: "openai", RouteType: "official_cli"}
+	grok := provenanceSeat{Name: "grok", Provider: "xai", RouteType: "official_api"}
 	for _, seat := range []provenanceSeat{
-		{"codex", "google", "official_cli"},
-		{"gemini", "anthropic", "official_api"},
-		{"some-private-name", "anthropic", "official_cli"},
-		{"some-private-name", "anthropic", "official_api"},
-		{"claude", "anthropic", "official_api"},
-		{"qwen", "qwen", "official_cli"},
-		{"ollama", "ollama", "official_api"},
-		{"gemini", "google", "custom"},
-		{"gemini", "google", "local"},
+		{Name: "codex", Provider: "google", RouteType: "official_cli"},
+		{Name: "gemini", Provider: "anthropic", RouteType: "official_api"},
+		{Name: "some-private-name", Provider: "anthropic", RouteType: "official_cli"},
+		{Name: "some-private-name", Provider: "anthropic", RouteType: "official_api"},
+		{Name: "claude", Provider: "anthropic", RouteType: "official_api"},
+		{Name: "qwen", Provider: "qwen", RouteType: "official_cli"},
+		{Name: "ollama", Provider: "ollama", RouteType: "official_api"},
+		{Name: "gemini", Provider: "google", RouteType: "custom"},
+		{Name: "gemini", Provider: "google", RouteType: "local"},
 	} {
-		assertPreview(t, provenanceRequest{"multi", codex, []provenanceSeat{seat, grok}, nil}, "unverified_route")
-		assertPreview(t, provenanceRequest{"multi", seat, []provenanceSeat{codex, grok}, nil}, "unverified_route")
+		assertPreview(t, provenanceRequest{Mode: "multi", Author: codex, Reviewers: []provenanceSeat{seat, grok}}, "unverified_route")
+		assertPreview(t, provenanceRequest{Mode: "multi", Author: seat, Reviewers: []provenanceSeat{codex, grok}}, "unverified_route")
 	}
 }
 
 func TestProvenanceInvalidInputs(t *testing.T) {
-	seat := provenanceSeat{"codex", "openai", "official_cli"}
-	bad := provenanceSeat{"codex", "openai", "some-private-name"}
+	seat := provenanceSeat{Name: "codex", Provider: "openai", RouteType: "official_cli"}
+	bad := provenanceSeat{Name: "codex", Provider: "openai", RouteType: "some-private-name"}
 	for _, in := range []provenanceRequest{
 		{Mode: "unsupported", Author: seat},
 		{Mode: "multi"},
 		{Mode: "multi", Author: bad},
-		{Mode: "multi", Author: seat, Reviewers: []provenanceSeat{{" ", "xai", "official_cli"}}},
-		{Mode: "multi", Author: seat, Reviewers: []provenanceSeat{{"grok", "", "official_cli"}}},
+		{Mode: "multi", Author: seat, Reviewers: []provenanceSeat{{Name: " ", Provider: "xai", RouteType: "official_cli"}}},
+		{Mode: "multi", Author: seat, Reviewers: []provenanceSeat{{Name: "grok", Provider: "", RouteType: "official_cli"}}},
 		{Mode: "multi", Author: seat, Reviewers: []provenanceSeat{seat, seat, seat}},
 		{Mode: "multi", Author: seat, FourthBlade: &bad},
 	} {

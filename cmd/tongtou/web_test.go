@@ -100,7 +100,7 @@ func TestWebStaticAndEventStream(t *testing.T) {
 		"/", "/index.html", "/app.css", "/app.css?v=0.7.0", "/logo.jpg", "/hero.jpg",
 		"/api.js", "/app.js", "/app.js?v=0.7.0", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
 		"/lifecycle.js", "/lineup.js", "/markdown.js", "/drawers.js", "/palette.js",
-		"/evidence.js", "/history.js", "/connect.js",
+		"/evidence.js", "/history.js", "/connect.js", "/connect_custom.js",
 	} {
 		got := webRequest(app, path, "", "127.0.0.1:5000", "")
 		csp := got.Header().Get("Content-Security-Policy")

@@ -1,4 +1,4 @@
-//go:build !(darwin || linux || freebsd || openbsd || netbsd || dragonfly || solaris)
+//go:build !(darwin || linux || freebsd || openbsd || netbsd || dragonfly || solaris || windows)
 
 package observe
 

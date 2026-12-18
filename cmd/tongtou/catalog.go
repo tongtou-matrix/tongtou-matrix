@@ -21,6 +21,8 @@ type catalogRoute struct {
 	Provider       string     `json:"provider"`
 	Model          string     `json:"model"`
 	Transport      string     `json:"transport"`
+	Protocol       string     `json:"protocol,omitempty"`
+	Trust          string     `json:"trust,omitempty"`
 	Host           string     `json:"host,omitempty"`
 	Cost           string     `json:"cost_class"`
 	Env            string     `json:"api_key_env,omitempty"`
@@ -38,7 +40,7 @@ type catalogRoute struct {
 func readRates(dir string) map[string]*routeRate {
 	path := filepath.Join(dir, "rates.json")
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 64<<10 {
+	if err != nil || !info.Mode().IsRegular() || !isSafeFilePerm(info, 0022) || info.Size() > 64<<10 {
 		return nil
 	}
 	f, err := os.Open(path)
@@ -72,10 +74,20 @@ func (s *runSession) catalog() []catalogRoute {
 	if s.allowMetered {
 		rates = readRates(s.state.dir)
 	}
-	return buildCatalog(collectSeats(), rates)
+	var custom []adapter.ProviderSpec
+	if s.state != nil && s.state.dir != "" {
+		if reg, _ := adapter.NewRegistry(s.state.dir, nil, os.LookupEnv); reg != nil {
+			custom = reg.Custom()
+		}
+	}
+	return buildCatalogWithCustom(collectSeats(), rates, custom)
 }
 
 func buildCatalog(seats []SeatReadiness, rates map[string]*routeRate) []catalogRoute {
+	return buildCatalogWithCustom(seats, rates, nil)
+}
+
+func buildCatalogWithCustom(seats []SeatReadiness, rates map[string]*routeRate, custom []adapter.ProviderSpec) []catalogRoute {
 	rows := []catalogRoute{{
 		Route: "sim:offline", Name: "offline", Provider: "simulated", Model: "offline", Transport: "offline", Cost: "simulated", Runnable: true,
 	}}
@@ -92,6 +104,43 @@ func buildCatalog(seats []SeatReadiness, rates map[string]*routeRate) []catalogR
 			r.EnvSet = set
 			r.Armed = r.Rate != nil
 			r.Runnable = r.Armed && strings.TrimSpace(value) != "" && !strings.ContainsAny(value, " \t\n\r")
+		}
+		rows = append(rows, r)
+	}
+	for _, sp := range custom {
+		u, _ := url.Parse(sp.BaseURL)
+		host := ""
+		if u != nil {
+			host = u.Host
+		}
+		defModel := sp.DefaultModel
+		if defModel == "" && len(sp.Models) > 0 {
+			defModel = sp.Models[0].ID
+		}
+		r := catalogRoute{
+			Route:     adapter.RouteForSpec(sp),
+			Name:      sp.ID,
+			Provider:  adapter.InferVendorFamily(sp, defModel),
+			Model:     defModel,
+			Transport: adapter.TransportCompatHTTP,
+			Protocol:  sp.Protocol,
+			Trust:     sp.Trust,
+			Host:      host,
+			Env:       sp.APIKeyEnv,
+		}
+		if sp.Trust == adapter.TrustCustomLocal && !sp.RequiresAPIKey {
+			r.Cost, r.Runnable = "zero_local", defModel != ""
+		} else {
+			r.Cost = "metered"
+			r.Rate = rates[r.Route]
+			value, set := "", false
+			if sp.APIKeyEnv != "" {
+				value, set = os.LookupEnv(sp.APIKeyEnv)
+			}
+			r.EnvSet = set
+			r.Armed = r.Rate != nil || !sp.RequiresAPIKey
+			hasKey := !sp.RequiresAPIKey || (strings.TrimSpace(value) != "" && !strings.ContainsAny(value, " \t\n\r"))
+			r.Runnable = r.Armed && hasKey && defModel != ""
 		}
 		rows = append(rows, r)
 	}

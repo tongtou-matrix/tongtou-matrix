@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -123,6 +124,9 @@ func TestWebB3Worktree(t *testing.T) {
 		t.Fatalf("pack worktree: %d %s", w.Code, w.Body)
 	}
 	if err := os.Symlink(fixture.Dir, filepath.Join(app.worktree, "alias")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable without Developer Mode: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := os.Link(filepath.Join(fixture.Dir, "report.txt"), filepath.Join(app.worktree, "hard")); err != nil {
@@ -176,10 +180,18 @@ func TestWebB3MCPConfinement(t *testing.T) {
 	}
 	external := packFixture(t)
 	alias := filepath.Join(app.worktree, "alias")
+	hasAlias := true
 	if err := os.Symlink(external.Dir, alias); err != nil {
-		t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		hasAlias = false
 	}
-	for _, path := range []string{external.Dir, app.worktree + "-outside/pack", app.state.dir, alias, alias + "/pack", sealed.Dir + "/../pack"} {
+	paths := []string{external.Dir, app.worktree + "-outside/pack", app.state.dir, sealed.Dir + "/../pack"}
+	if hasAlias {
+		paths = append(paths, alias, alias+"/pack")
+	}
+	for _, path := range paths {
 		if v, err := mcpVerify(app.state, app.worktree, path); v != nil || !errors.Is(err, ipc.ErrInvalidParams) {
 			t.Fatalf("expected refusal before verification: %v %v", v, err)
 		}

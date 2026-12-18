@@ -238,6 +238,7 @@ func BuildPackV2(in PackInputV2) (string, EvidenceManifestV2, error) {
 		RollbackSHA256:          rollbackSHA,
 		SummarySHA256:           summarySHA,
 		Artifacts:               artifacts,
+		ProviderEgress:          append([]ProviderEgressMeta(nil), in.ProviderEgress...),
 	}
 	recomputed := RecomputeVerdictV2(m)
 	fixedPub, fixedErr := trustedEvidencePublicKey()

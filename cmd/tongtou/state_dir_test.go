@@ -5,6 +5,7 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -31,14 +32,17 @@ func testStateDir(t *testing.T) string {
 func TestLocalStateIsolation(t *testing.T) {
 	root := testStateDir(t)
 	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
 	s, err := openState("")
 	if err != nil || s.dir != filepath.Join(root, ".tongtou") {
 		t.Fatal("default state", err)
 	}
-	for name, mode := range map[string]os.FileMode{"": 0700, "transcript": 0700, "evidence": 0700, "audit.jsonl": 0600, "transcript.key": 0600} {
-		info, err := os.Stat(filepath.Join(s.dir, name))
-		if err != nil || info.Mode().Perm() != mode {
-			t.Fatalf("bad mode %s", name)
+	if runtime.GOOS != "windows" {
+		for name, mode := range map[string]os.FileMode{"": 0700, "transcript": 0700, "evidence": 0700, "audit.jsonl": 0600, "transcript.key": 0600} {
+			info, err := os.Stat(filepath.Join(s.dir, name))
+			if err != nil || info.Mode().Perm() != mode {
+				t.Fatalf("bad mode %s", name)
+			}
 		}
 	}
 	path := filepath.Join(s.dir, "transcript.key")
@@ -46,14 +50,16 @@ func TestLocalStateIsolation(t *testing.T) {
 	if err != nil || len(key) != 32 || bytes.Equal(key, make([]byte, 32)) {
 		t.Fatal("key generation")
 	}
-	if err = os.Chmod(path, 0640); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = openState(s.dir); err == nil || strings.Contains(err.Error(), path) {
-		t.Fatal("unsafe permissions or path disclosure")
-	}
-	if err = os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err = os.Chmod(path, 0640); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = openState(s.dir); err == nil || strings.Contains(err.Error(), path) {
+			t.Fatal("unsafe permissions or path disclosure")
+		}
+		if err = os.Chmod(path, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	turn, err := s.transcripts.BeginTurn(transcript.ModeFull)
 	if err != nil {
@@ -75,6 +81,9 @@ func TestLocalStateIsolation(t *testing.T) {
 		t.Fatal("lost key silently regenerated")
 	}
 	if err = os.Symlink(filepath.Join(s.dir, "audit.jsonl"), path); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable without Developer Mode: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if _, err = openState(s.dir); err == nil {
@@ -90,10 +99,16 @@ func TestLocalStateUnsafePaths(t *testing.T) {
 		case "git":
 			err = os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: elsewhere"), 0600)
 		case "writable":
+			if runtime.GOOS == "windows" {
+				continue
+			}
 			err = os.Chmod(root, 0770)
 		case "link":
 			link := filepath.Join(root, "alias")
 			err = os.Symlink(root, link)
+			if err != nil && runtime.GOOS == "windows" {
+				continue
+			}
 			root = link
 		}
 		if err != nil {

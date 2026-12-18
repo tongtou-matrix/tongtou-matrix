@@ -214,7 +214,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.sha16, st.evasions, st.votes, st.votesOK
 	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, sha16, evasions) && ctx.Err() == nil
 	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed)
-	verdictLabel := convergenceVerdictLabelFromVotes(locale, converged && saveErr == nil, votes)
+	verdictLabel := convergenceVerdictLabelForSeats(locale, converged && saveErr == nil, draftSeats, votes)
 	sse.send("votes", map[string]any{
 		"sha256_16":     sha16,
 		"votes":         votes,

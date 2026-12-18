@@ -23,7 +23,7 @@ import (
 
 const keychainServiceName = "com.tongtoumatrix.keyvault"
 
-var validProviderKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,31}$`)
+var validProviderKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
 type keyVaultBackend interface {
 	Supported() bool
@@ -142,7 +142,7 @@ func (s *studioState) EnableOSKeychain(v keyVaultBackend) {
 		return
 	}
 	for _, acct := range idx.KeychainAccounts {
-		if _, ok := lookupStudioHTTPPreset(acct); !ok {
+		if !s.hasProvider(acct) {
 			continue
 		}
 		if sec, gerr := v.Get(acct); gerr == nil && sec != "" {
@@ -191,7 +191,7 @@ func (s *studioState) activeSecretValues() []string {
 		add(k)
 	}
 	s.mu.RUnlock()
-	for _, p := range allStudioHTTPPresets() {
+	for _, p := range s.allProviderSpecs() {
 		if p.APIKeyEnv != "" {
 			if ev, ok := os.LookupEnv(p.APIKeyEnv); ok {
 				add(ev)
@@ -263,6 +263,9 @@ func (s *studioState) panicWipeAllKeys() int {
 		for _, acct := range kcAccounts {
 			_ = v.Delete(acct)
 		}
+		for _, sp := range s.allProviderSpecs() {
+			_ = v.Delete(sp.ID)
+		}
 	}
 	return wiped
 }
@@ -271,6 +274,9 @@ type activeKeyFingerprint struct {
 	Provider    string `json:"provider"`
 	Source      string `json:"source"` // "session" | "keychain" | "env"
 	TargetHost  string `json:"target_host"`
+	Scheme      string `json:"scheme,omitempty"`
+	Trust       string `json:"trust,omitempty"`
+	Protocol    string `json:"protocol,omitempty"`
 	SHA256Short string `json:"sha256_short"`
 }
 
@@ -313,18 +319,30 @@ func (a *webApp) serveSecuritySelfCheck(w http.ResponseWriter, _ *http.Request) 
 
 	var activeKeys []activeKeyFingerprint
 	var allowHosts []string
+	var customEndpoints []map[string]string
 	seenHost := map[string]bool{}
 	ramCount, kcCount, envCount := 0, 0, 0
-	for _, p := range allStudioHTTPPresets() {
-		if p.LocalLoopback {
+	for _, sp := range a.studio.allProviderSpecs() {
+		u, _ := url.Parse(sp.BaseURL)
+		host, scheme := "", "https"
+		if u != nil {
+			host = u.Host
+			if u.Scheme != "" {
+				scheme = u.Scheme
+			}
+		}
+		if sp.Trust == adapter.TrustOfficial && host != "" && !seenHost[host] {
+			seenHost[host] = true
+			allowHosts = append(allowHosts, host)
+		} else if sp.Source == adapter.SourceCustom {
+			customEndpoints = append(customEndpoints, map[string]string{
+				"id": sp.ID, "host": host, "scheme": scheme, "trust": sp.Trust, "protocol": sp.Protocol,
+			})
+		}
+		if !sp.RequiresAPIKey && sp.Trust == adapter.TrustCustomLocal {
 			continue
 		}
-		u, _ := url.Parse(p.BaseURL)
-		if u != nil && u.Host != "" && !seenHost[u.Host] {
-			seenHost[u.Host] = true
-			allowHosts = append(allowHosts, u.Host)
-		}
-		k, src, _ := a.studio.lookupKey(p)
+		k, src, _ := a.studio.lookupSpecKey(sp)
 		if k == "" {
 			continue
 		}
@@ -337,14 +355,13 @@ func (a *webApp) serveSecuritySelfCheck(w http.ResponseWriter, _ *http.Request) 
 			envCount++
 		}
 		fp := digestHex([]byte(k))
-		host := ""
-		if u != nil {
-			host = u.Host
-		}
 		activeKeys = append(activeKeys, activeKeyFingerprint{
-			Provider:    p.Name,
+			Provider:    sp.ID,
 			Source:      src,
 			TargetHost:  host,
+			Scheme:      scheme,
+			Trust:       sp.Trust,
+			Protocol:    sp.Protocol,
 			SHA256Short: fp[:8] + "…" + fp[len(fp)-4:],
 		})
 	}
@@ -371,6 +388,7 @@ func (a *webApp) serveSecuritySelfCheck(w http.ResponseWriter, _ *http.Request) 
 		"verify_net_cmd":            "lsof -nP -iTCP -a -c tongtou",
 		"active_fingerprints":       activeKeys,
 		"outbound_allowlist":        allowHosts,
+		"custom_endpoints":          customEndpoints,
 	})
 }
 

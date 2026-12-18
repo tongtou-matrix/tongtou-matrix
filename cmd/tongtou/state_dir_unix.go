@@ -14,6 +14,10 @@ import (
 
 const directoryFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
 
+func isSafeFilePerm(info os.FileInfo, mask os.FileMode) bool {
+	return info.Mode().Perm()&mask == 0
+}
+
 func checkedDirectory(fd int, private bool) error {
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&0022 != 0 {

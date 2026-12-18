@@ -143,5 +143,12 @@
   "evidence.freshness.stale": "已过期",
   "evidence.freshness.unknown": "未知",
   "evidence.official_pass.true": "正式核验通过",
-  "evidence.official_pass.false": "未通过正式核验"
+  "evidence.official_pass.false": "未通过正式核验",
+  "provider.custom.title": "自定义 API / URL 端点",
+  "provider.custom.add": "添加自定义 API",
+  "provider.custom.test": "测试连接 & 拉取模型",
+  "provider.trust.official": "官方直连",
+  "provider.trust.custom_remote": "自定义 (远程)",
+  "provider.trust.custom_local": "本地",
+  "provider.gateway.badge": "自定义网关"
 }

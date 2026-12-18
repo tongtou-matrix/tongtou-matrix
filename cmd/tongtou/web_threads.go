@@ -62,6 +62,7 @@ type studioThread struct {
 	Title          string            `json:"title"`
 	Mode           string            `json:"mode"`
 	Worktree       string            `json:"worktree,omitempty"`
+	ActiveSeats    []streamSeatReq   `json:"active_seats,omitempty"`
 	UpdatedAt      time.Time         `json:"updated_at"`
 	CLISessions    map[string]string `json:"cli_sessions,omitempty"`
 	ClearedTurnIdx map[string]int    `json:"cleared_turn_idx,omitempty"`

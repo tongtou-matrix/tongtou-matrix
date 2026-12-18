@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -29,7 +30,8 @@ func SealBytes(body []byte, declaredPath string) ([]byte, Result, error) {
 	if bytes.ContainsRune(body, '\r') {
 		return nil, Result{}, errors.New("CR characters forbidden in sealed artifact")
 	}
-	if strings.TrimSpace(declaredPath) == "" || strings.ContainsAny(declaredPath, "\r\n") || filepath.Clean(declaredPath) != declaredPath {
+	slashPath := filepath.ToSlash(declaredPath)
+	if strings.TrimSpace(declaredPath) == "" || strings.ContainsAny(declaredPath, "\r\n") || path.Clean(slashPath) != slashPath {
 		return nil, Result{}, errors.New("CR or LF characters forbidden in declared path")
 	}
 	for _, line := range bytes.Split(body, []byte{'\n'}) {

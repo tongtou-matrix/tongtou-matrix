@@ -30,6 +30,12 @@ type studioModel struct {
 	Group            string               `json:"group"` // "cli" | "api" | "local" | "simulated"
 	Provider         string               `json:"provider"`
 	Vendor           string               `json:"vendor"`
+	VendorFamily     string               `json:"vendor_family,omitempty"`
+	Protocol         string               `json:"protocol,omitempty"`
+	Trust            string               `json:"trust,omitempty"`
+	BaseURL          string               `json:"base_url,omitempty"`
+	Custom           bool                 `json:"custom,omitempty"`
+	RequiresAPIKey   bool                 `json:"requires_api_key,omitempty"`
 	DefaultModel     string               `json:"default_model"`
 	ActiveModel      string               `json:"active_model"`
 	DefaultEffort    string               `json:"default_effort,omitempty"`
@@ -412,6 +418,7 @@ func (s *studioState) models() []studioModel {
 			Provider: sp.preset.Provider, Vendor: sp.vendor, DefaultModel: defModel,
 			ActiveModel: active, ModelChoices: variantIDs(sp.variants), Variants: sp.variants,
 			Host: u.Host, APIKeyEnv: sp.preset.APIKeyEnv, InstallURL: sp.planURL,
+			Protocol: adapter.ProtocolOpenAIChat, Trust: adapter.TrustOfficial, RequiresAPIKey: true,
 			KeyConfigured: key != "", KeySource: src, Ready: key != "",
 		})
 	}
@@ -434,6 +441,7 @@ func (s *studioState) models() []studioModel {
 				Provider: p.Provider, Vendor: vendor, DefaultModel: defModel,
 				ActiveModel: active, DefaultEffort: defEffort,
 				ModelChoices: variantIDs(variants), Variants: variants, Host: u.Host,
+				Protocol: adapter.ProtocolOpenAIChat, Trust: adapter.TrustCustomLocal,
 				Installed: true, KeyConfigured: true, KeySource: "local", Ready: true,
 			})
 			continue
@@ -443,9 +451,11 @@ func (s *studioState) models() []studioModel {
 			Provider: p.Provider, Vendor: vendor, DefaultModel: defModel,
 			ActiveModel: active, DefaultEffort: defEffort,
 			ModelChoices: variantIDs(variants), Variants: variants, Host: u.Host, APIKeyEnv: p.APIKeyEnv,
+			Protocol: adapter.ProtocolOpenAIChat, Trust: adapter.TrustOfficial, RequiresAPIKey: true,
 			KeyConfigured: key != "", KeySource: src, Ready: key != "",
 		})
 	}
+	out = append(out, s.customStudioModels()...)
 	out = append(out, studioModel{
 		Route: "sim:offline", Name: "offline", Label: "离线快速演示", Group: "simulated",
 		Provider: "simulated", Vendor: "Local Demo", DefaultModel: "offline",

@@ -41,6 +41,8 @@ func openTrustedAnchor(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
+func isSafeDirPerm(info os.FileInfo) bool { return info.Mode().Perm()&0022 == 0 }
+
 func checkGitAt(fd int) error {
 	var st unix.Stat_t
 	err := gitProbe(fd, ".git", &st, unix.AT_SYMLINK_NOFOLLOW)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -67,13 +68,15 @@ func TestV0110_TranscriptDefaultSummaryDeterministicAndRedacted(t *testing.T) {
 	if rows[0].Encrypted || strings.Contains(rows[0].Content, "test0123456789abcdef0123") {
 		t.Fatal("summary leaked secret or claimed encryption")
 	}
-	info, err := os.Stat(filepath.Join(s.opts.StateDir, "transcripts"))
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("directory mode %v %v", info, err)
-	}
-	info, err = os.Stat(filepath.Join(s.opts.StateDir, "transcripts", "sessions", "one.ndjson"))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("file mode %v %v", info, err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(s.opts.StateDir, "transcripts"))
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("directory mode %v %v", info, err)
+		}
+		info, err = os.Stat(filepath.Join(s.opts.StateDir, "transcripts", "sessions", "one.ndjson"))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("file mode %v %v", info, err)
+		}
 	}
 }
 func TestV0110_TranscriptFullModeRedactsAndHonestIncomplete(t *testing.T) {
@@ -188,6 +191,9 @@ func TestV0110_TranscriptRejectsGitWorktreeAndSymlinks(t *testing.T) {
 	}
 	link := filepath.Join(root, "link")
 	if err = os.Symlink(s.opts.StateDir, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable without Developer Mode: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if _, err = NewStore(Options{StateDir: link, AllowPlaintext: true}); err != nil {

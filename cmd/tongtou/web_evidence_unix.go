@@ -12,6 +12,8 @@ import (
 
 // Walk every component relative to a held descriptor. A worktree may be
 // mutable, so checking the resolved path and reopening it would not suffice.
+func syncDir(f *os.File) error { return f.Sync() }
+
 func openEvidenceInput(path, forbidden string, directory bool) (*os.File, error) {
 	var blocked os.FileInfo
 	if forbidden != "" {

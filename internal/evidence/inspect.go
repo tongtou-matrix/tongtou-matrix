@@ -83,7 +83,7 @@ func cleanAbsoluteDir(path string) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !isSafeDirPerm(info) {
 			return fmt.Errorf("unsafe directory")
 		}
 	}

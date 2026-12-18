@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -44,7 +45,7 @@ func cleanWorktree(dir string) (string, error) {
 }
 
 func worktreeInput(root, rel string) (string, error) {
-	if root == "" || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || rel == "." ||
+	if root == "" || !filepath.IsLocal(rel) || path.Clean(rel) != rel || rel == "." ||
 		strings.ContainsAny(rel, "\\:") {
 		return "", errEvidenceInput
 	}
@@ -243,7 +244,7 @@ func publishEvidence(s *localState, sealed packResult, id string) (webPackResult
 		return result, errors.Join(err, os.Remove(anchor))
 	}
 	payload, _ := json.Marshal(map[string]string{"anchor_sha256": sealed.AnchorSHA256})
-	err = parent.Sync()
+	err = syncDir(parent)
 	if err == nil {
 		err = s.record(id, "pack", string(payload))
 	}

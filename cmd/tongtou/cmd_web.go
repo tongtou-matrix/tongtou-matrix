@@ -201,7 +201,7 @@ func (a *webApp) handler() http.Handler {
 		if !a.authorized(w, r) {
 			return
 		}
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
 		}
 		mux.ServeHTTP(w, r)

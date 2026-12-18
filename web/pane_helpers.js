@@ -85,9 +85,17 @@ export function pickDefaults(models) {
 
 export function effectiveClientProvider(m, selectedModel = '') {
   const mdl = (selectedModel || '').toLowerCase();
-  if (mdl.startsWith('claude') || mdl === 'sonnet' || mdl === 'opus' || mdl === 'haiku') {
-    return 'anthropic';
-  }
+  if (mdl.includes('claude') || mdl === 'sonnet' || mdl === 'opus' || mdl === 'haiku') return 'anthropic';
+  if (mdl.includes('gemini')) return 'google';
+  if (mdl.includes('grok')) return 'xai';
+  if (mdl.includes('deepseek')) return 'deepseek';
+  if (mdl.includes('qwen')) return 'qwen';
+  if (mdl.includes('llama') || mdl.startsWith('meta/')) return 'meta';
+  if (mdl.includes('mistral') || mdl.includes('mixtral')) return 'mistral';
+  if (mdl.includes('glm')) return 'glm';
+  if (mdl.includes('kimi') || mdl.includes('moonshot')) return 'kimi';
+  if (mdl.includes('gpt')) return 'openai';
+  if (m?.vendor_family && m.vendor_family !== 'gateway' && m.vendor_family !== 'custom') return m.vendor_family;
   return m?.provider || 'unknown';
 }
 
@@ -111,6 +119,11 @@ export function gradeMeta(grade, activeSeats, models) {
     const tipEN = vendors.length ? `${activeSeats.length} Vendors Independent · ${vendors.join(' / ')}` : `${activeSeats.length} Vendors Independent`;
     return { cls: 'is-good', text: [`${activeSeats.length} 厂独立`, `${activeSeats.length} Vendors`], tip: [tip, tipEN] };
   }
+  if (grade === 'custom_gateway_independent') {
+    const tip = '自定义网关 · 逻辑厂商互异（非官方直连核验）';
+    const tipEN = 'Custom Gateway · Distinct logical vendors (not official-direct verified)';
+    return { cls: 'is-warn', text: ['自定义网关', 'Custom Gateway'], tip: [tip, tipEN] };
+  }
   if (grade === 'same_vendor_warning') {
     return { cls: 'is-warn', text: ['同厂告警', 'Same Vendor'], tip: ['同厂复核 · 建议切换不同厂商防自审', 'Same Vendor · Mix providers to avoid self-review'] };
   }
@@ -124,7 +137,10 @@ export function computeClientGrade(activeSeats, models) {
   if (provs.every(p => p === 'simulated')) return 'simulated';
   if (provs.includes('simulated')) return 'mixed_demo';
   if (provs.slice(1).includes(provs[0])) return 'same_vendor_warning';
-  if (new Set(provs).size === provs.length) return 'cross_vendor_independent';
+  if (new Set(provs).size === provs.length) {
+    const hasCustom = activeSeats.some(s => byRoute[s.route]?.custom);
+    return hasCustom ? 'custom_gateway_independent' : 'cross_vendor_independent';
+  }
   return 'assisted_review';
 }
 
@@ -140,6 +156,7 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
     ['cli', ['⚡ 本机官方 CLI（免配 Key · 直接复用登录订阅）', '⚡ Official Local CLIs (Zero API Key)']],
     ['subscription', ['💎 国内官方包月编程订阅（5 家 Coding / M Plan）', '💎 Official Monthly Coding Subscriptions (5 Plans)']],
     ['api', ['🌐 国内外按量付费 API（9 家标准按量接口）', '🌐 Pay-As-You-Go APIs (9 Providers)']],
+    ['custom', ['🧩 自定义 API / URL 端点', '🧩 Custom API Providers']],
     ['local', ['💻 本地零 Key 推理', '💻 Local Zero-Key']],
     ['simulated', ['✨ 离线快速演示', '✨ Offline Demo']]
   ];
@@ -170,7 +187,12 @@ export function populateVariantsAndEfforts(models, modelEl, effortEl, route, cur
   modelEl.replaceChildren();
   effortEl.replaceChildren();
   const m = models.find(x => x.route === route);
-  const variants = m?.variants || [];
+  const rawVariants = m?.variants || [];
+  const variants = [...rawVariants];
+  const desired = curModel || m?.active_model || '';
+  if (desired && desired !== 'default' && !variants.some(v => v.id === desired)) {
+    variants.push({ id: desired, label: desired });
+  }
   if (!variants.length || route === 'sim:offline') {
     modelEl.hidden = true;
     effortEl.hidden = true;

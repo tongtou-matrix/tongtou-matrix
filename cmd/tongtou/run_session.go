@@ -82,7 +82,11 @@ type runSession struct {
 }
 
 func newRunSession(state *localState, allowMetered bool) *runSession {
-	return &runSession{state: state, allowMetered: allowMetered, factory: makeRunAdapter,
+	stateDir := ""
+	if state != nil {
+		stateDir = state.dir
+	}
+	return &runSession{state: state, allowMetered: allowMetered, factory: makeRunAdapterForState(stateDir),
 		tickets: make(map[string]runTicket), results: make(map[string]sealedCandidate)}
 }
 
@@ -135,7 +139,7 @@ func selectPlan(rows []catalogRoute, seat runSeat) (runPlan, error) {
 		}
 		if seat.Model != "" && seat.Model != r.Model {
 			// User-supplied models may not inherit another model's metered rates.
-			if r.Route != "local:ollama" || !modelName.MatchString(seat.Model) || redact.VerifyCleanMixedText([]byte(seat.Model)) != nil {
+			if (r.Route != "local:ollama" && !strings.HasPrefix(r.Route, "custom:")) || !modelName.MatchString(seat.Model) || redact.VerifyCleanMixedText([]byte(seat.Model)) != nil {
 				return runPlan{}, errRunInvalid
 			}
 			r.Model = seat.Model

@@ -1,9 +1,10 @@
 import { action, api, copy, el, icon, localize, notify } from './api.js';
+import { makeModelCombo, protocolLabel, renderCustomProvidersSection, trustBadge } from './connect_custom.js';
 
 function renderSecurityAuditCard(ctx, container, focusProvider) {
   const auditOut = el('div', 'stack-xs');
   const hasStoredKeys = (ctx.models || []).some(
-    m => (m.group === 'api' || m.group === 'subscription') && (m.key_source === 'session' || m.key_source === 'keychain')
+    m => (m.group === 'api' || m.group === 'subscription' || m.group === 'custom') && (m.key_source === 'session' || m.key_source === 'keychain')
   );
 
   const runCheck = async () => {
@@ -11,6 +12,7 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
     const ok = res.ok && res.disk_plaintext_keys_found === 0;
     const kb = ((res.bytes_scanned || 0) / 1024).toFixed(1);
     const fps = res.active_fingerprints || [];
+    const customEps = res.custom_endpoints || [];
 
     auditOut.replaceChildren(
       el('div', 'seal-receipt ' + (ok ? 'is-ok' : ''),
@@ -22,13 +24,13 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
               : ['发现异常残留，请立即点右侧销毁', 'Plaintext residue detected — wipe immediately'])),
           el('code', 'badge-pill good', `0 / ${res.files_scanned || 0} files (${kb} KB)`)),
         el('p', 'small no-margin', [
-          `已逐字节实扫本机状态目录：明文密钥残留 = ${res.disk_plaintext_keys_found} 字节 · 免 Key 官方 CLI = ${res.cli_zero_key_count} 款 · 纯内存密钥 = ${res.ram_keys_count} · 系统钥匙串(Keychain) = ${res.keychain_keys_count} · 环境变量 = ${res.env_keys_count} · 禁 302 重定向带 Key = 已锁定。`,
-          `Live disk scan: plaintext keys = ${res.disk_plaintext_keys_found} bytes · Zero-Key CLIs = ${res.cli_zero_key_count} · RAM keys = ${res.ram_keys_count} · OS Keychain = ${res.keychain_keys_count} · Redirect credential forwarding = Disabled.`
+          `已逐字节实扫本机状态目录：明文密钥残留 = ${res.disk_plaintext_keys_found} 字节 · 免 Key 官方 CLI = ${res.cli_zero_key_count} 款 · 纯内存密钥 = ${res.ram_keys_count} · 系统钥匙串(Keychain) = ${res.keychain_keys_count} · 环境变量 = ${res.env_keys_count} · 自定义端点 = ${customEps.length} · 禁 302 重定向带 Key = 已锁定。`,
+          `Live disk scan: plaintext keys = ${res.disk_plaintext_keys_found} bytes · Zero-Key CLIs = ${res.cli_zero_key_count} · RAM keys = ${res.ram_keys_count} · OS Keychain = ${res.keychain_keys_count} · Custom endpoints = ${customEps.length} · Redirect credential forwarding = Disabled.`
         ]),
         fps.length
           ? el('div', 'stack-xs',
               ...fps.map(fp => el('code', 'mono-xs',
-                `[${fp.source}] ${fp.provider} → https://${fp.target_host} (sha256: ${fp.sha256_short})`)))
+                `[${fp.source} · ${fp.trust || 'official'}] ${fp.provider} → ${fp.scheme || 'https'}://${fp.target_host} (sha256: ${fp.sha256_short})`)))
           : null,
         el('div', 'install-row',
           el('code', 'mono-xs', res.verify_net_cmd || 'lsof -nP -iTCP -a -c tongtou'),
@@ -56,24 +58,24 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
         el('strong', '', ['密钥零泄露防线与眼见为实自检', 'Zero-Leakage Key Vault & Self-Verification'])),
       headerBtns),
     el('p', 'muted xs no-margin', [
-      '• 默认纯内存驻留（不写磁盘、前端不可读回）或勾选存入苹果原生 macOS Keychain 硬件加密；已配密钥自动加入动态精确抹除黑名单，手滑粘入对话框也会被拦截，且硬编码锁死官方 HTTPS 域名。',
-      '• Keys live in RAM only (never readable back by UI) or inside encrypted macOS Keychain; configured secrets are dynamically scrubbed from prompts/files and locked strictly to official HTTPS hosts.'
+      '• 默认纯内存驻留（不写磁盘、前端不可读回）或勾选存入系统钥匙串硬件加密；已配密钥自动加入动态精确抹除黑名单，内置端点锁定官方 HTTPS 域名，自定义端点按配置执行 SSRF 防护与独立信任徽章标注。',
+      '• Keys live in RAM only (never readable back by UI) or inside OS Keychain; configured secrets are dynamically scrubbed from prompts/files. Built-in endpoints are pinned to official HTTPS hosts; custom endpoints enforce SSRF checks and display explicit trust badges.'
     ]),
     auditOut);
 }
 
-function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false) {
-  const isOllama = m.group === 'local';
+function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false, opts = {}) {
+  const isLocalNoKey = m.group === 'local' || (m.custom && !m.requires_api_key && m.trust === 'custom_local');
   const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''));
-  const statusText = isOllama
+  const statusText = isLocalNoKey
     ? ['本地零 Key', 'Local · No Key']
     : (m.ready
       ? (m.key_source === 'keychain'
         ? ['系统钥匙串加密就绪', 'OS Keychain Encrypted']
         : (m.key_source === 'session'
-          ? (isSubscription ? ['包月订阅(内存)已启用', 'Sub (RAM) active'] : ['按量密钥(内存)已启用', 'API (RAM) active'])
-          : ['环境变量已就绪', 'Env key active']))
-      : (isSubscription ? ['待填包月订阅 Key', 'Subscription key needed'] : ['待填按量 API Key', 'API key needed']));
+          ? (isSubscription ? ['包月订阅(内存)已启用', 'Sub (RAM) active'] : ['密钥(内存)已启用', 'Key (RAM) active'])
+          : (m.key_source === 'env' ? ['环境变量已就绪', 'Env key active'] : ['无需 Key · 就绪', 'No Key · Ready'])))
+      : (isSubscription ? ['待填包月订阅 Key', 'Subscription key needed'] : ['待填 API Key', 'API key needed']));
 
   const rightHeader = el('div', 'row-sm');
   if (isSubscription && m.install_url && m.install_url.startsWith('https://')) {
@@ -84,54 +86,55 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
   }
   rightHeader.append(el('span', 'status-pill' + (m.ready ? ' is-ready' : ''), el('span', 'dot'), statusText));
 
-  card.append(el('div', 'row spread',
-    el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', m.host || m.vendor)),
-    rightHeader));
+  const titleRow = el('div', 'row-sm wrap',
+    el('strong', '', m.label),
+    m.trust ? trustBadge(m.trust) : null,
+    m.custom ? el('span', 'vendor-tag', protocolLabel(m.protocol)) : null,
+    el('span', 'vendor-tag', m.host || m.vendor));
+  card.append(el('div', 'row spread wrap', titleRow, rightHeader));
 
-  if (!isOllama) {
-    const keyInput = el('input', 'input-sm');
-    keyInput.type = 'password';
-    keyInput.autocomplete = 'off';
-    localize(keyInput, 'placeholder', [
-      m.ready
-        ? '已就绪（前端不可读回；粘贴新密钥可替换）'
-        : (isSubscription ? `粘贴 ${m.label} 专属订阅 Key…` : `粘贴 ${m.label} 按量 API Key…`),
-      m.ready ? 'Active (write-only; paste to replace)' : `Paste ${m.label} key…`
-    ]);
-    const modelSel = el('select', 'select-sm', ...(m.model_choices || [m.default_model]).map(ch => {
-      const opt = el('option', '', ch);
-      opt.value = ch;
-      if (ch === m.active_model) opt.selected = true;
-      return opt;
-    }));
+  if (!isLocalNoKey || m.custom) {
+    const needsKey = m.group !== 'local' && (m.requires_api_key !== false);
+    const keyInput = needsKey ? el('input', 'input-sm') : null;
+    if (keyInput) {
+      keyInput.type = 'password';
+      keyInput.autocomplete = 'off';
+      localize(keyInput, 'placeholder', [
+        m.ready
+          ? '已就绪（前端不可读回；粘贴新密钥可替换）'
+          : (isSubscription ? `粘贴 ${m.label} 专属订阅 Key…` : `粘贴 ${m.label} API Key…`),
+        m.ready ? 'Active (write-only; paste to replace)' : `Paste ${m.label} key…`
+      ]);
+    }
+    const combo = makeModelCombo('dl-model-' + m.name.replace(/[^a-z0-9_-]/gi, '_'), m.model_choices || [m.default_model], m.active_model || m.default_model);
 
     const kcCheck = document.createElement('input');
     kcCheck.type = 'checkbox';
     kcCheck.checked = m.key_source === 'keychain';
 
     const saveBtn = action(['启用', 'Enable'], async () => {
-      if (!keyInput.value.trim() && !m.ready) {
+      if (keyInput && !keyInput.value.trim() && !m.ready) {
         keyInput.focus();
         notify(['请先粘贴密钥', 'Please paste a key first'], true);
         return;
       }
       const res = await api('/session/keys', {
         provider: m.name,
-        api_key: keyInput.value.trim(),
-        model: modelSel.value,
-        persist_keychain: Boolean(ctx.keychainSupported && kcCheck.checked)
+        api_key: keyInput ? keyInput.value.trim() : '',
+        model: combo.input.value.trim(),
+        persist_keychain: Boolean(ctx.keychainSupported && kcCheck.checked && needsKey)
       });
       ctx.updateModels(res.models);
       notify([
-        kcCheck.checked && ctx.keychainSupported
+        kcCheck.checked && ctx.keychainSupported && needsKey
           ? `${m.label} 已加密存入本机系统钥匙串（磁盘 0 明文，重启免重填）`
-          : `${m.label} 已在纯内存中启用（关闭进程即自动销毁）`,
+          : `${m.label} 已在当前会话启用`,
         `${m.label} is now ready`
       ]);
       renderModelsDrawer(container, ctx, '');
     }, 'btn-primary btn-sm', 'key');
 
-    const controls = el('div', 'key-form', keyInput, modelSel, saveBtn);
+    const controls = el('div', 'key-form', keyInput, combo.wrap, saveBtn);
     if (m.key_source === 'session' || m.key_source === 'keychain') {
       controls.append(action(['销毁', 'Wipe'], async () => {
         const res = await api('/session/keys?provider=' + encodeURIComponent(m.name), undefined, { method: 'DELETE' });
@@ -140,20 +143,29 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
         renderModelsDrawer(container, ctx, '');
       }, 'btn-ghost btn-sm'));
     }
+    if (Array.isArray(opts.extraActions)) {
+      for (const btn of opts.extraActions) controls.append(btn);
+    }
     card.append(controls);
 
-    if (ctx.keychainSupported) {
+    if (ctx.keychainSupported && needsKey) {
       const kcRow = el('label', 'row-sm muted xs',
         kcCheck,
         el('span', '', [
-          '存入 macOS 系统钥匙串（Keychain 硬件级加密 · 磁盘 0 明文 · 重启免重填）',
-          'Store in macOS Keychain (OS-encrypted · zero disk plaintext · survives restarts)'
+          '存入系统钥匙串（硬件级加密 · 磁盘 0 明文 · 重启免重填）',
+          'Store in OS Keychain (OS-encrypted · zero disk plaintext · survives restarts)'
         ]));
       kcRow.style.cursor = 'pointer';
       card.append(kcRow);
     }
-    card.append(el('span', 'muted xs', `直连锁定: https://${m.host || ''} · Env: ${m.api_key_env}`));
-    if (focusProvider === m.name) {
+    const endpointNote = m.custom
+      ? `自定义端点: ${m.base_url || m.host || ''}${m.api_key_env ? ' · Env: ' + m.api_key_env : ''}`
+      : (m.trust === 'custom_local'
+        ? `本地端点: ${m.host || ''}`
+        : `直连锁定: https://${m.host || ''} · Env: ${m.api_key_env}`);
+    card.append(el('span', 'muted xs', endpointNote));
+    if (opts.extraFooter) card.append(opts.extraFooter);
+    if (focusProvider === m.name && keyInput) {
       setTimeout(() => keyInput.focus(), 40);
     }
   }
@@ -252,5 +264,9 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   apiSection.append(apiGrid);
 
-  container.replaceChildren(securityCard, cliSection, subSection, apiSection);
+  const customSection = renderCustomProvidersSection(
+    ctx, container, () => renderModelsDrawer(container, ctx, ''), renderKeyCard
+  );
+
+  container.replaceChildren(securityCard, cliSection, subSection, apiSection, customSection);
 }

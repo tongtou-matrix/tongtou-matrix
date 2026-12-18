@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,30 @@ type runResult struct {
 	Stamped      bool            `json:"stamped"`
 	OfficialPass bool            `json:"official_pass"`
 	Persisted    bool            `json:"transcript_persisted"`
+}
+
+func makeRunAdapterForState(stateDir string) func(runPlan) (adapter.SeatAdapter, error) {
+	return func(p runPlan) (adapter.SeatAdapter, error) {
+		if strings.HasPrefix(p.Route, "custom:") && stateDir != "" {
+			reg, _ := adapter.NewRegistry(stateDir, nil, os.LookupEnv)
+			if reg != nil {
+				if sp, ok := reg.Get(p.Name); ok {
+					var pricing *adapter.OpenAICompatPricing
+					if p.Rate != nil {
+						pricing = &adapter.OpenAICompatPricing{PromptMicroUSDPer1M: p.Rate.Prompt, CompletionMicroUSDPer1M: p.Rate.Completion}
+					}
+					return adapter.NewTransportSeatAdapter(adapter.TransportSeatConfig{
+						Spec:      sp,
+						Model:     p.Model,
+						Pricing:   pricing,
+						EnvLookup: os.LookupEnv,
+					})
+				}
+			}
+			return nil, errRunDenied
+		}
+		return makeRunAdapter(p)
+	}
 }
 
 func makeRunAdapter(p runPlan) (adapter.SeatAdapter, error) {
@@ -89,7 +114,11 @@ func (b *runBatch) bind(ctx context.Context, seat adapter.SeatAdapter, task stri
 	req := adapter.DispatchRequest{Envelope: env, Risk: protocol.RiskR0, ExternalActionID: id, IdempotencyKey: id,
 		RouteKey: p.Route, RequiresNetwork: cap.RequiresNetwork, Destination: cap.Destination}
 	if cap.RequiresNetwork {
-		if cap.ProviderTrust != provenance.ProviderTrustOfficial || cap.CredFingerprint == "" || cap.CredFingerprint != p.fingerprint || p.Budget <= 0 {
+		isCustom := strings.HasPrefix(p.Route, "custom:") && cap.ProviderTrust == adapter.TrustCustomRemote
+		if !isCustom && cap.ProviderTrust != provenance.ProviderTrustOfficial {
+			return errRunDenied
+		}
+		if cap.CredFingerprint == "" || cap.CredFingerprint != p.fingerprint || p.Budget <= 0 {
 			return errRunDenied
 		}
 		req.EgressGrantID = "grant-" + id

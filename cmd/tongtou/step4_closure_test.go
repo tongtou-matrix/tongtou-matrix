@@ -365,6 +365,7 @@ func TestActivityIdleContextRenewsOnOutputAndKillsHungProcess(t *testing.T) {
 	defer cleanupHung()
 	start := time.Now()
 	hungCmd := exec.CommandContext(hungCtx, "/bin/sh", "-c", "sleep 5")
+	configureSubprocessGroup(hungCmd)
 	_, _, hungWaitErr := drainCommandPipesConcurrentlyWithTouch(hungCmd, touchHung, func(r io.Reader) error {
 		_, err := io.ReadAll(r)
 		return err

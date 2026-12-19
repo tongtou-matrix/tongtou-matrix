@@ -245,9 +245,10 @@ func TestContinueLiveReattachCLIRestoreAndExplicitSession(t *testing.T) {
 
 	// Create a live 3-pane tmux session for Ghostty/tmux backend with real CLI-named processes & watermarks.
 	binDir := t.TempDir()
+	fakeCat := buildFakeCatBinary(t, binDir)
 	fakeCmd := func(name string) string {
 		p := filepath.Join(binDir, name)
-		if err := os.Symlink("/bin/cat", p); err != nil {
+		if err := os.Symlink(fakeCat, p); err != nil {
 			t.Fatalf("symlink %s: %v", name, err)
 		}
 		return "/bin/sh -c " + shellSingleQuote("printf '"+name+" ready\\n> '; exec "+shellSingleQuote(p))

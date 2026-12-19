@@ -22,7 +22,11 @@ jobs:
           ./tongtou --help
           ./tongtou demo --json
       - name: Race tests
-        run: go test -race -count=1 ./...
+        run: |
+          TMPDIR="$(mktemp -d "$HOME/.tongtou-ci-tmp-XXXXXX")"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          chmod 0700 "$TMPDIR"
+          TMPDIR="$TMPDIR" go test -race -count=1 ./...
 
   cross-build:
     runs-on: ubuntu-latest

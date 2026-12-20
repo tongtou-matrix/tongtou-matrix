@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"mime"
@@ -84,10 +83,11 @@ func findBriefProvider(id string) (briefProvider, bool) {
 }
 
 type briefBridge struct {
-	mu         sync.Mutex
-	previews   map[string]briefPreview
-	writes     []time.Time
-	generation uint64
+	mu           sync.Mutex
+	previews     map[string]briefPreview
+	writes       []time.Time
+	generation   uint64
+	reviewRunner briefSeatRunner
 }
 
 type briefSeat struct {
@@ -103,14 +103,16 @@ type briefContext struct {
 }
 
 type briefPreview struct {
-	context         briefContext
-	targetProviders []string
-	readonlySeats   []briefSeat
-	budgetCap       float64
-	sessionFP       [32]byte
-	expiresAt       time.Time
-	generation      uint64
-	text            string
+	context             briefContext
+	destinations        []briefDestination
+	authorizedProviders []string
+	targetProviders     []string
+	readonlySeats       []briefSeat
+	budgetCap           float64
+	sessionFP           [32]byte
+	expiresAt           time.Time
+	generation          uint64
+	text                string
 }
 
 type briefPreviewRequest struct {
@@ -123,29 +125,36 @@ type briefPreviewRequest struct {
 }
 
 type briefCommitRequest struct {
-	PreviewID     string          `json:"preview_id"`
-	Action        string          `json:"action"`
-	RequestID     string          `json:"request_id"`
-	ReadonlySeats []streamSeatReq `json:"readonly_seats"`
+	PreviewID       string          `json:"preview_id"`
+	Action          string          `json:"action"`
+	RequestID       string          `json:"request_id"`
+	TargetProviders []string        `json:"target_providers"`
+	BudgetCap       *float64        `json:"budget_cap"`
+	ReadonlySeats   []streamSeatReq `json:"readonly_seats"`
 }
 
 type briefMetadata struct {
-	ID         string    `json:"id"`
-	CreatedAt  time.Time `json:"created_at"`
-	SHA16      string    `json:"sha256_16"`
-	State      string    `json:"state"`
-	Action     string    `json:"action"`
-	ModelCalls int       `json:"model_calls"`
+	ID                  string    `json:"id"`
+	CreatedAt           time.Time `json:"created_at"`
+	SHA16               string    `json:"sha256_16"`
+	State               string    `json:"state"`
+	Action              string    `json:"action"`
+	ModelCalls          int       `json:"model_calls"`
+	ReviewGrade         string    `json:"review_grade,omitempty"`
+	StopReason          string    `json:"stop_reason,omitempty"`
+	NeedsReconciliation bool      `json:"needs_reconciliation,omitempty"`
 }
 
 type briefReceipt struct {
 	briefMetadata
-	Text            string      `json:"text"`
-	WorkspaceID     string      `json:"workspace_id"`
-	FrozenRevision  string      `json:"frozen_revision"`
-	TargetProviders []string    `json:"target_providers"`
-	ReadonlySeats   []briefSeat `json:"readonly_seats"`
-	BudgetCap       float64     `json:"budget_cap"`
+	AuthorizedProviders []string                    `json:"authorized_providers,omitempty"`
+	DispatchLedger      map[string]briefLedgerEntry `json:"dispatch_ledger"`
+	Text                string                      `json:"text"`
+	WorkspaceID         string                      `json:"workspace_id"`
+	FrozenRevision      string                      `json:"frozen_revision"`
+	TargetProviders     []string                    `json:"target_providers"`
+	ReadonlySeats       []briefSeat                 `json:"readonly_seats"`
+	BudgetCap           float64                     `json:"budget_cap"`
 }
 
 func briefDisabled(r *http.Request) bool {
@@ -224,16 +233,12 @@ func briefDigest(text string) string {
 
 var briefSeatValue = regexp.MustCompile(`^[a-zA-Z0-9._:/+@-]{0,128}$`)
 
-func (a *webApp) validateBriefSeats(raw []streamSeatReq) ([]briefSeat, bool) {
+func validateBriefSeats(raw []streamSeatReq, catalog map[string]studioModel) ([]briefSeat, bool) {
 	if len(raw) > 4 {
 		return nil, false
 	}
 	if len(raw) == 0 {
 		return nil, true
-	}
-	routes := make(map[string]bool)
-	for _, m := range a.studio.models() {
-		routes[m.Route] = true
 	}
 	seen := make(map[string]bool, len(raw))
 	seats := make([]briefSeat, 0, len(raw))
@@ -243,7 +248,7 @@ func (a *webApp) validateBriefSeats(raw []streamSeatReq) ([]briefSeat, bool) {
 		default:
 			return nil, false
 		}
-		if seen[seat.Role] || !routes[seat.Route] || !briefSeatValue.MatchString(seat.Model) || !briefSeatValue.MatchString(seat.Effort) ||
+		if seen[seat.Role] || catalog[seat.Route].Route == "" || !briefSeatValue.MatchString(seat.Model) || !briefSeatValue.MatchString(seat.Effort) ||
 			redact.VerifyCleanPlainText(seat.Model) != nil || redact.VerifyCleanPlainText(seat.Effort) != nil {
 			return nil, false
 		}
@@ -313,7 +318,7 @@ func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
 		out["provider_url"] = provider.URL
 	}
 	if in.Direction == "inbound" {
-		id, status := a.cacheBriefPreview(r, in.ReadonlySeats, targets, budget, clean)
+		id, status := a.cacheBriefPreview(r, in.ReadonlySeats, targets, budget, clean, out)
 		if status != 200 {
 			http.Error(w, "cannot bind brief preview", status)
 			return
@@ -323,11 +328,12 @@ func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, out)
 }
 
-func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, targets []string, budget float64, clean string) (string, int) {
+func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, targets []string, budget float64, clean string, out map[string]any) (string, int) {
 	b := &a.briefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	seats, ok := a.validateBriefSeats(rawSeats)
+	catalog := a.briefCatalog()
+	seats, ok := validateBriefSeats(rawSeats, catalog)
 	if !ok {
 		return "", 400
 	}
@@ -357,7 +363,14 @@ func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, ta
 		}
 		delete(b.previews, oldest)
 	}
+	destinations, providers := freezeBriefDestinations(seats, targets, catalog)
+	if len(targets) == 0 {
+		targets = slices.Clone(providers)
+	}
+	out["readonly_seats"], out["target_providers"] = resolvedBriefSeats(destinations), targets
+	out["authorized_providers"], out["budget_cap"] = providers, budget
 	b.previews[id] = briefPreview{context: binding, targetProviders: targets, readonlySeats: seats, budgetCap: budget,
+		destinations: destinations, authorizedProviders: providers,
 		sessionFP: sha256.Sum256([]byte(a.token)), expiresAt: time.Now().UTC().Add(briefPreviewTTL), generation: b.generation, text: clean}
 	return id, 200
 }
@@ -375,34 +388,50 @@ func (a *webApp) serveBriefCommit(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if in.Action == "review" && os.Getenv("TONGTOU_DISABLE_BRIEF_REVIEW") == "1" {
+		http.Error(w, "brief review disabled", 503)
+		return
+	}
+	if (in.Action != "archive" && in.Action != "review") || !validBriefStoreID(in.RequestID) || !validBriefStoreID(in.PreviewID) {
+		http.Error(w, "valid action, preview_id and request_id required", 400)
+		return
+	}
+	var raw []byte
+	var status int
 	if in.Action == "review" {
-		http.Error(w, "review dispatch lands in Slice D2", http.StatusNotImplemented)
-		return
+		raw, status = a.commitBriefReview(r, in)
+	} else {
+		raw, status = a.beginBriefCommit(r, in, nil)
 	}
-	if in.Action != "archive" || !validBriefStoreID(in.RequestID) || !validBriefStoreID(in.PreviewID) {
-		http.Error(w, "valid archive action, preview_id and request_id required", 400)
-		return
-	}
-	raw, status := a.archiveBrief(r, in)
 	if status != 200 {
-		http.Error(w, "cannot archive brief", status)
+		http.Error(w, "cannot commit brief", status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write(raw)
 }
 
-func (a *webApp) archiveBrief(r *http.Request, in briefCommitRequest) ([]byte, int) {
+func sameBriefSeats(frozen, current []briefSeat) bool {
+	return slices.EqualFunc(frozen, current, func(a, b briefSeat) bool { return a.streamSeatReq == b.streamSeatReq })
+}
+
+func (p briefPreview) matches(in briefCommitRequest, current briefContext, seats []briefSeat, a *webApp) bool {
+	if in.BudgetCap != nil && *in.BudgetCap != p.budgetCap || in.TargetProviders != nil && !slices.Equal(in.TargetProviders, p.targetProviders) {
+		return false
+	}
+	return p.generation == a.briefs.generation && p.sessionFP == sha256.Sum256([]byte(a.token)) &&
+		p.context.workspaceID == current.workspaceID && p.context.revision == current.revision && p.context.threadID == current.threadID &&
+		slices.Equal(p.context.seats, current.seats) && sameBriefSeats(p.readonlySeats, seats)
+}
+
+func (a *webApp) beginBriefCommit(r *http.Request, in briefCommitRequest, tx *briefReview) ([]byte, int) {
 	b := &a.briefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if briefDisabled(r) {
 		return nil, 503
 	}
-	seats, ok := a.validateBriefSeats(in.ReadonlySeats)
-	if !ok {
-		return nil, 400
-	}
+	catalog := a.briefCatalog()
 	a.studio.mu.RLock()
 	defer a.studio.mu.RUnlock()
 	dir, status, err := a.studio.studioBoundWorktreeLocked(r)
@@ -412,7 +441,7 @@ func (a *webApp) archiveBrief(r *http.Request, in briefCommitRequest) ([]byte, i
 	ws := briefDigest(dir)
 	id := briefDigest(ws + ":" + in.RequestID)
 	root := filepath.Join(a.state.dir, "briefs")
-	if raw, err := readBriefReceipt(root, ws, id); !errors.Is(err, fs.ErrNotExist) {
+	if raw, err := recoverBriefReceipt(root, ws, id); !errors.Is(err, fs.ErrNotExist) {
 		if err != nil {
 			return nil, 500
 		}
@@ -426,43 +455,30 @@ func (a *webApp) archiveBrief(r *http.Request, in briefCommitRequest) ([]byte, i
 		delete(b.previews, in.PreviewID)
 		return nil, 410
 	}
+	seats, ok := validateBriefSeats(in.ReadonlySeats, catalog)
+	if in.ReadonlySeats == nil && tx != nil {
+		seats = p.readonlySeats
+	}
 	current, err := a.studio.briefContextLocked(r, dir)
-	if err != nil || p.generation != b.generation || p.sessionFP != sha256.Sum256([]byte(a.token)) ||
-		p.context.workspaceID != current.workspaceID || p.context.revision != current.revision || p.context.threadID != current.threadID ||
-		!slices.Equal(p.context.seats, current.seats) || !slices.Equal(p.readonlySeats, seats) {
+	if !ok || err != nil || !p.matches(in, current, seats, a) {
 		delete(b.previews, in.PreviewID)
 		return nil, 409
 	}
-	if seats == nil {
+	if seats == nil && tx == nil {
 		seats = current.seats
 	}
 	receipt := briefReceipt{
 		briefMetadata: briefMetadata{ID: id, CreatedAt: time.Now().UTC(), SHA16: briefDigest(p.text)[:16], State: "stored", Action: "archive", ModelCalls: 0},
 		Text:          p.text, WorkspaceID: ws, FrozenRevision: current.revision, TargetProviders: p.targetProviders, ReadonlySeats: seats, BudgetCap: p.budgetCap,
 	}
-	raw, status := publishBriefReceipt(root, receipt)
-	if status == 200 {
+	if tx != nil {
+		receipt.ReadonlySeats = p.readonlySeats
+		tx.prepare(receipt, p, catalog)
+		receipt = tx.receipt
+	}
+	raw, status := publishBriefReceipt(root, receipt, tx)
+	if status == 200 && (tx == nil || tx.store != nil) {
 		delete(b.previews, in.PreviewID)
 	}
 	return raw, status
-}
-
-func publishBriefReceipt(root string, receipt briefReceipt) ([]byte, int) {
-	raw, err := json.Marshal(receipt)
-	if err != nil || redact.VerifyCleanFinalBytes(raw) != nil {
-		return nil, 422
-	}
-	store, err := openBriefStore(root, receipt.WorkspaceID, true)
-	if err != nil {
-		return nil, 500
-	}
-	defer store.close()
-	err = store.write(receipt.ID, raw)
-	if errors.Is(err, fs.ErrExist) {
-		raw, err = readStoredBrief(store, receipt.WorkspaceID, receipt.ID)
-	}
-	if err != nil {
-		return nil, 500
-	}
-	return raw, 200
 }

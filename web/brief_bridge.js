@@ -142,6 +142,35 @@ function outboundSection(request, signal) {
   );
 }
 
+function reviewStatus(receipt) {
+  const grade = {
+    no_eligible_seats: ['无可用席位', 'No eligible seats'],
+    single_reviewer: ['单席审阅', 'Single reviewer'],
+    same_vendor_warning: ['同厂商警告', 'Same vendor warning'],
+    cross_vendor_blind: ['跨厂商盲审', 'Cross-vendor blind review']
+  }[receipt.review_grade];
+  return el('span', 'brief-controls',
+    el('code', 'badge-pill', receipt.state),
+    grade || receipt.review_grade,
+    el('span', 'muted', ['模型调用 ', 'Model calls '], receipt.model_calls),
+    receipt.stop_reason && el('code', '', receipt.stop_reason),
+    receipt.needs_reconciliation && el('strong', 'diff-action-error',
+      ['调用结果不明，请先核对账单。', 'Outcome unknown. Check billing before retrying.'])
+  );
+}
+
+function reviewDetails(receipt) {
+  const seats = Object.values(receipt.dispatch_ledger || {});
+  return el('div', 'stack-xs',
+    ...seats.map(entry => el('div', 'stack-xs',
+      el('strong', '', [entry.role, entry.provider, entry.state].filter(Boolean).join(' · ')),
+      entry.summary && el('pre', 'brief-result', entry.summary)
+    )),
+    el('strong', '', ['归档正文', 'Archived brief']),
+    el('pre', 'brief-result', receipt.text)
+  );
+}
+
 function receiptList(request, signal) {
   const list = el('div', 'stack-xs');
   let version = 0;
@@ -152,15 +181,18 @@ function receiptList(request, signal) {
       if (ownVersion !== version || signal.aborted) return;
       list.replaceChildren(...receipts.map(receipt => {
         const detail = el('div', 'stack-xs');
+        const status = reviewStatus(receipt);
         const card = el('details', 'drawer-card brief-receipt',
-          el('summary', '', el('time', '', new Date(receipt.created_at).toLocaleString()), ' · ', receipt.sha256_16),
+          el('summary', '', el('time', '', new Date(receipt.created_at).toLocaleString()), ' · ', receipt.sha256_16, status),
           detail
         );
         card.ontoggle = async () => {
           if (!card.open || detail.childNodes.length) return;
           try {
             const stored = await request('/get', undefined, { id: receipt.id });
-            detail.replaceChildren(el('pre', 'brief-result', stored.text));
+            if (ownVersion !== version || signal.aborted) return;
+            status.replaceWith(reviewStatus(stored));
+            detail.replaceChildren(reviewDetails(stored));
           } catch (error) {
             if (!signal.aborted) notify(error.translations || error.message, true);
           }
@@ -175,12 +207,28 @@ function receiptList(request, signal) {
     }
   }
   const section = el('section', 'drawer-section',
-    el('div', 'brief-controls', el('h3', '', ['待审阅卡片', 'Pending Review Cards']),
+    el('div', 'brief-controls', el('h3', '', ['简报回执', 'Brief Receipts']),
       action(['刷新', 'Refresh'], refresh, 'btn-ghost', 'refresh')),
     list
   );
   void refresh();
   return { section, refresh };
+}
+
+function frozenReview(data) {
+  const seats = (data.readonly_seats || []).map(seat =>
+    [seat.role, seat.route, seat.model, seat.effort].filter(Boolean).join(' · '));
+  return el('div', 'stack-xs',
+    el('strong', '', ['已锁定的只读席位', 'Frozen read-only seats']),
+    el('pre', 'brief-result', seats.join('\n') || '—'),
+    el('p', 'drawer-lead', ['目标提供商 ', 'Target providers '], data.target_providers?.join(', ') || '—'),
+    el('p', 'drawer-lead', ['已授权提供商 ', 'Authorized providers '], data.authorized_providers?.join(', ') || '—'),
+    el('strong', '', ['模型调用上限 ', 'Model call limit '], data.budget_cap),
+    el('p', 'drawer-lead', [
+      '盲审会将下方脱敏文本发送给已就绪的无工具模型，可能产生费用。CLI 和模拟器不参与。',
+      'Blind review sends the redacted text below to ready models without tools. Charges may apply. CLIs and simulators are excluded.'
+    ])
+  );
 }
 
 function inboundSection(request, refresh, signal) {
@@ -232,36 +280,49 @@ function inboundSection(request, refresh, signal) {
   };
 
   const preview = action(['预览并脱敏', 'Preview & Redact'], async () => {
-    const ownVersion = version;
+    const ownVersion = ++version;
     checkText(text.value, inboundLimit);
     output.replaceChildren();
-    const data = await request('/preview', { direction: 'inbound', text: text.value, readonly_seats: currentSeats() });
+    const seats = currentSeats();
+    const data = await request('/preview', {
+      direction: 'inbound', text: text.value, readonly_seats: seats, budget_cap: Math.max(1, seats.length)
+    });
     if (ownVersion !== version || signal.aborted) return;
     const requestId = crypto.randomUUID();
-    const archive = action(['归档（零 Token）', 'Archive (Zero-Token)'], async () => {
-      if (ownVersion !== version) return;
+    const archive = action(['归档（零 Token）', 'Archive (Zero-Token)'], () => commit('archive'), 'btn-ghost');
+    const review = action(['归档并盲审', 'Archive & Blind Review'], () => commit('review'), 'btn-primary');
+    const buttons = el('div', 'brief-controls', archive, review);
+    async function commit(kind) {
+      if (ownVersion !== version || signal.aborted) return;
+      archive.disabled = review.disabled = preview.disabled = true;
+      let receipt;
       try {
-        await request('/commit', { preview_id: data.preview_id, action: 'archive', request_id: requestId, readonly_seats: currentSeats() });
+        receipt = await request('/commit', {
+          preview_id: data.preview_id, action: kind, request_id: requestId, readonly_seats: currentSeats()
+        });
       } catch (error) {
         if ([404, 409, 410].includes(error.status)) {
-          archive.replaceWith(el('p', 'drawer-lead', ['请重新预览后归档。', 'Preview again before archiving.']));
+          buttons.replaceWith(el('p', 'drawer-lead', ['请重新预览后提交。', 'Preview again before submitting.']));
         }
         throw error;
+      } finally {
+        archive.disabled = review.disabled = preview.disabled = false;
       }
       if (signal.aborted) return;
       if (ownVersion === version) {
         text.value = '';
         version++;
-        output.replaceChildren(el('p', 'drawer-lead', ['归档完成。', 'Archived.']));
+        output.replaceChildren(reviewStatus(receipt));
       }
       await refresh();
-    }, 'btn-primary');
+    }
     const stats = Object.entries(data.stats || {}).map(([key, value]) => `${key} ${String(value)}`).join(' · ');
     output.replaceChildren(
       el('p', 'drawer-lead', ['脱敏摘要', 'Redaction summary'], stats ? ' · ' + stats : ''),
       el('code', 'digest', 'sha256_16 ', data.sha256_16),
+      frozenReview(data),
       el('pre', 'brief-result', data.text),
-      archive
+      buttons
     );
   }, 'btn-primary');
 

@@ -100,18 +100,56 @@ func (s *briefStore) close() {
 	_ = unix.Close(s.dir)
 }
 
+// Keep the same dirfd locked from durable intent through the last transition.
+// Recovery probes without waiting so a live dispatcher can never be mistaken
+// for an interrupted one. The mutex also serializes users of the same fd.
+func (s *briefStore) lock(nonblocking bool) error {
+	mode := unix.LOCK_EX
+	if nonblocking {
+		mode |= unix.LOCK_NB
+		if !s.mu.TryLock() {
+			return unix.EWOULDBLOCK
+		}
+	} else {
+		s.mu.Lock()
+	}
+	for {
+		err := unix.Flock(s.dir, mode)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			s.mu.Unlock()
+		}
+		return err
+	}
+}
+
+func (s *briefStore) tryLock() (bool, error) {
+	err := s.lock(true)
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *briefStore) unlock() {
+	_ = unix.Flock(s.dir, unix.LOCK_UN)
+	s.mu.Unlock()
+}
+
 func (s *briefStore) write(id string, data []byte) error {
+	if err := s.lock(false); err != nil {
+		return err
+	}
+	defer s.unlock()
+	return s.writeLocked(id, data)
+}
+
+func (s *briefStore) writeLocked(id string, data []byte) error {
 	if !validBriefStoreID(id) || len(data) > maxBriefReceiptBytes {
 		return errBriefStoreUnsafe
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// Serialize recovery and publication across processes sharing this
-	// directory. Recovery must never remove another writer's active temp.
-	if err := unix.Flock(s.dir, unix.LOCK_EX); err != nil {
-		return err
-	}
-	defer unix.Flock(s.dir, unix.LOCK_UN)
 	if err := s.cleanTemps(); err != nil {
 		return err
 	}
@@ -124,6 +162,31 @@ func (s *briefStore) write(id string, data []byte) error {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	return s.publish(name, data)
+}
+
+func (s *briefStore) replace(id string, data []byte) error {
+	if err := s.lock(false); err != nil {
+		return err
+	}
+	defer s.unlock()
+	return s.replaceLocked(id, data)
+}
+
+// Transitions may replace only an existing regular single-link receipt.
+func (s *briefStore) replaceLocked(id string, data []byte) error {
+	if !validBriefStoreID(id) || len(data) > maxBriefReceiptBytes {
+		return errBriefStoreUnsafe
+	}
+	if err := s.cleanTemps(); err != nil {
+		return err
+	}
+	name := id + ".json"
+	file, _, err := s.openReceipt(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
 	return s.publish(name, data)
 }
 
@@ -182,6 +245,18 @@ func (s *briefStore) read(id string) ([]byte, error) {
 	if !validBriefStoreID(id) {
 		return nil, errBriefStoreUnsafe
 	}
+	// A concurrent rename can change the inode between stat and open, or
+	// unlink the opened file during a read. Retry with all checks intact.
+	for range 3 {
+		data, err := s.readSnapshot(id)
+		if !errors.Is(err, errBriefStoreUnsafe) {
+			return data, err
+		}
+	}
+	return nil, errBriefStoreUnsafe
+}
+
+func (s *briefStore) readSnapshot(id string) ([]byte, error) {
 	file, before, err := s.openReceipt(id + ".json")
 	if err != nil {
 		return nil, err

@@ -235,20 +235,28 @@ func readStoredBrief(store *briefStore, workspaceID, id string) ([]byte, error) 
 	}
 	var receipt briefReceipt
 	if redact.VerifyCleanFinalBytes(raw) != nil || json.Unmarshal(raw, &receipt) != nil ||
-		receipt.ID != id || receipt.WorkspaceID != workspaceID || receipt.State != "stored" ||
-		receipt.Action != "archive" || receipt.ModelCalls != 0 || receipt.SHA16 != briefDigest(receipt.Text)[:16] {
+		receipt.ID != id || receipt.WorkspaceID != workspaceID || !validBriefState(receipt) ||
+		receipt.SHA16 != briefDigest(receipt.Text)[:16] {
 		return nil, errors.New("invalid brief receipt")
 	}
 	return raw, nil
 }
 
-func readBriefReceipt(root, workspaceID, id string) ([]byte, error) {
+func validBriefState(r briefReceipt) bool {
+	if r.Action == "archive" {
+		return r.State == "stored" && r.ModelCalls == 0 && len(r.DispatchLedger) == 0
+	}
+	return r.Action == "review" && r.ModelCalls >= 0 && r.ModelCalls <= 4 &&
+		float64(r.ModelCalls) <= r.BudgetCap && slices.Contains([]string{"queued", "reviewing", "done", "blocked", "unknown"}, r.State)
+}
+
+func recoverBriefReceipt(root, workspaceID, id string) ([]byte, error) {
 	store, err := openBriefStore(root, workspaceID, false)
 	if err != nil {
 		return nil, err
 	}
 	defer store.close()
-	return readStoredBrief(store, workspaceID, id)
+	return loadBriefSnapshot(store, workspaceID, id)
 }
 
 func (a *webApp) serveBriefRead(w http.ResponseWriter, r *http.Request) {
@@ -267,7 +275,7 @@ func (a *webApp) serveBriefRead(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid brief id", 400)
 			return
 		}
-		raw, err := readBriefReceipt(root, ws, id)
+		raw, err := recoverBriefReceipt(root, ws, id)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			http.NotFound(w, r)
@@ -302,7 +310,7 @@ func listBriefReceipts(root, ws string) ([]briefMetadata, error) {
 		return nil, err
 	}
 	for _, id := range ids {
-		raw, err := readStoredBrief(store, ws, id)
+		raw, err := loadBriefSnapshot(store, ws, id)
 		if err != nil {
 			return nil, err
 		}

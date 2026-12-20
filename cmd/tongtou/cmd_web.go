@@ -292,7 +292,7 @@ func staticWorkbench() http.Handler {
 	static := http.FileServer(http.FS(web.Assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg":
+		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg", "/hero-light.jpg", "/hero-morandi.jpg":
 		case "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js", "/brief_bridge.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:

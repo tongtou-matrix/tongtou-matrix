@@ -94,7 +94,13 @@ function outboundSection(request, signal) {
     }
     signal.throwIfAborted();
     if (text.value !== draft || selected !== provider) return;
-    output.replaceChildren(el('p', 'drawer-lead', ['脱敏文本已复制。', 'Redacted text copied.']), link);
+    output.replaceChildren(
+      el('p', 'drawer-lead', [
+        '脱敏文本已复制 → 网页内按 ⌘V 粘贴；如需深度调研，请在输入框下方点开 Deep Research。',
+        'Redacted text copied → press ⌘V / Ctrl+V in the web chat; enable Deep Research from the web toolbar if needed.'
+      ]),
+      link
+    );
     // The link remains available if transient activation expired or the browser
     // blocks a new tab. No text or session data is added to the URL.
     if (navigator.userActivation?.isActive !== false) {

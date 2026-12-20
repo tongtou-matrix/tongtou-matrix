@@ -11,6 +11,12 @@ const DISMISSED_KEY = 'tongtou.onboarding_dismissed';
 let dismissed = false;
 try { dismissed = localStorage.getItem(DISMISSED_KEY) === '1'; } catch {}
 
+export function heroSrcForTheme(theme) {
+  if (theme === 'light') return '/hero-light.jpg';
+  if (theme === 'morandi') return '/hero-morandi.jpg';
+  return '/hero.jpg';
+}
+
 export function renderPaneWelcome({ role, mode, lineup, paneUI, focusLeadInput }) {
   const spec = SEAT_SPECS.find(s => s.role === role);
   const stream = paneUI[role].stream;
@@ -23,8 +29,9 @@ export function renderPaneWelcome({ role, mode, lineup, paneUI, focusLeadInput }
     return;
   }
 
+  const theme = document.documentElement.dataset.theme || 'dark';
   const hero = mode !== 'solo'
-    ? el('div', 'hero-frame', Object.assign(el('img', 'hero-prism'), { src: '/hero.jpg', alt: '' }))
+    ? el('div', 'hero-frame', Object.assign(el('img', 'hero-prism'), { src: heroSrcForTheme(theme), alt: '' }))
     : null;
 
   if (dismissed) {

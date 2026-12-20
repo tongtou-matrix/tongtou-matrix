@@ -2,6 +2,7 @@ import { api, el, icon, isExplicitNewTab, localize, notify, setLanguage, t } fro
 import { createDrawerController } from './drawers.js';
 import { createCommandPalette } from './palette.js';
 import { createWorkbench } from './workbench.js';
+import { heroSrcForTheme } from './welcome.js';
 
 const find = id => document.getElementById(id);
 
@@ -24,6 +25,7 @@ function applyTheme(themeId) {
   currentThemeIdx = idx >= 0 ? idx : 0;
   const cur = THEMES[currentThemeIdx];
   document.documentElement.dataset.theme = cur.id;
+  document.querySelectorAll('.hero-prism').forEach(img => { img.src = heroSrcForTheme(cur.id); });
   try { localStorage.setItem(THEME_KEY, cur.id); } catch {}
   const button = find('theme');
   localize(button, 'title', ['点击切换主题（黑曜 / 亮色 / 莫兰迪）', 'Cycle theme (Obsidian / Daylight / Morandi)']);

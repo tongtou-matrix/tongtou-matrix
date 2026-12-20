@@ -733,6 +733,14 @@ html, body {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
   background: #080a0f;
 }
+:root[data-theme="light"] .hero-frame {
+  background: #f2f4f8;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="morandi"] .hero-frame {
+  background: #ede7dc;
+  box-shadow: 0 10px 28px rgba(72, 58, 42, 0.10);
+}
 .hero-prism {
   width: 100%;
   height: 100%;

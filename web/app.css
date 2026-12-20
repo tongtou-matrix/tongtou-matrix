@@ -1572,10 +1572,14 @@ html, body {
   line-height: 1.48;
 }
 .diff-line { padding: 0 10px; white-space: pre; }
-.diff-line.is-add { background: rgba(16, 185, 129, 0.14); color: #34d399; }
-.diff-line.is-del { background: rgba(244, 63, 94, 0.14); color: #fb7185; }
+.diff-line.is-add { background: var(--good-bg); color: var(--good); }
+.diff-line.is-del { background: var(--bad-bg); color: var(--bad); }
 .diff-line.is-hunk { color: var(--accent-bright); background: rgba(99, 102, 241, 0.1); }
 .diff-line.is-file { font-weight: 600; color: var(--text-soft); }
+.diff-file-actions { padding: 3px 8px 5px; }
+.diff-file-actions > summary { color: var(--text-soft); cursor: pointer; }
+.diff-file-actions[open] > summary { margin-bottom: 6px; }
+.diff-action-error { color: var(--bad); }
 
 .seal-receipt {
   padding: 12px;

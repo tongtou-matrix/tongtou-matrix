@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,6 +101,39 @@ func (s *studioState) getWorkspace() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.workspace
+}
+
+// studioBoundWorktreeLocked resolves a server-side binding while the caller holds s.mu.
+// The displayed worktree is a precondition for requests from a drawer.
+func (s *studioState) studioBoundWorktreeLocked(r *http.Request) (string, int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["worktree"]) > 1 || len(query["thread_id"]) > 1 {
+		return "", http.StatusBadRequest, errors.New("invalid workspace binding query")
+	}
+	bound := s.workspace
+	if id := query.Get("thread_id"); id != "" {
+		found := false
+		for _, thread := range s.threads {
+			if thread.ID == id {
+				found = true
+				if thread.Worktree != "" {
+					bound = thread.Worktree
+				}
+				break
+			}
+		}
+		if !found {
+			return "", http.StatusConflict, errors.New("thread is no longer available; refresh the workspace")
+		}
+	}
+	resolved, err := s.validateWorkspacePath(bound)
+	if err != nil || resolved == "" || resolved != bound {
+		return "", http.StatusConflict, errors.New("bound workspace is unavailable; rebind the workspace")
+	}
+	if displayed := query.Get("worktree"); displayed != "" && displayed != resolved {
+		return "", http.StatusConflict, errors.New("worktree does not match the bound workspace; refresh the workspace")
+	}
+	return resolved, http.StatusOK, nil
 }
 
 func isHomeRootDir(resolved string) bool {
@@ -279,6 +313,9 @@ func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/workspace", a.serveWorkspace)
 	mux.HandleFunc("POST /api/v1/workspace", a.serveSetWorkspace)
 	mux.HandleFunc("POST /api/v1/workspace/revert", a.serveWorkspaceRevert)
+	mux.HandleFunc("GET /api/v1/studio/git/hunks", a.serveWorkspaceHunks)
+	mux.HandleFunc("POST /api/v1/studio/git/hunk/revert", a.serveWorkspaceHunkRevert)
+	mux.HandleFunc("POST /api/v1/studio/editor/open", a.serveEditorOpen)
 	mux.HandleFunc("GET /api/v1/workspace/files", a.serveWorkspaceFiles)
 	mux.HandleFunc("GET /api/v1/workspace/browse", a.serveWorkspaceBrowse)
 	mux.HandleFunc("GET /api/v1/threads", a.serveThreads)

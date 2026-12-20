@@ -4,20 +4,165 @@ import { renderSealDrawer } from './evidence.js';
 import { renderMCPDrawer } from './history.js';
 import { renderGuideDrawer } from './palette.js';
 
-function renderDiffView(diffText) {
+function renderDiffView(diffText, hunkOnly = false) {
   if (!diffText || !diffText.trim()) {
     return el('p', 'muted small', ['工作区当前干净，暂无未提交的代码改动。', 'Working tree is clean. No uncommitted changes.']);
   }
   const pre = el('div', 'diff-view');
   for (const line of diffText.split('\n')) {
     let cls = 'diff-line';
-    if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-file';
+    if (!hunkOnly && (line.startsWith('+++') || line.startsWith('---'))) cls += ' is-file';
     else if (line.startsWith('@@')) cls += ' is-hunk';
     else if (line.startsWith('+')) cls += ' is-add';
     else if (line.startsWith('-')) cls += ' is-del';
     pre.append(el('div', cls, line || ' '));
   }
   return pre;
+}
+
+function changedFilePath(file) {
+  // Workspace inspection returns paths from Git porcelain, which can quote
+  // filenames and combine a staged rename or copy into one display label.
+  const rename = /[RC]/.test(file.status) && /^(?:"(?:\\.|[^"\\])*"|[^ ]+) -> (.+)$/.exec(file.path);
+  const path = rename ? rename[1] : file.path;
+  if (!path.startsWith('"')) return path;
+  const escapes = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  const encoder = new TextEncoder();
+  const bytes = [];
+  for (const part of path.slice(1, -1).match(/\\[0-7]{3}|\\.|[^\\]+/g) || []) {
+    if (!part.startsWith('\\')) bytes.push(...encoder.encode(part));
+    else if (part.length === 4) bytes.push(parseInt(part.slice(1), 8));
+    else bytes.push(escapes[part[1]]);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return '';
+  }
+}
+
+function diffActionError(err) {
+  const detail = err.message?.replace(/^\d{3} · /, '');
+  if (detail?.startsWith('{')) {
+    try {
+      const data = JSON.parse(detail);
+      if (typeof data.error === 'string') return data.error;
+    } catch {}
+  }
+  return err.translations || err.message;
+}
+
+function renderFileDiffActions(ctx, worktree, relPath, refresh, expanded) {
+  const details = el('details', 'diff-file-actions');
+  const summary = el('summary', 'small', ['未暂存区块与编辑器', 'Unstaged Hunks & Editor']);
+  const output = el('div', 'stack-xs');
+  const status = el('p', 'small no-margin');
+  status.setAttribute('role', 'status');
+  status.hidden = true;
+  const seq = ctx.curWsSeq?.();
+  const threadID = ctx.getActiveThreadId?.() || '';
+  const query = new URLSearchParams({ worktree });
+  if (threadID) query.set('thread_id', threadID);
+  const active = () => details.isConnected && !details.closest('#drawer')?.hidden &&
+    !ctx.getLockedWorktree?.() && ctx.workspace?.path === worktree &&
+    (!ctx.isCurrentWsSeq || ctx.isCurrentWsSeq(seq)) && (ctx.getActiveThreadId?.() || '') === threadID;
+  const report = (message, failure = false) => {
+    status.hidden = false;
+    status.classList.toggle('diff-action-error', failure);
+    status.replaceChildren(el('span', '', message));
+  };
+
+  const editor = el('select', 'select-sm');
+  localize(editor, 'aria-label', ['编辑器', 'Editor']);
+  for (const [value, label] of [['code', 'VS Code'], ['cursor', 'Cursor'], ['zed', 'Zed']]) {
+    const option = el('option', '', label);
+    option.value = value;
+    editor.append(option);
+  }
+  const open = action(['在编辑器中打开', 'Open in Editor'], async () => {
+    if (!active()) return;
+    try {
+      await api('/studio/editor/open?' + query, { rel_path: relPath, editor: editor.value });
+      if (active()) report(['编辑器启动请求已成功。', 'Editor launch succeeded.']);
+    } catch (err) {
+      if (active()) report(diffActionError(err), true);
+    }
+  }, 'btn-ghost btn-xs');
+
+  let pending = false;
+  let loadSeq = 0;
+  async function load() {
+    const request = ++loadSeq;
+    output.replaceChildren(el('p', 'muted small no-margin', ['正在加载未暂存区块…', 'Loading unstaged hunks…']));
+    const previewQuery = new URLSearchParams(query);
+    previewQuery.set('rel_path', relPath);
+    try {
+      const snapshot = await api('/studio/git/hunks?' + previewQuery);
+      if (request !== loadSeq || !active()) return;
+      const hunks = snapshot.hunks || [];
+      output.replaceChildren(...hunks.map(hunk => renderHunk(snapshot, hunk)));
+      if (!hunks.length) {
+        output.append(el('p', 'muted small no-margin', ['暂无未暂存区块。', 'No unstaged hunks.']));
+      }
+    } catch (err) {
+      if (request !== loadSeq || !active()) return;
+      output.replaceChildren(el('p', 'muted small no-margin', diffActionError(err)));
+    }
+  }
+
+  function renderHunk(snapshot, hunk) {
+    const label = ['撤销区块', 'Revert Hunk'];
+    let armedUntil = 0;
+    let timer;
+    const reset = () => {
+      armedUntil = 0;
+      revert.classList.remove('is-armed');
+      revert.replaceChildren(el('span', '', label));
+    };
+    const revert = action(label, async () => {
+      if (pending || !active()) return;
+      if (Date.now() >= armedUntil) {
+        armedUntil = Date.now() + 4000;
+        revert.classList.add('is-armed');
+        revert.replaceChildren(el('span', '', ['确认撤销此区块？', 'Confirm Revert Hunk?']));
+        timer = setTimeout(reset, 4000);
+        return;
+      }
+      clearTimeout(timer);
+      reset();
+      pending = true;
+      try {
+        const { index_sha, preimage_sha256 } = snapshot;
+        await api('/studio/git/hunk/revert?' + query, {
+          rel_path: relPath, preimage_sha256, index_sha, hunk_id: hunk.hunk_id
+        });
+        if (!active()) return;
+        notify(['已撤销此区块。', 'Hunk reverted.']);
+        try {
+          await refresh(active);
+        } catch {
+          if (!active()) return;
+          report(['已撤销区块，但工作区 Diff 刷新失败。', 'Hunk reverted, but the workspace diff could not refresh.'], true);
+          await load();
+        }
+      } catch (err) {
+        if (!active()) return;
+        report(diffActionError(err), true);
+        if (err.status === 409) await load();
+      } finally {
+        pending = false;
+      }
+    }, 'btn-ghost btn-xs diff-revert-btn');
+    const range = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
+    return el('div', 'stack-xs',
+      el('div', 'row-sm spread', el('code', 'mono-xs', range), revert),
+      renderDiffView(hunk.lines.join('\n'), true));
+  }
+
+  details.append(summary, el('div', 'stack-xs', el('div', 'row-sm', editor, open), status, output));
+  details.ontoggle = () => { if (details.open && active() && !pending) load(); };
+  details.open = expanded;
+  return details;
 }
 
 function renderBusDrawer(container, envelopes) {
@@ -45,7 +190,7 @@ function renderBusDrawer(container, envelopes) {
   );
 }
 
-export function renderWorkspaceDrawer(container, ctx) {
+export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   const ws = ctx.workspace || {};
   const lockedPath = (ctx.getLockedWorktree ? ctx.getLockedWorktree() : '') || (ws.unavailable ? (ws.path || 'unavailable') : '');
   const titleInput = el('input', 'input-sm');
@@ -223,11 +368,21 @@ export function renderWorkspaceDrawer(container, ctx) {
           notify(err.translations || err.message, true);
         }
       };
-      fileList.append(el('div', 'diff-file-row spread',
+      const row = el('div', 'diff-file-row spread',
         el('div', 'row-sm min-zero',
           el('code', 'git-code', f.status || 'M'),
           el('span', 'mono-xs truncate', f.path)),
-        revBtn));
+        revBtn);
+      const relPath = changedFilePath(f);
+      fileList.append(el('div', '', row, relPath
+        ? renderFileDiffActions(ctx, ws.path, relPath, async active => {
+          const updated = await api('/workspace?worktree=' + encodeURIComponent(ws.path));
+          if (!active()) return;
+          if (updated?.path !== ws.path) throw Error('Workspace changed');
+          ctx.updateWorkspace(updated);
+          renderWorkspaceDrawer(container, ctx, relPath);
+        }, relPath === expandedFile)
+        : null));
     }
   }
 

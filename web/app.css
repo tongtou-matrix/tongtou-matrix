@@ -642,7 +642,7 @@ html, body {
   color: var(--text);
 }
 .pane-effort-select {
-  max-width: 128px;
+  max-width: 180px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--accent-bright);
@@ -1532,7 +1532,17 @@ html, body {
   border-color: var(--accent);
   color: var(--accent-bright);
 }
+.drawer-card .field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
 .brief-text {
+  width: 100%;
+  display: block;
   min-height: 104px;
   padding: 8px 10px;
   resize: vertical;

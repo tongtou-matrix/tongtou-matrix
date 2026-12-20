@@ -236,7 +236,7 @@ func TestBriefArchiveAndKillSwitch(t *testing.T) {
 		t.Fatal("invalid outbound preview")
 	}
 	id := briefPreviewID(t, app, input)
-	briefStatus(t, recordBrief(app, briefCommitReq(app, id, "review", "brief-review")), 501)
+	briefStatus(t, recordBrief(app, briefCommitReq(app, id, "invalid", "brief-invalid")), 400)
 	archived := recordBrief(app, briefCommitReq(app, id, "archive", "brief-archive"))
 	receipt := briefObject(t, archived)
 	receiptID, _ := receipt["id"].(string)

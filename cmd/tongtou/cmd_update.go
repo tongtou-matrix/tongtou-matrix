@@ -151,7 +151,7 @@ func raceFetchManifest(ctx context.Context, source, customURL string) (fetchedMa
 		if best != nil {
 			return *best, nil
 		}
-		return fetchedManifest{}, fmt.Errorf("all update mirrors unreachable (tip: can also run 'npm i -g @tongtou/cli --registry=https://registry.npmmirror.com'): %v", firstErr)
+		return fetchedManifest{}, fmt.Errorf("all update mirrors unreachable (tip: can also run 'npm i -g tongtou-matrix --registry=https://registry.npmmirror.com'): %v", firstErr)
 	default:
 		return fetchedManifest{}, errors.New("--source must be auto, global, or cn")
 	}

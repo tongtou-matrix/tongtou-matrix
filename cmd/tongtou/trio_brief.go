@@ -39,21 +39,21 @@ func trioSeatDutySummary(role, cli string, flagship bool) (posZH, dutyZH string)
 	case "lead":
 		posZH = "左席 (统筹/前端)"
 		if flagship {
-			return posZH, "AGY 统筹拆步与前端交互/视觉主写（严格单写手互斥）/ 召集多向总线对读 / 口径A sha256_16 定盘 / 60%自动压缩"
+			return posZH, "AGY 负责拆解任务、牵头前端交互与视觉实现，并协调各席复审与汇总结果。"
 		}
-		return posZH, fmt.Sprintf("%s 牵头统筹：全局分步 / 前端主写 / 召集多向对读 / 口径A sha256_16 定盘", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 负责拆解任务、牵头前端实现，并协调各席复审与汇总结果。", strings.ToUpper(cli))
 	case "deputy_a":
 		posZH = "右上 (架构复审A)"
 		if flagship {
-			return posZH, "Grok 4.7 (medium) 架构与边界复审官：独立盲审 / 排查架构与协议漏洞 / 交叉质询表决 / 300k 水位监测（全程异源双审）"
+			return posZH, "Grok 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。"
 		}
-		return posZH, fmt.Sprintf("%s 架构复审官：异源独立盲审 / 排查架构与协议漏洞 / 交叉质询投票", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。", strings.ToUpper(cli))
 	default:
 		posZH = "右下 (后端/安全B)"
 		if flagship {
-			return posZH, "Codex 后端核心算法/并发边界主写（单写手接棒）与独立安全复审 / 竞态单测验证 / 3×缓存基线提醒与收口重置"
+			return posZH, "Codex 牵头后端实现与并发测试，并承担独立安全复审。"
 		}
-		return posZH, fmt.Sprintf("%s 后端主写与安全复审：后端核心实现 / 并发与安全边界审查 / 收口重置", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 牵头后端实现与并发测试，并承担独立安全复审。", strings.ToUpper(cli))
 	}
 }
 

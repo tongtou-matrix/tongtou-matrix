@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tongtou Matrix — 国内高速直连一键安装脚本 (macOS & Linux · 零运行时依赖 + SHA-256 强校验)
 # 用法 1 (独立二进制直连): curl -fsSL https://dl.tongtoumatrix.com/install-cn.sh | bash
-# 用法 2 (阿里淘宝 npmmirror 镜像通道): npm install -g @tongtou/cli --registry=https://registry.npmmirror.com
+# 用法 2 (阿里淘宝 npmmirror 镜像通道): npm install -g tongtou-matrix --registry=https://registry.npmmirror.com
 set -euo pipefail
 
 INSTALL_DIR="${TONGTOU_INSTALL_DIR:-$HOME/.local/bin}"
@@ -46,7 +46,7 @@ if curl -fL --retry 2 --connect-timeout 6 -o "${TMP_DIR}/${ARCHIVE}" "${CN_CDN}/
   install -m 0755 "${TMP_DIR}/tongtou" "${INSTALL_DIR}/tongtou"
 elif command -v npm >/dev/null 2>&1; then
   echo "直连 CDN 切换至阿里云 npmmirror 高速镜像通道..."
-  npm install -g @tongtou/cli@latest --registry="${NPM_MIRROR}"
+  npm install -g tongtou-matrix@latest --registry="${NPM_MIRROR}"
   echo "安装完成！直接输入 tongtou web --open 或 tongtou trio 即可启动。"
   exit 0
 else

@@ -239,10 +239,12 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 
 func (s *studioState) lineupCatalog() map[string]any {
 	models := s.models()
+	res := s.workspaceCharter()
 	return map[string]any{
-		"charters": defaultRoleCharters(),
-		"workflow": defaultWorkflowSpec(),
-		"presets":  buildLineupPresets(models),
+		"charters":        applyCharterToRoleCharters(defaultRoleCharters(), res),
+		"project_charter": res,
+		"workflow":        defaultWorkflowSpec(),
+		"presets":         buildLineupPresets(models),
 	}
 }
 

@@ -304,6 +304,7 @@ func (s *studioState) clearKey(name string) {
 func (a *webApp) registerStudio(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/models", a.serveModels)
 	mux.HandleFunc("GET /api/v1/lineup", a.serveLineup)
+	mux.HandleFunc("/api/v1/charter", a.serveCharter)
 	mux.HandleFunc("POST /api/v1/seat/swap", a.serveSeatSwap)
 	mux.HandleFunc("GET /api/v1/quotas", a.serveQuotas)
 	mux.HandleFunc("POST /api/v1/session/keys", a.serveSetSessionKey)

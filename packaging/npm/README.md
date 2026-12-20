@@ -39,7 +39,7 @@ The offline demo needs no sign-in. Use supported installed CLIs, API keys, or lo
 - **Cross-provider review.** Give reviewers separate seats for independent findings, cross-examination, and sign-off.
 - **Local coordination.** Exchange briefs and findings between terminal seats through the local message bus.
 - **Evidence verification.** Redact sensitive content, seal signed evidence packs, and verify their integrity offline.
-- **Compliant Brief Bridge & charter.** Bidirectional redaction bridge for 8 official web models (archive or read-only blind review, zero browser automation) plus fail-closed `.tongtou/charter.toml` display copy.
+- **Compliant Brief Bridge & charter.** Bidirectional redaction bridge for 8 official web models (macOS/Linux archive & read-only blind review, zero browser automation) plus fail-closed `.tongtou/charter.toml` display copy.
 
 ## License
 

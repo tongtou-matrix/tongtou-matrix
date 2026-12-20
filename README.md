@@ -52,7 +52,7 @@ The demo runs four checks without sign-in or network access. In the workbench, c
 - **Cross-provider review.** Request formal review for independent findings, cross-examination, and a vote. The Web workflow can run up to three revision and re-review rounds after the initial vote. The verdict reflects which reviewers accepted the same draft and shows when review is incomplete.
 - **Terminal workspace.** `tongtou trio` uses native iTerm2 panes or tmux and starts the installed CLIs you select. The default lineup is AGY, Grok, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
 - **Local coordination and evidence.** Send briefs and findings with the local bus, monitor sessions with the watchdog, redact inputs, and create and verify signed evidence packs. The CLI and browser assets ship in one Go binary.
-- **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
+- **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews on macOS/Linux with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
 
 ## Default Seats (Swappable)
 

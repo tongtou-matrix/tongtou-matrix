@@ -215,6 +215,7 @@ async function start() {
     wb.markWorkspaceUnavailable?.(ctx.workspace.path);
   }
   ctx.runDemo = () => wb.runDemo();
+  ctx.fillLeadInput = text => wb.fillLeadInput?.(text);
 
   palette = createCommandPalette(() => [
     { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },

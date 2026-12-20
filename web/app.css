@@ -718,10 +718,43 @@ html, body {
   margin: auto;
   width: 100%;
   max-width: 34em;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.hero-frame {
+  width: 100%;
+  max-width: 360px;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  background: #080a0f;
+}
+.hero-prism {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.welcome-card {
+  width: 100%;
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-elev);
+}
+.brief-callout {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle, var(--bg));
+  font-size: 0.9em;
+  line-height: 1.55;
+  color: var(--text-soft);
 }
 .welcome-header {
   display: flex;

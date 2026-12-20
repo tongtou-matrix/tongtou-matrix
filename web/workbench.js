@@ -416,6 +416,16 @@ export function createWorkbench(ctx) {
     ui.paneInput.focus();
   }
 
+  function fillLeadInput(text) {
+    const ui = state.paneUI.lead;
+    if (!ui?.paneInput) return false;
+    state.lastInputRole = 'lead';
+    ui.paneInput.value = text;
+    ui.paneInput.dispatchEvent(new Event('input', { bubbles: true }));
+    ui.paneInput.focus();
+    return true;
+  }
+
   function renderPaneEmpty(role) {
     renderPaneWelcome({
       role,
@@ -576,6 +586,7 @@ export function createWorkbench(ctx) {
     runSeal: streamRunner.runSeal,
     exportMarkdown: streamRunner.exportMarkdown,
     setLeadRoute,
+    fillLeadInput,
     syncProjectTitle,
     onWorkspaceChanged,
     markWorkspaceUnavailable,

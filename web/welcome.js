@@ -2,8 +2,8 @@ import { el, icon, localize } from './api.js';
 
 export const SEAT_SPECS = [
   { role: 'lead', accent: 'lead', short: ['主写席', 'Lead'], title: ['主写席 · 统筹/前端', 'Lead · Frontend'], hint: ['单席直答 + 统筹拆步/前端主写与三席盲审定盘', 'Direct chat + lead coordination, frontend edits & 3-seat convergence'] },
-  { role: 'deputy_a', accent: 'deputy-a', short: ['审席 A', 'Deputy A'], title: ['审席 A · 架构复审', 'Deputy A · Arch'], hint: ['支持单席直答，亦可独立盲审排查架构与协议漏洞', 'Direct chat or independent architecture & protocol blind review'] },
-  { role: 'deputy_b', accent: 'deputy-b', short: ['审席 B', 'Deputy B'], title: ['审席 B · 后端/安全', 'Deputy B · Backend & Sec'], hint: ['支持单席直答编写后端核心，亦可承担安全边界与竞态复审', 'Direct backend coding or independent security & race audit'] },
+  { role: 'deputy_a', accent: 'a', short: ['审席 A', 'Critic A'], title: ['右上席 · 架构与边界复审', 'Right-Top · Architecture & Boundary'], hint: ['异源跨厂独立盲审 · 架构缺陷/协议边界交叉质询', 'Cross-vendor blind critique on architecture & protocol boundaries'] },
+  { role: 'deputy_b', accent: 'b', short: ['审席 B', 'Reviewer B'], title: ['右下席 · 后端主写与安全复审', 'Right-Bottom · Backend Writer & Security'], hint: ['本机 CLI 可后端主写 + 安全竞态复审；云端 API 自动锁定只读', 'Backend core/race writer + security audit via CLI; read-only via cloud API'] },
   { role: 'blade', accent: 'blade', short: ['扩展屏', 'Extension'], title: ['左下扩展屏 · 规划与独立终审', 'Left-Bottom Extension · Planning & Independent Audit'], hint: ['顶层方案首稿、复杂架构难题与发版安全终审按需唤起', 'On-demand top-level Plan, complex architecture & release security audit'] }
 ];
 
@@ -22,8 +22,17 @@ export function renderPaneWelcome({ role, mode, lineup, paneUI, focusLeadInput }
         el('p', 'pane-empty-hint', spec.hint)));
     return;
   }
+
+  const hero = mode !== 'solo'
+    ? el('div', 'hero-frame', Object.assign(el('img', 'hero-prism'), { src: '/hero.jpg', alt: '' }))
+    : null;
+
   if (dismissed) {
-    stream.replaceChildren();
+    if (hero) {
+      stream.replaceChildren(el('div', 'lead-welcome is-hero-only', hero));
+    } else {
+      stream.replaceChildren();
+    }
     return;
   }
 
@@ -43,22 +52,25 @@ export function renderPaneWelcome({ role, mode, lineup, paneUI, focusLeadInput }
   dismiss.onclick = () => {
     dismissed = true;
     try { localStorage.setItem(DISMISSED_KEY, '1'); } catch {}
-    stream.replaceChildren();
+    renderPaneWelcome({ role, mode, lineup, paneUI, focusLeadInput });
     focusLeadInput();
   };
 
   const reviewHint = mode === 'solo'
     ? ['切换到一窗三屏，邀请不同厂商的模型独立复核。检查票决后点击「封存证明」。', 'Switch to 3-Pane Trio for independent reviews by different vendors. Check the votes, then choose Seal Proof.']
     : ['邀请不同厂商的模型独立复核。检查票决后点击「封存证明」。', 'Ask models from different vendors for independent reviews. Check the votes, then choose Seal Proof.'];
+
+  const guide = el('div', 'welcome-card',
+    el('div', 'welcome-header', el('h2', 'welcome-heading', ['快速上手', 'Getting Started']), dismiss),
+    el('ol', 'welcome-steps',
+      el('li', '', choose,
+        el('p', 'pane-empty-hint', ['为各席选择已就绪的模型。', 'Select a ready model for each seat.'])),
+      el('li', '', run,
+        el('p', 'pane-empty-hint', ['在主写席输入任务并发送。', 'Enter and send a task in the Lead pane.'])),
+      el('li', '',
+        el('strong', 'welcome-step-title', ['跨厂复核与封存', 'Cross-Vendor Review & Seal']),
+        el('p', 'pane-empty-hint', reviewHint))));
+
   stream.replaceChildren(
-    el('div', mode === 'solo' ? 'solo-welcome' : 'lead-welcome',
-      el('div', 'welcome-header', el('h2', 'welcome-heading', ['快速上手', 'Getting Started']), dismiss),
-      el('ol', 'welcome-steps',
-        el('li', '', choose,
-          el('p', 'pane-empty-hint', ['为各席选择已就绪的模型。', 'Select a ready model for each seat.'])),
-        el('li', '', run,
-          el('p', 'pane-empty-hint', ['在主写席输入任务并发送。', 'Enter and send a task in the Lead pane.'])),
-        el('li', '',
-          el('strong', 'welcome-step-title', ['跨厂复核与封存', 'Cross-Vendor Review & Seal']),
-          el('p', 'pane-empty-hint', reviewHint)))));
+    el('div', mode === 'solo' ? 'solo-welcome' : 'lead-welcome', hero, guide));
 }

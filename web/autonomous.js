@@ -67,20 +67,22 @@
     btn.disabled = state.busy;
     btn.classList.toggle('is-on', state.known && state.enabled);
     btn.classList.toggle('is-unknown', !state.known);
-    const dot = '<span class="auto-dot" aria-hidden="true"></span>';
+    const dot = document.createElement('span');
+    dot.className = 'auto-dot';
+    dot.setAttribute('aria-hidden', 'true');
     if (!state.known) {
-      btn.innerHTML = dot + t('未知', 'Unknown');
+      btn.replaceChildren(dot, t('未知', 'Unknown'));
       btn.title = t('尚未连接到本地守望服务', 'Disconnected from local watchdog service');
       btn.setAttribute('aria-pressed', 'false');
       return;
     }
     if (state.enabled) {
-      btn.innerHTML = dot + t('自主: 开', 'Auto: On');
+      btn.replaceChildren(dot, t('自主: 开', 'Auto: On'));
       btn.title = t(`仅绑定当前目录（${state.worktree}）；点击立即撤回自主模式`, `Scoped to current worktree (${state.worktree}); click to revoke immediately`);
       btn.setAttribute('aria-pressed', 'true');
       return;
     }
-    btn.innerHTML = dot + t('自主: 关', 'Auto: Off');
+    btn.replaceChildren(dot, t('自主: 关', 'Auto: Off'));
     btn.title = t(`当前为只读守望模式（${state.worktree || '当前工作区'}）；点击确认后开启受控自主模式`, `Read-only watching mode (${state.worktree || 'current worktree'}); click to opt in with guardrails`);
     btn.setAttribute('aria-pressed', 'false');
   }

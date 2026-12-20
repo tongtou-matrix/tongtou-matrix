@@ -409,12 +409,10 @@ export function createWorkbench(ctx) {
     }
   });
 
-  function fillLeadInput(text) {
+  function focusLeadInput() {
     const ui = state.paneUI.lead;
     if (!ui?.paneInput) return;
     state.lastInputRole = 'lead';
-    ui.paneInput.value = text;
-    ui.growInput();
     ui.paneInput.focus();
   }
 
@@ -422,11 +420,9 @@ export function createWorkbench(ctx) {
     renderPaneWelcome({
       role,
       mode: state.mode,
-      ctx,
-      seatConfig: state.seatConfig,
       lineup,
       paneUI: state.paneUI,
-      fillLeadInput
+      focusLeadInput
     });
   }
 

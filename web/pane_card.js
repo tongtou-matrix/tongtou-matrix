@@ -31,6 +31,9 @@ export function buildSeatPane(spec, deps) {
   const routeSel = el('select', 'pane-select');
   const modelSel = el('select', 'pane-model-select');
   const effortSel = el('select', 'pane-effort-select');
+  localize(routeSel, 'aria-label', ['模型来源', 'Model provider']);
+  localize(modelSel, 'aria-label', ['模型版本', 'Model variant']);
+  localize(effortSel, 'aria-label', ['推理强度', 'Reasoning effort']);
   const setupBtn = el('button', 'btn-setup-key', icon('key'), el('span', '', ['安装/配Key', 'Setup']));
   setupBtn.type = 'button';
   setupBtn.hidden = true;

@@ -1,5 +1,6 @@
 import { api, el, icon, localize, notify, t } from './api.js';
 import { roleFitBadge } from './lineup.js';
+import { reviewOutcome, reviewSynthesisLabel } from './pane_metrics.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
 
 const HISTORY_KEY = 'tongtou.cmd_history.v1';
@@ -107,8 +108,8 @@ export function gradeMeta(grade, activeSeats, models) {
     return { cls: 'is-demo', text: ['离线演示', 'Offline Demo'] };
   }
   if (grade === 'cross_vendor_independent') {
-    const tip = vendors.length ? `${activeSeats.length} 厂独立盲审 · ${vendors.join(' / ')}` : `${activeSeats.length} 厂独立盲审`;
-    const tipEN = vendors.length ? `${activeSeats.length} Vendors Independent · ${vendors.join(' / ')}` : `${activeSeats.length} Vendors Independent`;
+    const tip = vendors.length ? `当前阵容采用不同厂商 · ${vendors.join(' / ')}` : '当前阵容采用不同厂商';
+    const tipEN = vendors.length ? `Lineup uses distinct vendors · ${vendors.join(' / ')}` : 'Lineup uses distinct vendors';
     return { cls: 'is-good', text: [`${activeSeats.length} 厂独立`, `${activeSeats.length} Vendors`], tip: [tip, tipEN] };
   }
   if (grade === 'same_vendor_warning') {
@@ -164,10 +165,12 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
     }
     selectEl.append(og);
   }
+  selectEl.title = selectEl.selectedOptions[0]?.textContent || '';
 }
 
 export function populateVariantsAndEfforts(models, modelEl, effortEl, route, curModel, curEffort) {
   modelEl.replaceChildren();
+  modelEl.title = '';
   effortEl.replaceChildren();
   const m = models.find(x => x.route === route);
   const variants = m?.variants || [];
@@ -186,6 +189,7 @@ export function populateVariantsAndEfforts(models, modelEl, effortEl, route, cur
     if (v.id === activeVar.id) opt.selected = true;
     modelEl.append(opt);
   }
+  modelEl.title = activeVar.label || activeVar.id;
   const efforts = activeVar.efforts || [];
   if (!efforts.length) {
     effortEl.hidden = true;
@@ -338,18 +342,19 @@ export function buildMarkdownReport(threadObj, mode, sealedPacksByRun) {
       lines.push(`### [Multi-Seat Critique] ${c.role.toUpperCase()} — ${c.label || c.route}`, ``);
       lines.push(c.output || c.error || '_(no output)_', ``);
     }
+    const outcome = reviewOutcome(turn.votes || [], turn);
     if (turn.synthesis) {
       const shaTag = turn.synthesis_sha256_16
         ? (turn.truncated
             ? ` (Original Full-Text Caliber-A sha256_16: \`${turn.synthesis_sha256_16}\`; local storage preview truncated)`
             : ` (Caliber-A sha256_16: \`${turn.synthesis_sha256_16}\`)`)
         : '';
-      const heading = turn.converged ? 'Converged Consensus Verdict' : 'Synthesis Draft (Pending Unanimous Sign-Off)';
+      const heading = outcome.full ? 'Converged Consensus Verdict' : `Synthesis Draft (${outcome.label[1]})`;
       lines.push(`### ${heading}${shaTag}`, ``, turn.synthesis, ``);
     }
-    if (turn.votes?.length) {
-      lines.push(turn.converged ? `### All-Seat Sign-Off Votes (Converged)` : `### All-Seat Sign-Off Votes (Unconverged)`, ``);
-      for (const v of turn.votes) {
+    if (turn.pipeline === 'converge' || turn.votes?.length) {
+      lines.push(`### Sign-Off Votes (${outcome.label[1]})`, ``);
+      for (const v of turn.votes || []) {
         lines.push(`- **${v.role}** (${v.label}): \`${v.verdict}\` · \`blockers=${v.blockers}\` · \`sha256_16=${v.sha256_16}\` — ${v.note || ''}`);
       }
       lines.push(``);
@@ -423,15 +428,13 @@ export function replayThreadTurns(thread, state, hooks) {
       state.paneUI[c.role].lastText = c.output || state.paneUI[c.role].lastText;
     }
     if (turn.synthesis) {
-      const synthTitle = turn.converged === true
-        ? t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis')
-        : t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+      const synthTitle = reviewSynthesisLabel(reviewOutcome(turn.votes || [], turn));
       const sb = createAssistantBlock(state.paneUI, 'lead', synthTitle, 'is-synthesis', turnNum);
       sb.mdBody.classList.remove('is-streaming');
       renderMarkdown(sb.mdBody, turn.synthesis);
       state.paneUI.lead.lastText = turn.synthesis;
     }
-    if (turn.synthesis_sha256_16 || turn.votes?.length) {
+    if (turn.pipeline === 'converge' || turn.synthesis_sha256_16 || turn.votes?.length) {
       renderVoteStrip(state.paneUI, turn.synthesis_sha256_16, turn.votes || [], {
         converged: turn.converged === true,
         persisted: true

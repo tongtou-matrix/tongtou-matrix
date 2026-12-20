@@ -51,8 +51,7 @@ function renderThreadList(threads, activeId, onSelect, onDelete) {
       onDelete(th.id);
     };
     const item = el('div', 'thread-item' + (th.id === activeId ? ' is-active' : ''),
-      el('span', 'thread-mode-tag' + (th.converged ? ' is-converged' : ''),
-        (th.mode === 'solo' ? '1P' : (th.mode === 'quad' ? '4P' : '3P')) + (th.converged ? '✓' : '')),
+      el('span', 'thread-mode-tag', th.mode === 'solo' ? '1P' : th.mode === 'quad' ? '4P' : '3P'),
       el('span', 'thread-title', th.title),
       del);
     item.onclick = () => onSelect(th.id);

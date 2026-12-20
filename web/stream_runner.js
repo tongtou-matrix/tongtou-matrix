@@ -1,6 +1,7 @@
-import { api, apiStream, el, notify, receipt, t } from './api.js';
+import { api, apiStream, el, localize, notify, receipt, t } from './api.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
+import { reviewSynthesisLabel } from './pane_metrics.js';
 import { applyThreadPanes, downloadMarkdownReport, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
@@ -274,6 +275,7 @@ export function createStreamRunner(deps) {
     const userBubbles = {};
     let thisRunId = '';
     let gotMeta = false;
+    let formalReview = pipeline === 'converge';
     let lastVerdictBlk = null;
     let lastVoteInfo = null;
     let evictedDuringTurn = false;
@@ -288,11 +290,11 @@ export function createStreamRunner(deps) {
       bumpStream(activeStreamKey, 1);
     };
     const markUnconverged = persisted => {
-      if (!lastVoteInfo) return;
-      renderVoteStrip(state.paneUI, lastVoteInfo.sha256_16, lastVoteInfo.votes || [], {
-        evasions: lastVoteInfo.evasions || [], converged: false, persisted, verdictLabel: lastVoteInfo.verdict_label || ''
+      if (!lastVoteInfo && !(gotMeta && formalReview)) return;
+      const outcome = renderVoteStrip(state.paneUI, lastVoteInfo?.sha256_16, lastVoteInfo?.votes || [], {
+        evasions: lastVoteInfo?.evasions || [], converged: false, persisted
       });
-      if (lastVerdictBlk?.metaLabelEl) lastVerdictBlk.metaLabelEl.textContent = t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+      if (lastVerdictBlk?.metaLabelEl) localize(lastVerdictBlk.metaLabelEl, '', reviewSynthesisLabel(outcome));
     };
 
     const resolveEntry = ev => (ev?.exec_id && execEntries.has(ev.exec_id)) ? execEntries.get(ev.exec_id) : (activeExecByRole[ev?.role] || null);
@@ -382,6 +384,7 @@ export function createStreamRunner(deps) {
         },
         seat_start: ev => {
           if (gen !== state.threadGeneration) return;
+          if (ev.phase === 'cross_exam' || ev.phase === 'verdict') formalReview = true;
           if (ev.phase === 'cross_exam') {
             startSeatBlock(ev.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique', false, ev.exec_id || '');
           } else if (ev.phase === 'verdict') {
@@ -455,15 +458,11 @@ export function createStreamRunner(deps) {
           lastVoteInfo = info;
           const evs = Array.isArray(info.evasions) ? info.evasions : [];
           const votes = info.votes || [];
-          const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
-          const okPass = info.converged === true && info.persisted !== false && evs.length === 0 && allAccept;
-          renderVoteStrip(state.paneUI, info.sha256_16, votes, {
+          const outcome = renderVoteStrip(state.paneUI, info.sha256_16, votes, {
             evasions: evs, converged: info.converged === true, persisted: info.persisted !== false, verdictLabel: info.verdict_label || ''
           });
           if (lastVerdictBlk?.metaLabelEl) {
-            lastVerdictBlk.metaLabelEl.textContent = okPass
-              ? t('第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis')
-              : t('第三阶 · 综合草案（未收敛）', 'Phase 3 · Synthesis Draft (Unconverged)');
+            localize(lastVerdictBlk.metaLabelEl, '', reviewSynthesisLabel(outcome));
           }
         },
         lifecycle: lc => {
@@ -483,7 +482,9 @@ export function createStreamRunner(deps) {
           if (info.persisted === false) {
             notify(['警告：本轮会话未能写入磁盘，重启后可能无法保留；请检查磁盘空间与权限', 'Warning: session persistence failed; turn may not survive reload'], true);
           }
-          if (!info.complete || info.persisted === false) markUnconverged(info.persisted !== false);
+          if (!info.complete || info.persisted === false || (formalReview && !lastVoteInfo)) {
+            markUnconverged(info.persisted !== false);
+          }
           state.lastRunId = info.run_id || state.lastRunId;
           if (info.thread_id) { state.currentThreadId = info.thread_id; moveStreamKey(info.thread_id); }
           if (info.persisted !== false) state.knownTurnCount = Math.max(state.knownTurnCount || 0, turnIdx);

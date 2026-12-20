@@ -153,29 +153,41 @@ export function createAssistantBlock(paneUI, role, label = '', variant = '', tur
   return blkState;
 }
 
+export function reviewOutcome(votes, { converged, persisted = true, evasions = [] }) {
+  if (converged === true && persisted && !evasions?.length && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0)) {
+    const roles = new Set(votes.map(v => v.role).filter(Boolean));
+    if (roles.size === votes.length && roles.has('lead')) {
+      if (roles.has('deputy_a') && roles.has('deputy_b')) {
+        return { full: true, label: ['全席签批通过', 'All Seats Signed Off'] };
+      }
+      if (roles.size === 2) return { full: false, label: ['1 人复核', '1 reviewer'] };
+    }
+  }
+  return { full: false, label: ['复核未齐', 'Review incomplete'] };
+}
+
+export function reviewSynthesisLabel({ full, label }) {
+  return full
+    ? ['第三阶 · 无异议综合定盘', 'Phase 3 · Converged Synthesis']
+    : [`第三阶 · 综合草案（${label[0]}）`, `Phase 3 · Synthesis Draft (${label[1]})`];
+}
+
 export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
-  if (!sha16 && !votes.length) return;
+  const outcome = reviewOutcome(votes, opts);
   const existing = paneUI.lead.stream.querySelector('.vote-strip-latest');
   if (existing) existing.remove();
   const evasions = Array.isArray(opts.evasions) ? opts.evasions : [];
-  const allAccept = votes.length > 0 && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0);
-  const isConfirmedPass = opts.converged === true && opts.persisted !== false && evasions.length === 0 && allAccept;
+  const isConfirmedPass = outcome.full;
   const srvLabel = typeof opts.verdictLabel === 'string' ? opts.verdictLabel.trim() : '';
-  let titleText = srvLabel || ['表决统计中 · 等待服务端确认', 'Tallying Votes · Awaiting Server Confirmation'];
+  let titleText = outcome.label;
   if (isConfirmedPass) {
-    titleText = srvLabel
-      ? `${srvLabel} (${votes.length}/${votes.length} ACCEPT · blockers=0)`
-      : [`全席签批通过 (${votes.length}/${votes.length} ACCEPT · blockers=0)`, `All Seats Signed Off (${votes.length}/${votes.length} ACCEPT · blockers=0)`];
+    const tally = ` (${votes.length}/${votes.length} ACCEPT · blockers=0)`;
+    titleText = srvLabel ? srvLabel + tally : titleText.map(label => label + tally);
   } else if (opts.persisted === false) {
-    titleText = srvLabel
-      ? [`${srvLabel} · 落盘失败`, `${srvLabel} · Persistence Failed`]
-      : ['未收敛 · 落盘失败', 'Unconverged · Persistence Failed'];
+    titleText = [`${titleText[0]} · 落盘失败`, `${titleText[1]} · Persistence Failed`];
   } else if (evasions.length > 0) {
-    titleText = srvLabel
-      ? [`${srvLabel} · 命中回避词 (${evasions.join(', ')})`, `${srvLabel} · Evasion phrase (${evasions.join(', ')})`]
-      : [`未收敛 · 命中回避词 (${evasions.join(', ')})`, `Unconverged · Evasion phrase (${evasions.join(', ')})`];
-  } else if (opts.converged === false) {
-    titleText = srvLabel || ['未收敛 · 待续商', 'Unconverged · Pending Re-Negotiation'];
+    const terms = evasions.join(', ');
+    titleText = [`${titleText[0]} · 命中回避词 (${terms})`, `${titleText[1]} · Evasion phrase (${terms})`];
   }
   const strip = el('div', 'seal-receipt vote-strip-latest ' + (isConfirmedPass ? 'is-ok' : 'is-warn'),
     el('div', 'row spread wrap',
@@ -187,5 +199,6 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
         `${v.role}: ${v.verdict} (blockers=${v.blockers})`)))) ;
   paneUI.lead.stream.append(strip);
   paneUI.lead.stream.scrollTop = paneUI.lead.stream.scrollHeight;
+  return outcome;
 }
 

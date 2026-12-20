@@ -53,31 +53,6 @@ export function createLineupController(ctx, hooks) {
     }
   }
 
-  function renderDivisionStrip() {
-    const sc = hooks.getSeatConfig();
-    const flagship = isFlagshipLineup(sc);
-    const shortLabel = role => {
-      const cur = sc[role] || {};
-      const m = ctx.models.find(x => x.route === cur.route);
-      return (m?.label || cur.route || role).replace(/\s*\([^)]*\)\s*/g, '').trim();
-    };
-    const summary = flagship
-      ? [
-          '默认阵容：AGY 统筹/前端 · Grok 4.7 架构复审 · Codex 后端/安全 ＋ 扩展屏 AGY 内置 Claude 规划/终审',
-          'Default Lineup: AGY Lead/Frontend · Grok 4.7 Architecture · Codex Backend/Security + Ext. AGY Built-in Claude Plan/Audit'
-        ]
-      : [
-          `当前阵容：${shortLabel('lead')} 统筹 · ${shortLabel('deputy_a')} 架构复审 · ${shortLabel('deputy_b')} 工程/安全 ＋ 扩展屏 ${shortLabel('blade')} 规划/终审`,
-          `Active Lineup: ${shortLabel('lead')} Lead · ${shortLabel('deputy_a')} Architecture · ${shortLabel('deputy_b')} Engineering/Sec + Ext. ${shortLabel('blade')} Plan/Audit`
-        ];
-    const more = el('button', 'duty-more-btn', ['查看分工 ›', 'View Duties ›']);
-    more.type = 'button';
-    more.onclick = () => openModal();
-    return el('div', 'duty-strip-compact',
-      el('span', 'duty-compact-text', summary),
-      more);
-  }
-
   function openModal() {
     const catalog = ctx.lineup || {};
     const charters = catalog.charters || [];
@@ -213,5 +188,5 @@ export function createLineupController(ctx, hooks) {
     }
   }
 
-  return { button, backdrop, syncButtonLabel, setLocked, renderDivisionStrip, handleSwap, openModal };
+  return { button, backdrop, syncButtonLabel, setLocked, handleSwap, openModal };
 }

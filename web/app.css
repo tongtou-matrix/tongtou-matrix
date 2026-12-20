@@ -289,11 +289,6 @@ html, body {
   color: var(--text-muted);
   flex-shrink: 0;
 }
-.thread-mode-tag.is-converged {
-  border-color: rgba(16, 185, 129, 0.4);
-  background: var(--good-bg);
-  color: var(--good);
-}
 .thread-title {
   flex: 1;
   overflow: hidden;
@@ -582,13 +577,14 @@ html, body {
 .pane-blade { border-top: 2px solid rgba(245, 158, 11, 0.45); }
 
 .pane-head {
-  height: 40px;
+  min-height: 40px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
-  padding: 0 10px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
 }
@@ -596,15 +592,16 @@ html, body {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex-wrap: wrap;
   min-width: 0;
-  flex: 1;
-  overflow: hidden;
+  flex: 1 1 17em;
 }
 .pane-head-right {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
 }
 .role-dot {
   width: 8px;
@@ -627,7 +624,9 @@ html, body {
   height: 25px;
   min-width: 0;
   flex-shrink: 1;
-  max-width: 144px;
+  max-width: 100%;
+  field-sizing: content;
+  text-overflow: ellipsis;
   padding: 0 5px;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -638,7 +637,6 @@ html, body {
   outline: none;
 }
 .pane-model-select {
-  max-width: 158px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text);
@@ -715,52 +713,33 @@ html, body {
   font-size: var(--pane-font, 13.5px);
 }
 
-/* --- Lead Optical Welcome & Compact Deputy Empty States --- */
-.lead-welcome {
+/* --- Onboarding and Deputy Empty States --- */
+.lead-welcome, .solo-welcome {
   margin: auto;
   width: 100%;
-  max-width: 44em;
+  max-width: 34em;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+.welcome-header {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  text-align: center;
-  gap: 10px;
-  padding: 8px 4px;
-}
-.hero-frame {
-  width: 100%;
-  max-width: 360px;
-  aspect-ratio: 16 / 9;
-  border-radius: 14px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
-  background: #080a0f;
-}
-.hero-prism {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-.welcome-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 11px;
-  border-radius: 99px;
-  background: var(--good-bg);
-  border: 1px solid rgba(16, 185, 129, 0.28);
-  color: var(--good);
-  font-size: 0.85em;
-  font-weight: 550;
+  justify-content: space-between;
+  gap: 8px;
 }
 .welcome-heading {
-  margin: 2px 0 0;
+  margin: 0;
   font-size: 1.26em;
-  font-weight: 700;
-  letter-spacing: -0.02em;
 }
+.welcome-steps {
+  margin: 12px 0 0;
+  padding-inline-start: 1.65em;
+}
+.welcome-steps li + li { margin-top: 10px; }
+.welcome-steps .pane-empty-hint { margin-top: 3px; }
+.welcome-step-title { font-size: 0.93em; }
 .pane-empty {
   margin: auto;
   max-width: 27em;
@@ -782,47 +761,6 @@ html, body {
   color: var(--text-muted);
   line-height: 1.5;
 }
-.quick-chips {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  width: 100%;
-}
-.quick-chip {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-.quick-chip .icon { margin-top: 2px; color: var(--accent-bright); }
-.quick-chip:hover {
-  border-color: var(--accent);
-  background: var(--bg-active);
-}
-.quick-chip-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.quick-chip-title { font-size: 0.93em; font-weight: 600; }
-.quick-chip-desc {
-  font-size: 0.85em;
-  color: var(--text-muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
 /* --- Native CLI Terminal Prompts, Inline Activity Trace & Markdown --- */
 .msg-user {
   align-self: stretch;
@@ -1865,33 +1803,14 @@ html, body {
   letter-spacing: 0.01em;
   text-align: center;
 }
-.duty-strip-compact {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 2px auto 10px;
-  padding: 6px 14px;
-  border-radius: 14px;
-  max-width: 100%;
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
-  font-size: 0.87em;
-  color: var(--text-muted);
-}
-.duty-compact-text {
-  color: var(--text-muted);
-}
 .pane-mode-tag {
   color: var(--text-muted);
   opacity: 0.85;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   min-width: 0;
-  max-width: 45%;
+  max-width: 60%;
   flex: 0 1 auto;
+  text-align: end;
 }
 .pane-direct-send:hover {
   border-color: var(--accent);
@@ -2017,15 +1936,6 @@ html, body {
   font-weight: 600;
   color: var(--good);
 }
-.duty-more-btn {
-  background: transparent;
-  border: 0;
-  color: var(--accent);
-  font-size: 0.89em;
-  cursor: pointer;
-  padding: 2px 4px;
-}
-.duty-more-btn:hover { text-decoration: underline; }
 .duty-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2147,12 +2057,6 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.welcome-manifesto {
-  margin: -2px 0 6px;
-  font-size: 0.93em;
-  font-weight: 500;
-  color: var(--accent);
-}
 .lineup-manifesto {
   margin: -2px 0 6px;
   font-size: 12.5px;
@@ -2180,16 +2084,6 @@ html, body {
   border-color: rgba(244, 63, 94, 0.65);
   color: #f43f5e;
   font-weight: 600;
-}
-.solo-welcome {
-  max-width: 46em;
-  margin: 48px auto 24px;
-  padding: 0 18px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 10px;
 }
 @media (max-width: 960px) {
   .shell { grid-template-columns: 0 minmax(0, 1fr); }

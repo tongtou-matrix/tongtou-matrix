@@ -17,7 +17,6 @@
   },
   "files": [
     "bin/",
-    "vendor/",
     "LICENSE",
     "NOTICE",
     "README.md"
@@ -31,5 +30,13 @@
     "x64",
     "arm64"
   ],
+  "optionalDependencies": {
+    "tongtou-matrix-darwin-arm64": "0.7.0",
+    "tongtou-matrix-darwin-x64": "0.7.0",
+    "tongtou-matrix-linux-x64": "0.7.0",
+    "tongtou-matrix-linux-arm64": "0.7.0",
+    "tongtou-matrix-win32-x64": "0.7.0",
+    "tongtou-matrix-win32-arm64": "0.7.0"
+  },
   "preferUnplugged": true
 }

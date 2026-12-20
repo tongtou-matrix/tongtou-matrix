@@ -259,6 +259,11 @@ func TestLineupChartersAndThreeStateSeatSwap(t *testing.T) {
 	if lRec.Code != 200 || !strings.Contains(lRec.Body.String(), "flagship_default") || !strings.Contains(lRec.Body.String(), "grok-4.7") || !strings.Contains(lRec.Body.String(), "sha256_16") {
 		t.Fatalf("lineup endpoint failed: %d %s", lRec.Code, lRec.Body.String())
 	}
+	for _, internal := range []string{"60%", "300k", "3× 缓存基线", "3x cache baseline"} {
+		if strings.Contains(lRec.Body.String(), internal) {
+			t.Fatalf("lineup response includes internal threshold %q", internal)
+		}
+	}
 
 	// Seed an active thread with 1 turn
 	thID := "th-swapgate001"

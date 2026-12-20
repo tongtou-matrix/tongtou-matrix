@@ -402,11 +402,11 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 	)
 	task := strings.TrimSpace(initialPrompt)
 	if task != "" {
-		gems := "\n工作纪律：\n" +
-			"- L1 斥候防膨胀：大文件先定位行号再精读，或派只读斥候子代理仅回传 file:line 摘要，禁把整篇大文件塞入主席上下文。\n" +
-			"- 双账本成本纪律：区分单席上下文水位（单刀收口空闲重置：Codex/AGY 用 /new，Grok/Claude 用 /clear）与 5h/周账号额度（高周额时缩刀或切富裕席，禁盲目清上下文）。\n" +
+		discipline := "\n工作纪律：\n" +
+			"- 定位相关代码与文档，在结论中引用证据位置。\n" +
+			"- 按依赖拆分任务，记录验收标准与未决问题。\n" +
 			"- 三档自然发言边界：D1 独答（0 副席消耗）；D2 快商一轮（显式标注“未表决”）；D3 正式任务/定盘（五步收敛 + 口径 A sha256_16 无异议签批）。"
-		return topo + gems + "\n任务：" + task
+		return topo + discipline + "\n任务：" + task
 	}
 	return topo + "\n不要调用工具，简短一句确认就绪即可等待用户提问。"
 }

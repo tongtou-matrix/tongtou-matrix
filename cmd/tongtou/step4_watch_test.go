@@ -416,7 +416,7 @@ func TestDispatchIDIdempotentLedger(t *testing.T) {
 	}
 }
 
-func TestConcurrentPipeDrainNoDeadlockAndBriefGems(t *testing.T) {
+func TestConcurrentPipeDrainNoDeadlockAndPromptedBrief(t *testing.T) {
 	// 1. Concurrent 200KB stdout + 200KB stderr drain finishes cleanly without deadlock.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -440,7 +440,7 @@ func TestConcurrentPipeDrainNoDeadlockAndBriefGems(t *testing.T) {
 		t.Fatalf("expected stderr bounded to 4096 bytes while fully drained, got %d", len(stderrText))
 	}
 
-	// 2. Verify blank launch remains 100% 0-Token while prompted launch includes the 3 legacy gems.
+	// 2. Verify blank launch stays zero-token and prompted launch includes the public review guidance.
 	plan := trioPlan{
 		Session:  "tt-brief-gems",
 		Worktree: t.TempDir(),
@@ -457,9 +457,14 @@ func TestConcurrentPipeDrainNoDeadlockAndBriefGems(t *testing.T) {
 		}
 	}
 	brief := buildTrioLeadBriefWithPrompt(plan, nil, "implement feature X")
-	for _, want := range []string{"L1 斥候防膨胀", "双账本成本纪律", "三档自然发言边界"} {
+	for _, want := range []string{"引用证据位置", "验收标准与未决问题", "三档自然发言边界", "sha256_16"} {
 		if !strings.Contains(brief, want) {
 			t.Fatalf("expected prompted brief to include %q", want)
+		}
+	}
+	for _, internal := range []string{"斥候", "双账本", "/new", "/clear", "5h/周"} {
+		if strings.Contains(brief, internal) {
+			t.Fatalf("prompted brief includes internal policy %q", internal)
 		}
 	}
 	// Verify JSON serialization of autonomousPrefEntry for Web/CLI parity.

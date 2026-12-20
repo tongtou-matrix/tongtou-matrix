@@ -1,0 +1,315 @@
+import { action, api, el, field, localize, notify, t } from './api.js';
+
+const base = '/briefs';
+const encoder = new TextEncoder();
+const outboundLimit = 64 * 1024;
+const inboundLimit = 256 * 1024;
+
+function checkText(text, limit) {
+  if (encoder.encode(text).length > limit) {
+    throw Error(t(`文本超过 ${limit / 1024} KiB。`, `Text exceeds ${limit / 1024} KiB.`));
+  }
+  if (!text.trim()) throw Error(t('请输入简报。', 'Enter a brief.'));
+}
+
+function briefQuery(ctx) {
+  const query = new URLSearchParams();
+  const worktree = ctx.getLockedWorktree() || ctx.workspace?.path;
+  const thread = ctx.getActiveThreadId();
+  if (worktree) query.set('worktree', worktree);
+  if (thread) query.set('thread_id', thread);
+  return query;
+}
+
+function currentSeats() {
+  const stage = document.querySelector('#workbench .stage[data-mode]');
+  if (!stage) return [];
+  const roles = ['lead'];
+  if (stage.dataset.mode !== 'solo') roles.push('deputy_a', 'deputy_b');
+  if (stage.dataset.mode === 'quad') roles.push('blade');
+  return roles.map(role => {
+    const pane = stage.querySelector(`.pane[data-role="${role}"]`);
+    return {
+      role,
+      route: pane.querySelector('.pane-select').value,
+      model: pane.querySelector('.pane-model-select').value || 'offline',
+      effort: pane.querySelector('.pane-effort-select').value
+    };
+  });
+}
+
+function outboundSection(request, signal) {
+  const text = el('textarea', 'brief-text');
+  const picker = el('div', 'brief-controls');
+  const output = el('div', 'stack-xs');
+  output.setAttribute('aria-live', 'polite');
+  let selected;
+  const submit = action(['脱敏复制并打开官网', 'Redact, Copy & Open'], async () => {
+    const provider = selected;
+    const draft = text.value;
+    checkText(draft, outboundLimit);
+    output.replaceChildren();
+
+    const preview = request('/preview', { direction: 'outbound', text: draft, provider_id: provider.id })
+      .then(result => {
+        signal.throwIfAborted();
+        if (text.value !== draft || selected !== provider) throw Error(t('输入已变更，请重新提交。', 'The input changed. Submit it again.'));
+        if (!provider.url.startsWith('https://') || result.provider_url !== provider.url) {
+          throw Error(t('官网地址校验失败。', 'Provider homepage verification failed.'));
+        }
+        return result;
+      });
+
+    // Start the clipboard operation during the click so browsers that require
+    // transient activation can wait for the redacted bytes inside ClipboardItem.
+    let copy;
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        const blob = preview.then(result => new Blob([result.text], { type: 'text/plain' }));
+        blob.catch(() => {});
+        copy = navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+        copy.catch(() => {});
+      } catch {
+        // Older implementations may only support writeText.
+      }
+    }
+
+    const result = await preview;
+    const link = el('a', 'btn-ghost', provider.label);
+    link.href = provider.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    try {
+      await (copy || navigator.clipboard.writeText(result.text));
+    } catch {
+      signal.throwIfAborted();
+      const selectable = el('textarea', 'brief-text');
+      selectable.readOnly = true;
+      selectable.value = result.text;
+      output.replaceChildren(
+        field(['自动复制失败，可手动复制脱敏文本', 'Automatic copy failed. Copy the redacted text manually.'], selectable),
+        link
+      );
+      return;
+    }
+    signal.throwIfAborted();
+    if (text.value !== draft || selected !== provider) return;
+    output.replaceChildren(el('p', 'drawer-lead', ['脱敏文本已复制。', 'Redacted text copied.']), link);
+    // The link remains available if transient activation expired or the browser
+    // blocks a new tab. No text or session data is added to the URL.
+    if (navigator.userActivation?.isActive !== false) {
+      window.open(provider.url, '_blank', 'noopener,noreferrer');
+    }
+  }, 'btn-primary', 'external');
+  picker.setAttribute('role', 'group');
+  localize(picker, 'aria-label', ['目标官网', 'Provider homepage']);
+  request('/providers').then(({ providers }) => {
+    const primary = providers.filter(provider => provider.primary);
+    const secondary = providers.filter(provider => !provider.primary);
+    const more = el('select', 'select-sm');
+    localize(more, 'aria-label', ['更多官网', 'More providers']);
+    const placeholder = el('option', '', ['更多', 'More']);
+    placeholder.value = '';
+    more.append(placeholder);
+    for (const provider of secondary) {
+      const option = el('option', '', provider.label);
+      option.value = provider.id;
+      more.append(option);
+    }
+    const buttons = primary.map(provider => {
+      const button = el('button', 'btn-ghost', provider.label);
+      button.type = 'button';
+      button.onclick = () => choose(provider);
+      return button;
+    });
+    function choose(provider) {
+      selected = provider;
+      primary.forEach((item, index) => buttons[index].setAttribute('aria-pressed', String(provider === item)));
+      more.value = provider.primary ? '' : provider.id;
+      output.replaceChildren();
+    }
+    more.onchange = () => choose(secondary.find(provider => provider.id === more.value) || primary[0]);
+    choose(primary[0]);
+    picker.replaceChildren(...buttons, more, submit);
+  }).catch(error => {
+    if (!signal.aborted) picker.replaceChildren(el('p', 'diff-action-error', error.translations || error.message));
+  });
+  text.oninput = () => output.replaceChildren();
+  return el('section', 'drawer-card',
+    el('h3', '', ['导出简报', 'Outbound Brief']),
+    field(['待脱敏文本（最多 64 KiB）', 'Text to redact (up to 64 KiB)'], text),
+    picker, output
+  );
+}
+
+function receiptList(request, signal) {
+  const list = el('div', 'stack-xs');
+  let version = 0;
+  async function refresh() {
+    const ownVersion = ++version;
+    try {
+      const { receipts } = await request('');
+      if (ownVersion !== version || signal.aborted) return;
+      list.replaceChildren(...receipts.map(receipt => {
+        const detail = el('div', 'stack-xs');
+        const card = el('details', 'drawer-card brief-receipt',
+          el('summary', '', el('time', '', new Date(receipt.created_at).toLocaleString()), ' · ', receipt.sha256_16),
+          detail
+        );
+        card.ontoggle = async () => {
+          if (!card.open || detail.childNodes.length) return;
+          try {
+            const stored = await request('/get', undefined, { id: receipt.id });
+            detail.replaceChildren(el('pre', 'brief-result', stored.text));
+          } catch (error) {
+            if (!signal.aborted) notify(error.translations || error.message, true);
+          }
+        };
+        return card;
+      }));
+      if (!receipts.length) list.replaceChildren(el('p', 'drawer-lead', ['暂无归档简报。', 'No briefs archived.']));
+    } catch (error) {
+      if (!signal.aborted && ownVersion === version) {
+        list.replaceChildren(el('p', 'diff-action-error', error.translations || error.message));
+      }
+    }
+  }
+  const section = el('section', 'drawer-section',
+    el('div', 'brief-controls', el('h3', '', ['待审阅卡片', 'Pending Review Cards']),
+      action(['刷新', 'Refresh'], refresh, 'btn-ghost', 'refresh')),
+    list
+  );
+  void refresh();
+  return { section, refresh };
+}
+
+function inboundSection(request, refresh, signal) {
+  const text = el('textarea', 'brief-text');
+  const output = el('div', 'stack-xs');
+  output.setAttribute('aria-live', 'polite');
+  const filePicker = el('input');
+  filePicker.type = 'file';
+  filePicker.accept = '.md,.txt';
+  filePicker.hidden = true;
+  let version = 0;
+  text.oninput = () => {
+    version++;
+    output.replaceChildren();
+  };
+
+  async function fill(read) {
+    const ownVersion = ++version;
+    output.replaceChildren();
+    const input = await read();
+    if (version !== ownVersion || signal.aborted) return;
+    checkText(input, inboundLimit);
+    text.value = input;
+    text.oninput();
+  }
+  async function fillFile(file) {
+    if (!/\.(md|txt)$/i.test(file?.name || '')) throw Error(t('请选择 .md 或 .txt 文件。', 'Choose a .md or .txt file.'));
+    if (file.size > inboundLimit) throw Error(t('文件超过 256 KiB。', 'File exceeds 256 KiB.'));
+    await fill(async () => new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()));
+  }
+  function handleFiles(files) {
+    if (files?.length !== 1) {
+      notify(['请选择一个 .md 或 .txt 文件。', 'Choose one .md or .txt file.'], true);
+      return;
+    }
+    fillFile(files[0]).catch(error => {
+      if (!signal.aborted) notify(error.translations || error.message, true);
+    });
+  }
+  filePicker.onchange = () => {
+    if (filePicker.files.length) handleFiles(filePicker.files);
+    filePicker.value = '';
+  };
+  const drop = el('div', 'brief-drop', ['拖放 .md / .txt 文件', 'Drag & Drop .md / .txt']);
+  drop.ondragover = event => event.preventDefault();
+  drop.ondrop = event => {
+    event.preventDefault();
+    handleFiles(event.dataTransfer.files);
+  };
+
+  const preview = action(['预览并脱敏', 'Preview & Redact'], async () => {
+    const ownVersion = version;
+    checkText(text.value, inboundLimit);
+    output.replaceChildren();
+    const data = await request('/preview', { direction: 'inbound', text: text.value, readonly_seats: currentSeats() });
+    if (ownVersion !== version || signal.aborted) return;
+    const requestId = crypto.randomUUID();
+    const archive = action(['归档（零 Token）', 'Archive (Zero-Token)'], async () => {
+      if (ownVersion !== version) return;
+      try {
+        await request('/commit', { preview_id: data.preview_id, action: 'archive', request_id: requestId, readonly_seats: currentSeats() });
+      } catch (error) {
+        if ([404, 409, 410].includes(error.status)) {
+          archive.replaceWith(el('p', 'drawer-lead', ['请重新预览后归档。', 'Preview again before archiving.']));
+        }
+        throw error;
+      }
+      if (signal.aborted) return;
+      if (ownVersion === version) {
+        text.value = '';
+        version++;
+        output.replaceChildren(el('p', 'drawer-lead', ['归档完成。', 'Archived.']));
+      }
+      await refresh();
+    }, 'btn-primary');
+    const stats = Object.entries(data.stats || {}).map(([key, value]) => `${key} ${String(value)}`).join(' · ');
+    output.replaceChildren(
+      el('p', 'drawer-lead', ['脱敏摘要', 'Redaction summary'], stats ? ' · ' + stats : ''),
+      el('code', 'digest', 'sha256_16 ', data.sha256_16),
+      el('pre', 'brief-result', data.text),
+      archive
+    );
+  }, 'btn-primary');
+
+  return el('section', 'drawer-card',
+    el('h3', '', ['导入简报', 'Inbound Brief']),
+    el('div', 'brief-controls',
+      action(['读取剪贴板', 'Read Clipboard'], () => fill(async () => {
+        try {
+          return await navigator.clipboard.readText();
+        } catch {
+          throw Error(t('读取剪贴板失败，请手动粘贴。', 'Clipboard access failed. Paste the text manually.'));
+        }
+      }), 'btn-ghost'),
+      action(['选择文件', 'Choose File'], () => filePicker.click(), 'btn-ghost', 'upload'),
+      filePicker
+    ),
+    drop,
+    field(['待脱敏文本（最多 256 KiB）', 'Text to redact (up to 256 KiB)'], text),
+    el('div', 'brief-controls', preview),
+    output
+  );
+}
+
+export function renderBriefBridgeDrawer(body, ctx) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const scope = briefQuery(ctx).toString();
+  const request = async (suffix, payload, params = {}) => {
+    if (suffix === '/providers') return api(base + suffix, undefined, { signal });
+    const query = briefQuery(ctx);
+    if (query.toString() !== scope) {
+      throw Error(t('会话或工作区已变更，请重新打开简报桥。', 'The thread or workspace changed. Reopen Brief Bridge.'));
+    }
+    for (const [key, value] of Object.entries(params)) query.set(key, value);
+    const path = query.size ? base + suffix + '?' + query : base + suffix;
+    return api(path, payload, { signal });
+  };
+  const { section, refresh } = receiptList(request, signal);
+  const banner = el('p', 'drawer-lead', [
+    'Deep Research / 长方案省额桥（零网页自动化、双向脱敏）',
+    'Deep Research Brief Bridge (zero website automation, bidirectional redaction)'
+  ]);
+  body.replaceChildren(banner, outboundSection(request, signal), inboundSection(request, refresh, signal), section);
+  window.addEventListener('tongtou:worktree-changed', () => {
+    if (briefQuery(ctx).toString() !== scope) ctx.drawer.close();
+  }, { signal });
+  return () => {
+    controller.abort();
+    body.replaceChildren();
+  };
+}

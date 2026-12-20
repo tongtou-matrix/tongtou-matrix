@@ -2,13 +2,22 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -190,6 +199,8 @@ func (a *webApp) mcpSnippets() (any, error) {
 
 func bodyLimit(path string) int64 {
 	switch {
+	case path == briefPrefix+"/preview":
+		return 320 << 10
 	case path == "/api/v1/stream" || path == "/api/v1/synthesize" || path == "/api/v1/crossexam" || path == "/api/v1/handoff":
 		return 512 << 10
 	case strings.HasPrefix(path, "/api/v1/run/"):
@@ -215,4 +226,177 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	return true
+}
+
+func readStoredBrief(store *briefStore, workspaceID, id string) ([]byte, error) {
+	raw, err := store.read(id)
+	if err != nil {
+		return nil, err
+	}
+	var receipt briefReceipt
+	if redact.VerifyCleanFinalBytes(raw) != nil || json.Unmarshal(raw, &receipt) != nil ||
+		receipt.ID != id || receipt.WorkspaceID != workspaceID || receipt.State != "stored" ||
+		receipt.Action != "archive" || receipt.ModelCalls != 0 || receipt.SHA16 != briefDigest(receipt.Text)[:16] {
+		return nil, errors.New("invalid brief receipt")
+	}
+	return raw, nil
+}
+
+func readBriefReceipt(root, workspaceID, id string) ([]byte, error) {
+	store, err := openBriefStore(root, workspaceID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer store.close()
+	return readStoredBrief(store, workspaceID, id)
+}
+
+func (a *webApp) serveBriefRead(w http.ResponseWriter, r *http.Request) {
+	a.studio.mu.RLock()
+	dir, status, err := a.studio.studioBoundWorktreeLocked(r)
+	a.studio.mu.RUnlock()
+	if err != nil {
+		http.Error(w, "brief workspace unavailable", status)
+		return
+	}
+	ws := briefDigest(dir)
+	root := filepath.Join(a.state.dir, "briefs")
+	if r.URL.Path == briefPrefix+"/get" {
+		id := r.URL.Query().Get("id")
+		if !validBriefStoreID(id) {
+			http.Error(w, "invalid brief id", 400)
+			return
+		}
+		raw, err := readBriefReceipt(root, ws, id)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			http.NotFound(w, r)
+		case err != nil:
+			http.Error(w, "brief receipt unavailable", 500)
+		default:
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(raw)
+		}
+		return
+	}
+	receipts, err := listBriefReceipts(root, ws)
+	if err != nil {
+		http.Error(w, "brief archive unavailable", 500)
+		return
+	}
+	jsonReply(w, map[string]any{"receipts": receipts})
+}
+
+func listBriefReceipts(root, ws string) ([]briefMetadata, error) {
+	receipts := []briefMetadata{}
+	store, err := openBriefStore(root, ws, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return receipts, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer store.close()
+	ids, err := store.list()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		raw, err := readStoredBrief(store, ws, id)
+		if err != nil {
+			return nil, err
+		}
+		var item briefMetadata
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, err
+		}
+		receipts = append(receipts, item)
+	}
+	slices.SortFunc(receipts, func(a, b briefMetadata) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	return receipts, nil
+}
+
+func briefRevision(ctx context.Context, dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	git := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
+	git.Dir = dir
+	git.Env = slices.DeleteFunc(git.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+	if raw, err := git.Output(); err == nil {
+		return strings.TrimSpace(string(raw)), nil
+	}
+	hash := sha256.New()
+	entries := 0
+	remaining := 64 << 20
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if entries >= 10000 {
+			return errors.New("workspace fingerprint exceeds entry limit")
+		}
+		entries++
+		if entry.IsDir() && path != dir && entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%q %v %d %d\n", rel, info.Mode(), info.Size(), info.ModTime().UnixNano())
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if info.Size() > int64(remaining) {
+			return errors.New("workspace fingerprint exceeds byte limit")
+		}
+		data, err := readEvidenceInput(path, "", remaining)
+		if err != nil {
+			return err
+		}
+		if int64(len(data)) != info.Size() {
+			return errors.New("workspace changed during fingerprint")
+		}
+		hash.Write(data)
+		remaining -= len(data)
+		return nil
+	})
+	return hex.EncodeToString(hash.Sum(nil)), err
+}
+
+func (s *studioState) briefContextLocked(r *http.Request, dir string) (briefContext, error) {
+	b := briefContext{workspaceID: briefDigest(dir), threadID: r.URL.Query().Get("thread_id")}
+	for _, ch := range defaultRoleCharters() {
+		b.seats = append(b.seats, briefSeat{streamSeatReq{Role: ch.Role, Route: ch.DefaultRoute, Model: ch.DefaultModel, Effort: ch.DefaultEffort}, "read_only"})
+	}
+	var latest *studioThread
+	for _, th := range s.threads {
+		if b.threadID != "" && th.ID == b.threadID {
+			latest = th
+			break
+		}
+		if b.threadID == "" && (th.Worktree == dir || th.Worktree == "" && s.workspace == dir) &&
+			len(th.Turns) > 0 && (latest == nil || th.UpdatedAt.After(latest.UpdatedAt)) {
+			latest = th
+		}
+	}
+	if latest != nil && len(latest.Turns) != 0 {
+		for _, seat := range latest.Turns[len(latest.Turns)-1].Seats {
+			for i := range b.seats {
+				if b.seats[i].Role == seat.Role {
+					b.seats[i].streamSeatReq = streamSeatReq{Role: seat.Role, Route: seat.Route, Model: seat.Model, Effort: seat.Effort}
+				}
+			}
+		}
+	}
+	var err error
+	b.revision, err = briefRevision(r.Context(), dir)
+	return b, err
 }

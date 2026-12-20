@@ -33,6 +33,8 @@ type webApp struct {
 	token        string
 	locale       string
 	listenAddr   string
+	listenOrigin string
+	briefs       briefBridge
 	execSeatHook func(context.Context, seatExecSpec, deltaFunc) error
 }
 
@@ -175,11 +177,17 @@ func (a *webApp) handler() http.Handler {
 	a.registerAutonomous(mux)
 	a.registerEvidence(mux)
 	a.registerHistory(mux)
+	a.registerBriefBridge(mux)
 	mux.HandleFunc("/api/v1/snapshot", a.serveSnapshot)
 	mux.HandleFunc("/api/v1/diff", a.serveDiff)
 	mux.HandleFunc("/api/v1/events", a.serveEvents)
 	static := staticWorkbench()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if briefDisabled(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "brief bridge writes disabled", http.StatusServiceUnavailable)
+			return
+		}
 		for _, value := range r.Header.Values("Sec-Fetch-Site") {
 			for _, site := range strings.Split(value, ",") {
 				if strings.EqualFold(strings.TrimSpace(site), "cross-site") {
@@ -204,7 +212,14 @@ func (a *webApp) handler() http.Handler {
 			return
 		}
 		if r.Method == http.MethodPost {
+			if strings.HasPrefix(r.URL.Path, briefPrefix+"/") && !a.allowBriefWrite(w, r) {
+				return
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
+			if r.URL.Path == "/api/v1/workspace" || r.URL.Path == "/api/v1/seat/swap" {
+				a.trackBriefMutation(mux, w, r)
+				return
+			}
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -278,7 +293,7 @@ func staticWorkbench() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg":
-		case "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js":
+		case "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/palette.js", "/brief_bridge.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)
@@ -418,6 +433,7 @@ func runWeb(args []string) error {
 
 func serveWorkbench(app *webApp, listener net.Listener) error {
 	app.listenAddr = listener.Addr().String()
+	app.listenOrigin = "http://" + app.listenAddr
 	server := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

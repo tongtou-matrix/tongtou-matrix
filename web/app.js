@@ -198,11 +198,13 @@ async function start() {
   find('threads-heading').replaceChildren(el('span', '', ['最近会话', 'Recent Threads']));
   find('open-seal').replaceChildren(icon('shield'), el('span', 'rail-link-text', ['防篡改封条', 'Seal & Verify']));
   find('open-mcp').replaceChildren(icon('plug'), el('span', 'rail-link-text', ['MCP 连接', 'MCP & Audit']));
+  find('open-briefs').replaceChildren(icon('file'), el('span', 'rail-link-text', ['简报桥', 'Brief Bridge']));
   find('open-guide').replaceChildren(icon('help'), el('span', 'rail-link-text', ['快速指南与快捷键', 'Quick Guide']));
 
   find('open-models').onclick = () => ctx.drawer.open('models');
   find('open-seal').onclick = () => ctx.drawer.open('seal');
   find('open-mcp').onclick = () => ctx.drawer.open('mcp');
+  find('open-briefs').onclick = () => ctx.drawer.open('briefs');
   find('open-guide').onclick = () => ctx.drawer.open('guide');
   updateRailBadges();
 

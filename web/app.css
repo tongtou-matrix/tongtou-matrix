@@ -1488,6 +1488,48 @@ html, body {
   flex-wrap: wrap;
 }
 
+/* --- Brief Bridge --- */
+.brief-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.brief-controls [aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent-bright);
+}
+.brief-text {
+  min-height: 104px;
+  padding: 8px 10px;
+  resize: vertical;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font: 12.5px var(--font-sans);
+}
+.brief-text:focus-visible { outline: 2px solid var(--accent); }
+.brief-drop {
+  padding: 10px;
+  text-align: center;
+  color: var(--text-soft);
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+}
+.brief-result {
+  margin: 0;
+  padding: 8px;
+  max-height: 220px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background: var(--bg-code);
+  border-radius: 7px;
+  font: 11.5px/1.5 var(--font-mono);
+}
+.brief-receipt summary { cursor: pointer; }
+
 /* --- Diff & Receipts --- */
 .diff-file-row {
   display: flex;

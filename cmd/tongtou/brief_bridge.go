@@ -1,0 +1,468 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+)
+
+const (
+	briefPrefix        = "/api/v1/briefs"
+	briefPreviewTTL    = 10 * time.Minute
+	briefPreviewLimit  = 64
+	briefRateLimit     = 30
+	briefOutboundMax   = 64 << 10
+	briefInboundMax    = 256 << 10
+	defaultBriefBudget = 1
+	maxBriefBudget     = 100
+)
+
+var errBriefStoreUnsupportedPlatform = errors.New("brief store is unsupported on this platform")
+
+type briefProvider struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	URL     string `json:"url"`
+	Primary bool   `json:"primary"`
+}
+
+var briefProviders = [...]briefProvider{
+	{"gemini", "Gemini", "https://gemini.google.com/app", true},
+	{"chatgpt", "ChatGPT", "https://chatgpt.com/", true},
+	{"grok", "Grok", "https://grok.com/", true},
+	{"claude", "Claude", "https://claude.ai/", false},
+	{"kimi", "Kimi", "https://kimi.moonshot.cn/", true},
+	{"deepseek", "DeepSeek", "https://chat.deepseek.com/", true},
+	{"qwen", "通义千问 / Qwen", "https://chat.qwen.ai/", false},
+	{"doubao", "豆包 / Doubao", "https://www.doubao.com/", false},
+}
+
+func validBriefStoreID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' ||
+			c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func validateBriefHomepageURL(raw string) (briefProvider, bool) {
+	for _, p := range briefProviders {
+		if raw == p.URL {
+			return p, true
+		}
+	}
+	return briefProvider{}, false
+}
+
+func findBriefProvider(id string) (briefProvider, bool) {
+	for _, p := range briefProviders {
+		if id == p.ID {
+			return validateBriefHomepageURL(p.URL)
+		}
+	}
+	return briefProvider{}, false
+}
+
+type briefBridge struct {
+	mu         sync.Mutex
+	previews   map[string]briefPreview
+	writes     []time.Time
+	generation uint64
+}
+
+type briefSeat struct {
+	streamSeatReq
+	Permission string `json:"permission"`
+}
+
+type briefContext struct {
+	workspaceID string
+	revision    string
+	threadID    string
+	seats       []briefSeat
+}
+
+type briefPreview struct {
+	context         briefContext
+	targetProviders []string
+	readonlySeats   []briefSeat
+	budgetCap       float64
+	sessionFP       [32]byte
+	expiresAt       time.Time
+	generation      uint64
+	text            string
+}
+
+type briefPreviewRequest struct {
+	Direction       string          `json:"direction"`
+	Text            *string         `json:"text"`
+	ProviderID      string          `json:"provider_id"`
+	TargetProviders []string        `json:"target_providers"`
+	ReadonlySeats   []streamSeatReq `json:"readonly_seats"`
+	BudgetCap       *float64        `json:"budget_cap"`
+}
+
+type briefCommitRequest struct {
+	PreviewID     string          `json:"preview_id"`
+	Action        string          `json:"action"`
+	RequestID     string          `json:"request_id"`
+	ReadonlySeats []streamSeatReq `json:"readonly_seats"`
+}
+
+type briefMetadata struct {
+	ID         string    `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	SHA16      string    `json:"sha256_16"`
+	State      string    `json:"state"`
+	Action     string    `json:"action"`
+	ModelCalls int       `json:"model_calls"`
+}
+
+type briefReceipt struct {
+	briefMetadata
+	Text            string      `json:"text"`
+	WorkspaceID     string      `json:"workspace_id"`
+	FrozenRevision  string      `json:"frozen_revision"`
+	TargetProviders []string    `json:"target_providers"`
+	ReadonlySeats   []briefSeat `json:"readonly_seats"`
+	BudgetCap       float64     `json:"budget_cap"`
+}
+
+func briefDisabled(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, briefPrefix+"/") &&
+		os.Getenv("TONGTOU_DISABLE_BRIEF_BRIDGE") == "1"
+}
+
+func (a *webApp) registerBriefBridge(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+briefPrefix+"/providers", func(w http.ResponseWriter, _ *http.Request) {
+		jsonReply(w, map[string]any{"providers": briefProviders})
+	})
+	mux.HandleFunc("GET "+briefPrefix, a.serveBriefRead)
+	mux.HandleFunc("GET "+briefPrefix+"/get", a.serveBriefRead)
+	mux.HandleFunc("POST "+briefPrefix+"/preview", a.serveBriefPreview)
+	mux.HandleFunc("POST "+briefPrefix+"/commit", a.serveBriefCommit)
+}
+
+func (a *webApp) allowBriefWrite(w http.ResponseWriter, r *http.Request) bool {
+	host, _, err := net.SplitHostPort(a.listenAddr)
+	origin := r.Header.Values("Origin")
+	if err != nil || !loopbackHost(host) || a.listenOrigin != "http://"+a.listenAddr ||
+		r.Host != a.listenAddr || len(origin) != 1 || origin[0] != a.listenOrigin {
+		http.Error(w, "exact loopback Host and Origin required", http.StatusForbidden)
+		return false
+	}
+	types := r.Header.Values("Content-Type")
+	if len(types) == 1 {
+		if media, _, err := mime.ParseMediaType(types[0]); err == nil && media == "application/json" {
+			return a.limitBriefWrites(w)
+		}
+	}
+	http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+	return false
+}
+
+func (a *webApp) limitBriefWrites(w http.ResponseWriter) bool {
+	now := time.Now()
+	b := &a.briefs
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.writes = slices.DeleteFunc(b.writes, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	if len(b.writes) >= briefRateLimit {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "brief write rate exceeded", http.StatusTooManyRequests)
+		return false
+	}
+	b.writes = append(b.writes, now)
+	return true
+}
+
+// Serialize studio rebinds and seat swaps with archive validation.
+func (a *webApp) trackBriefMutation(mux http.Handler, w http.ResponseWriter, r *http.Request) {
+	a.briefs.mu.Lock()
+	defer a.briefs.mu.Unlock()
+	result := &briefMutationResponse{ResponseWriter: w}
+	mux.ServeHTTP(result, r)
+	if result.status < 300 {
+		a.briefs.generation++
+	}
+}
+
+type briefMutationResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *briefMutationResponse) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func briefDigest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+var briefSeatValue = regexp.MustCompile(`^[a-zA-Z0-9._:/+@-]{0,128}$`)
+
+func (a *webApp) validateBriefSeats(raw []streamSeatReq) ([]briefSeat, bool) {
+	if len(raw) > 4 {
+		return nil, false
+	}
+	if len(raw) == 0 {
+		return nil, true
+	}
+	routes := make(map[string]bool)
+	for _, m := range a.studio.models() {
+		routes[m.Route] = true
+	}
+	seen := make(map[string]bool, len(raw))
+	seats := make([]briefSeat, 0, len(raw))
+	for _, seat := range raw {
+		switch seat.Role {
+		case "lead", "deputy_a", "deputy_b", "blade":
+		default:
+			return nil, false
+		}
+		if seen[seat.Role] || !routes[seat.Route] || !briefSeatValue.MatchString(seat.Model) || !briefSeatValue.MatchString(seat.Effort) ||
+			redact.VerifyCleanPlainText(seat.Model) != nil || redact.VerifyCleanPlainText(seat.Effort) != nil {
+			return nil, false
+		}
+		seen[seat.Role] = true
+		seats = append(seats, briefSeat{seat, "read_only"})
+	}
+	return seats, true
+}
+
+func (in briefPreviewRequest) targets() ([]string, bool) {
+	targets := append([]string{}, in.TargetProviders...)
+	if in.ProviderID != "" && !slices.Contains(targets, in.ProviderID) {
+		targets = append(targets, in.ProviderID)
+	}
+	seen := make(map[string]bool, len(briefProviders))
+	for _, id := range targets {
+		if _, ok := findBriefProvider(id); !ok || seen[id] {
+			return nil, false
+		}
+		seen[id] = true
+	}
+	return targets, true
+}
+
+func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
+	var in briefPreviewRequest
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Text == nil || strings.TrimSpace(*in.Text) == "" || (in.Direction != "outbound" && in.Direction != "inbound") {
+		http.Error(w, "direction and brief text required", 400)
+		return
+	}
+	limit := briefInboundMax
+	if in.Direction == "outbound" {
+		limit = briefOutboundMax
+	}
+	if len(*in.Text) > limit {
+		http.Error(w, "brief text exceeds byte limit", 413)
+		return
+	}
+	targets, ok := in.targets()
+	if !ok {
+		http.Error(w, "unknown or duplicate brief provider", 400)
+		return
+	}
+	budget := float64(defaultBriefBudget)
+	if in.BudgetCap != nil {
+		budget = *in.BudgetCap
+	}
+	if budget <= 0 || budget > maxBriefBudget {
+		http.Error(w, "invalid brief budget cap", 400)
+		return
+	}
+	clean, err := redact.RedactPlainText(*in.Text)
+	if err != nil || redact.VerifyCleanPlainText(clean) != nil || redact.VerifyCleanMixedText([]byte(clean)) != nil {
+		http.Error(w, "could not verify brief redaction", 422)
+		return
+	}
+	if len(clean) > limit {
+		http.Error(w, "redacted brief exceeds byte limit", 413)
+		return
+	}
+	out := map[string]any{"text": clean, "sha256_16": briefDigest(clean)[:16],
+		"stats": map[string]any{"changed": clean != *in.Text, "redactions": max(0, strings.Count(clean, "[REDACTED]")-strings.Count(*in.Text, "[REDACTED]"))}}
+	if provider, ok := findBriefProvider(in.ProviderID); ok {
+		out["provider_url"] = provider.URL
+	}
+	if in.Direction == "inbound" {
+		id, status := a.cacheBriefPreview(r, in.ReadonlySeats, targets, budget, clean)
+		if status != 200 {
+			http.Error(w, "cannot bind brief preview", status)
+			return
+		}
+		out["preview_id"] = id
+	}
+	jsonReply(w, out)
+}
+
+func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, targets []string, budget float64, clean string) (string, int) {
+	b := &a.briefs
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	seats, ok := a.validateBriefSeats(rawSeats)
+	if !ok {
+		return "", 400
+	}
+	a.studio.mu.RLock()
+	defer a.studio.mu.RUnlock()
+	dir, status, err := a.studio.studioBoundWorktreeLocked(r)
+	if err != nil {
+		return "", status
+	}
+	binding, err := a.studio.briefContextLocked(r, dir)
+	if err != nil {
+		return "", 409
+	}
+	id := hex.EncodeToString(randBytesForBrief())
+	if id == "" {
+		return "", 500
+	}
+	if b.previews == nil {
+		b.previews = make(map[string]briefPreview)
+	}
+	if len(b.previews) == briefPreviewLimit {
+		var oldest string
+		for key, value := range b.previews {
+			if oldest == "" || value.expiresAt.Before(b.previews[oldest].expiresAt) {
+				oldest = key
+			}
+		}
+		delete(b.previews, oldest)
+	}
+	b.previews[id] = briefPreview{context: binding, targetProviders: targets, readonlySeats: seats, budgetCap: budget,
+		sessionFP: sha256.Sum256([]byte(a.token)), expiresAt: time.Now().UTC().Add(briefPreviewTTL), generation: b.generation, text: clean}
+	return id, 200
+}
+
+func randBytesForBrief() []byte {
+	var raw [24]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil
+	}
+	return raw[:]
+}
+
+func (a *webApp) serveBriefCommit(w http.ResponseWriter, r *http.Request) {
+	var in briefCommitRequest
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Action == "review" {
+		http.Error(w, "review dispatch lands in Slice D2", http.StatusNotImplemented)
+		return
+	}
+	if in.Action != "archive" || !validBriefStoreID(in.RequestID) || !validBriefStoreID(in.PreviewID) {
+		http.Error(w, "valid archive action, preview_id and request_id required", 400)
+		return
+	}
+	raw, status := a.archiveBrief(r, in)
+	if status != 200 {
+		http.Error(w, "cannot archive brief", status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(raw)
+}
+
+func (a *webApp) archiveBrief(r *http.Request, in briefCommitRequest) ([]byte, int) {
+	b := &a.briefs
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if briefDisabled(r) {
+		return nil, 503
+	}
+	seats, ok := a.validateBriefSeats(in.ReadonlySeats)
+	if !ok {
+		return nil, 400
+	}
+	a.studio.mu.RLock()
+	defer a.studio.mu.RUnlock()
+	dir, status, err := a.studio.studioBoundWorktreeLocked(r)
+	if err != nil {
+		return nil, status
+	}
+	ws := briefDigest(dir)
+	id := briefDigest(ws + ":" + in.RequestID)
+	root := filepath.Join(a.state.dir, "briefs")
+	if raw, err := readBriefReceipt(root, ws, id); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return nil, 500
+		}
+		return raw, 200
+	}
+	p, found := b.previews[in.PreviewID]
+	if !found {
+		return nil, 404
+	}
+	if !time.Now().Before(p.expiresAt) {
+		delete(b.previews, in.PreviewID)
+		return nil, 410
+	}
+	current, err := a.studio.briefContextLocked(r, dir)
+	if err != nil || p.generation != b.generation || p.sessionFP != sha256.Sum256([]byte(a.token)) ||
+		p.context.workspaceID != current.workspaceID || p.context.revision != current.revision || p.context.threadID != current.threadID ||
+		!slices.Equal(p.context.seats, current.seats) || !slices.Equal(p.readonlySeats, seats) {
+		delete(b.previews, in.PreviewID)
+		return nil, 409
+	}
+	if seats == nil {
+		seats = current.seats
+	}
+	receipt := briefReceipt{
+		briefMetadata: briefMetadata{ID: id, CreatedAt: time.Now().UTC(), SHA16: briefDigest(p.text)[:16], State: "stored", Action: "archive", ModelCalls: 0},
+		Text:          p.text, WorkspaceID: ws, FrozenRevision: current.revision, TargetProviders: p.targetProviders, ReadonlySeats: seats, BudgetCap: p.budgetCap,
+	}
+	raw, status := publishBriefReceipt(root, receipt)
+	if status == 200 {
+		delete(b.previews, in.PreviewID)
+	}
+	return raw, status
+}
+
+func publishBriefReceipt(root string, receipt briefReceipt) ([]byte, int) {
+	raw, err := json.Marshal(receipt)
+	if err != nil || redact.VerifyCleanFinalBytes(raw) != nil {
+		return nil, 422
+	}
+	store, err := openBriefStore(root, receipt.WorkspaceID, true)
+	if err != nil {
+		return nil, 500
+	}
+	defer store.close()
+	err = store.write(receipt.ID, raw)
+	if errors.Is(err, fs.ErrExist) {
+		raw, err = readStoredBrief(store, receipt.WorkspaceID, receipt.ID)
+	}
+	if err != nil {
+		return nil, 500
+	}
+	return raw, 200
+}

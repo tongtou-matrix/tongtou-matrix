@@ -2,6 +2,7 @@ import { action, api, el, icon, localize, notify } from './api.js';
 import { renderModelsDrawer } from './connect.js';
 import { renderSealDrawer } from './evidence.js';
 import { renderMCPDrawer } from './history.js';
+import { renderBriefBridgeDrawer } from './brief_bridge.js';
 import { renderGuideDrawer } from './palette.js';
 
 function renderDiffView(diffText, hunkOnly = false) {
@@ -413,7 +414,12 @@ export function createDrawerController(ctx) {
   const closeBtn = document.getElementById('drawer-close');
   closeBtn.replaceChildren(icon('x'));
 
+  let openSequence = 0;
+  let disposeBriefs;
   const close = () => {
+    openSequence++;
+    disposeBriefs?.();
+    disposeBriefs = undefined;
     drawer.hidden = true;
     backdrop.hidden = true;
   };
@@ -424,6 +430,9 @@ export function createDrawerController(ctx) {
   });
 
   const open = async (kind, arg = '') => {
+    const sequence = ++openSequence;
+    disposeBriefs?.();
+    disposeBriefs = undefined;
     drawer.hidden = false;
     backdrop.hidden = false;
     if (kind === 'models') {
@@ -437,6 +446,7 @@ export function createDrawerController(ctx) {
       const q = snapPath ? '?worktree=' + encodeURIComponent(snapPath) : '';
       let fetchFailed = false;
       const updated = await api('/workspace' + q).catch(() => { fetchFailed = true; return null; });
+      if (sequence !== openSequence) return;
       if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || ((ctx.getLockedWorktree?.() || ctx.workspace?.path || '') !== snapPath)) return;
       if (fetchFailed && snapPath) {
         ctx.markWorkspaceUnavailable?.(snapPath);
@@ -447,11 +457,14 @@ export function createDrawerController(ctx) {
     } else if (kind === 'seal') {
       title.replaceChildren(el('span', '', ['防篡改封条与验真', 'Tamper-Evident Seal & Verify']));
       await ctx.refreshHistory().catch(() => {});
-      renderSealDrawer(body, ctx);
+      if (sequence === openSequence) renderSealDrawer(body, ctx);
     } else if (kind === 'mcp') {
       title.replaceChildren(el('span', '', ['MCP 接入与审计账本', 'MCP Connect & Audit Ledger']));
       await ctx.refreshHistory().catch(() => {});
-      renderMCPDrawer(body, ctx);
+      if (sequence === openSequence) renderMCPDrawer(body, ctx);
+    } else if (kind === 'briefs') {
+      title.replaceChildren(el('span', '', ['简报桥', 'Brief Bridge']));
+      disposeBriefs = renderBriefBridgeDrawer(body, ctx);
     } else if (kind === 'guide') {
       title.replaceChildren(el('span', '', ['一窗三屏快速指南与快捷键', 'Quick Guide & Shortcuts']));
       renderGuideDrawer(body, ctx);

@@ -97,10 +97,10 @@ func TestWebStaticAndEventStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		"/", "/index.html", "/app.css", "/app.css?v=0.7.1", "/logo.jpg", "/hero.jpg",
-		"/api.js", "/app.js", "/app.js?v=0.7.1", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
+		"/", "/index.html", "/app.css", "/app.css?v=0.7.2", "/logo.jpg", "/hero.jpg",
+		"/api.js", "/app.js", "/app.js?v=0.7.2", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
 		"/lifecycle.js", "/lineup.js", "/markdown.js", "/drawers.js", "/palette.js",
-		"/evidence.js", "/history.js", "/connect.js",
+		"/evidence.js", "/history.js", "/connect.js", "/brief_bridge.js",
 	} {
 		got := webRequest(app, path, "", "127.0.0.1:5000", "")
 		csp := got.Header().Get("Content-Security-Policy")

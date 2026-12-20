@@ -7,7 +7,7 @@ import (
 )
 
 // Version and Commit are overridden by release builds using -ldflags.
-var Version = "0.7.1"
+var Version = "0.7.2"
 var Commit = "unknown"
 
 const usage = `Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI
@@ -16,7 +16,7 @@ Usage: tongtou <command> [options]
 
 Visual Workbench (Loopback Browser IDE):
   web [--addr 127.0.0.1:17788] [--open] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
-                            Serve the 1-Window 3-Pane loopback workbench (persistent token, single-pass 5-step convergence)
+                            Serve the 1-Window 3-Pane loopback workbench (persistent token, Brief Bridge, .tongtou/charter.toml, 5-step convergence)
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--autonomous] [--dry-run]

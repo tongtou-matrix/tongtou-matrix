@@ -73,7 +73,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	}
 	pubHex := hex.EncodeToString(pub)
 
-	fakeNewBin := []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'tongtou 0.7.0'; exit 0; fi\nexit 0\n")
+	fakeNewBin := []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'tongtou 0.7.1'; exit 0; fi\nexit 0\n")
 	sum := sha256.Sum256(fakeNewBin)
 	goodSHA := hex.EncodeToString(sum[:])
 	plat := runtime.GOOS + "/" + runtime.GOARCH
@@ -92,7 +92,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	})
 
 	baseManifest := releaseManifest{
-		Schema: "tongtou-release-v1", Version: "0.7.0", Channel: "stable", PublishedAt: "2026-12-15T00:00:00Z",
+		Schema: "tongtou-release-v1", Version: "0.7.1", Channel: "stable", PublishedAt: "2026-12-15T00:00:00Z",
 		Artifacts: map[string]releaseArtifact{
 			plat: {URL: srv.URL + "/bin", CNURL: srv.URL + "/bin", SHA256: goodSHA, Size: int64(len(fakeNewBin))},
 		},
@@ -135,12 +135,12 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	// 3. Valid Ed25519 signature + valid SHA-256 + --version smoke check -> atomic upgrade PASS!
 	servePayload = fakeNewBin
 	code, out, diag := captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin, "--json")
-	if code != 0 || !strings.Contains(out, `"installed_version":"0.7.0"`) {
+	if code != 0 || !strings.Contains(out, `"installed_version":"0.7.1"`) {
 		t.Fatalf("expected clean verified upgrade, got code=%d out=%q diag=%q", code, out, diag)
 	}
 	upgraded, _ := os.ReadFile(targetBin)
 	if string(upgraded) != string(fakeNewBin) {
-		t.Fatal("target binary was not atomically replaced with verified 0.7.0 payload")
+		t.Fatal("target binary was not atomically replaced with verified 0.7.1 payload")
 	}
 }
 

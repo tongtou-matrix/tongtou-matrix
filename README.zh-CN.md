@@ -1,5 +1,7 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩阵</h1>
 
+![版本 v0.7.1](https://img.shields.io/badge/version-v0.7.1-blue)
+
 [English](README.md) · 简体中文 · [繁體中文](README.zh-TW.md)
 
 通透矩阵是一个本地三栏工作台，用来协调不同厂商的 AI 工具。你可以分派任务、汇总独立复核意见，并用 `tongtou` CLI 封存和验证证据。
@@ -14,7 +16,7 @@
 curl -fsSL https://tongtoumatrix.com/install.sh | bash
 ```
 
-**Windows PowerShell**
+**Windows PowerShell**（交叉编译预览）
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex

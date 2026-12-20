@@ -7,7 +7,7 @@ import (
 )
 
 // Version and Commit are overridden by release builds using -ldflags.
-var Version = "0.7.0"
+var Version = "0.7.1"
 var Commit = "unknown"
 
 const usage = `Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI

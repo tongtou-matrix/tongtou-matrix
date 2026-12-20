@@ -1,5 +1,7 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix</h1>
 
+![Version v0.7.1](https://img.shields.io/badge/version-v0.7.1-blue)
+
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
 Tongtou Matrix is a local three-pane workbench for coordinating AI tools from different providers. Use it to assign work, collect independent reviews, and seal and verify evidence with the `tongtou` CLI.
@@ -14,7 +16,7 @@ Choose one installation method.
 curl -fsSL https://tongtoumatrix.com/install.sh | bash
 ```
 
-**Windows PowerShell**
+**Windows PowerShell** (cross-compiled preview)
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex

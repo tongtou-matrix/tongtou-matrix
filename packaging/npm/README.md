@@ -22,6 +22,8 @@ npm install -g tongtou-matrix
 npm install -g tongtou-matrix --registry=https://registry.npmmirror.com
 ```
 
+Windows (cross-compiled preview) / Windows（交叉编译预览）
+
 ## 快速上手 / Quick Start
 
 ```bash

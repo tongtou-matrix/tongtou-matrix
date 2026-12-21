@@ -189,7 +189,7 @@ func TestWorkspaceBrowseAndClearSeatEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := webRequest(app, "/api/v1/workspace/browse?dir="+workDir, app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	resp := webRequest(app, "/api/v1/workspace/browse?dir="+workDir, pairedFor(app))
 	if resp.Code != 200 {
 		t.Fatalf("browse failed: %d %s", resp.Code, resp.Body.String())
 	}
@@ -200,7 +200,7 @@ func TestWorkspaceBrowseAndClearSeatEndpoints(t *testing.T) {
 		t.Fatalf("unexpected browse dirs: %+v err=%v", out.Dirs, err)
 	}
 
-	clr := workbenchRequest(app, "POST", "threads/clear-seat", `{"thread_id":"th-nonexistent","role":"deputy_b"}`, app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	clr := workbenchRequest(app, "POST", "threads/clear-seat", `{"thread_id":"th-nonexistent","role":"deputy_b"}`, pairedFor(app))
 	if clr.Code != 200 {
 		t.Fatalf("clear-seat failed: %d %s", clr.Code, clr.Body.String())
 	}
@@ -293,7 +293,7 @@ func TestScrubCompoundEnvSecretsAndBrowseSymlinkRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := webRequest(app, "/api/v1/workspace/browse?dir="+linkPath, app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	resp := webRequest(app, "/api/v1/workspace/browse?dir="+linkPath, pairedFor(app))
 	if resp.Code != 403 {
 		t.Fatalf("expected 403 on symlink pointing to .ssh, got %d: %s", resp.Code, resp.Body.String())
 	}
@@ -366,7 +366,7 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.listenAddr = "127.0.0.1:17788"
+	testWebOrigin(app)
 
 	sseRec := httptest.NewRecorder()
 	sse := &sseWriter{w: sseRec, flush: sseRec}
@@ -391,7 +391,7 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 
 	// 1. Unauthorized token must get 401
 	unauthReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","task":"hi"}`))
-	unauthReq.Host = "127.0.0.1:17788"
+	unauthReq.RemoteAddr = "127.0.0.1:12345"
 	unauthW := httptest.NewRecorder()
 	app.handler().ServeHTTP(unauthW, unauthReq)
 	if unauthW.Code != http.StatusUnauthorized {
@@ -400,7 +400,7 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 
 	// 2. Browser Origin header must be blocked (403)
 	origReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","task":"hi"}`))
-	origReq.Host = "127.0.0.1:17788"
+	origReq.RemoteAddr = "127.0.0.1:12345"
 	origReq.Header.Set("Origin", "http://127.0.0.1:17788")
 	origReq.Header.Set("X-Tongtou-Peer-Token", bridge.secret)
 	origW := httptest.NewRecorder()
@@ -411,7 +411,7 @@ func TestLeadPeerBridgeDispatchAndSecurity(t *testing.T) {
 
 	// 3. Valid CLI peer dispatch runs deputy_a & deputy_b live over SSE and merges results (zero-switch)
 	validReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17788/api/v1/peer/dispatch", strings.NewReader(`{"to":"all","task":"Check architecture"}`))
-	validReq.Host = "127.0.0.1:17788"
+	validReq.RemoteAddr = "127.0.0.1:12345"
 	validReq.Header.Set("X-Tongtou-Peer-Token", bridge.secret)
 	validW := httptest.NewRecorder()
 	app.handler().ServeHTTP(validW, validReq)

@@ -28,18 +28,13 @@ func jsonReply(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (a *webApp) registerWorkbench(mux *http.ServeMux) {
+func (a *webApp) registerWorkbench(mux webRoutes) {
 	for _, name := range []string{"demo/run", "demo/tamper", "redact", "provenance/check", "mcp-snippet"} {
-		mux.HandleFunc("/api/v1/"+name, func(w http.ResponseWriter, r *http.Request) {
-			method := http.MethodPost
-			if name == "mcp-snippet" {
-				method = http.MethodGet
-			}
-			if r.Method != method {
-				w.Header().Set("Allow", method)
-				http.Error(w, "method not allowed", 405)
-				return
-			}
+		method := http.MethodPost
+		if name == "mcp-snippet" {
+			method = http.MethodGet
+		}
+		mux.HandleFunc(method+" /api/v1/"+name, func(w http.ResponseWriter, r *http.Request) {
 			if method == http.MethodGet {
 				workbenchResult(w, a.mcpSnippets)
 				return

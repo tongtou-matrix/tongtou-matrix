@@ -1,8 +1,10 @@
 # Privacy
 
 Tongtou Matrix is a local-first workbench with zero outbound analytics or
-telemetry. Its web interface listens on loopback and uses a per-run capability
-token. Local history, transcripts, and diagnostic records stay on your machine
+telemetry. Its web interface listens on loopback and uses a one-time code
+to pair a browser. A host-only HttpOnly cookie lasts up to 30 minutes. Each
+page keeps its own CSRF credential in memory. Legacy web.token files are
+ignored and left untouched. Local history, transcripts, and diagnostic records stay on your machine
 unless you choose to share or export them.
 
 Bring your own subscriptions (BYOS): official CLI authentication remains managed
@@ -24,5 +26,5 @@ local workbench's `/quotas` check queries their official balance endpoints,
 HTTP redirects are disabled for these requests.
 
 Review prompts, attachments, exported files, and issue reports before sharing.
-Do not include keys, private transcripts, or capability-token URLs. Report
+Do not include keys, private transcripts, pairing codes, or session credentials. Report
 suspected data exposure through [SECURITY.md](SECURITY.md).

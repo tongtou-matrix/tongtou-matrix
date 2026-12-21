@@ -243,18 +243,18 @@ func TestWebGitHunkPreviewAndRevertRoutes(t *testing.T) {
 	}
 	handler := app.handler()
 	const preview = "/api/v1/studio/git/hunks?rel_path=notes.txt"
-	request := func(method, path, token string, body []byte) *httptest.ResponseRecorder {
+	request := func(method, path string, c *testWebClient, body []byte) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "http://localhost"+path, bytes.NewReader(body))
-		r.Header.Set("X-Tongtou-Token", token)
+		testBrowserRequest(app, r, c)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	if w := request(http.MethodGet, preview, "", nil); w.Code != http.StatusUnauthorized {
+	if w := request(http.MethodGet, preview, nil, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated preview status = %d", w.Code)
 	}
-	w := request(http.MethodGet, preview, app.token, nil)
+	w := request(http.MethodGet, preview, pairedFor(app), nil)
 	var snap gitHunkSnapshot
 	if err := json.Unmarshal(w.Body.Bytes(), &snap); w.Code != http.StatusOK || err != nil || len(snap.Hunks) != 1 {
 		t.Fatalf("preview status = %d, hunks = %d, parse error = %v", w.Code, len(snap.Hunks), err)
@@ -267,7 +267,7 @@ func TestWebGitHunkPreviewAndRevertRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := request(http.MethodPost, "/api/v1/studio/git/hunk/revert", app.token, payload); w.Code != http.StatusOK {
+	if w := request(http.MethodPost, "/api/v1/studio/git/hunk/revert", pairedFor(app), payload); w.Code != http.StatusOK {
 		t.Fatalf("revert status = %d: %s", w.Code, w.Body.String())
 	}
 	hunkTestAssertFile(t, dir, base)

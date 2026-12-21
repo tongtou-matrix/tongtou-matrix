@@ -25,7 +25,6 @@ func makeBriefTestApp(t *testing.T) *webApp {
 	return &webApp{
 		state:        &localState{dir: briefTestDir(t)},
 		studio:       newStudioState(briefTestDir(t), ""),
-		token:        strings.Repeat("a", 64),
 		listenAddr:   "127.0.0.1:17788",
 		listenOrigin: "http://127.0.0.1:17788",
 		execSeatHook: func(context.Context, seatExecSpec, deltaFunc) error {
@@ -51,7 +50,7 @@ func briefRequest(app *webApp, method, path string, payload any) *http.Request {
 	}
 	r := httptest.NewRequest(method, "/api/v1/briefs"+path, bytes.NewReader(raw))
 	r.Host = app.listenAddr
-	r.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, r)
 	if method == http.MethodPost {
 		r.Header.Set("Origin", app.listenOrigin)
 		r.Header.Set("Content-Type", "application/json")
@@ -107,7 +106,7 @@ func TestBriefAllowlist(t *testing.T) {
 		"qwen": "https://chat.qwen.ai/", "doubao": "https://www.doubao.com/",
 	}
 	app := makeBriefTestApp(t)
-	if asset := webRequest(app, "/brief_bridge.js", "", app.listenAddr, ""); asset.Code != 200 || asset.Body.Len() == 0 {
+	if asset := webRequest(app, "/brief_bridge.js", nil); asset.Code != 200 || asset.Body.Len() == 0 {
 		t.Fatal("brief bridge drawer script is missing from embedded assets")
 	}
 	w := recordBrief(app, briefRequest(app, http.MethodGet, "/providers", nil))
@@ -166,7 +165,7 @@ func TestBriefWriteGuard(t *testing.T) {
 		{"non-loopback origin", func(r *http.Request) { r.Header.Set("Origin", "http://external.example") }, 403},
 		{"missing origin", func(r *http.Request) { r.Header.Del("Origin") }, 403},
 		{"duplicate origin", func(r *http.Request) { r.Header.Add("Origin", app.listenOrigin) }, 403},
-		{"missing token", func(r *http.Request) { r.Header.Del("X-Tongtou-Token") }, 401},
+		{"missing token", func(r *http.Request) { r.Header.Del("X-Tongtou-CSRF") }, 401},
 		{"missing media type", func(r *http.Request) { r.Header.Del("Content-Type") }, 415},
 		{"wrong media type", func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 415},
 	} {
@@ -259,8 +258,8 @@ func TestBriefArchiveAndKillSwitch(t *testing.T) {
 
 	t.Setenv("TONGTOU_DISABLE_BRIEF_BRIDGE", "1")
 	noToken := briefPreviewReq(app, "outbound", "test")
-	noToken.Header.Del("X-Tongtou-Token")
-	briefStatus(t, recordBrief(app, noToken), 503)
+	noToken.Header.Del("X-Tongtou-CSRF")
+	briefStatus(t, recordBrief(app, noToken), 401)
 	briefStatus(t, recordBrief(app, briefCommitReq(app, id, "archive", "brief-archive")), 503)
 	list := briefObject(t, recordBrief(app, briefRequest(app, http.MethodGet, "", nil)))
 	items, _ := list["receipts"].([]any)
@@ -308,7 +307,7 @@ func TestBriefPreviewDrift(t *testing.T) {
 			case "revision":
 				briefAdvanceHead(t, app.studio.workspace)
 			case "capability":
-				app.token = strings.Repeat("b", 64)
+				changeTestPage(app)
 			case "final wire":
 				p := app.briefs.previews[id]
 				p.text = "sk-" + "synthetic00000002"
@@ -455,7 +454,7 @@ func TestBriefStoreCrashRecoveryAndConcurrentPublish(t *testing.T) {
 func TestBriefDraftFillGuidanceAndZeroEligiblePreview(t *testing.T) {
 	app := makeBriefTestApp(t)
 	briefTestRequireStore(t, app.state.dir)
-	js := webRequest(app, "/brief_bridge.js", "", app.listenAddr, "").Body.String()
+	js := webRequest(app, "/brief_bridge.js", nil).Body.String()
 	for _, want := range []string{
 		"已脱敏归档并填入左席输入框（尚未发送），请检查左席输入与当前阵容后再发送",
 		"脱敏文本已复制 → 请确认浏览器已切至目标订阅账号，粘贴（⌘V / Ctrl+V）并复查后，按该官网页面开启深度研究或联网搜索手动提交（各站入口随平台与套餐而异；无研究入口亦可导入普通回答）。",

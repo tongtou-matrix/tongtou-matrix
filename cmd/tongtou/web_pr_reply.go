@@ -68,7 +68,7 @@ func (a *webApp) servePRReplyDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	cur, unitEv, staticEv := a.prTestSnapshot(r.Context(), dir)
 	draft := buildPRReply(*turn, cur, unitEv, staticEv)
-	wire, err := a.prReplyBytes(draft)
+	wire, err := a.prReplyBytes(r, draft)
 	if err != nil {
 		worktreeError(w, 422, "draft_unavailable")
 		return
@@ -319,11 +319,8 @@ func writePRVotes(md *strings.Builder, votes []seatVoteRecord, sha string) {
 
 // Seal the exact reviewed text, then check the actual serialized response too.
 // Never include raw requests, prompts, paths, credentials or runner logs.
-func (a *webApp) prReplyBytes(d prReplyDraft) ([]byte, error) {
-	text := d.Markdown
-	if a.token != "" {
-		text = strings.ReplaceAll(text, a.token, "[REDACTED]")
-	}
+func (a *webApp) prReplyBytes(r *http.Request, d prReplyDraft) ([]byte, error) {
+	text := scrubWebAuth(r, d.Markdown)
 	clean, err := redact.RedactPlainText(a.studio.scrubText(text))
 	if err != nil || redact.VerifyCleanPlainText(clean) != nil || redact.VerifyCleanMixedText([]byte(clean)) != nil {
 		return nil, redact.ErrRedactionFailed

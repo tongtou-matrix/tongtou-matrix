@@ -159,8 +159,7 @@ func TestPerWindowIndependentWorkspaceIsolation(t *testing.T) {
 	// Window 2 binds dirB with tab_only=true -> must NOT overwrite Window 1's dirA!
 	postReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/workspace",
 		strings.NewReader(`{"path":`+mustJSONString(dirB)+`,"tab_only":true}`))
-	postReq.Host = "127.0.0.1"
-	postReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, postReq)
 	postReq.Header.Set("Content-Type", "application/json")
 	postRec := httptest.NewRecorder()
 	h.ServeHTTP(postRec, postReq)
@@ -171,8 +170,7 @@ func TestPerWindowIndependentWorkspaceIsolation(t *testing.T) {
 	// Window 1 default / scoped workspace & files must still be dirA (a_only.go), while Window 2 sees b_only.go!
 	checkFiles := func(wt string) string {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/workspace/files?worktree="+wt, nil)
-		req.Host = "127.0.0.1"
-		req.Header.Set("X-Tongtou-Token", app.token)
+		signTestRequest(app, req)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec.Body.String()

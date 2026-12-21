@@ -215,7 +215,7 @@ func (a *webApp) serveOllamaConfirm(w http.ResponseWriter, r *http.Request) {
 	g := &a.ollama
 	g.mu.Lock()
 	c, ok := g.pending[in.ChallengeID]
-	if !ok || in.Accept == nil || c.page != in.Page || c.ctx.Err() != nil || time.Until(deadlineOf(c.ctx)) <= 0 {
+	if !ok || in.Accept == nil || c.page != in.Page || webOwner(c.ctx) != webOwner(r.Context()) || c.ctx.Err() != nil || time.Until(deadlineOf(c.ctx)) <= 0 {
 		g.mu.Unlock()
 		http.Error(w, "OLLAMA_CONFIRMATION_EXPIRED", http.StatusConflict)
 		return

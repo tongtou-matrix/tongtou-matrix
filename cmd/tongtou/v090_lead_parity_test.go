@@ -35,7 +35,7 @@ func parityPost(t *testing.T, a *webApp, path string, in any, code int) string {
 	}
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/"+path, strings.NewReader(string(raw)))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Tongtou-Token", a.token)
+	signTestRequest(a, req)
 	rec := httptest.NewRecorder()
 	a.handler().ServeHTTP(rec, req)
 	if rec.Code != code {

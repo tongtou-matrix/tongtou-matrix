@@ -21,7 +21,7 @@ type commitRequest struct {
 	Confirm   bool   `json:"confirm"`
 }
 
-func (a *webApp) registerRuns(mux *http.ServeMux) {
+func (a *webApp) registerRuns(mux webRoutes) {
 	mux.HandleFunc("GET /api/v1/catalog", a.serveCatalog)
 	mux.HandleFunc("POST /api/v1/run/preview", a.servePreview)
 	mux.HandleFunc("POST /api/v1/run/commit", a.serveCommit)
@@ -42,7 +42,7 @@ func (a *webApp) servePreview(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	preview, err := a.runs.preview(in)
+	preview, err := a.runs.preview(r.Context(), in)
 	if err != nil {
 		runError(w, err)
 		return

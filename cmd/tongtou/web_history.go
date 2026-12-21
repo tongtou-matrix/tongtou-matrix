@@ -71,7 +71,7 @@ func (s *localState) historyAction(action string, in historyRequest) (any, error
 	}
 }
 
-func (a *webApp) registerHistory(mux *http.ServeMux) {
+func (a *webApp) registerHistory(mux webRoutes) {
 	mux.HandleFunc("GET /api/v1/history", a.serveHistory)
 	for _, action := range []string{"export", "purge-preview", "purge"} {
 		mux.HandleFunc("POST /api/v1/transcript/"+action, func(w http.ResponseWriter, r *http.Request) {

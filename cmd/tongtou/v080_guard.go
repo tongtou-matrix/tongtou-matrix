@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -185,18 +183,12 @@ func (w *trioWatchdog) lockRestartPermission(worktree string) (func(), error) {
 // Match allowBriefWrite's exact origin and media rules without consuming the
 // brief quota. A busy brief bridge must never prevent an emergency stop.
 func (a *webApp) allowAutonomousWrite(w http.ResponseWriter, r *http.Request) bool {
-	host, _, err := net.SplitHostPort(a.listenAddr)
-	origin := r.Header.Values("Origin")
-	if err != nil || !loopbackHost(host) || a.listenOrigin != "http://"+a.listenAddr ||
-		r.Host != a.listenAddr || len(origin) != 1 || origin[0] != a.listenOrigin {
+	if !a.exactSource(r) {
 		http.Error(w, "exact loopback Host and Origin required", http.StatusForbidden)
 		return false
 	}
-	types := r.Header.Values("Content-Type")
-	if len(types) == 1 {
-		if media, _, err := mime.ParseMediaType(types[0]); err == nil && media == "application/json" {
-			return true
-		}
+	if webMedia(r) == "application/json" {
+		return true
 	}
 	http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
 	return false

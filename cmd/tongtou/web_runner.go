@@ -44,7 +44,7 @@ type managedProcessRegistry struct {
 	command  func(context.Context, string, ...string) *exec.Cmd
 }
 
-func (a *webApp) registerRunner(mux *http.ServeMux) {
+func (a *webApp) registerRunner(mux webRoutes) {
 	a.runnerOnce.Do(func() {
 		if a.runner == nil {
 			a.runner = &managedProcessRegistry{active: make(map[string]*managedProcess)}

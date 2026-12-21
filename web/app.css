@@ -2359,3 +2359,31 @@ body:has(.process-bar:not([hidden])) #toast { bottom: 42px; pointer-events: none
 .auto-pill { white-space: nowrap; flex-shrink: 0; }
 .auto-migration-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 14px 0; padding: 7px 12px; font-size: 12.5px; }
 .auto-migration-banner[hidden] { display: none; }
+
+/* Local pairing uses the same palette as the workbench. */
+#pair-gate {
+  display: grid;
+  align-items: safe center;
+  justify-items: center;
+  height: 100dvh;
+  padding: 20px;
+  overflow: auto;
+  background: var(--bg-aura);
+}
+#pair-form {
+  width: min(100%, 420px);
+  padding: clamp(20px, 6vw, 36px);
+  background: var(--bg-pane);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+}
+#pair-form img { border-radius: 7px; }
+#pair-form h1 { font-size: 22px; line-height: 1.35; margin: 26px 0; }
+#pair-form h1 span { display: block; font-size: 16px; color: var(--text-soft); }
+#pair-code, #pair-submit { display: block; width: 100%; min-height: 44px; margin-top: 10px; }
+#pair-code { background: var(--bg-input); color: var(--text); border: 1px solid var(--border-strong);
+  padding: 0 12px; border-radius: 8px; font: 16px monospace; letter-spacing: 0.08em; }
+#pair-code:focus-visible { outline: 2px solid var(--accent-bright); }
+#pair-help { color: var(--text-soft); font-size: 13px; margin: 20px 0 0; }
+#pair-help code { color: var(--accent-bright); }

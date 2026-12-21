@@ -1,4 +1,5 @@
-import { api, buildNewTabHref, el, icon, initialLaunchMode, localize, notify, t } from './api.js';
+import { openPairedTab } from './auth.js';
+import { api, el, icon, initialLaunchMode, localize, notify, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
 import { createLineupController } from './lineup.js';
 import { buildSeatPane, renderPaneCacheChip, renderPaneQuotaForRole } from './pane_card.js';
@@ -156,10 +157,9 @@ export function createWorkbench(ctx) {
   const btnBlade = el('button', 'seg-btn blade-toggle', icon('layers'), el('span', '', ['+1 扩展屏', '+1 Extension']));
   btnBlade.type = 'button';
 
-  const btnNewWin = el('a', 'tool-btn new-win-btn', icon('external'), el('span', '', ['新开窗', 'New Tab']), el('kbd', 'kbd-inline', 'control+T'));
-  btnNewWin.target = '_blank';
-  btnNewWin.rel = 'noopener';
-  btnNewWin.href = buildNewTabHref('trio');
+  const btnNewWin = el('button', 'tool-btn new-win-btn', icon('external'), el('span', '', ['新开窗', 'New Tab']), el('kbd', 'kbd-inline', 'control+T'));
+  btnNewWin.type = 'button';
+  btnNewWin.onclick = () => openPairedTab(state.mode).catch(err => notify(err.message, true));
   localize(btnNewWin, 'title', [
     '在浏览器新标签页打开独立并行窗口（继承当前单屏/三屏模式，快捷键 Control+T / ⌃T）',
     'Open an independent parallel workbench tab (inherits Solo/Trio mode, Control+T / ⌃T)'
@@ -167,7 +167,7 @@ export function createWorkbench(ctx) {
   window.addEventListener('keydown', e => {
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
       e.preventDefault();
-      window.open(buildNewTabHref(state.mode), '_blank', 'noopener');
+      btnNewWin.click();
     }
   });
 
@@ -478,7 +478,6 @@ export function createWorkbench(ctx) {
     btnBlade.classList.toggle('active', state.mode === 'quad');
     btnBlade.hidden = state.mode === 'solo';
     lineup.button.hidden = state.mode === 'solo';
-    btnNewWin.href = buildNewTabHref(state.mode);
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
       if (state.paneUI[spec.role].paneFoot) state.paneUI[spec.role].paneFoot.hidden = false;

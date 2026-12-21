@@ -22,7 +22,7 @@ var (
 	errUploadSize    = errors.New("upload exceeds limit")
 )
 
-func (a *webApp) registerEvidence(mux *http.ServeMux) {
+func (a *webApp) registerEvidence(mux webRoutes) {
 	mux.HandleFunc("POST /api/v1/pack", a.servePack)
 	mux.HandleFunc("POST /api/v1/verify", a.serveVerify)
 	mux.HandleFunc("POST /api/v1/mcp/selfcheck", a.serveMCPSelfcheck)

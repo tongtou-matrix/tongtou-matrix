@@ -164,7 +164,7 @@ func TestV080ExactLoopback(t *testing.T) {
 			code   int
 			change func(*http.Request)
 		}{
-			{401, func(r *http.Request) { r.Header.Del("X-Tongtou-Token") }},
+			{401, func(r *http.Request) { r.Header.Del("X-Tongtou-CSRF") }},
 			{403, func(r *http.Request) { r.Host = "localhost:17788" }},
 			{403, func(r *http.Request) { r.Header.Del("Origin") }},
 			{403, func(r *http.Request) { r.Header.Add("Origin", app.listenOrigin) }},
@@ -176,7 +176,7 @@ func TestV080ExactLoopback(t *testing.T) {
 		} {
 			r := httptest.NewRequest("POST", route, strings.NewReader(confirmRestart))
 			r.Host = app.listenAddr
-			r.Header.Set("X-Tongtou-Token", app.token)
+			signTestRequest(app, r)
 			r.Header.Set("Origin", app.listenOrigin)
 			r.Header.Set("Content-Type", "application/json")
 			tc.change(r)
@@ -193,7 +193,7 @@ func TestV080KillAllAndReconfirm(t *testing.T) {
 	app := makeBriefTestApp(t)
 	dir, a, b := app.state.dir, app.studio.getWorkspace(), briefTestDir(t)
 	p := seedLegacyPrefs(t, dir, 1, a, b)
-	get := briefObject(t, autonomousHTTPReq(app, "GET", "/api/autonomous", app.token, ""))
+	get := briefObject(t, autonomousHTTPReq(app, "GET", "/api/autonomous", pairedFor(app), ""))
 	if get["legacy_downgraded"] != true || get["migration_notice"] == "" || get["enabled"] != false {
 		t.Fatal(get)
 	}
@@ -207,7 +207,7 @@ func TestV080KillAllAndReconfirm(t *testing.T) {
 		t.Fatal("expected enabled before kill")
 	}
 	for _, route := range []string{"/api/autonomous/kill-all", "/api/v1/autonomous/kill-all"} {
-		status := briefObject(t, autonomousHTTPReq(app, "POST", route, app.token, "{}"))
+		status := briefObject(t, autonomousHTTPReq(app, "POST", route, pairedFor(app), "{}"))
 		if status["enabled"] != false || status["privileged_disabled"] != true || status["screen_text_auto_approve"] != false {
 			t.Fatal(status)
 		}
@@ -220,11 +220,11 @@ func TestV080KillAllAndReconfirm(t *testing.T) {
 		t.Fatal("kill-all bypass")
 	}
 	assertNoV080Restart(t, wd, b)
-	briefStatus(t, autonomousHTTPReq(app, "POST", "/api/autonomous", app.token, "{\"enabled\":true}"), 400)
+	briefStatus(t, autonomousHTTPReq(app, "POST", "/api/autonomous", pairedFor(app), "{\"enabled\":true}"), 400)
 	if wd.effectiveAutonomous(a) {
 		t.Fatal("unconfirmed enable cleared stop")
 	}
-	status := briefObject(t, autonomousHTTPReq(app, "POST", "/api/v1/autonomous", app.token, confirmRestart))
+	status := briefObject(t, autonomousHTTPReq(app, "POST", "/api/v1/autonomous", pairedFor(app), confirmRestart))
 	if status["privileged_disabled"] != false || status["enabled"] != true || !wd.effectiveAutonomous(a) || wd.effectiveAutonomous(b) {
 		t.Fatal(status)
 	}
@@ -246,8 +246,8 @@ func TestV080StopInvalidatesTemporaryGrantBetweenPolls(t *testing.T) {
 	if !wd.effectiveAutonomous(other) {
 		t.Fatal("missing initial CLI grant")
 	}
-	briefStatus(t, autonomousHTTPReq(app, "POST", "/api/autonomous/kill-all", app.token, "{}"), 200)
-	briefStatus(t, autonomousHTTPReq(app, "POST", "/api/autonomous", app.token, confirmRestart), 200)
+	briefStatus(t, autonomousHTTPReq(app, "POST", "/api/autonomous/kill-all", pairedFor(app), "{}"), 200)
+	briefStatus(t, autonomousHTTPReq(app, "POST", "/api/autonomous", pairedFor(app), confirmRestart), 200)
 	if wd.effectiveAutonomous(other) {
 		t.Fatal("confirmation for another workspace revived old CLI grant")
 	}
@@ -272,11 +272,11 @@ func TestV080EnvironmentGate(t *testing.T) {
 			t.Fatal("ignored env", value)
 		}
 		assertNoV080Restart(t, wd, wt)
-		get := briefObject(t, autonomousHTTPReq(app, "GET", "/api/autonomous", app.token, ""))
+		get := briefObject(t, autonomousHTTPReq(app, "GET", "/api/autonomous", pairedFor(app), ""))
 		if get["enabled"] != false || get["privileged_disabled"] != true || get["privileged_disabled_env"] != true {
 			t.Fatal(get)
 		}
-		rec := autonomousHTTPReq(app, "POST", "/api/autonomous", app.token, confirmRestart)
+		rec := autonomousHTTPReq(app, "POST", "/api/autonomous", pairedFor(app), confirmRestart)
 		briefStatus(t, rec, 403)
 		if !strings.Contains(rec.Body.String(), "privileged_disabled") {
 			t.Fatal(rec.Body.String())

@@ -50,6 +50,8 @@ npm i -g tongtou-matrix --registry=https://registry.npmmirror.com
 tongtou --version && tongtou demo && tongtou web --open
 ```
 
+在 90 秒內輸入終端顯示的一次性配對碼。在執行中的終端輸入 `pair` 可重新簽發。重新整理頁面需要重新配對。從工作台開啟新分頁可共用目前的 30 分鐘工作階段，登出時會撤銷所有已配對分頁的工作階段。非互動啟動時以 `--pair-fd N` 指定私有匿名管道寫入端（描述符 ≥3），由父程序讀取一行配對碼。
+
 **Windows PowerShell（`v0.9.0` CLI 預覽版）——驗證已安裝執行檔：**
 
 ```powershell

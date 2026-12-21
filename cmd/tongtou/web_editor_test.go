@@ -173,23 +173,25 @@ func TestWebEditorRouteBinding(t *testing.T) {
 	}
 	app.studio.threads = []*studioThread{{ID: "thread", Worktree: threadRoot}}
 	for _, tc := range []struct {
-		name, token, query string
-		status             int
-		message            string
+		name    string
+		client  *testWebClient
+		query   string
+		status  int
+		message string
 	}{
-		{"missing capability", "", "", 401, ""},
-		{"valid capability", app.token, "?worktree=" + url.QueryEscape(root), 400, "unsupported editor"},
-		{"different workspace", app.token, "?worktree=" + url.QueryEscape(t.TempDir()), 409, ""},
-		{"missing thread", app.token, "?thread_id=missing&worktree=" + url.QueryEscape(root), 409, "thread is no longer available"},
-		{"bound thread", app.token, "?thread_id=thread&worktree=" + url.QueryEscape(threadRoot), 400, "unsupported editor"},
-		{"stale thread worktree", app.token, "?thread_id=thread&worktree=" + url.QueryEscape(root), 409, "does not match"},
-		{"ambiguous binding", app.token, "?thread_id=thread&thread_id=missing", 400, "invalid workspace binding query"},
+		{"missing session", nil, "", 401, ""},
+		{"valid capability", pairedFor(app), "?worktree=" + url.QueryEscape(root), 400, "unsupported editor"},
+		{"different workspace", pairedFor(app), "?worktree=" + url.QueryEscape(t.TempDir()), 409, ""},
+		{"missing thread", pairedFor(app), "?thread_id=missing&worktree=" + url.QueryEscape(root), 409, "thread is no longer available"},
+		{"bound thread", pairedFor(app), "?thread_id=thread&worktree=" + url.QueryEscape(threadRoot), 400, "unsupported editor"},
+		{"stale thread worktree", pairedFor(app), "?thread_id=thread&worktree=" + url.QueryEscape(root), 409, "does not match"},
+		{"ambiguous binding", pairedFor(app), "?thread_id=thread&thread_id=missing", 400, "invalid workspace binding query"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/studio/editor/open"+tc.query, strings.NewReader(`{"rel_path":"file.txt","editor":"vim"}`))
 			r.Host = "localhost"
 			r.Header.Set("Origin", "http://localhost")
-			r.Header.Set("X-Tongtou-Token", tc.token)
+			testBrowserRequest(app, r, tc.client)
 			w := httptest.NewRecorder()
 			app.handler().ServeHTTP(w, r)
 			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.message) {

@@ -21,14 +21,14 @@ func TestWebB3AuthAndBounds(t *testing.T) {
 			method = "GET"
 		}
 		r := httptest.NewRequest(method, "http://localhost/api/v1/"+path, nil)
-		r.Header.Set("X-Tongtou-Token", app.token)
+		signTestRequest(app, r)
 		r.Header.Set("Sec-Fetch-Site", "cross-site")
 		w := httptest.NewRecorder()
 		app.handler().ServeHTTP(w, r)
 		if w.Code != 403 {
 			t.Errorf("cross site %s: %d", path, w.Code)
 		}
-		if w := workbenchRequest(app, method, path, "{}", "", "localhost", "http://localhost"); w.Code != 401 {
+		if w := workbenchRequest(app, method, path, "{}", nil); w.Code != 401 {
 			t.Errorf("token %s: %d", path, w.Code)
 		}
 		if strings.HasPrefix(path, "run/") {
@@ -65,12 +65,12 @@ func TestWebB3HistoryAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		w := webRequest(app, "/api/v1/snapshot", app.token, "localhost", "")
+		w := webRequest(app, "/api/v1/snapshot", pairedFor(app))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"count":2`) || !strings.Contains(w.Body.String(), `"history_present":true`) || strings.Contains(w.Body.String(), secret) {
 			t.Fatalf("snapshot %d", w.Code)
 		}
 	}
-	w := webRequest(app, "/api/v1/history", app.token, "localhost", "")
+	w := webRequest(app, "/api/v1/history", pairedFor(app))
 	var h struct {
 		Audit struct {
 			Count   int
@@ -145,7 +145,7 @@ func TestWebB3AuditFailure(t *testing.T) {
 	if code, out, _ := captureRun(t, "observe", "--state-dir", a.state.dir, "--json"); code != 1 || !strings.Contains(out, `"audit_chain_valid":false`) {
 		t.Fatal("observe accepted tamper")
 	}
-	w := webRequest(a, "/api/v1/history", a.token, "localhost", "")
+	w := webRequest(a, "/api/v1/history", pairedFor(a))
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"valid":false`) {
 		t.Fatal("history accepted tamper")
 	}

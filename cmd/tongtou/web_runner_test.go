@@ -255,7 +255,7 @@ func TestWebRunnerGuards(t *testing.T) {
 			code int
 			edit func(*http.Request)
 		}{
-			{401, func(r *http.Request) { r.Header.Del("X-Tongtou-Token") }},
+			{401, func(r *http.Request) { r.Header.Del("X-Tongtou-CSRF") }},
 			{403, func(r *http.Request) { r.Host = "127.0.0.1:1" }},
 			{403, func(r *http.Request) { r.Header.Set("Origin", "http://localhost:17788") }},
 			{403, func(r *http.Request) { r.Header.Del("Origin") }},
@@ -387,7 +387,7 @@ func TestWebRunnerTimeout(t *testing.T) {
 func TestWebRunnerAssets(t *testing.T) {
 	f := newRunnerFixture(t, "print")
 	for path, marker := range map[string]string{"/": "process-bar", "/process_bar.js?v=" + Version: "initProcessBar", "/app.js": "./process_bar.js", "/app.css": ".test-ev-badge"} {
-		w := f.send(httptest.NewRequest("GET", path, nil))
+		w := webRequest(f.app, path, nil)
 		briefStatus(t, w, 200)
 		if !strings.Contains(w.Body.String(), marker) {
 			t.Errorf("missing %s", marker)

@@ -1,22 +1,8 @@
-import { action, api, buildNewTabHref, el, icon, localize, notify, t } from './api.js';
+import { openPairedTab } from './auth.js';
+import { action, api, el, icon, localize, notify, t } from './api.js';
 
 function openParallelTab(pathID) {
-  // api.js removes the query when consuming the capability fragment. Seed the
-  // new session before app.js boots, without accepting paths from inbound links.
-  const mode = document.querySelector('.stage')?.dataset.mode;
-  const target = new URL(buildNewTabHref(mode), location.href);
-  const tab = window.open('about:blank', '_blank');
-  if (!tab) throw Error(t('请允许本地工作台打开新标签。', 'Allow pop-ups for this workbench.'));
-  try {
-    tab.opener = null;
-    tab.sessionStorage.setItem('tongtou.tab_worktree_id', pathID);
-    tab.sessionStorage.setItem('tongtou.tab_thread', '');
-    tab.sessionStorage.removeItem('tongtou.tab_title');
-    tab.location.replace(target.href);
-  } catch {
-    tab.close();
-    throw Error(t('新标签无法保存工作区。', 'Cannot save the workspace in a new tab.'));
-  }
+  return openPairedTab(document.querySelector('.stage')?.dataset.mode, pathID);
 }
 
 function worktreeRow(tree, disabled, operations) {

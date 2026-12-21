@@ -228,8 +228,7 @@ func TestCharterEndpoints(t *testing.T) {
 	handler := app.handler()
 	request := func(method, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
-		req.Host = "127.0.0.1:5000"
-		req.Header.Set("X-Tongtou-Token", app.token)
+		signTestRequest(app, req)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		return rec

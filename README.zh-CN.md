@@ -50,6 +50,8 @@ npm i -g tongtou-matrix
 tongtou --version && tongtou demo && tongtou web --open
 ```
 
+在 90 秒内输入终端显示的一次性配对码。在运行中的终端输入 `pair` 可重新签发。刷新页面需要重新配对。点击工作台内的“新开窗”可共享当前 30 分钟会话，退出登录将同时注销该会话的全部标签页。非交互启动时，用 `--pair-fd N` 指定私有匿名管道写端（描述符 ≥3），由父进程读取一行配对码。
+
 **Windows PowerShell（`v0.9.0` CLI 预览版）——验证已安装可执行文件：**
 
 ```powershell

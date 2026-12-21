@@ -135,7 +135,7 @@ func ollamaRequest(t *testing.T, a *webApp, path string, body any) *http.Respons
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("X-Tongtou-Token", a.token)
+	pairedFor(a).sign(req)
 	req.Header.Set("Origin", a.listenOrigin)
 	req.Header.Set("Content-Type", "application/json")
 	// Keep the test server connection separate from the provider fixture.
@@ -177,8 +177,9 @@ func TestOllamaInteractiveOnce(t *testing.T) {
 				fmt.Fprint(w, `{"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]}`)
 			}))
 			server := httptest.NewUnstartedServer(a.handler())
-			a.listenAddr = server.Listener.Addr().String()
-			a.listenOrigin = "http://" + a.listenAddr
+			if err := a.bindWeb(server.Listener.Addr().String(), false); err != nil {
+				t.Fatal(err)
+			}
 			server.Start()
 			defer server.Close()
 			exerciseOllamaStream(t, a, prompt, accept, &posts)

@@ -481,8 +481,7 @@ func TestV1Case9SensitiveTokenBlockedAndDerivativeDigestSeparated(t *testing.T) 
 		"to_route": "cli:grok", "content": strings.Repeat("H", maxLosslessReviewItemBytes+1),
 	})
 	hReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/handoff", bytes.NewReader(overBody))
-	hReq.Host = "127.0.0.1"
-	hReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, hReq)
 	hRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(hRec, hReq)
 	if hRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(hRec.Body.String(), "ERR_EVIDENCE_GAP") {

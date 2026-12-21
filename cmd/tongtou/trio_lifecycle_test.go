@@ -93,8 +93,7 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 		"locale": "zh-CN",
 	})
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/decompose", bytes.NewReader(decBody))
-	req.Host = "127.0.0.1"
-	req.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, req)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -164,8 +163,7 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 				"seats":     []map[string]string{{"role": role, "route": "sim:offline", "model": "offline"}},
 			})
 			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/stream", bytes.NewReader(body))
-			r.Host = "127.0.0.1"
-			r.Header.Set("X-Tongtou-Token", app.token)
+			signTestRequest(app, r)
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
@@ -190,8 +188,7 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 		"locale":    "zh-CN",
 	})
 	hoReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/handoff", bytes.NewReader(hoBody))
-	hoReq.Host = "127.0.0.1"
-	hoReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, hoReq)
 	hoReq.Header.Set("Content-Type", "application/json")
 	hoRec := httptest.NewRecorder()
 	handler.ServeHTTP(hoRec, hoReq)
@@ -206,8 +203,7 @@ func TestLifecycleCompactionDeputyResetAndDecompose(t *testing.T) {
 	// Cross-examine across the 3 separate 1-seat turns (lead, deputy_a, deputy_b)
 	cxBody, _ := json.Marshal(map[string]any{"thread_id": preminted, "locale": "zh-CN"})
 	cxReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/crossexam", bytes.NewReader(cxBody))
-	cxReq.Host = "127.0.0.1"
-	cxReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, cxReq)
 	cxReq.Header.Set("Content-Type", "application/json")
 	cxRec := httptest.NewRecorder()
 	handler.ServeHTTP(cxRec, cxReq)
@@ -252,8 +248,7 @@ func TestLineupChartersAndThreeStateSeatSwap(t *testing.T) {
 	}
 	handler := app.handler()
 	lReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/lineup", nil)
-	lReq.Host = "127.0.0.1"
-	lReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, lReq)
 	lRec := httptest.NewRecorder()
 	handler.ServeHTTP(lRec, lReq)
 	if lRec.Code != 200 || !strings.Contains(lRec.Body.String(), "flagship_default") || !strings.Contains(lRec.Body.String(), "grok-4.7") || !strings.Contains(lRec.Body.String(), "sha256_16") {
@@ -275,8 +270,7 @@ func TestLineupChartersAndThreeStateSeatSwap(t *testing.T) {
 	callSwap := func(payload map[string]any) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(payload)
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/seat/swap", bytes.NewReader(b))
-		req.Host = "127.0.0.1"
-		req.Header.Set("X-Tongtou-Token", app.token)
+		signTestRequest(app, req)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -423,8 +417,7 @@ func TestGitFileRevertConfinement(t *testing.T) {
 	callRevert := func(relPath string) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(map[string]string{"worktree": repo, "path": relPath})
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/workspace/revert", bytes.NewReader(b))
-		req.Host = "127.0.0.1"
-		req.Header.Set("X-Tongtou-Token", app.token)
+		signTestRequest(app, req)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -481,8 +474,7 @@ func TestRound8AtomicConvergenceVoteGrammarAndRevertTarget(t *testing.T) {
 	// Vanished explicit worktree on /workspace/revert must return 400 instead of reverting default ws
 	rb, _ := json.Marshal(map[string]string{"worktree": filepath.Join(ws, "missing"), "path": "hello.txt"})
 	rReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/workspace/revert", bytes.NewReader(rb))
-	rReq.Host = "127.0.0.1"
-	rReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, rReq)
 	rRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(rRec, rReq)
 	if rRec.Code != http.StatusBadRequest {

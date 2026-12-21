@@ -7,11 +7,22 @@
   <link rel="icon" href="/logo.jpg">
   <link rel="stylesheet" href="/app.css?v=0.9.0">
   <script type="module" src="/app.js?v=0.9.0"></script>
-  <script defer src="/autonomous.js"></script>
-  <script defer src="/pane_activity.js"></script>
 </head>
 <body>
-  <div id="shell" class="shell">
+  <main id="pair-gate">
+    <form id="pair-form" autocomplete="off">
+      <div class="row"><img src="/logo.jpg" alt="" width="30" height="30"><strong>Tongtou Matrix</strong></div>
+      <h1>配对本机工作台 <span lang="en">Pair this browser</span></h1>
+      <label for="pair-code">一次性配对码 · Pairing code</label>
+      <input id="pair-code" type="password" required maxlength="64" autocomplete="one-time-code"
+             autocapitalize="off" spellcheck="false" aria-describedby="pair-help">
+      <button type="submit" id="pair-submit" class="btn-primary">进入工作台 · Connect</button>
+      <p id="pair-error" role="alert" class="bad" hidden>配对未成功，请检查配对码或稍后重试。<br>Check your code or try again later.</p>
+      <p id="pair-help">输入终端显示的配对码，90 秒内有效。输入 <code>pair</code> 可在终端重新获取。<br>
+        <span lang="en">Enter the code from your terminal within 90 seconds. Type <code>pair</code> there for a new code.</span></p>
+    </form>
+  </main>
+  <div id="shell" class="shell" hidden>
     <aside id="rail" class="rail" aria-label="Workspace navigation">
       <div class="rail-top">
         <div class="brand">
@@ -34,6 +45,7 @@
         <button id="open-mcp" type="button" class="rail-link"></button>
         <button id="open-briefs" type="button" class="rail-link">简报桥 / Brief Bridge</button>
         <button id="open-guide" type="button" class="rail-link"></button>
+        <button id="logout" type="button" class="rail-link">退出登录 / Log out</button>
         <div class="rail-bottom-bar">
           <button id="locale" type="button" class="pill-btn"><span lang="en">EN</span> / <span lang="zh-CN">中文</span></button>
           <button id="theme" type="button" class="pill-btn"></button>

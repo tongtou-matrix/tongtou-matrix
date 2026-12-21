@@ -53,7 +53,7 @@ func defaultAutonomousGuardrails() autonomousGuardrailsView {
 	}
 }
 
-func (a *webApp) registerAutonomous(mux *http.ServeMux) {
+func (a *webApp) registerAutonomous(mux webRoutes) {
 	mux.HandleFunc("POST /api/autonomous/kill-all", a.serveKillAll)
 	mux.HandleFunc("POST /api/v1/autonomous/kill-all", a.serveKillAll)
 	mux.HandleFunc("GET /api/autonomous", a.serveGetAutonomous)

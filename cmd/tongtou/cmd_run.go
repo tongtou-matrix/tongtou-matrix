@@ -85,7 +85,7 @@ func readPrompt(path string) (string, error) {
 }
 
 func (f runFlags) run(in runInput, s *runSession) error {
-	card, err := s.preview(in)
+	card, err := s.preview(context.Background(), in)
 	if err != nil {
 		return err
 	}

@@ -27,7 +27,7 @@ func evidenceTestApp(t *testing.T, root string) *webApp {
 }
 
 func evidencePost(app *webApp, name, body string) *httptest.ResponseRecorder {
-	return workbenchRequest(app, "POST", name, body, app.token, "localhost", "http://localhost")
+	return workbenchRequest(app, "POST", name, body, pairedFor(app))
 }
 
 func evidenceForm(t *testing.T, app *webApp, name, pin string, files map[string][]byte) *httptest.ResponseRecorder {
@@ -53,7 +53,7 @@ func evidenceForm(t *testing.T, app *webApp, name, pin string, files map[string]
 	}
 	r := httptest.NewRequest(http.MethodPost, "http://localhost/api/v1/"+name, &buffer)
 	r.Header.Set("Content-Type", form.FormDataContentType())
-	r.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, r)
 	w := httptest.NewRecorder()
 	app.handler().ServeHTTP(w, r)
 	return w
@@ -97,7 +97,7 @@ func TestWebB3SealVerifyCLI(t *testing.T) {
 	}
 	idOnly := fmt.Sprintf(`{"pack_id":%q}`, sealed.PackID)
 	assertLocalReport(t, evidencePost(app, "verify", idOnly), true)
-	history := webRequest(app, "/api/v1/history", app.token, "localhost", "http://localhost")
+	history := webRequest(app, "/api/v1/history", pairedFor(app))
 	var h struct{ Packs []string }
 	if history.Code != 200 || json.Unmarshal(history.Body.Bytes(), &h) != nil || len(h.Packs) != 1 || h.Packs[0] != sealed.PackID {
 		t.Fatal("sealed pack missing from persistent history")
@@ -156,7 +156,7 @@ func TestWebB3UploadBoundaries(t *testing.T) {
 	}
 	r := httptest.NewRequest(http.MethodPost, "http://localhost/api/v1/pack", bytes.NewReader(make([]byte, maxPackArtifact+1)))
 	r.Header.Set("Content-Type", "application/octet-stream")
-	r.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, r)
 	w := httptest.NewRecorder()
 	app.handler().ServeHTTP(w, r)
 	if w.Code != 413 {

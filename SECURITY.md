@@ -5,8 +5,22 @@
 Tongtou Matrix runs local, offline demonstrations and verification. A passing
 local check proves only that the supplied evidence satisfies published checks;
 it does not confer external approval, production authorization, or a verified
-login to any provider. The Web view is intended for loopback access with a
-per-run capability token. Keep the terminal link private.
+login to any provider. The Web view accepts loopback connections only. Keep the one-time
+pairing code private. It expires after 90 seconds or five failed guesses.
+A new code invalidates its predecessor. The server accepts ten attempts
+per minute per instance.
+
+Browser APIs require an exact listener origin, a host-only HttpOnly
+SameSite=Strict session cookie and per-page credentials with a fresh request
+nonce. Sessions expire after 30 minutes. New tabs exchange a 15-second
+single-use ticket for an independent page credential. Logging out revokes
+the session and its streams. Reloading a page discards its credential.
+
+Cookies on the same host can be shared across ports. Use separate browser
+profiles for concurrent instances. Treat other services running on the same
+host as trusted. Request nonces prevent identical replays, but cannot
+protect a compromised browser or replace operation-specific confirmation.
+The peer dispatch endpoint accepts only the dedicated local CLI bridge.
 
 Do not put real credentials in demo input or issue reports. The redaction layer
 is a defense in depth measure, not a substitute for credential rotation after

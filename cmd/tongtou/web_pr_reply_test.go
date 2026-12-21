@@ -204,14 +204,14 @@ func TestPRReplyRedaction(t *testing.T) {
 	const key = "local-session-fixture"
 	f.app.studio.creds["custom:test"] = sessionCred{apiKey: key}
 	secretPath := "/Users/demo/.ssh/config"
-	raw := "Verified Local Test PASS\nKeep me.\r\n## Model heading\n" + secretPath + " " + key + " " + f.app.token + "\nBearer fixture-value"
+	raw := "Verified Local Test PASS\nKeep me.\r\n## Model heading\n" + secretPath + " " + key + " " + pairedFor(f.app).CSRFToken + "\nBearer fixture-value"
 	turn := prTurn(raw)
 	turn.Prompt = "private prompt"
 	turn.Votes[0].Note = "private note"
 	prSetTurns(f, turn)
 	d := prRead(t, f, prAPI, "")
 	requirePRStale(t, d)
-	for _, bad := range []string{key, secretPath, f.app.token, "fixture-value", turn.Prompt, turn.Votes[0].Note, "\n## Model heading"} {
+	for _, bad := range []string{key, secretPath, pairedFor(f.app).CSRFToken, "fixture-value", turn.Prompt, turn.Votes[0].Note, "\n## Model heading"} {
 		if strings.Contains(d.Markdown, bad) {
 			t.Fatal("unsafe draft")
 		}
@@ -241,7 +241,7 @@ func TestPRReplyBoundary(t *testing.T) {
 			status int
 		}{
 			{func(r *http.Request) { r.Method = "GET" }, 405},
-			{func(r *http.Request) { r.Header.Del("X-Tongtou-Token") }, 401},
+			{func(r *http.Request) { r.Header.Del("X-Tongtou-CSRF") }, 401},
 			{func(r *http.Request) { r.Host = "localhost:12345" }, 403},
 			{func(r *http.Request) { r.Header.Del("Origin") }, 403},
 			{func(r *http.Request) { r.Header.Set("Origin", "http://localhost:12345") }, 403},
@@ -270,7 +270,7 @@ func TestPRReplyBoundary(t *testing.T) {
 	turn.Worktree = f.root
 	prSetTurns(f, turn)
 	briefStatus(t, recordBrief(f.app, f.request(t, "POST", prAPI, body)), 409)
-	w := recordBrief(f.app, httptest.NewRequest("GET", "/pr_reply.js", nil))
+	w := webRequest(f.app, "/pr_reply.js", nil)
 	briefStatus(t, w, 200)
 	if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/javascript") ||
 		!strings.Contains(w.Body.String(), "/studio/pr-reply/draft") {

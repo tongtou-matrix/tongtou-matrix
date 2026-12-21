@@ -31,7 +31,7 @@ func runPost(t *testing.T, app *webApp, action string, body any, status int) str
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := workbenchRequest(app, "POST", "run/"+action, string(raw), app.token, "localhost", "http://localhost")
+	w := workbenchRequest(app, "POST", "run/"+action, string(raw), pairedFor(app))
 	if w.Code != status {
 		t.Fatalf("%s status %d: %s", action, w.Code, w.Body.String())
 	}
@@ -57,7 +57,7 @@ func TestRunCatalogAndBoundaries(t *testing.T) {
 		attempts.Add(1)
 		return nil, adapter.ErrAdapterUnavailable
 	}
-	w := workbenchRequest(a, "GET", "catalog", "", a.token, "localhost", "http://localhost")
+	w := workbenchRequest(a, "GET", "catalog", "", pairedFor(a))
 	var got struct {
 		Routes []catalogRoute `json:"routes"`
 	}
@@ -151,7 +151,7 @@ func TestRunRedactionAndSeal(t *testing.T) {
 func TestRunConcurrentReview(t *testing.T) {
 	s := runApp(t, false).runs
 	in := runInput{Prompt: "Brief", Seats: []runSeat{{Route: "sim:offline"}, {Route: "sim:offline"}, {Route: "sim:offline"}, {Route: "sim:offline"}}}
-	card, err := s.preview(in)
+	card, err := s.preview(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}

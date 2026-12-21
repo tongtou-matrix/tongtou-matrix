@@ -139,7 +139,7 @@ func TestBriefReviewPreviewDrift(t *testing.T) {
 			case "generation":
 				app.briefs.generation++
 			case "session":
-				app.token = strings.Repeat("b", 64)
+				changeTestPage(app)
 			case "budget":
 				cap := 3.0
 				in.BudgetCap = &cap
@@ -298,7 +298,7 @@ func TestBriefReviewCrashRecovery(t *testing.T) {
 func queuedReview(t *testing.T, app *webApp, in briefCommitRequest) *briefReview {
 	t.Helper()
 	tx := &briefReview{runner: app.briefs.reviewRunner}
-	raw, status := app.beginBriefCommit(briefRequest(app, http.MethodPost, "/commit", in), in, tx)
+	raw, status := app.beginBriefCommit(queuedRequest(t, app, in), in, tx)
 	if status != 200 || tx.store == nil {
 		t.Fatalf("queue failed: %d", status)
 	}

@@ -15,7 +15,7 @@ const usage = `Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & lo
 Usage: tongtou <command> [options]
 
 Visual Workbench (Loopback Browser IDE):
-  web [--addr 127.0.0.1:17788] [--open] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
+  web [--addr 127.0.0.1:17788] [--open] [--pair-fd N] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
                             Serve the 1-Window 3-Pane loopback workbench (persistent token, Brief Bridge, .tongtou/charter.toml, 5-step convergence)
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:

@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
-	"mime"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -170,7 +168,7 @@ func briefDisabled(r *http.Request) bool {
 		os.Getenv("TONGTOU_DISABLE_BRIEF_BRIDGE") == "1"
 }
 
-func (a *webApp) registerBriefBridge(mux *http.ServeMux) {
+func (a *webApp) registerBriefBridge(mux webRoutes) {
 	mux.HandleFunc("GET "+briefPrefix+"/providers", func(w http.ResponseWriter, _ *http.Request) {
 		jsonReply(w, map[string]any{"providers": briefProviders})
 	})
@@ -181,18 +179,12 @@ func (a *webApp) registerBriefBridge(mux *http.ServeMux) {
 }
 
 func (a *webApp) allowBriefWrite(w http.ResponseWriter, r *http.Request) bool {
-	host, _, err := net.SplitHostPort(a.listenAddr)
-	origin := r.Header.Values("Origin")
-	if err != nil || !loopbackHost(host) || a.listenOrigin != "http://"+a.listenAddr ||
-		r.Host != a.listenAddr || len(origin) != 1 || origin[0] != a.listenOrigin {
+	if !a.exactSource(r) {
 		http.Error(w, "exact loopback Host and Origin required", http.StatusForbidden)
 		return false
 	}
-	types := r.Header.Values("Content-Type")
-	if len(types) == 1 {
-		if media, _, err := mime.ParseMediaType(types[0]); err == nil && media == "application/json" {
-			return a.limitBriefWrites(w)
-		}
+	if webMedia(r) == "application/json" {
+		return a.limitBriefWrites(w)
 	}
 	http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
 	return false
@@ -380,7 +372,7 @@ func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, ta
 	out["eligible_seat_count"], out["source_provider"], out["source_provenance"] = countEligibleDestinations(destinations), sourceProvider, briefSourceProvenance(sourceProvider)
 	b.previews[id] = briefPreview{context: binding, targetProviders: targets, sourceProvider: sourceProvider, readonlySeats: seats, budgetCap: budget,
 		destinations: destinations, authorizedProviders: providers,
-		sessionFP: sha256.Sum256([]byte(a.token)), expiresAt: time.Now().UTC().Add(briefPreviewTTL), generation: b.generation, text: clean}
+		sessionFP: webOwner(r.Context()), expiresAt: time.Now().UTC().Add(briefPreviewTTL), generation: b.generation, text: clean}
 	return id, 200
 }
 
@@ -425,12 +417,12 @@ func sameBriefSeats(frozen, current []briefSeat) bool {
 	return slices.EqualFunc(frozen, current, func(a, b briefSeat) bool { return a.streamSeatReq == b.streamSeatReq })
 }
 
-func (p briefPreview) matches(in briefCommitRequest, current briefContext, seats []briefSeat, a *webApp) bool {
+func (p briefPreview) matches(in briefCommitRequest, current briefContext, seats []briefSeat, a *webApp, owner [32]byte) bool {
 	if in.BudgetCap != nil && *in.BudgetCap != p.budgetCap || in.TargetProviders != nil && !slices.Equal(in.TargetProviders, p.targetProviders) ||
 		in.SourceProvider != nil && *in.SourceProvider != p.sourceProvider {
 		return false
 	}
-	return p.generation == a.briefs.generation && p.sessionFP == sha256.Sum256([]byte(a.token)) &&
+	return p.generation == a.briefs.generation && p.sessionFP == owner &&
 		p.context.workspaceID == current.workspaceID && p.context.revision == current.revision && p.context.threadID == current.threadID &&
 		slices.Equal(p.context.seats, current.seats) && sameBriefSeats(p.readonlySeats, seats)
 }
@@ -471,7 +463,7 @@ func (a *webApp) beginBriefCommit(r *http.Request, in briefCommitRequest, tx *br
 		seats = p.readonlySeats
 	}
 	current, err := a.studio.briefContextLocked(r, dir)
-	if !ok || err != nil || !p.matches(in, current, seats, a) {
+	if !ok || err != nil || !p.matches(in, current, seats, a, webOwner(r.Context())) {
 		delete(b.previews, in.PreviewID)
 		return nil, 409
 	}

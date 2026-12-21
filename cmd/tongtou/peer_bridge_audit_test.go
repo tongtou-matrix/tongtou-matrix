@@ -141,8 +141,7 @@ func TestClearWatermarkTruncatesHistoryAndWorktreeSessionIsolation(t *testing.T)
 		Seats:    []streamSeatReq{{Role: "deputy_b", Route: "sim:offline", Model: "offline"}},
 	})
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/stream", bytes.NewReader(body))
-	req.Host = "127.0.0.1:17788"
-	req.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, req)
 	rec := httptest.NewRecorder()
 	app.handler().ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -424,8 +423,7 @@ func TestMidTurnClearEpochOversizedTurnStorageAndHandoffLock(t *testing.T) {
 		"to_route": "sim:offline", "content": "check this",
 	})
 	hReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/handoff", bytes.NewReader(hBody))
-	hReq.Host = "127.0.0.1:17788"
-	hReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, hReq)
 	hRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(hRec, hReq)
 	if hRec.Code != http.StatusConflict {
@@ -490,8 +488,7 @@ func TestMidTurnClearEpochOversizedTurnStorageAndHandoffLock(t *testing.T) {
 
 	// M-06 GET /api/v1/workspace?worktree=/missing returns 404 instead of falling back to default /A
 	wsGetReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/workspace?worktree="+filepath.Join(ws, "vanished"), nil)
-	wsGetReq.Host = "127.0.0.1:17788"
-	wsGetReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, wsGetReq)
 	wsGetRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(wsGetRec, wsGetReq)
 	if wsGetRec.Code != http.StatusNotFound {

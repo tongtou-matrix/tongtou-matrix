@@ -13,16 +13,9 @@ import (
 	"testing"
 )
 
-func autonomousHTTPReq(app *webApp, method, target, token, body string) *httptest.ResponseRecorder {
+func autonomousHTTPReq(app *webApp, method, target string, c *testWebClient, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	req.Host = "127.0.0.1:17788"
-	req.Header.Set("Origin", "http://127.0.0.1:17788")
-	if token != "" {
-		req.Header.Set("X-Tongtou-Token", token)
-	}
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	testBrowserRequest(app, req, c)
 	w := httptest.NewRecorder()
 	app.handler().ServeHTTP(w, req)
 	return w
@@ -39,17 +32,17 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 	app.listenAddr, app.listenOrigin = "127.0.0.1:17788", "http://127.0.0.1:17788"
 
 	// 1. Auth required on GET and POST
-	unauthGet := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), "", "")
+	unauthGet := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), nil, "")
 	if unauthGet.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on unauthenticated GET, got %d", unauthGet.Code)
 	}
-	unauthPost := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", "bad-token", `{"worktree":"`+dirA+`","enabled":true,"confirmed":true}`)
+	unauthPost := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", &testWebClient{cookie: &http.Cookie{Name: sessionName, Value: "wrong"}}, `{"worktree":"`+dirA+`","enabled":true,"confirmed":true}`)
 	if unauthPost.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on invalid token POST, got %d", unauthPost.Code)
 	}
 
 	// 2. Default state is watching (enabled=false) with guardrail metadata
-	getA := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), app.token, "")
+	getA := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), pairedFor(app), "")
 	if getA.Code != http.StatusOK {
 		t.Fatalf("GET /api/autonomous failed: %d %s", getA.Code, getA.Body.String())
 	}
@@ -76,7 +69,7 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 
 	// 3. Enabling without confirmed=true MUST return HTTP 400 confirmation_required
 	unconfirmedBody, _ := json.Marshal(autonomousUpdateRequest{Worktree: dirA, Enabled: true, Confirmed: false})
-	badEnable := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", app.token, string(unconfirmedBody))
+	badEnable := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", pairedFor(app), string(unconfirmedBody))
 	if badEnable.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 without confirmed=true, got %d %s", badEnable.Code, badEnable.Body.String())
 	}
@@ -87,7 +80,7 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 
 	// 4. Enabling with confirmed=true persists for dirA only
 	enableBody, _ := json.Marshal(autonomousUpdateRequest{Worktree: dirA, Enabled: true, Confirmed: true})
-	okEnable := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", app.token, string(enableBody))
+	okEnable := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", pairedFor(app), string(enableBody))
 	if okEnable.Code != http.StatusOK {
 		t.Fatalf("expected 200 on confirmed enable, got %d %s", okEnable.Code, okEnable.Body.String())
 	}
@@ -100,7 +93,7 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 	}
 
 	// 5. Per-worktree isolation: dirB remains watching (enabled=false)
-	getB := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirB), app.token, "")
+	getB := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirB), pairedFor(app), "")
 	if getB.Code != http.StatusOK {
 		t.Fatalf("GET dirB failed: %d %s", getB.Code, getB.Body.String())
 	}
@@ -114,7 +107,7 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 
 	// 6. Immediate revoke on enabled=false
 	disableBody, _ := json.Marshal(autonomousUpdateRequest{Worktree: dirA, Enabled: false, Confirmed: false})
-	okDisable := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", app.token, string(disableBody))
+	okDisable := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", pairedFor(app), string(disableBody))
 	if okDisable.Code != http.StatusOK {
 		t.Fatalf("expected 200 on disable, got %d %s", okDisable.Code, okDisable.Body.String())
 	}
@@ -125,13 +118,13 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 	if disabledResp.Enabled || disabledResp.WatchdogState != "watching" {
 		t.Fatalf("expected revoked watching state, got %+v", disabledResp)
 	}
-	verifyA := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), app.token, "")
+	verifyA := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), pairedFor(app), "")
 	if err := json.Unmarshal(verifyA.Body.Bytes(), &respA); err != nil || respA.Enabled || respA.WatchdogState != "watching" {
 		t.Fatalf("expected persisted false after revoke, got %+v err=%v", respA, err)
 	}
 
 	// 7. Embedded autonomous.js is served
-	jsRes := autonomousHTTPReq(app, http.MethodGet, "/autonomous.js", "", "")
+	jsRes := autonomousHTTPReq(app, http.MethodGet, "/autonomous.js", nil, "")
 	if jsRes.Code != http.StatusOK || !bytes.Contains(jsRes.Body.Bytes(), []byte("autonomous-toggle-btn")) {
 		t.Fatalf("expected embedded /autonomous.js, got code=%d", jsRes.Code)
 	}

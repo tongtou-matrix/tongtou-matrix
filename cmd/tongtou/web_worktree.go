@@ -33,7 +33,7 @@ type worktreeList struct {
 	Created  *worktreeInfo  `json:"worktree,omitempty"`
 }
 
-func (a *webApp) registerWorktrees(mux *http.ServeMux) {
+func (a *webApp) registerWorktrees(mux webRoutes) {
 	for _, path := range []string{"/api/v1/worktrees", "/api/worktrees"} {
 		mux.HandleFunc("GET "+path, a.serveWorktrees)
 		mux.HandleFunc("POST "+path, a.createWorktree)

@@ -27,20 +27,8 @@ func TestWebRejectsPublicBind(t *testing.T) {
 	}
 }
 
-func webRequest(app *webApp, path, token, host, origin string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodGet, path, nil)
-	if host != "" {
-		r.Host = host
-	}
-	if token != "" {
-		r.Header.Set("X-Tongtou-Token", token)
-	}
-	if origin != "" {
-		r.Header.Set("Origin", origin)
-	}
-	w := httptest.NewRecorder()
-	app.handler().ServeHTTP(w, r)
-	return w
+func webRequest(app *webApp, path string, c *testWebClient) *httptest.ResponseRecorder {
+	return workbenchRequest(app, "GET", strings.TrimPrefix(path, "/api/v1/"), "", c)
 }
 
 func TestWebCapabilityAndSnapshot(t *testing.T) {
@@ -48,25 +36,18 @@ func TestWebCapabilityAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(app.token) != 64 {
-		t.Fatal("token length")
+	client := pairedFor(app)
+	for _, path := range []string{"/api/v1/snapshot", "/api/v1/unknown"} {
+		if got := webRequest(app, path, nil); got.Code != 401 {
+			t.Fatalf("missing session: %d", got.Code)
+		}
 	}
-	if got := webRequest(app, "/api/v1/snapshot", "", "127.0.0.1:5000", ""); got.Code != 401 {
-		t.Fatalf("missing token: %d", got.Code)
+	wrong := *client
+	wrong.CSRFToken = strings.Repeat("x", 43)
+	if got := webRequest(app, "/api/v1/snapshot", &wrong); got.Code != 401 {
+		t.Fatalf("wrong csrf: %d", got.Code)
 	}
-	if got := webRequest(app, "/api/v1/unknown", "", "127.0.0.1:5000", ""); got.Code != 401 {
-		t.Fatalf("unknown API without token: %d", got.Code)
-	}
-	if got := webRequest(app, "/api/v1/snapshot", "wrong", "127.0.0.1:5000", ""); got.Code != 401 {
-		t.Fatalf("wrong token: %d", got.Code)
-	}
-	if got := webRequest(app, "/api/v1/snapshot", app.token, "attacker.example", ""); got.Code != 403 {
-		t.Fatalf("host rebinding: %d", got.Code)
-	}
-	if got := webRequest(app, "/api/v1/snapshot", app.token, "127.0.0.1:5000", "https://attacker.example"); got.Code != 403 {
-		t.Fatalf("origin: %d", got.Code)
-	}
-	good := webRequest(app, "/api/v1/snapshot", app.token, "127.0.0.1:5000", "http://127.0.0.1:5000")
+	good := webRequest(app, "/api/v1/snapshot", client)
 	if good.Code != 200 {
 		t.Fatalf("snapshot: %d %q", good.Code, good.Body.String())
 	}
@@ -81,11 +62,11 @@ func TestWebCapabilityAndSnapshot(t *testing.T) {
 	if audit["valid"] != true || audit["count"].(float64) != 0 || audit["latest_hash"] != "" {
 		t.Fatalf("audit: %v", audit)
 	}
-	if got := webRequest(app, "/api/v1/diff?snapshot_id=stale", app.token, "127.0.0.1:5000", ""); got.Code != 409 {
+	if got := webRequest(app, "/api/v1/diff?snapshot_id=stale", pairedFor(app)); got.Code != 409 {
 		t.Fatalf("stale diff: %d", got.Code)
 	}
 	path := "/api/v1/diff?snapshot_id=" + data["snapshot_id"].(string)
-	if got := webRequest(app, path, app.token, "127.0.0.1:5000", ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"items":[]`) {
+	if got := webRequest(app, path, pairedFor(app)); got.Code != 200 || !strings.Contains(got.Body.String(), `"items":[]`) {
 		t.Fatalf("diff: %d %q", got.Code, got.Body.String())
 	}
 }
@@ -97,11 +78,11 @@ func TestWebStaticAndEventStream(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/", "/index.html", "/app.css", "/app.css?v=0.7.2", "/logo.jpg", "/hero.jpg", "/hero-light.jpg", "/hero-morandi.jpg",
-		"/api.js", "/app.js", "/app.js?v=0.7.2", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
+		"/auth.js", "/api.js", "/app.js", "/app.js?v=0.7.2", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
 		"/lifecycle.js", "/lineup.js", "/markdown.js", "/drawers.js", "/palette.js",
 		"/evidence.js", "/history.js", "/connect.js", "/brief_bridge.js",
 	} {
-		got := webRequest(app, path, "", "127.0.0.1:5000", "")
+		got := webRequest(app, path, nil)
 		csp := got.Header().Get("Content-Security-Policy")
 		cc := got.Header().Get("Cache-Control")
 		if got.Code != 200 || got.Body.Len() == 0 || !strings.Contains(csp, "script-src 'self';") || !strings.Contains(cc, "no-store") {
@@ -113,17 +94,28 @@ func TestWebStaticAndEventStream(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/embed.go", "/unknown.js", "/web/", "/modules/app.js"} {
-		if got := webRequest(app, path, "", "127.0.0.1:5000", ""); got.Code != http.StatusNotFound {
+		if got := webRequest(app, path, nil); got.Code != http.StatusNotFound {
 			t.Errorf("unexpected static entry %s: %d", path, got.Code)
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/api/v1/events", nil)
-	req.Header.Set("Authorization", "Bearer "+app.token)
-	rec := httptest.NewRecorder()
-	app.handler().ServeHTTP(rec, req)
-	resp := rec.Result()
+	server := httptest.NewUnstartedServer(app.handler())
+	if err := app.bindWeb(server.Listener.Addr().String(), false); err != nil {
+		t.Fatal(err)
+	}
+	server.Start()
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", server.URL)
+	pairedFor(app).sign(req)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("event status: %d", resp.StatusCode)
@@ -134,11 +126,12 @@ func TestWebStaticAndEventStream(t *testing.T) {
 	}
 }
 
-func workbenchRequest(app *webApp, method, name, body, token, host, origin string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "/api/v1/"+name, strings.NewReader(body))
-	r.Host = host
-	r.Header.Set("X-Tongtou-Token", token)
-	r.Header.Set("Origin", origin)
+func workbenchRequest(app *webApp, method, name, body string, c *testWebClient) *httptest.ResponseRecorder {
+	if !strings.HasPrefix(name, "/") {
+		name = "/api/v1/" + name
+	}
+	r := httptest.NewRequest(method, name, strings.NewReader(body))
+	testBrowserRequest(app, r, c)
 	w := httptest.NewRecorder()
 	app.handler().ServeHTTP(w, r)
 	return w
@@ -149,7 +142,13 @@ func TestWorkbenchAuthAndMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := app.bindWeb("[::1]:80", false); err != nil {
+		t.Fatal(err)
+	}
 	const host, origin = "[::1]", "http://[::1]"
+	client := pairedFor(app)
+	wrong := *client
+	wrong.CSRFToken = strings.Repeat("x", 43)
 	for _, tc := range []struct{ method, name, body, field string }{
 		{"POST", "demo/run", "", "checks"},
 		{"POST", "demo/tamper", `{"tamper":true}`, "original_sha256"},
@@ -159,15 +158,20 @@ func TestWorkbenchAuthAndMethods(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, auth := range []struct {
-				token, host, origin string
-				status              int
+				client       *testWebClient
+				host, origin string
+				status       int
 			}{
-				{"", host, origin, 401}, {strings.Repeat("x", 64), host, origin, 401},
-				{app.token, "example.org", origin, 403}, {app.token, host, "https://example.org", 403},
-				{app.token, host, "http://example.org@localhost", 403}, {app.token, host, "null", 403},
-				{app.token, host, origin, 200},
+				{nil, host, origin, 401}, {&wrong, host, origin, 401},
+				{client, "example.org", origin, 403}, {client, host, "https://example.org", 403},
+				{client, host, "http://example.org@localhost", 403}, {client, host, "null", 403},
+				{client, host, origin, 200},
 			} {
-				w := workbenchRequest(app, tc.method, tc.name, tc.body, auth.token, auth.host, auth.origin)
+				r := httptest.NewRequest(tc.method, "/api/v1/"+tc.name, strings.NewReader(tc.body))
+				testBrowserRequest(app, r, auth.client)
+				r.Host = auth.host
+				r.Header.Set("Origin", auth.origin)
+				w := recordBrief(app, r)
 				if w.Code != auth.status {
 					t.Fatalf("got %d want %d", w.Code, auth.status)
 				}
@@ -178,11 +182,11 @@ func TestWorkbenchAuthAndMethods(t *testing.T) {
 					}
 				}
 			}
-			if w := workbenchRequest(app, "PUT", tc.name, "", app.token, host, origin); w.Code != 405 {
+			if w := workbenchRequest(app, "PUT", tc.name, "", client); w.Code != 405 {
 				t.Fatalf("wrong method: %d", w.Code)
 			}
 			if tc.method == "POST" {
-				if w := workbenchRequest(app, tc.method, tc.name, tc.body+strings.Repeat(" ", 65537), app.token, host, origin); w.Code != 413 {
+				if w := workbenchRequest(app, tc.method, tc.name, tc.body+strings.Repeat(" ", 65537), client); w.Code != 413 {
 					t.Fatalf("oversize: %d", w.Code)
 				}
 			}
@@ -201,7 +205,7 @@ func TestWorkbenchRejectsInvalidPayloads(t *testing.T) {
 		{"redact", `{"text":1}`}, {"redact", `{"text":"x","api_key":"synthetic-value"}`},
 		{"provenance/check", `{"mode":"solo","author":{"api_key":"synthetic-value"}}`},
 	} {
-		w := workbenchRequest(app, "POST", tc.name, tc.body, app.token, "localhost", "http://localhost")
+		w := workbenchRequest(app, "POST", tc.name, tc.body, pairedFor(app))
 		if w.Code != 400 || strings.Contains(w.Body.String(), "synthetic-value") {
 			t.Errorf("%s: %d", tc.name, w.Code)
 		}
@@ -214,7 +218,7 @@ func TestWorkbenchRedactionAndLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan := func(body string) *httptest.ResponseRecorder {
-		return workbenchRequest(app, "POST", "redact", body, app.token, "localhost", "http://localhost")
+		return workbenchRequest(app, "POST", "redact", body, pairedFor(app))
 	}
 	body := `{"text":"password=synthetic-value /Users/example/private.txt"}`
 	w := scan(body + strings.Repeat(" ", 65536-len(body)))
@@ -237,7 +241,7 @@ func TestWorkbenchMCPAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := webRequest(app, "/api/v1/mcp-snippet", app.token, "[::1]", "http://[::1]")
+	w := webRequest(app, "/api/v1/mcp-snippet", pairedFor(app))
 	var configs map[string]json.RawMessage
 	if json.Unmarshal(w.Body.Bytes(), &configs) != nil {
 		t.Fatal("missing configs")

@@ -87,7 +87,7 @@ func TestStep4ClosureS403DynamicRevokeAndLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{"worktree": worktree, "enabled": false})
-	rec := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", app.token, string(body))
+	rec := autonomousHTTPReq(app, http.MethodPost, "/api/autonomous", pairedFor(app), string(body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/autonomous revoke failed: %d %s", rec.Code, rec.Body.String())
 	}

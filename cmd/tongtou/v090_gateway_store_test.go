@@ -39,7 +39,7 @@ func gatewayRequest(t *testing.T, a *webApp, method string, payload any, status 
 	r.Host = a.listenAddr
 	r.Header.Set("Origin", a.listenOrigin)
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("X-Tongtou-Token", a.token)
+	signTestRequest(a, r)
 	w := httptest.NewRecorder()
 	a.handler().ServeHTTP(w, r)
 	out, _ := io.ReadAll(w.Result().Body)
@@ -137,7 +137,7 @@ func TestCustomGatewayWriteGuard(t *testing.T) {
 	for _, method := range []string{"POST", "DELETE"} {
 		r := httptest.NewRequest(method, "/api/v1/models/gateways", strings.NewReader("{}"))
 		r.Host = a.listenAddr
-		r.Header.Set("X-Tongtou-Token", a.token)
+		signTestRequest(a, r)
 		r.Header.Set("Origin", "http://127.0.0.1:1234")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

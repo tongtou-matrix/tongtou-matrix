@@ -2,20 +2,15 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -34,7 +29,7 @@ type webApp struct {
 	worktree     string
 	runs         *runSession
 	studio       *studioState
-	token        string
+	auth         *webAuth
 	locale       string
 	listenAddr   string
 	listenOrigin string
@@ -78,12 +73,7 @@ func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webA
 	if err != nil {
 		return nil, err
 	}
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return nil, err
-	}
 	app := &webApp{
-		token:    hex.EncodeToString(b),
 		locale:   locale,
 		state:    state,
 		worktree: root,
@@ -92,49 +82,6 @@ func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webA
 	}
 	app.briefs.reviewRunner = app.runStudioBriefSeat
 	return app, nil
-}
-
-func validWebOrigin(u *url.URL) bool {
-	return (u.Scheme == "http" || u.Scheme == "https") && loopbackHost(u.Hostname()) &&
-		u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
-}
-
-func (a *webApp) authorized(w http.ResponseWriter, r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-		if host == "[::1]" {
-			host = "::1"
-		}
-	}
-	if !loopbackHost(host) {
-		http.Error(w, "non-loopback Host", http.StatusForbidden)
-		return false
-	}
-	if origins := r.Header.Values("Origin"); len(origins) > 0 {
-		origin := origins[0]
-		u, err := url.Parse(origin)
-		if err != nil || len(origins) != 1 || !validWebOrigin(u) {
-			http.Error(w, "non-loopback Origin", http.StatusForbidden)
-			return false
-		}
-	}
-	provided := r.Header.Get("X-Tongtou-Token")
-	if provided == "" {
-		const prefix = "Bearer "
-		value := r.Header.Get("Authorization")
-		if strings.HasPrefix(value, prefix) {
-			provided = strings.TrimPrefix(value, prefix)
-		}
-	}
-	var provBuf, tokBuf [64]byte
-	copy(provBuf[:], provided)
-	copy(tokBuf[:], a.token)
-	if len(provided) != 64 || len(a.token) != 64 || subtle.ConstantTimeCompare(provBuf[:], tokBuf[:]) != 1 {
-		http.Error(w, "capability token required", http.StatusUnauthorized)
-		return false
-	}
-	return true
 }
 
 func (a *webApp) snapshot() (map[string]any, error) {
@@ -175,13 +122,18 @@ func (a *webApp) snapshot() (map[string]any, error) {
 	}, nil
 }
 
-func (a *webApp) handler() http.Handler {
-	mux := http.NewServeMux()
+type webRoutes interface {
+	HandleFunc(string, func(http.ResponseWriter, *http.Request))
+}
+
+func (a *webApp) registerAPI(mux webRoutes) {
 	a.registerWorkbench(mux)
 	a.registerRuns(mux)
 	mux.HandleFunc("POST /api/v1/ollama/confirm", a.serveOllamaConfirm)
 	a.registerStudio(mux)
-	mux.HandleFunc("/api/v1/models/gateways", a.serveCustomGateways)
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		mux.HandleFunc(method+" /api/v1/models/gateways", a.serveCustomGateways)
+	}
 	a.registerWorktrees(mux)
 	a.registerAutonomous(mux)
 	a.registerRunner(mux)
@@ -190,37 +142,22 @@ func (a *webApp) handler() http.Handler {
 	a.registerEvidence(mux)
 	a.registerHistory(mux)
 	a.registerBriefBridge(mux)
-	mux.HandleFunc("/api/v1/snapshot", a.serveSnapshot)
-	mux.HandleFunc("/api/v1/diff", a.serveDiff)
-	mux.HandleFunc("/api/v1/events", a.serveEvents)
-	static := staticWorkbench()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if briefDisabled(r) {
-			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "brief bridge writes disabled", http.StatusServiceUnavailable)
-			return
-		}
-		for _, value := range r.Header.Values("Sec-Fetch-Site") {
-			for _, site := range strings.Split(value, ",") {
-				if strings.EqualFold(strings.TrimSpace(site), "cross-site") {
-					http.Error(w, "cross-site request", 403)
-					return
-				}
-			}
-		}
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
-			static.ServeHTTP(w, r)
-			return
-		}
-		if r.URL.Path == "/api/v1/peer/dispatch" {
-			w.Header().Set("Cache-Control", "no-store")
-			r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
-			a.servePeerDispatch(w, r)
-			return
-		}
+	mux.HandleFunc("GET /api/v1/snapshot", a.serveSnapshot)
+	mux.HandleFunc("GET /api/v1/diff", a.serveDiff)
+	mux.HandleFunc("GET /api/v1/events", a.serveEvents)
+	mux.HandleFunc("POST "+logoutPath, a.serveLogout)
+	mux.HandleFunc("POST "+ticketPath, a.serveTabTicket)
+}
 
-		w.Header().Set("Cache-Control", "no-store")
-		if !a.authorized(w, r) {
+func (a *webApp) handler() http.Handler {
+	mux := http.NewServeMux()
+	a.registerAPI(mux)
+	return a.guardAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern == "" || r.Method == "HEAD" {
+			webMethodError(mux, w, r)
+			return
+		}
+		if !validWebMedia(w, r) {
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -237,7 +174,7 @@ func (a *webApp) handler() http.Handler {
 			}
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func (a *webApp) serveSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -308,7 +245,7 @@ func staticWorkbench() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg", "/hero-light.jpg", "/hero-morandi.jpg":
-		case "/process_bar.js", "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/pr_reply.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/worktrees.js", "/palette.js", "/brief_bridge.js":
+		case "/auth.js", "/process_bar.js", "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/pr_reply.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/worktrees.js", "/palette.js", "/brief_bridge.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)
@@ -345,7 +282,7 @@ func openWorkbench(link string) {
 	default:
 		return
 	}
-	// Do not pass the URL through a shell or include the token in diagnostics.
+	// Open only the public loopback URL, without a shell.
 	go func() {
 		if err := exec.Command(opener, link).Run(); err != nil {
 			fmt.Fprintln(os.Stderr, "Open the printed URL manually.")
@@ -355,41 +292,10 @@ func openWorkbench(link string) {
 
 const defaultWebAddr = "127.0.0.1:17788"
 
-func loadOrSaveWebToken(stateDir, fallback string) string {
-	if stateDir == "" {
-		return fallback
-	}
-	p := filepath.Join(stateDir, "web.token")
-	if info, err := os.Lstat(p); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fallback
-		}
-		if info.Mode().Perm()&0077 == 0 {
-			if raw, err := os.ReadFile(p); err == nil {
-				tok := strings.TrimSpace(string(raw))
-				if len(tok) == 64 && hexDigest.MatchString(tok) {
-					return tok
-				}
-			}
-		}
-	}
-	if tmp, err := os.CreateTemp(stateDir, ".web-token-*.tmp"); err == nil {
-		tmpName := tmp.Name()
-		_ = tmp.Chmod(0600)
-		_, werr := tmp.WriteString(fallback + "\n")
-		serr := tmp.Sync()
-		cerr := tmp.Close()
-		if werr == nil && serr == nil && cerr == nil {
-			_ = os.Rename(tmpName, p)
-		} else {
-			_ = os.Remove(tmpName)
-		}
-	}
-	return fallback
-}
-
-const webUsage = `usage: tongtou web [--addr 127.0.0.1:17788] [--open] [--locale en|zh-CN] [--worktree DIR] [--state-dir DIR] [--allow-metered]
-Serve the loopback-only 1-Window 3-Pane AI workbench (default http://127.0.0.1:17788/ with persistent ~/.tongtou/web.token).
+const webUsage = `usage: tongtou web [--addr 127.0.0.1:17788] [--open] [--pair-fd N] [--locale en|zh-CN] [--worktree DIR] [--state-dir DIR] [--allow-metered]
+Serve the loopback-only 1-Window 3-Pane AI workbench (default http://127.0.0.1:17788/ with local pairing).
+Enter the 90-second code from your terminal. Type pair there for a new code.
+For non-interactive use, pass a private anonymous pipe write descriptor (>=3) to --pair-fd.
 Supports 5 local official CLIs (warm session cache continuity), 10 built-in APIs, local Ollama, 2x2 4th Blade, and 5-step convergence.`
 
 func runWeb(args []string) error {
@@ -403,6 +309,7 @@ func runWeb(args []string) error {
 	worktree := fs.String("worktree", "", "optional read-only root")
 	metered := fs.Bool("allow-metered", false, "allow explicitly priced routes")
 	autoOpen := fs.Bool("open", false, "open in a local browser when interactive")
+	pairFD := fs.Int("pair-fd", -1, "private anonymous pipe for one pairing code")
 	addr := fs.String("addr", defaultWebAddr, "loopback listen address")
 	locale := fs.String("locale", "en", "en or zh-CN")
 	if err := fs.Parse(args); err != nil {
@@ -429,7 +336,6 @@ func runWeb(args []string) error {
 		return err
 	}
 	app.studio.EnableOSKeychain(macOSKeychainVault{})
-	app.token = loadOrSaveWebToken(app.state.dir, app.token)
 	listener, err := net.Listen("tcp", cleanAddr)
 	if err != nil && !addrExplicit {
 		listener, err = net.Listen("tcp", "127.0.0.1:0")
@@ -438,7 +344,14 @@ func runWeb(args []string) error {
 		return err
 	}
 	defer listener.Close()
-	link := fmt.Sprintf("http://%s/#token=%s", listener.Addr().String(), app.token)
+	if err := app.bindWeb(listener.Addr().String(), false); err != nil {
+		return err
+	}
+	defer app.auth.shutdown()
+	if err := app.auth.startPairing(*pairFD); err != nil {
+		return err
+	}
+	link := app.listenOrigin + "/"
 	fmt.Fprintln(os.Stdout, link)
 	if *autoOpen {
 		openWorkbench(link)
@@ -447,9 +360,6 @@ func runWeb(args []string) error {
 }
 
 func serveWorkbench(app *webApp, listener net.Listener) error {
-	app.listenAddr = listener.Addr().String()
-	app.runs.listenAddr = app.listenAddr
-	app.listenOrigin = "http://" + app.listenAddr
 	server := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer app.runner.shutdown()
@@ -459,6 +369,7 @@ func serveWorkbench(app *webApp, listener net.Listener) error {
 	go func() {
 		select {
 		case <-ctx.Done():
+			app.auth.shutdown()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = server.Shutdown(shutdownCtx)

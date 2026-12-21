@@ -1,40 +1,9 @@
-// A capability belongs to one loopback service. Only reuse it on a tab reload.
-const initialHashParams = new URLSearchParams(location.hash.slice(1));
-export const initialLaunchMode = (() => {
-  const m = (initialHashParams.get('mode') || '').toLowerCase();
-  return (m === 'solo' || m === 'trio' || m === 'quad') ? m : '';
-})();
-export const isExplicitNewTab = initialHashParams.get('new') === '1';
-
-function readCapability() {
-  const supplied = initialHashParams.get('token');
-  if (location.hash) history.replaceState(null, '', location.pathname);
-  const key = 'tongtou.capability';
-  try {
-    if (supplied === null) {
-      const saved = sessionStorage.getItem(key);
-      if (/^[a-f0-9]{64}$/.test(saved || '')) return saved;
-    }
-    sessionStorage.removeItem(key);
-    if (/^[a-f0-9]{64}$/.test(supplied || '')) sessionStorage.setItem(key, supplied);
-  } catch {
-    // Private storage may be disabled. The original link still works.
-  }
-  return supplied;
-}
-const token = readCapability();
-
-export function buildNewTabHref(mode = 'trio') {
-  const cleanMode = (mode === 'solo' || mode === 'quad') ? mode : 'trio';
-  if (/^[a-f0-9]{64}$/.test(token || '')) {
-    return `${location.pathname}#token=${token}&mode=${cleanMode}&new=1`;
-  }
-  return `${location.pathname}#mode=${cleanMode}&new=1`;
-}
+import { authFetch } from './auth.js';
+export { initialLaunchMode, isExplicitNewTab } from './auth.js';
 
 const fallbackErrors = {
   400: ['请核对输入内容或参数格式。', 'Check your input and parameters.'],
-  401: ['请重新打开 tongtou web 打印的完整链接。', 'Reopen the full link printed by tongtou web.'],
+  401: ['请重新配对。', 'Pair this browser again.'],
   403: ['请求被本地安全策略拦截。', 'Request blocked by local security policy.'],
   404: ['未找到对应资源。', 'Resource not found.'],
   409: ['状态已变更，请刷新后重试。', 'State changed. Refresh and try again.'],
@@ -61,9 +30,8 @@ function makeError(status, detail) {
 }
 
 export async function api(path, body, opts = {}) {
-  if (!/^[a-f0-9]{64}$/.test(token || '')) throw makeError(401, '');
   const method = opts.method || (body !== undefined ? 'POST' : 'GET');
-  const headers = { 'X-Tongtou-Token': token };
+  const headers = {};
   let payload = body;
   if (payload !== undefined && !(payload instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -71,14 +39,10 @@ export async function api(path, body, opts = {}) {
   }
   let reply;
   try {
-    reply = await fetch('/api/v1' + path, {
+    reply = await authFetch('/api/v1' + path, {
       method,
       headers,
       body: payload,
-      credentials: 'same-origin',
-      cache: 'no-store',
-      mode: 'same-origin',
-      redirect: 'error',
       signal: opts.signal
     });
   } catch (err) {
@@ -95,17 +59,13 @@ export async function api(path, body, opts = {}) {
 }
 
 export async function apiStream(path, body, handlers, signal) {
-  if (!/^[a-f0-9]{64}$/.test(token || '')) throw makeError(401, '');
   let reply;
   try {
-    reply = await fetch('/api/v1' + path, {
-      method: 'POST',
-      headers: { 'X-Tongtou-Token': token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    reply = await authFetch('/api/v1' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: body === undefined ? { Accept: 'text/event-stream' } :
+        { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(body),
-      credentials: 'same-origin',
-      cache: 'no-store',
-      mode: 'same-origin',
-      redirect: 'error',
       signal
     });
   } catch (err) {
@@ -122,39 +82,47 @@ export async function apiStream(path, body, handlers, signal) {
   let buffer = '';
   let eventName = 'message';
   let dataLines = [];
+  let lastID = '';
+  let terminal = false;
 
-  const flushFrame = () => {
+  function flushFrame() {
+    const name = eventName || 'message';
+    eventName = 'message';
     if (!dataLines.length) return;
     const raw = dataLines.join('\n');
     dataLines = [];
-    const name = eventName || 'message';
-    eventName = 'message';
-    try {
-      const parsed = JSON.parse(raw);
-      handlers[name]?.(parsed);
-    } catch {
-      handlers[name]?.(raw);
-    }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let idx;
-    while ((idx = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, idx).replace(/\r$/, '');
-      buffer = buffer.slice(idx + 1);
-      if (line === '') {
-        flushFrame();
-      } else if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { parsed = raw; }
+    if (name === 'done' && parsed && typeof parsed === 'object') terminal = true;
+    if (Object.hasOwn(handlers, name)) handlers[name]?.(parsed, lastID);
   }
-  flushFrame();
+
+  function consume(line) {
+    if (line === '') return flushFrame();
+    if (line.startsWith(':')) return;
+    const split = line.indexOf(':');
+    const field = split < 0 ? line : line.slice(0, split);
+    const value = split < 0 ? '' : line.slice(split + 1).replace(/^ /, '');
+    if (field === 'event') eventName = value;
+    if (field === 'data') dataLines.push(value);
+    if (field === 'id' && !value.includes('\0')) lastID = value;
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop();
+      for (const line of lines) consume(line);
+      if (done) break;
+    }
+    if (buffer) consume(buffer);
+    flushFrame();
+    if (!terminal && body !== undefined) throw Error(t('响应流提前中断。', 'Incomplete stream.'));
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 }
 
 const labels = new WeakMap();

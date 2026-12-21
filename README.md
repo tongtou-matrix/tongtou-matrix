@@ -50,6 +50,10 @@ npm i -g tongtou-matrix --registry=https://registry.npmmirror.com
 tongtou --version && tongtou demo && tongtou web --open
 ```
 
+Enter the one-time code shown in the terminal within 90 seconds. Type `pair` in the running terminal for a replacement. A refresh requires pairing again. Use **New Tab** inside the workbench to share the current 30-minute session. Logging out revokes it for all paired tabs.
+
+For a non-interactive launch, supply `--pair-fd N` with the write end of a private anonymous pipe (descriptor 3 or higher). The parent reads one newline-terminated code. Standard output contains the root URL only. Keep the code out of logs. Restart the non-interactive service for another code.
+
 **Windows PowerShell (`v0.9.0` CLI preview) — verify the installed binary:**
 
 ```powershell

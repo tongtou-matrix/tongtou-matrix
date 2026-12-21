@@ -63,6 +63,7 @@ type runPreview struct {
 
 // Tickets retain digests only. Neither prompt nor credentials are cached.
 type runTicket struct {
+	owner       [32]byte
 	input, plan string
 	expires     time.Time
 }
@@ -202,12 +203,12 @@ func planDigest(card runPreview) string {
 	return runDigest([]any{card, keys})
 }
 
-func (s *runSession) preview(in runInput) (runPreview, error) {
+func (s *runSession) preview(ctx context.Context, in runInput) (runPreview, error) {
 	card, err := s.plan(in)
 	if err != nil {
 		return runPreview{}, err
 	}
-	t := runTicket{input: runDigest(in), plan: planDigest(card), expires: time.Now().Add(120 * time.Second)}
+	t := runTicket{owner: webOwner(ctx), input: runDigest(in), plan: planDigest(card), expires: time.Now().Add(120 * time.Second)}
 	card.ID, card.Expires = rand.Text(), t.expires
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -219,9 +220,13 @@ func (s *runSession) preview(in runInput) (runPreview, error) {
 	return card, nil
 }
 
-func (s *runSession) consume(id string, confirm bool, in runInput) (runPreview, error) {
+func (s *runSession) consume(ctx context.Context, id string, confirm bool, in runInput) (runPreview, error) {
 	s.mu.Lock()
 	ticket, ok := s.tickets[id]
+	if ok && ticket.owner != webOwner(ctx) {
+		s.mu.Unlock()
+		return runPreview{}, errRunConflict
+	}
 	delete(s.tickets, id)
 	s.mu.Unlock()
 	if !ok || !confirm || !time.Now().Before(ticket.expires) || ticket.input != runDigest(in) {
@@ -243,7 +248,7 @@ func (s *runSession) consume(id string, confirm bool, in runInput) (runPreview, 
 }
 
 func (s *runSession) commit(ctx context.Context, id string, confirm bool, in runInput) (runResult, error) {
-	card, err := s.consume(id, confirm, in)
+	card, err := s.consume(ctx, id, confirm, in)
 	if err != nil {
 		return runResult{}, err
 	}

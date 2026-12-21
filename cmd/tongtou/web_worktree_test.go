@@ -83,7 +83,7 @@ func (f wtFixture) request(t *testing.T, method, path string, payload any) *http
 	}
 	r := httptest.NewRequest(method, path, bytes.NewReader(raw))
 	r.Host = f.app.listenAddr
-	r.Header.Set("X-Tongtou-Token", f.app.token)
+	signTestRequest(f.app, r)
 	r.Header.Set("Origin", f.app.listenOrigin)
 	r.Header.Set("Content-Type", "application/json; charset=utf-8")
 	return r
@@ -124,12 +124,12 @@ func (f wtFixture) rejectDelete(t *testing.T, route, path string, force bool, co
 
 func TestWebWorktreeListAndStatic(t *testing.T) {
 	f := newWTFixture(t)
-	w := recordBrief(f.app, httptest.NewRequest("GET", "/worktrees.js", nil))
+	w := webRequest(f.app, "/worktrees.js", nil)
 	briefStatus(t, w, 200)
 	if !strings.Contains(w.Header().Get("Content-Type"), "javascript") || !strings.Contains(w.Body.String(), "/worktrees") {
 		t.Fatal("missing worktree JS module")
 	}
-	w = recordBrief(f.app, httptest.NewRequest("GET", "/drawers.js", nil))
+	w = webRequest(f.app, "/drawers.js", nil)
 	briefStatus(t, w, 200)
 	if !strings.Contains(w.Body.String(), "./worktrees.js") {
 		t.Fatal("drawer missing worktree import")
@@ -224,7 +224,7 @@ func TestWebWorktreeWriteGuards(t *testing.T) {
 			briefStatus(t, recordBrief(f.app, r), 403)
 		}
 		r := f.request(t, method, wtAPI, body)
-		r.Header.Del("X-Tongtou-Token")
+		r.Header.Del("X-Tongtou-CSRF")
 		briefStatus(t, recordBrief(f.app, r), 401)
 	}
 	assertDisabled := func() {

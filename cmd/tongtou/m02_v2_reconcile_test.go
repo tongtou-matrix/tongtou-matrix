@@ -36,8 +36,7 @@ func TestM02_NeutralUsageHighWatermarkNo3xUnknownReadingAndBusyNoClear(t *testin
 	}
 
 	qReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/quotas?thread_id="+tid, nil)
-	qReq.Host = "127.0.0.1"
-	qReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, qReq)
 	qRec := httptest.NewRecorder()
 	handler.ServeHTTP(qRec, qReq)
 	if qRec.Code != http.StatusOK {
@@ -75,8 +74,7 @@ func TestM02_NeutralUsageHighWatermarkNo3xUnknownReadingAndBusyNoClear(t *testin
 	}
 	clearBody, _ := json.Marshal(map[string]string{"thread_id": tid, "role": "deputy_a"})
 	cReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/threads/clear-seat", bytes.NewReader(clearBody))
-	cReq.Host = "127.0.0.1"
-	cReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, cReq)
 	cReq.Header.Set("Content-Type", "application/json")
 	cRec := httptest.NewRecorder()
 	handler.ServeHTTP(cRec, cReq)
@@ -86,8 +84,7 @@ func TestM02_NeutralUsageHighWatermarkNo3xUnknownReadingAndBusyNoClear(t *testin
 
 	closeBody, _ := json.Marshal(map[string]any{"thread_id": tid, "expected_slices_closed": 0})
 	clReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/lifecycle/close-step", bytes.NewReader(closeBody))
-	clReq.Host = "127.0.0.1"
-	clReq.Header.Set("X-Tongtou-Token", app.token)
+	signTestRequest(app, clReq)
 	clReq.Header.Set("Content-Type", "application/json")
 	clRec := httptest.NewRecorder()
 	handler.ServeHTTP(clRec, clReq)

@@ -1,3 +1,4 @@
+import { ensurePaired } from './auth.js';
 import { api, el, icon, isExplicitNewTab, localize, notify, setLanguage, t } from './api.js';
 import { createDrawerController } from './drawers.js';
 import { createCommandPalette } from './palette.js';
@@ -82,6 +83,9 @@ async function start() {
   let savedTheme = 'dark';
   try { savedTheme = localStorage.getItem(THEME_KEY) || 'dark'; } catch {}
   applyTheme(savedTheme);
+  await ensurePaired();
+  await import('./autonomous.js');
+  await import('./pane_activity.js');
   localize(find('locale'), 'aria-label', ['切换语言', 'Switch language']);
   find('locale').onclick = () => {
     const next = t('en', 'zh-CN');

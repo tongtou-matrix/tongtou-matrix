@@ -2,7 +2,7 @@
   const { api, notify, t } = await import('./api.js');
   const BTN_ID = 'autonomous-toggle-btn';
   const MODAL_ID = 'autonomous-confirm-modal';
-  const TAB_WORKTREE_KEY = 'tongtou.tab_worktree';
+  const TAB_WORKTREE_KEY = 'tongtou.tab_worktree_id';
   let reqSeq = 0;
   let busy = false;
   let status;
@@ -29,8 +29,8 @@
   async function resolveWorktree() {
     const active = readActiveTabWorktree();
     try {
-      const ws = await api('/workspace' + (active ? '?worktree=' + encodeURIComponent(active) : ''));
-      if (ws && typeof ws.path === 'string' && ws.path) return ws.path;
+      const ws = await api('/workspace' + (active ? '?path_id=' + encodeURIComponent(active) : ''));
+      if (ws && typeof ws.path_id === 'string' && ws.path_id) return ws.path_id;
     } catch { /* fallback to active tab worktree */ }
     return active;
   }

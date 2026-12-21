@@ -66,7 +66,7 @@ function renderFileDiffActions(ctx, worktree, relPath, refresh, expanded) {
   const query = new URLSearchParams({ worktree });
   if (threadID) query.set('thread_id', threadID);
   const active = () => details.isConnected && !details.closest('#drawer')?.hidden &&
-    !ctx.getLockedWorktree?.() && ctx.workspace?.path === worktree &&
+    !ctx.getLockedWorktree?.() && ctx.workspace?.path_id === worktree &&
     (!ctx.isCurrentWsSeq || ctx.isCurrentWsSeq(seq)) && (ctx.getActiveThreadId?.() || '') === threadID;
   const report = (message, failure = false) => {
     status.hidden = false;
@@ -202,7 +202,7 @@ function renderBusDrawer(container, envelopes) {
 
 export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   const ws = ctx.workspace || {};
-  const lockedPath = (ctx.getLockedWorktree ? ctx.getLockedWorktree() : '') || (ws.unavailable ? (ws.path || 'unavailable') : '');
+  const lockedPath = (ctx.getLockedWorktree ? ctx.getLockedWorktree() : '') || (ws.unavailable ? (ws.path_id || 'unavailable') : '');
   const titleInput = el('input', 'input-sm');
   titleInput.value = ctx.windowTitle || '';
   localize(titleInput, 'placeholder', ['留空默认显示项目文件夹名，或填本窗专属任务名…', 'Optional custom name for this window/tab…']);
@@ -214,7 +214,6 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   }, 'btn-ghost btn-sm', 'check');
 
   const pathInput = el('input', 'input-sm');
-  pathInput.value = lockedPath || ws.path || '';
   localize(pathInput, 'placeholder', ['/path/to/your/project', '/path/to/your/project']);
 
   const applyBtn = action(['仅本窗切换目录', 'Bind This Tab'], async () => {
@@ -227,7 +226,7 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
     const tid = ctx.getActiveThreadId ? ctx.getActiveThreadId() : '';
     const updated = await api('/workspace', { path: rawTarget, tab_only: true, thread_id: tid });
     if (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq)) return;
-    if (!updated?.path) return;
+    if (!updated?.path_id) return;
     ctx.updateWorkspace(updated, { explicitRebind: true });
     notify(['本窗项目目录已独立绑定（不影响其他已开窗口）', 'Bound workspace for this tab independently']);
     renderWorkspaceDrawer(container, ctx);
@@ -236,13 +235,13 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   const refreshBtn = action(['刷新 Git', 'Refresh'], async () => {
     const snapSeq = ctx.curWsSeq ? ctx.curWsSeq() : 0;
     const curLocked = ctx.getLockedWorktree ? ctx.getLockedWorktree() : '';
-    const snapPath = curLocked || ws.path || '';
-    const q = snapPath ? '?worktree=' + encodeURIComponent(snapPath) : '';
+    const snapPath = curLocked || ws.path_id || '';
+    const q = snapPath ? '?path_id=' + encodeURIComponent(snapPath) : '';
     try {
       const updated = await api('/workspace' + q);
-      if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || ((ctx.getLockedWorktree?.() || ctx.workspace?.path || '') !== snapPath)) return;
+      if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || ((ctx.getLockedWorktree?.() || ctx.workspace?.path_id || '') !== snapPath)) return;
       if (curLocked) return;
-      if (snapPath && updated?.path !== snapPath) {
+      if (snapPath && updated?.path_id !== snapPath) {
         ctx.markWorkspaceUnavailable?.(snapPath);
         return;
       }
@@ -263,7 +262,7 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   async function loadFolderBrowser(dir = '') {
     const bSeq = ++browseSeq;
     try {
-      const q = dir ? '?dir=' + encodeURIComponent(dir) : (ws.path ? '?dir=' + encodeURIComponent(ws.path) : '');
+      const q = dir ? '?dir=' + encodeURIComponent(dir) : (ws.path_id ? '?dir=' + encodeURIComponent(ws.path_id) : '');
       const res = await api('/workspace/browse' + q);
       if (bSeq !== browseSeq) return;
       const jumpRow = el('div', 'folder-jumps');
@@ -285,7 +284,7 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
         const updated = await api('/workspace', { path: res.current, tab_only: true, thread_id: tid });
         if (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq)) return;
         ctx.updateWorkspace(updated, { explicitRebind: true });
-        notify([`本窗三席已同步进入：${updated.name || updated.path}`, `Bound workspace: ${updated.name || updated.path}`]);
+        notify([`本窗三席已同步进入：${updated.name || updated.path_id}`, `Bound workspace: ${updated.name || updated.path_id}`]);
         renderWorkspaceDrawer(container, ctx);
       }, 'btn-primary btn-xs', 'check');
 
@@ -313,7 +312,7 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
             const updated = await api('/workspace', { path: d.path, tab_only: true, thread_id: tid });
             if (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq)) return;
             ctx.updateWorkspace(updated, { explicitRebind: true });
-            notify([`本窗三席已同步进入：${updated.name || updated.path}`, `Bound workspace: ${updated.name || updated.path}`]);
+            notify([`本窗三席已同步进入：${updated.name || updated.path_id}`, `Bound workspace: ${updated.name || updated.path_id}`]);
             renderWorkspaceDrawer(container, ctx);
           };
           listEl.append(el('div', 'folder-row spread', openDirBtn, pickBtn));
@@ -335,7 +334,7 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
       `原绑定项目目录 (${lockedPath}) 当前无法访问，已停用发送与文件撤销操作；请在上方重新选择有效目录。`,
       `Bound project folder (${lockedPath}) is unavailable; send & file discard actions are disabled until rebound.`
     ]));
-  } else if (!ws.path) {
+  } else if (!ws.path_id) {
     fileList.append(el('p', 'muted small', ['输入一个本机代码项目目录，即可实时查看 Git 分支与 Diff，并一键附带给三席评审。', 'Bind a local project folder to inspect Git branch & diffs and review them across 3 seats.']));
   } else if (!ws.is_git) {
     fileList.append(el('p', 'muted small', ['当前目录不是 Git 仓库，但本机 CLI 仍可在此目录下读写分析。', 'Not a Git repository. Local CLIs still run in this working directory.']));
@@ -364,9 +363,9 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
         revBtn.disabled = true;
         try {
           const snapSeq = ctx.curWsSeq ? ctx.curWsSeq() : 0;
-          const snapPath = ws.path || '';
+          const snapPath = ws.path_id || '';
           const updated = await api('/workspace/revert', { worktree: snapPath, path: f.path });
-          if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || (ctx.workspace?.path || '') !== snapPath) return;
+          if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || (ctx.workspace?.path_id || '') !== snapPath) return;
           ctx.updateWorkspace(updated);
           notify([`已撤销修改并恢复原状：${f.path}`, `Reverted changes on: ${f.path}`]);
           renderWorkspaceDrawer(container, ctx);
@@ -385,10 +384,10 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
         revBtn);
       const relPath = changedFilePath(f);
       fileList.append(el('div', '', row, relPath
-        ? renderFileDiffActions(ctx, ws.path, relPath, async active => {
-          const updated = await api('/workspace?worktree=' + encodeURIComponent(ws.path));
+        ? renderFileDiffActions(ctx, ws.path_id, relPath, async active => {
+          const updated = await api('/workspace?path_id=' + encodeURIComponent(ws.path_id));
           if (!active()) return;
-          if (updated?.path !== ws.path) throw Error('Workspace changed');
+          if (updated?.path_id !== ws.path_id) throw Error('Workspace changed');
           ctx.updateWorkspace(updated);
           renderWorkspaceDrawer(container, ctx, relPath);
         }, relPath === expandedFile)
@@ -397,7 +396,7 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   }
 
   container.replaceChildren(
-    ...(!lockedPath && ws.path && ws.is_git
+    ...(!lockedPath && ws.path_id && ws.is_git
       ? [renderWorktrees(ctx, () => renderWorkspaceDrawer(container, ctx))] : []),
     el('div', 'drawer-card stack-sm',
       el('strong', '', ['本窗专属标题（多窗并行独立命名）', 'This Window’s Custom Title (Per-Tab Isolated)']),
@@ -453,15 +452,15 @@ export function createDrawerController(ctx) {
       title.replaceChildren(el('span', '', ['本窗项目目录与 Git Diff（每窗独立）', 'Per-Window Workspace & Git Diff']));
       const snapSeq = ctx.curWsSeq ? ctx.curWsSeq() : 0;
       const curLocked = ctx.getLockedWorktree ? ctx.getLockedWorktree() : '';
-      const snapPath = curLocked || ctx.workspace?.path || '';
-      const q = snapPath ? '?worktree=' + encodeURIComponent(snapPath) : '';
+      const snapPath = curLocked || ctx.workspace?.path_id || '';
+      const q = snapPath ? '?path_id=' + encodeURIComponent(snapPath) : '';
       let fetchFailed = false;
       const updated = await api('/workspace' + q).catch(() => { fetchFailed = true; return null; });
       if (sequence !== openSequence) return;
-      if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || ((ctx.getLockedWorktree?.() || ctx.workspace?.path || '') !== snapPath)) return;
+      if ((ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(snapSeq)) || ((ctx.getLockedWorktree?.() || ctx.workspace?.path_id || '') !== snapPath)) return;
       if (fetchFailed && snapPath) {
         ctx.markWorkspaceUnavailable?.(snapPath);
-      } else if (!curLocked && updated && (!snapPath || updated.path === snapPath)) {
+      } else if (!curLocked && updated && (!snapPath || updated.path_id === snapPath)) {
         ctx.updateWorkspace(updated);
       }
       if (!drawer.hidden) renderWorkspaceDrawer(body, ctx);

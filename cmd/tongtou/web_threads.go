@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -135,6 +136,7 @@ func (s *studioState) loadThreadsFromDisk() {
 			loaded = loaded[:50]
 		}
 		for _, th := range loaded {
+			th.Worktree = storedWorktree(th.Worktree)
 			for k := range th.CLISessions {
 				if !strings.HasSuffix(k, "|v2") && !strings.Contains(k, "|v2|") {
 					delete(th.CLISessions, k)
@@ -267,9 +269,8 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		return &studioThread{ID: threadID}, err
 	}
 	turn.Prompt = s.scrubLocalText(turn.Prompt)
-	if turn.Worktree == "" && worktree != "" {
-		turn.Worktree = worktree
-	}
+	worktree = storedWorktree(worktree)
+	turn.Worktree = storedWorktree(cmp.Or(turn.Worktree, worktree))
 	turn.Seats = append([]threadSeatTurn(nil), turn.Seats...)
 	for i := range turn.Seats {
 		turn.Seats[i] = s.sanitizeSeatTurn(turn.Seats[i])

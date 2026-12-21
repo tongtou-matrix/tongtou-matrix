@@ -100,6 +100,22 @@ Use Brief Bridge on macOS/Linux to combine long-form web research subscriptions 
 
 Use `tongtou seats` to list CLI and API route presets.
 
+### Managed worktree cleanup
+
+The workbench reports local file risks using short, process-scoped path IDs. It never stashes or transfers local files between checkouts. A managed checkout must be clean, inactive, and merged into the main checkout's current branch. Forced deletion is disabled. Stop external writers first. Immediately before starting a Git mutation, the workbench reopens the pinned directories without following links and checks their identities. A mismatch blocks Git from starting. Other processes must still respect the workspace lock because Git opens the paths after this check.
+
+Cleanup is offline by default. A trusted local verifier must place a single JSON record in `<state-dir>/worktree-cleanup/<sha256(branch)>.json` after checking for open PRs, including drafts. Use owner-only directories (`0700`) and a regular file (`0600`). The record is a local assertion trusted for at most five minutes. Use lowercase hexadecimal SHA-256 digests.
+
+| Field | Value |
+| --- | --- |
+| `branch`, `head` | Short branch name, including `tongtou/`, and its full commit ID |
+| `base`, `base_head` | Main checkout's short branch name and full commit ID |
+| `repository` | SHA-256 of the absolute main `.git` directory path, one NUL byte and the local `remote.origin.url` value without a trailing newline (empty if unset) |
+| `pr_state` | `none`, `closed` or `merged` only when no PR remains open |
+| `checked_at`, `expires` | RFC 3339 timestamps for verification and expiry |
+
+Only an explicit `online_pr: true` on a DELETE request can use the local `gh` CLI when the receipt is missing. This checks a GitHub origin and requires one matching closed or merged result. Missing, ambiguous or stale evidence keeps the checkout.
+
 ## CLI Reference
 
 | Command | Purpose |

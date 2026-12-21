@@ -25,7 +25,7 @@ export function createWorkbench(ctx) {
     focusedRole: 'lead',
     lastInputRole: 'lead',
     splitRatio: 52,
-    permission: ctx.workspace?.path ? 'workspace' : 'read_only',
+    permission: ctx.workspace?.path_id ? 'workspace' : 'read_only',
     currentThreadId: '',
     currentThreadObj: null,
     currentEnvelopes: [],
@@ -91,7 +91,7 @@ export function createWorkbench(ctx) {
   }
 
   function markWorkspaceUnavailable(badPath) {
-    state.worktreeRestoreFailed = badPath || ctx.workspace?.path || 'unavailable';
+    state.worktreeRestoreFailed = badPath || ctx.workspace?.path_id || 'unavailable';
     if (state.permission === 'workspace') {
       state.permission = 'read_only';
       syncPermBtn();
@@ -100,7 +100,7 @@ export function createWorkbench(ctx) {
   }
 
   function getLockedWorktree() {
-    return state.worktreeRestoreFailed || (ctx.workspace?.unavailable ? (ctx.workspace?.path || 'unavailable') : '');
+    return state.worktreeRestoreFailed || (ctx.workspace?.unavailable ? (ctx.workspace?.path_id || 'unavailable') : '');
   }
 
   function onWorkspaceChanged(prevPath, nextPath, explicitRebind = false) {
@@ -132,7 +132,7 @@ export function createWorkbench(ctx) {
   btnProjTop.onclick = () => ctx.drawer.open('workspace');
 
   function syncProjectTitle() {
-    const wsName = ctx.workspace?.name || (ctx.workspace?.path ? ctx.workspace.path.split('/').pop() : '');
+    const wsName = ctx.workspace?.name || ctx.workspace?.path_id || '';
     const customName = (ctx.windowTitle || '').trim();
     const displayLabel = customName ? (wsName ? `${customName} (${wsName})` : customName) : wsName;
     projTopText.textContent = displayLabel || t('未绑项目', 'No Folder');
@@ -193,7 +193,7 @@ export function createWorkbench(ctx) {
     return chatOnly;
   }
   permBtn.onclick = () => {
-    if (state.permission === 'read_only' && !ctx.workspace?.path) {
+    if (state.permission === 'read_only' && !ctx.workspace?.path_id) {
       notify(['请先点击左上角绑定一个项目目录后再开启可写模式', 'Bind a workspace project folder first to enable write mode'], true);
       ctx.drawer.open('workspace');
       return;
@@ -227,7 +227,7 @@ export function createWorkbench(ctx) {
     getThreadId: () => state.currentThreadId,
     setThreadId: id => { state.currentThreadId = id; },
     getGeneration: () => state.threadGeneration,
-    getWorktree: () => ctx.workspace?.path || '',
+    getWorktree: () => ctx.workspace?.path_id || '',
     isStreaming: () => anySeatBusy() || Boolean(state.workspaceSwitching || state.worktreeRestoreFailed),
     getInputText: () => {
       const target = activeRoles().includes(state.lastInputRole) ? state.lastInputRole : 'lead';

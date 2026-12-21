@@ -33,8 +33,19 @@ func validateSeatReqs(seats []streamSeatReq, disallowDupes bool) error {
 	return nil
 }
 
+// Canonicalize the platform temp alias without following user-controlled
+// links. Preserve invalid bindings so validation cannot fall back to default.
+func storedWorktree(dir string) string {
+	if dir != "" {
+		if abs, err := packAbsolute(dir); err == nil {
+			return abs
+		}
+	}
+	return dir
+}
+
 func normalizeWorktreeLockKey(dir string) string {
-	clean := filepath.Clean(strings.TrimSpace(dir))
+	clean := filepath.Clean(storedWorktree(strings.TrimSpace(dir)))
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		clean = strings.ToLower(clean)
 	}
@@ -219,6 +230,7 @@ func (s *studioState) initThreadSteps(threadID, workDir, prompt string, steps []
 }
 
 func (s *studioState) tryInitThreadSteps(threadID, workDir, prompt string, steps []taskStepItem) (*studioThread, threadLifecycle, error) {
+	workDir = storedWorktree(workDir)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()

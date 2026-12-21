@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -180,6 +181,10 @@ func (a *webApp) serveThreadGet(w http.ResponseWriter, r *http.Request) {
 	if th == nil {
 		http.Error(w, "thread not found", 404)
 		return
+	}
+	th.Worktree = a.studio.rememberWorktree(th.Worktree)
+	for i := range th.Turns {
+		th.Turns[i].Worktree = a.studio.rememberWorktree(th.Turns[i].Worktree)
 	}
 	jsonReply(w, th)
 }
@@ -402,24 +407,29 @@ func isTurnConverged(turn threadTurn) bool {
 	return turn.Converged && verifyTurnVotesAndSynthesis(turn)
 }
 
-func (s *studioState) rebindThreadWorktree(threadID, dir string) {
-	threadID = strings.TrimSpace(threadID)
-	dir = strings.TrimSpace(dir)
-	if threadID == "" || dir == "" {
-		return
+func (s *studioState) resolveRequestWorktree(requested, threadID string, requireValid bool) (string, int, error) {
+	requested, ok := s.worktreeRef(requested)
+	if !ok {
+		return "", 409, errWTChanged
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if th.ID == threadID {
-			th.Worktree = dir
-			s.saveThreadsLocked()
-			return
+	dir, status, err := s.resolveRequestedPath(requested, threadID, requireValid)
+	if err != nil || dir == "" {
+		return dir, status, err
+	}
+	if strings.TrimSpace(requested) != "" && !canonicalSelection(requested, dir) {
+		return "", 409, errWTChanged
+	}
+	if inManagedRoot(dir) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if !s.validSelection(ctx, dir) {
+			return "", 409, errWTChanged
 		}
 	}
+	return dir, status, nil
 }
 
-func (s *studioState) resolveRequestWorktree(requested, threadID string, requireValid bool) (string, int, error) {
+func (s *studioState) resolveRequestedPath(requested, threadID string, requireValid bool) (string, int, error) {
 	reqTrim := strings.TrimSpace(requested)
 	var resolvedReq string
 	if reqTrim != "" {
@@ -435,7 +445,7 @@ func (s *studioState) resolveRequestWorktree(requested, threadID string, require
 	if tid := strings.TrimSpace(threadID); tid != "" {
 		if th := s.getThread(tid); th != nil && strings.TrimSpace(th.Worktree) != "" {
 			resolvedTh, err := s.validateWorkspacePath(th.Worktree)
-			if err != nil || resolvedTh == "" {
+			if err != nil || resolvedTh == "" || !canonicalSelection(th.Worktree, resolvedTh) {
 				return "", http.StatusConflict, errors.New("thread bound workspace directory is unavailable; rebind workspace first")
 			}
 			if resolvedReq != "" && normalizeWorktreeLockKey(resolvedReq) != normalizeWorktreeLockKey(resolvedTh) {

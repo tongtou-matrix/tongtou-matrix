@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -327,10 +326,7 @@ func listBriefReceipts(root, ws string) ([]briefMetadata, error) {
 func briefRevision(ctx context.Context, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	git := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
-	git.Dir = dir
-	git.Env = slices.DeleteFunc(git.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
-	if raw, err := git.Output(); err == nil {
+	if raw, err := gitOneShot(ctx, dir, nil, "rev-parse", "--verify", "HEAD"); err == nil {
 		return strings.TrimSpace(string(raw)), nil
 	}
 	hash := sha256.New()

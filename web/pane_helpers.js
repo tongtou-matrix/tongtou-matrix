@@ -322,10 +322,10 @@ export function createFilePickerController({ ctx, rootEl, state }) {
     }
     const reqId = ++pickerReqSeq;
     const gen = state.threadGeneration;
-    const wsPath = ctx.workspace?.path || '';
+    const wsPath = ctx.workspace?.path_id || '';
     const fq = wsPath ? '?worktree=' + encodeURIComponent(wsPath) : '';
     const res = await api('/workspace/files' + fq).catch(() => ({ files: [] }));
-    if (reqId !== pickerReqSeq || gen !== state.threadGeneration || (ctx.workspace?.path || '') !== wsPath) {
+    if (reqId !== pickerReqSeq || gen !== state.threadGeneration || (ctx.workspace?.path_id || '') !== wsPath) {
       return;
     }
     activeFilePickerRole = role;
@@ -517,11 +517,11 @@ export function restoreThreadSeats(thread, state, ctx) {
 
 export async function restoreThreadWorkspace(thread, gen, state, ctx, { syncSeatLockStates, syncPermBtn }) {
   const wSeq = ctx.nextWsSeq ? ctx.nextWsSeq() : 0;
-  const needRestore = Boolean(thread.worktree && (thread.worktree !== ctx.workspace?.path || ctx.workspace?.unavailable || state.worktreeRestoreFailed));
+  const needRestore = Boolean(thread.worktree && (thread.worktree !== ctx.workspace?.path_id || ctx.workspace?.unavailable || state.worktreeRestoreFailed));
   if (!thread.worktree && !ctx.workspace?.unavailable) state.worktreeRestoreFailed = '';
   if (!needRestore) {
     state.activeWsSwitchSeq = 0;
-    state.worktreeRestoreFailed = (!thread.worktree && ctx.workspace?.unavailable) ? (ctx.workspace.path || 'unavailable') : '';
+    state.worktreeRestoreFailed = (!thread.worktree && ctx.workspace?.unavailable) ? (ctx.workspace.path_id || 'unavailable') : '';
     if (state.workspaceSwitching) state.workspaceSwitching = false;
     syncSeatLockStates();
     return true;
@@ -530,7 +530,7 @@ export async function restoreThreadWorkspace(thread, gen, state, ctx, { syncSeat
   state.workspaceSwitching = true;
   syncSeatLockStates();
   try {
-    const ws = await api('/workspace', { path: thread.worktree, tab_only: true, thread_id: thread.id });
+    const ws = await api('/workspace', { path_id: thread.worktree, tab_only: true, thread_id: thread.id });
     if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return false;
     ctx.updateWorkspace(ws, { explicitRebind: true });
     return true;

@@ -20,13 +20,14 @@ type wtFixture struct {
 }
 
 type wtView struct {
-	Path, Branch, Head string
-	Main               bool `json:"is_main"`
-	Protected          bool `json:"is_protected"`
-	Managed            bool `json:"is_managed"`
-	Dirty              bool `json:"is_dirty"`
-	Busy               bool `json:"busy_writer"`
-	Current            bool `json:"is_current"`
+	PathID       string `json:"path_id"`
+	Branch, Head string
+	Main         bool `json:"is_main"`
+	Protected    bool `json:"is_protected"`
+	Managed      bool `json:"is_managed"`
+	Dirty        bool `json:"is_dirty"`
+	Busy         bool `json:"busy_writer"`
+	Current      bool `json:"is_current"`
 }
 
 type wtReply struct {
@@ -40,7 +41,7 @@ type wtReply struct {
 func (reply wtReply) at(t *testing.T, path string) wtView {
 	t.Helper()
 	for _, wt := range reply.Worktrees {
-		if wt.Path == path {
+		if wt.PathID == wtDisplayID(path) {
 			return wt
 		}
 	}
@@ -60,6 +61,9 @@ func newWTFixture(t *testing.T) wtFixture {
 	hunkTestGit(t, repo, "add", "--", "notes.txt")
 	wtCommit(t, repo)
 	app := makeBriefTestApp(t)
+	if err := os.Chmod(app.state.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	app.studio = newStudioState(repo, app.state.dir)
 	app.worktree = repo
 	return wtFixture{app, repo, filepath.Join(parent, ".tongtou-worktrees", filepath.Base(repo))}
@@ -109,7 +113,7 @@ func (f wtFixture) create(t *testing.T, slug string) string {
 
 func (f wtFixture) rejectDelete(t *testing.T, route, path string, force bool, code int, want string) {
 	t.Helper()
-	reply := f.call(t, "DELETE", route, map[string]any{"path": path, "force": force}, code)
+	reply := f.call(t, "DELETE", route, map[string]any{"path_id": wtDisplayID(path), "force": force}, code)
 	if reply.Error != want {
 		t.Fatalf("delete %s: got %q, want %q", path, reply.Error, want)
 	}
@@ -160,17 +164,17 @@ func TestWebWorktreeCreateAndTabSwitch(t *testing.T) {
 	}
 	s := f.app.studio
 	s.threads = []*studioThread{{ID: "tab", Worktree: f.repo}}
-	f.call(t, "POST", "/api/v1/workspace", map[string]any{"path": path, "tab_only": true, "thread_id": "tab"}, 200)
+	f.call(t, "POST", "/api/v1/workspace", map[string]any{"path_id": wtDisplayID(path), "tab_only": true, "thread_id": "tab"}, 200)
 	if th := s.getThread("tab"); s.getWorkspace() != f.repo || th == nil || th.Worktree != path {
 		t.Fatal("tab switch changed the default workspace or missed thread")
 	}
-	other := f.call(t, "POST", "/api/worktrees", map[string]string{"name": "two", "worktree": path, "base_ref": old}, 201)
+	other := f.call(t, "POST", "/api/worktrees", map[string]string{"name": "two", "path_id": wtDisplayID(path), "base_ref": old}, 201)
 	second := filepath.Join(f.root, "two")
-	if other.Worktree.Path != second || len(other.Worktrees) != 3 ||
+	if other.Worktree.PathID != wtDisplayID(second) || len(other.Worktrees) != 3 ||
 		strings.TrimSpace(string(hunkTestGit(t, second, "rev-parse", "HEAD"))) != old {
 		t.Fatalf("explicit base or sibling resolution failed: %+v", other)
 	}
-	view := f.call(t, "GET", wtAPI+"?worktree="+url.QueryEscape(path), nil, 200)
+	view := f.call(t, "GET", wtAPI+"?path_id="+wtDisplayID(path), nil, 200)
 	if !view.at(t, path).Current || !view.at(t, second).Managed || view.at(t, f.repo).Current {
 		t.Fatalf("tab selection %+v", view)
 	}
@@ -203,7 +207,7 @@ func TestWebWorktreeInvalidInputs(t *testing.T) {
 func TestWebWorktreeWriteGuards(t *testing.T) {
 	f := newWTFixture(t)
 	target := f.create(t, "guard")
-	writes := map[string]any{"POST": map[string]string{"name": "blocked"}, "DELETE": map[string]any{"path": target, "force": true}}
+	writes := map[string]any{"POST": map[string]string{"name": "blocked"}, "DELETE": map[string]any{"path_id": wtDisplayID(target), "force": true}}
 	for method, body := range writes {
 		for _, change := range []func(*http.Request){
 			func(r *http.Request) { r.Host = "localhost:17788" },
@@ -244,7 +248,7 @@ func TestWebWorktreeWriteGuards(t *testing.T) {
 func TestWebWorktreeDeleteProtection(t *testing.T) {
 	f := newWTFixture(t)
 	target := f.create(t, "current")
-	f.rejectDelete(t, wtAPI, f.repo, true, 403, "protected_worktree")
+	f.rejectDelete(t, wtAPI, f.repo, false, 403, "protected_worktree")
 	for _, branch := range []string{"main", "master"} {
 		path := filepath.Join(f.root, "linked-"+branch)
 		hunkTestGit(t, f.repo, "worktree", "add", "-b", branch, "--", path, "HEAD")
@@ -252,25 +256,25 @@ func TestWebWorktreeDeleteProtection(t *testing.T) {
 		if !view.Protected || view.Main || !view.Managed {
 			t.Fatalf("branch protection %+v", view)
 		}
-		f.rejectDelete(t, wtAPI, path, true, 403, "protected_worktree")
+		f.rejectDelete(t, wtAPI, path, false, 403, "protected_worktree")
 	}
 	external := filepath.Join(filepath.Dir(f.repo), "external")
 	hunkTestGit(t, f.repo, "worktree", "add", "-b", "tongtou/external", "--", external, "HEAD")
 	if f.call(t, "GET", wtAPI, nil, 200).at(t, external).Managed {
 		t.Fatal("external worktree marked managed")
 	}
-	f.rejectDelete(t, wtAPI, external, true, 403, "unmanaged_worktree")
+	f.rejectDelete(t, wtAPI, external, false, 403, "unmanaged_worktree")
 	plain := filepath.Join(f.root, "unregistered")
 	if err := os.Mkdir(plain, 0700); err != nil {
 		t.Fatal(err)
 	}
-	f.rejectDelete(t, wtAPI, plain, true, 403, "unmanaged_worktree")
-	f.rejectDelete(t, wtAPI+"?worktree="+url.QueryEscape(target), target, true, 403, "protected_worktree")
+	f.rejectDelete(t, wtAPI, plain, false, 403, "unmanaged_worktree")
+	f.rejectDelete(t, wtAPI+"?worktree="+url.QueryEscape(target), target, false, 403, "protected_worktree")
 	if _, err := f.app.studio.setWorkspace(target); err != nil {
 		t.Fatal(err)
 	}
-	f.rejectDelete(t, wtAPI, target, true, 403, "protected_worktree")
-	f.rejectDelete(t, wtAPI+"?worktree="+url.QueryEscape(f.repo), target, true, 403, "protected_worktree")
+	f.rejectDelete(t, wtAPI, target, false, 403, "protected_worktree")
+	f.rejectDelete(t, wtAPI+"?worktree="+url.QueryEscape(f.repo), target, false, 403, "protected_worktree")
 }
 
 func TestWebWorktreeSymlinks(t *testing.T) {
@@ -290,7 +294,7 @@ func TestWebWorktreeSymlinks(t *testing.T) {
 	if err := os.Symlink(target, alias); err != nil {
 		t.Fatal(err)
 	}
-	g.rejectDelete(t, wtAPI, alias, true, 403, "unmanaged_worktree")
+	g.rejectDelete(t, wtAPI, alias, false, 403, "unmanaged_worktree")
 	// The Git registry still lists the original path after a directory swap.
 	moved := filepath.Join(filepath.Dir(g.repo), "moved")
 	if err := os.Rename(target, moved); err != nil {
@@ -299,7 +303,7 @@ func TestWebWorktreeSymlinks(t *testing.T) {
 	if err := os.Symlink(moved, target); err != nil {
 		t.Fatal(err)
 	}
-	g.rejectDelete(t, wtAPI, target, true, 403, "unmanaged_worktree")
+	g.rejectDelete(t, wtAPI, target, false, 403, "unmanaged_worktree")
 	hunkTestAssertFile(t, moved, "base\n")
 }
 
@@ -318,7 +322,7 @@ func TestWebWorktreeWriteIsolationAndRevert(t *testing.T) {
 	if !view.at(t, target).Busy || !view.at(t, f.repo).Busy {
 		t.Fatalf("missing writer %+v", view)
 	}
-	f.rejectDelete(t, wtAPI, target, true, 409, "worktree_busy")
+	f.rejectDelete(t, wtAPI, target, false, 409, "worktree_busy")
 	hunkTestWrite(t, target, "notes.txt", "change\n")
 	revert := map[string]string{"worktree": target, "path": "notes.txt"}
 	r := f.request(t, "POST", "/api/v1/workspace/revert", revert)
@@ -337,7 +341,7 @@ func TestWebWorktreeWriteIsolationAndRevert(t *testing.T) {
 	if !f.call(t, "GET", wtAPI, nil, 200).at(t, target).Busy {
 		t.Fatal("nested writer missed")
 	}
-	f.rejectDelete(t, wtAPI, target, true, 409, "worktree_busy")
+	f.rejectDelete(t, wtAPI, target, false, 409, "worktree_busy")
 }
 
 func TestWebWorktreeDirtyAndBranchCleanup(t *testing.T) {
@@ -352,18 +356,15 @@ func TestWebWorktreeDirtyAndBranchCleanup(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(target, "local.txt")); err != nil || string(data) != "keep" {
 		t.Fatal("unconfirmed deletion lost data")
 	}
-	updated := f.call(t, "DELETE", "/api/worktrees", map[string]any{"path": target, "force": true}, 200)
-	if len(updated.Worktrees) != 1 || !updated.at(t, f.repo).Main || len(hunkTestGit(t, f.repo, "branch", "--list", "tongtou/dirty")) != 0 {
-		t.Fatalf("stale worktree or merged branch %+v", updated)
-	}
-	if _, err := os.Lstat(target); !os.IsNotExist(err) {
-		t.Fatal("worktree still on disk")
+	f.rejectDelete(t, "/api/worktrees", target, true, 409, "force_disabled")
+	if data, err := os.ReadFile(filepath.Join(target, "local.txt")); err != nil || string(data) != "keep" {
+		t.Fatal("forced deletion lost data")
 	}
 	target = f.create(t, "unique")
 	wtCommit(t, target)
 	tip := hunkTestGit(t, target, "rev-parse", "HEAD")
-	updated = f.call(t, "DELETE", wtAPI, map[string]string{"path": target}, 200)
-	if len(updated.Worktrees) != 1 || !bytes.Equal(tip, hunkTestGit(t, f.repo, "rev-parse", "refs/heads/tongtou/unique")) {
+	f.rejectDelete(t, wtAPI, target, false, 409, "worktree_unmerged")
+	if !bytes.Equal(tip, hunkTestGit(t, f.repo, "rev-parse", "refs/heads/tongtou/unique")) {
 		t.Fatal("clean removal lost unmerged tip")
 	}
 }
@@ -377,7 +378,7 @@ func TestWebWorktreeStaleRegistration(t *testing.T) {
 	// A new, unrelated repository occupying the registered path must survive force.
 	hunkTestGit(t, filepath.Dir(f.repo), "init", "-q", path)
 	hunkTestWrite(t, path, "notes.txt", "foreign")
-	f.rejectDelete(t, wtAPI, path, true, 403, "unmanaged_worktree")
+	f.rejectDelete(t, wtAPI, path, false, 403, "unmanaged_worktree")
 	hunkTestAssertFile(t, path, "foreign")
 }
 
@@ -426,7 +427,7 @@ func TestWebWorktreeActiveReaderAndChangedBranch(t *testing.T) {
 	s := f.app.studio
 	s.threads = []*studioThread{{ID: "reading", Worktree: target}}
 	s.markThreadRun("reading", 1)
-	f.rejectDelete(t, wtAPI, target, true, 403, "protected_worktree")
+	f.rejectDelete(t, wtAPI, target, false, 403, "protected_worktree")
 	s.markThreadRun("reading", -1)
 	trees, err := s.worktreeSnapshot(t.Context(), f.repo)
 	if err != nil || len(trees) != 2 {
@@ -434,7 +435,7 @@ func TestWebWorktreeActiveReaderAndChangedBranch(t *testing.T) {
 	}
 	hunkTestGit(t, target, "switch", "-c", "main")
 	w := httptest.NewRecorder()
-	if f.app.removeWorktree(t.Context(), w, f.repo, trees[1], true) || w.Code != 403 {
+	if f.app.removeWorktree(t.Context(), w, trees[0], trees[1], false) || w.Code != 403 {
 		t.Fatalf("removed changed checkout: %d", w.Code)
 	}
 	hunkTestAssertFile(t, target, "base\n")

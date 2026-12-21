@@ -34,10 +34,10 @@ export function prReplyCard(ctx) {
     checkWorkspace(ctx);
     const thread = ctx.getActiveThreadId();
     if (!thread) throw Error(t('请先选择已有会话。', 'Select an existing thread first.'));
-    const worktree = ctx.workspace?.path || '';
+    const worktree = ctx.workspace?.path_id || '';
     const seq = ctx.curWsSeq();
     function checkCurrent() {
-      if (ctx.getActiveThreadId() !== thread || !ctx.isCurrentWsSeq(seq) || (ctx.workspace?.path || '') !== worktree) {
+      if (ctx.getActiveThreadId() !== thread || !ctx.isCurrentWsSeq(seq) || (ctx.workspace?.path_id || '') !== worktree) {
         output.replaceChildren();
         throw Error(t('会话或工作区已变更，请重新生成。', 'Thread or workspace changed. Generate a new draft.'));
       }

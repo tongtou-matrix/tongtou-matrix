@@ -114,7 +114,7 @@ export function createStreamRunner(deps) {
     state.activeWsSwitchSeq = 0;
     state.worktreeRestoreFailed = '';
     state.workspaceSwitching = false;
-    if (ctx.workspace?.unavailable) ctx.updateWorkspace({ path: '', is_git: false, files: [] }, { explicitRebind: true });
+    if (ctx.workspace?.unavailable) ctx.updateWorkspace({ path_id: '', is_git: false, files: [] }, { explicitRebind: true });
     abortAllStreams();
     syncSeatLockStates();
     state.currentThreadId = '';
@@ -208,7 +208,7 @@ export function createStreamRunner(deps) {
         if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return true;
         ctx.updateWorkspace(updated, { explicitRebind: true });
         syncProjectTitle();
-        notify([`三席已同步切换至项目目录：${updated.name || updated.path}`, `Switched all seats to workspace: ${updated.name || updated.path}`]);
+        notify([`三席已同步切换至项目目录：${updated.name || updated.path_id}`, `Switched all seats to workspace: ${updated.name || updated.path_id}`]);
       } catch (err) {
         if (gen === state.threadGeneration) notify(err.translations || err.message, true);
       }
@@ -339,12 +339,12 @@ export function createStreamRunner(deps) {
         }))
       : [];
 
-    const effectivePerm = (state.permission === 'workspace' && !ctx.workspace?.path) ? 'read_only' : state.permission;
+    const effectivePerm = (state.permission === 'workspace' && !ctx.workspace?.path_id) ? 'read_only' : state.permission;
     bumpStream(activeStreamKey, 1);
 
     try {
       await apiStream('/stream', {
-        thread_id: tid, worktree: ctx.workspace?.path || '', prompt: promptText,
+        thread_id: tid, worktree: ctx.workspace?.path_id || '', prompt: promptText,
         mode: state.mode, pipeline, permission: effectivePerm, redact: true, attach_diff: false,
         files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats, configured_roles: configuredRoles
       }, {

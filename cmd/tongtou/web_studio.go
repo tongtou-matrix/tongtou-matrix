@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +22,7 @@ type sessionCred struct {
 }
 
 type studioState struct {
+	worktreePaths    sync.Map // path_id -> canonical directory
 	mu               sync.RWMutex
 	runMu            sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
 	stateDir         string
@@ -50,7 +49,7 @@ func newStudioState(worktree, stateDir string) *studioState {
 			stateDir = realState
 		}
 	}
-	ws := worktree
+	ws := storedWorktree(worktree)
 	if ws == "" {
 		if cwd, err := os.Getwd(); err == nil {
 			if realCwd, err2 := filepath.EvalSymlinks(cwd); err2 == nil {
@@ -128,10 +127,10 @@ func (s *studioState) studioBoundWorktreeLocked(r *http.Request) (string, int, e
 		}
 	}
 	resolved, err := s.validateWorkspacePath(bound)
-	if err != nil || resolved == "" || resolved != bound {
+	if err != nil || resolved == "" || !canonicalSelection(bound, resolved) {
 		return "", http.StatusConflict, errors.New("bound workspace is unavailable; rebind the workspace")
 	}
-	if displayed := query.Get("worktree"); displayed != "" && displayed != resolved {
+	if displayed, ok := s.worktreeRef(query.Get("worktree")); !ok || displayed != "" && displayed != resolved {
 		return "", http.StatusConflict, errors.New("worktree does not match the bound workspace; refresh the workspace")
 	}
 	return resolved, http.StatusOK, nil
@@ -338,7 +337,7 @@ func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{
 		"models":             a.studio.models(),
 		"lineup":             a.studio.lineupCatalog(),
-		"workspace":          a.studio.getWorkspace(),
+		"workspace":          a.studio.rememberWorktree(a.studio.getWorkspace()),
 		"keychain_supported": a.studio.keychainSupported(),
 		"mcp":                snippets,
 	})
@@ -378,28 +377,23 @@ type workspaceFile struct {
 
 func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 	resp := map[string]any{
-		"path":   dir,
-		"name":   filepath.Base(dir),
-		"is_git": false,
-		"branch": "",
-		"files":  []workspaceFile{},
-		"diff":   "",
+		"path_id": "",
+		"name":    filepath.Base(dir),
+		"is_git":  false,
+		"branch":  "",
+		"files":   []workspaceFile{},
+		"diff":    "",
 	}
 	if dir == "" {
 		resp["name"] = ""
 		return resp
 	}
+	resp["path_id"] = wtDisplayID(dir)
 	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	runGit := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(tctx, "git", args...)
-		cmd.Dir = dir
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if err := cmd.Run(); err != nil {
-			return "", err
-		}
-		return out.String(), nil
+		out, err := gitOneShot(tctx, dir, nil, args...)
+		return string(out), err
 	}
 	branch, err := runGit("rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
@@ -423,64 +417,66 @@ func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 		}
 		resp["files"] = files
 	}
-	if diff, err := runGit("diff", "--no-color"); err == nil {
+	if diff, err := runGit("diff", "--no-ext-diff", "--no-textconv", "--no-color"); err == nil {
 		if len(diff) > 128<<10 {
 			diff = diff[:128<<10] + "\n... [diff truncated at 128 KiB]"
 		}
-		resp["diff"] = redact.RedactCrashText(diff)
+		resp["diff"] = redact.RedactCrashText(strings.ReplaceAll(diff, dir, "[workspace]"))
 	}
 	return resp
 }
 
 func (a *webApp) serveWorkspace(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("worktree"))
+	q, ok := a.studio.selectionQuery(w, r)
+	if !ok {
+		return
+	}
+	q = strings.TrimSpace(q)
 	if q != "" {
 		dir, err := a.studio.validateWorkspacePath(q)
 		if err != nil || dir == "" {
 			http.Error(w, "requested workspace directory is unavailable", http.StatusNotFound)
 			return
 		}
-		jsonReply(w, inspectWorkspaceGit(r.Context(), dir))
+		if !canonicalSelection(q, dir) {
+			worktreeError(w, 409, "worktree_identity_changed")
+			return
+		}
+		a.workspaceSelection(w, r, dir, "", true, false)
 		return
 	}
-	jsonReply(w, inspectWorkspaceGit(r.Context(), a.studio.resolveSafeWorktree("")))
+	dir := a.studio.resolveSafeWorktree("")
+	reply := inspectWorkspaceGit(r.Context(), dir)
+	reply["path_id"] = a.studio.rememberWorktree(dir)
+	jsonReply(w, reply)
 }
 
 func (a *webApp) serveSetWorkspace(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Path     string `json:"path"`
+		PathID   string `json:"path_id"`
 		TabOnly  bool   `json:"tab_only,omitempty"`
 		ThreadID string `json:"thread_id,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Path) == "" {
+	raw, ok := a.studio.selectionPath(w, in.PathID, in.Path)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(raw) == "" {
 		http.Error(w, "workspace folder path is required", http.StatusBadRequest)
 		return
 	}
-	if in.TabOnly {
-		dir, err := a.studio.validateWorkspacePath(in.Path)
-		if err != nil {
-			http.Error(w, err.Error(), 400)
-			return
-		}
-		if in.ThreadID != "" {
-			a.studio.rebindThreadWorktree(in.ThreadID, dir)
-		}
-		if dir != "" && a.studio.getWorkspace() == "" {
-			_, _ = a.studio.setWorkspace(dir)
-		}
-		jsonReply(w, inspectWorkspaceGit(r.Context(), dir))
-		return
-	}
-	dir, err := a.studio.setWorkspace(in.Path)
+	dir, err := a.studio.validateWorkspacePath(raw)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	if in.ThreadID != "" {
-		a.studio.rebindThreadWorktree(in.ThreadID, dir)
+	if !canonicalSelection(raw, dir) {
+		worktreeError(w, 409, "worktree_identity_changed")
+		return
 	}
-	jsonReply(w, inspectWorkspaceGit(r.Context(), dir))
+	a.workspaceSelection(w, r, dir, in.ThreadID, in.TabOnly, true)
 }

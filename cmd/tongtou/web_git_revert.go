@@ -108,16 +108,10 @@ func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	var workDir string
-	if strings.TrimSpace(in.Worktree) != "" {
-		dir, verr := a.studio.validateWorkspacePath(in.Worktree)
-		if verr != nil || dir == "" {
-			http.Error(w, "requested workspace directory is unavailable", http.StatusBadRequest)
-			return
-		}
-		workDir = dir
-	} else {
-		workDir = a.studio.resolveSafeWorktree("")
+	workDir, status, err := a.studio.resolveRequestWorktree(in.Worktree, "", false)
+	if err != nil {
+		http.Error(w, "requested workspace directory is unavailable", status)
+		return
 	}
 	if workDir == "" {
 		http.Error(w, "no workspace directory bound", http.StatusBadRequest)

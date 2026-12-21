@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -105,20 +104,7 @@ func (out *hunkGitOutput) Write(p []byte) (int, error) {
 }
 
 func hunkGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	options := []string{"--literal-pathspecs", "--no-replace-objects", "-c", "core.fsmonitor=false",
-		"-c", "diff.suppressBlankEmpty=false"}
-	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
-	cmd.Dir = dir
-	cmd.Env = []string{"LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0"}
-	for _, variable := range os.Environ() {
-		if !strings.HasPrefix(variable, "GIT_") && !strings.HasPrefix(variable, "LC_ALL=") {
-			cmd.Env = append(cmd.Env, variable)
-		}
-	}
-	var out hunkGitOutput
-	cmd.Stdout = &out
-	err := cmd.Run()
-	return out.buffer.Bytes(), err
+	return gitOneShot(ctx, dir, []string{"diff.suppressBlankEmpty=false"}, args...)
 }
 
 func readHunkFile(root *os.Root, rel string, st os.FileInfo) ([]byte, error) {

@@ -16,7 +16,7 @@ const THEMES = [
 const THEME_KEY = 'tongtou_theme_v1';
 const LAST_THREAD_KEY = 'tongtou_last_thread_v1';
 const TAB_THREAD_KEY = 'tongtou.tab_thread';
-const TAB_WORKTREE_KEY = 'tongtou.tab_worktree';
+const TAB_WORKTREE_KEY = 'tongtou.tab_worktree_id';
 const TAB_TITLE_KEY = 'tongtou.tab_title';
 let currentThemeIdx = 0;
 let syncToolbarTheme = null;
@@ -93,16 +93,17 @@ async function start() {
   let savedTabWorktree = '';
   let savedTabTitle = '';
   try {
+    sessionStorage.removeItem('tongtou.tab_worktree');
     savedTabWorktree = sessionStorage.getItem(TAB_WORKTREE_KEY) || '';
     savedTabTitle = sessionStorage.getItem(TAB_TITLE_KEY) || '';
   } catch {}
-  const wsBootPath = savedTabWorktree ? '/workspace?worktree=' + encodeURIComponent(savedTabWorktree) : '/workspace';
+  const wsBootPath = savedTabWorktree ? '/workspace?path_id=' + encodeURIComponent(savedTabWorktree) : '/workspace';
 
   const [modelsResp, wsResp, threadsResp, historyResp, snapResp] = await Promise.all([
     api('/models'),
     api(wsBootPath).catch(() => savedTabWorktree
-      ? { path: savedTabWorktree, unavailable: true, is_git: false, files: [] }
-      : { path: '', is_git: false, files: [] }),
+      ? { path_id: savedTabWorktree, unavailable: true, is_git: false, files: [] }
+      : { path_id: '', is_git: false, files: [] }),
     api('/threads').catch(() => ({ threads: [] })),
     api('/history').catch(() => ({ packs: [], audit: { count: 0, valid: true } })),
     api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.9.0' }))
@@ -158,14 +159,14 @@ async function start() {
       wb?.refreshModels();
     },
     updateWorkspace: (next, opts = {}) => {
-      const prevPath = ctx.workspace?.path || '';
+      const prevPath = ctx.workspace?.path_id || '';
       ctx.workspace = next;
       try {
-        if (next?.path) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path);
+        if (next?.path_id) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path_id);
         else sessionStorage.removeItem(TAB_WORKTREE_KEY);
       } catch {}
-      wb?.onWorkspaceChanged?.(prevPath, next?.path || '', Boolean(opts.explicitRebind));
-      window.dispatchEvent(new CustomEvent('tongtou:worktree-changed', { detail: { worktree: next?.path || '' } }));
+      wb?.onWorkspaceChanged?.(prevPath, next?.path_id || '', Boolean(opts.explicitRebind));
+      window.dispatchEvent(new CustomEvent('tongtou:worktree-changed', { detail: { worktree: next?.path_id || '' } }));
       wb?.syncProjectTitle?.();
     },
     refreshHistory: async () => {
@@ -211,7 +212,7 @@ async function start() {
 
   wb = createWorkbench(ctx);
   if (ctx.workspace?.unavailable) {
-    wb.markWorkspaceUnavailable?.(ctx.workspace.path);
+    wb.markWorkspaceUnavailable?.(ctx.workspace.path_id);
   }
   ctx.runDemo = () => wb.runDemo();
   ctx.fillLeadInput = text => wb.fillLeadInput?.(text);

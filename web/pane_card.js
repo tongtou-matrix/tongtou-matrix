@@ -239,7 +239,7 @@ export function buildSeatPane(spec, deps) {
       setTimeout(() => {
         if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
         const head = uiState.pendingQueue[0];
-        if (head.threadId !== state.currentThreadId || head.originWs !== (ctx.workspace?.path || '')) {
+        if (head.threadId !== state.currentThreadId || head.originWs !== (ctx.workspace?.path_id || '')) {
           uiState.pendingQueue.shift();
           uiState.drainPendingQueue();
           return;
@@ -313,7 +313,7 @@ export function buildSeatPane(spec, deps) {
       state.paneAttachments[spec.role] = [];
       filePicker.renderPaneAttachChips(spec.role);
       clearPaneInput();
-      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path || '', threadId: state.currentThreadId });
+      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path_id || '', threadId: state.currentThreadId });
       notify([`已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`, `Queued (${uiState.pendingQueue.length}); will send automatically when ready`], false);
       return;
     }
@@ -329,7 +329,7 @@ export function buildSeatPane(spec, deps) {
       ctx.drawer.open('models', m.name);
       return;
     }
-    const originWs = queued ? queued.originWs : (ctx.workspace?.path || '');
+    const originWs = queued ? queued.originWs : (ctx.workspace?.path_id || '');
     const filesForTurn = queued ? [...(queued.files || [])] : [...(state.paneAttachments[spec.role] || [])];
     if (queued) {
       uiState.pendingQueue.shift();
@@ -346,7 +346,7 @@ export function buildSeatPane(spec, deps) {
           paneInput.value = txt;
           growInput();
         }
-        if (filesForTurn.length && !state.paneAttachments[spec.role].length && (ctx.workspace?.path || '') === originWs) {
+        if (filesForTurn.length && !state.paneAttachments[spec.role].length && (ctx.workspace?.path_id || '') === originWs) {
           state.paneAttachments[spec.role] = filesForTurn;
           filePicker.renderPaneAttachChips(spec.role);
         }

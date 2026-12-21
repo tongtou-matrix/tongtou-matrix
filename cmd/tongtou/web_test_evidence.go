@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -155,8 +154,8 @@ func (a *webApp) testWorktree(w http.ResponseWriter, r *http.Request) string {
 	if err == nil {
 		return dir
 	}
-	raw := q.Get("worktree")
-	if raw != "" && q.Get("thread_id") == "" && a.parallelTestTree(r.Context(), raw) {
+	raw, ok := s.worktreeRef(q.Get("worktree"))
+	if ok && raw != "" && q.Get("thread_id") == "" && a.parallelTestTree(r.Context(), raw) {
 		return raw
 	}
 	worktreeError(w, status, "worktree_unavailable")
@@ -167,11 +166,15 @@ func (a *webApp) parallelTestTree(ctx context.Context, dir string) bool {
 	if checked, err := a.studio.validateWorkspacePath(dir); err != nil || checked != dir {
 		return false
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if !a.studio.validSelection(ctx, dir) {
+		return false
+	}
 	if a.runner.tabSelected(dir) {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	trees, err := a.studio.worktreeSnapshot(ctx, "")
 	if err != nil {
 		return false
@@ -208,6 +211,9 @@ func (a *webApp) serveTestEvidence(w http.ResponseWriter, r *http.Request) {
 		worktreeError(w, 500, "evidence_unavailable")
 		return
 	}
+	if wtIDPattern.MatchString(r.URL.Query().Get("worktree")) {
+		dir = wtDisplayID(dir)
+	}
 	jsonReply(w, map[string]any{"worktree": dir, "presets": presets, "evidence": evidence})
 }
 
@@ -227,12 +233,7 @@ func snapshotTestTree(parent context.Context, dir string) (testTree, error) {
 	}
 	sum := sha256.New()
 	for _, args := range [][]string{{"status", "--porcelain=v1", "-z"}, {"diff", "--no-ext-diff", "--binary", "HEAD"}} {
-		opts := []string{"--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"}
-		cmd := exec.CommandContext(ctx, "git", append(opts, args...)...)
-		cmd.Dir, cmd.Stdout = dir, sum
-		cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
-		configureSubprocessGroup(cmd)
-		if err := cmd.Run(); err != nil {
+		if err := gitOneShotTo(ctx, dir, sum, nil, []string{"protocol.allow=never"}, args...); err != nil {
 			return testTree{}, err
 		}
 	}

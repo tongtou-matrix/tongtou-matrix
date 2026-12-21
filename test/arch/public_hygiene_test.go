@@ -109,6 +109,12 @@ func TestPublicTreeHygiene(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		// A linked checkout has a local gitdir pointer in place of the
+		// repository's .git directory. Neither is public source material.
+		if rel == ".git" && bytes.HasPrefix(data, []byte("gitdir: ")) &&
+			!bytes.ContainsAny(bytes.TrimSuffix(data, []byte("\n")), "\r\n") {
+			return nil
+		}
 		if filepath.Ext(rel) == ".go" {
 			goFileLines[rel] = countGoLines(data)
 		}

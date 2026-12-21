@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -62,7 +61,8 @@ func (a *webApp) servePRReplyDraft(w http.ResponseWriter, r *http.Request) {
 	if dir == "" {
 		dir = a.studio.getWorkspace()
 	}
-	if (in.Worktree != "" && in.Worktree != dir) || (turn.Worktree != "" && turn.Worktree != dir) {
+	displayed, ok := a.studio.worktreeRef(in.Worktree)
+	if !ok || (displayed != "" && displayed != dir) || (turn.Worktree != "" && storedWorktree(turn.Worktree) != dir) {
 		worktreeError(w, 409, "worktree_mismatch")
 		return
 	}
@@ -134,7 +134,7 @@ func prExternalDrivers(parent context.Context, dir string) bool {
 			continue
 		}
 		switch {
-		case attr == "filter" && (strings.HasSuffix(name, ".clean") || strings.HasSuffix(name, ".process")):
+		case attr == "filter" && (strings.HasSuffix(name, ".clean") || strings.HasSuffix(name, ".smudge") || strings.HasSuffix(name, ".process")):
 		case attr == "diff" && strings.HasSuffix(name, ".textconv"):
 		default:
 			continue
@@ -148,14 +148,9 @@ func prExternalDrivers(parent context.Context, dir string) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	args := []string{"--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
-		"ls-files", "--cached", "--with-tree=HEAD", "-z", "--"}
-	cmd := exec.CommandContext(ctx, "git", append(args, paths...)...)
-	var out hunkGitOutput
-	cmd.Dir, cmd.Stdout = dir, &out
-	cmd.Env = append(testCommandEnv(), "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
-	configureSubprocessGroup(cmd)
-	return cmd.Run() != nil || out.buffer.Len() != 0
+	args := []string{"ls-files", "--cached", "--with-tree=HEAD", "-z", "--"}
+	out, err := gitOneShot(ctx, dir, []string{"protocol.allow=never"}, append(args, paths...)...)
+	return err != nil || len(out) != 0
 }
 
 var prDriverName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)

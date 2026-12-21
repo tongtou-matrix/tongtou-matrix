@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,9 +20,7 @@ import (
 
 var (
 	bladeGitRunner = func(ctx context.Context, dir string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
-		out, err := cmd.Output()
+		out, err := gitOneShot(ctx, dir, nil, args...)
 		return string(out), err
 	}
 	strictBladeVerdictLineRe  = regexp.MustCompile("(?i)^\\s*(?:\\*{0,2}|_{0,2}|`?)verdict(?:\\*{0,2}|_{0,2}|`?)\\s*[:=](?:\\*{0,2}|_{0,2}|`?)\\s*(?:\\*{0,2}|_{0,2}|`?)(ACCEPT|CONTEST)(?:\\*{0,2}|_{0,2}|`?)\\s*$")

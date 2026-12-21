@@ -60,7 +60,11 @@ func isForbiddenBrowsePath(cand, stateDir string) bool {
 }
 
 func (a *webApp) serveWorkspaceBrowse(w http.ResponseWriter, r *http.Request) {
-	reqDir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	reqDir, ok := a.studio.worktreeRef(r.URL.Query().Get("dir"))
+	if !ok {
+		worktreeError(w, 409, "worktree_identity_changed")
+		return
+	}
 	home, _ := os.UserHomeDir()
 	base := reqDir
 	if base == "" {

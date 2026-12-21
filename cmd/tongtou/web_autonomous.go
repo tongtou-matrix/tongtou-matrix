@@ -70,7 +70,13 @@ func (a *webApp) autonomousStateDir() string {
 }
 
 func (a *webApp) resolveAutonomousWorktree(raw string) (string, error) {
-	wt := strings.TrimSpace(raw)
+	wt, ok := a.studio.worktreeRef(raw)
+	if !ok {
+		return "", errWTChanged
+	}
+	if wtIDPattern.MatchString(raw) && !realWorktreeDir(wt) {
+		return "", errWTChanged
+	}
 	if wt == "" && a != nil && a.studio != nil {
 		wt = strings.TrimSpace(a.studio.getWorkspace())
 	}
@@ -116,16 +122,20 @@ func (a *webApp) serveGetAutonomous(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "worktree_required"})
 		return
 	}
-	a.replyAutonomous(w, wt)
+	a.replyAutonomous(w, wt, r.URL.Query().Get("worktree"))
 }
 
-func (a *webApp) replyAutonomous(w http.ResponseWriter, wt string) {
+func (a *webApp) replyAutonomous(w http.ResponseWriter, wt, requested string) {
 	ent, _, disabled, err := autonomousPreference(a.autonomousStateDir(), wt)
 	if err != nil {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "load_failed"})
 		return
 	}
-	jsonReply(w, buildAutonomousResponse(ent, disabled))
+	reply := buildAutonomousResponse(ent, disabled)
+	if wtIDPattern.MatchString(requested) {
+		reply.Worktree = requested
+	}
+	jsonReply(w, reply)
 }
 
 func (a *webApp) servePostAutonomous(w http.ResponseWriter, r *http.Request) {
@@ -158,5 +168,5 @@ func (a *webApp) servePostAutonomous(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "save_failed"})
 		return
 	}
-	a.replyAutonomous(w, wt)
+	a.replyAutonomous(w, wt, in.Worktree)
 }

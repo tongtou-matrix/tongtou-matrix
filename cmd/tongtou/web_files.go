@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -51,13 +50,10 @@ func listWorkspaceFiles(ctx context.Context, workDir, stateDir string) []string 
 	const maxFiles = 200
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, "git", "ls-files", "-z")
-	cmd.Dir = workDir
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	out, err := gitOneShot(tctx, workDir, nil, "ls-files", "-z")
 	var candidates []string
-	if err := cmd.Run(); err == nil && out.Len() > 0 {
-		for _, entry := range bytes.Split(out.Bytes(), []byte{0}) {
+	if err == nil && len(out) > 0 {
+		for _, entry := range bytes.Split(out, []byte{0}) {
 			if len(entry) == 0 {
 				continue
 			}
@@ -155,7 +151,11 @@ func readSafeWorkspaceFile(workDir, stateDir, rel string) (string, error) {
 }
 
 func (a *webApp) serveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("worktree"))
+	q, ok := a.studio.worktreeRef(r.URL.Query().Get("worktree"))
+	if !ok {
+		worktreeError(w, 409, "worktree_identity_changed")
+		return
+	}
 	files := listWorkspaceFiles(r.Context(), a.studio.resolveSafeWorktree(q), a.state.dir)
 	jsonReply(w, map[string]any{"files": files})
 }

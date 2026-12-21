@@ -221,9 +221,6 @@ func (a *webApp) handler() http.Handler {
 		if !a.authorized(w, r) {
 			return
 		}
-		if r.URL.Path == "/api/v1/workspace" && r.Method == http.MethodPost {
-			w = runnerWorkspaceReply{ResponseWriter: w, runner: a.runner}
-		}
 		if r.Method == http.MethodPost {
 			if strings.HasPrefix(r.URL.Path, briefPrefix+"/") && !a.allowBriefWrite(w, r) {
 				return

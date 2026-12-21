@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -75,6 +74,11 @@ func (m *managedProcessRegistry) snapshot() ([]managedProcess, int) {
 
 func (a *webApp) serveProcesses(w http.ResponseWriter, r *http.Request) {
 	list, n := a.runner.snapshot()
+	if r.URL.Query().Get("path_ids") == "1" {
+		for i := range list {
+			list[i].Worktree = wtDisplayID(list[i].Worktree)
+		}
+	}
 	jsonReply(w, map[string]any{
 		"processes": list, "running_count": n,
 		"privileged_disabled": a.worktreesDisabled(), "privileged_disabled_env": isPrivilegedDisabledEnv(),
@@ -209,6 +213,9 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 			worktreeError(w, 500, "test_start_failed")
 		}
 		return
+	}
+	if wtIDPattern.MatchString(r.URL.Query().Get("worktree")) {
+		initial.Worktree = wtDisplayID(initial.Worktree)
 	}
 	writeJSONStatus(w, 202, map[string]any{"process": initial})
 }
@@ -399,25 +406,11 @@ type runnerTab struct {
 	root os.FileInfo
 }
 
-type runnerWorkspaceReply struct {
-	http.ResponseWriter
-	runner *managedProcessRegistry
-}
-
-func (w runnerWorkspaceReply) Write(b []byte) (int, error) {
-	var reply struct{ Path string }
-	if json.Unmarshal(b, &reply) == nil && reply.Path != "" {
-		root, err := os.Stat(reply.Path)
-		if err != nil {
-			return w.ResponseWriter.Write(b)
-		}
-		m := w.runner
-		m.mu.Lock()
-		m.tabs = slices.DeleteFunc(m.tabs, func(tab runnerTab) bool { return tab.dir == reply.Path })
-		m.tabs = append([]runnerTab{{reply.Path, root}}, m.tabs[:min(len(m.tabs), 63)]...)
-		m.mu.Unlock()
-	}
-	return w.ResponseWriter.Write(b)
+func (m *managedProcessRegistry) rememberTab(dir string, root os.FileInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tabs = slices.DeleteFunc(m.tabs, func(tab runnerTab) bool { return tab.dir == dir })
+	m.tabs = append([]runnerTab{{dir, root}}, m.tabs[:min(len(m.tabs), 63)]...)
 }
 
 func (m *managedProcessRegistry) tabSelected(dir string) bool {

@@ -14,7 +14,7 @@ function checkText(text, limit) {
 
 function briefQuery(ctx) {
   const query = new URLSearchParams();
-  const worktree = ctx.getLockedWorktree() || ctx.workspace?.path;
+  const worktree = ctx.getLockedWorktree() || ctx.workspace?.path_id;
   const thread = ctx.getActiveThreadId();
   if (worktree) query.set('worktree', worktree);
   if (thread) query.set('thread_id', thread);

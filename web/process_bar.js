@@ -1,7 +1,7 @@
 import { action, api, el, localize, notify } from './api.js';
 
 function binding(ctx) {
-  const worktree = ctx.workspace?.path;
+  const worktree = ctx.workspace?.path_id;
   if (!worktree || ctx.workspace.unavailable || ctx.getLockedWorktree() || ctx.isWorkspaceSwitching()) return '';
   const query = new URLSearchParams({ worktree });
   const thread = ctx.getActiveThreadId();
@@ -175,7 +175,7 @@ class ProcessBar {
     } finally {
       this.stopping = false;
       // Refresh both this bar and the toolbar's watchdog status.
-      const detail = { worktree: this.ctx.workspace?.path };
+      const detail = { worktree: this.ctx.workspace?.path_id };
       window.dispatchEvent(new CustomEvent('tongtou:worktree-changed', { detail }));
     }
   }
@@ -197,7 +197,7 @@ class ProcessBar {
 
   renderProcesses(processes) {
     const active = processes.filter(p => p.state === 'running');
-    const here = p => p.worktree === this.ctx.workspace?.path;
+    const here = p => p.worktree === this.ctx.workspace?.path_id;
     this.busy = processes.some(p => here(p) && (p.state === 'running' || p.evidence_pending));
     const key = active.map(p => p.id).sort().join(',');
     if (this.lastRunning !== key) {
@@ -238,7 +238,7 @@ class ProcessBar {
     if (!keepOpen) this.show(false);
     this.results.replaceChildren();
     this.preset.replaceChildren();
-    this.path.textContent = this.ctx.workspace?.path || '';
+    this.path.textContent = this.ctx.workspace?.path_id || '';
     this.idle.replaceChildren(badge());
   }
 
@@ -250,7 +250,7 @@ class ProcessBar {
     const next = binding(this.ctx);
     if (this.scope !== next) this.rebind(next);
     try {
-      const data = await api('/processes', undefined, { signal });
+      const data = await api('/processes?path_ids=1', undefined, { signal });
       if (signal.aborted || this.scope !== binding(this.ctx)) return;
       const disabled = data.privileged_disabled || data.privileged_disabled_env;
       const gateChanged = disabled !== this.disabled;
@@ -262,7 +262,7 @@ class ProcessBar {
       if (this.scope && (force || gateChanged || this.unavailable || key !== this.lastResult)) {
         const detail = await api('/tests/evidence' + this.scope, undefined, { signal });
         if (signal.aborted || this.scope !== binding(this.ctx)) return;
-        if (detail.worktree !== this.ctx.workspace.path) throw Error('worktree_changed');
+        if (detail.worktree !== this.ctx.workspace.path_id) throw Error('worktree_changed');
         this.renderEvidence(detail);
         this.lastResult = key;
         this.unavailable = false;

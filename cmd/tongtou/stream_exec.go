@@ -202,6 +202,8 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			}
 		}
 		return runStreamCLI(ctx, cliBin, spec, emit)
+	case strings.HasPrefix(spec.Route, "custom:"):
+		return a.runStreamHTTP(ctx, spec.Route, spec, emit)
 	case strings.HasPrefix(spec.Route, "sub:"), strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "local:"):
 		name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(spec.Route, "sub:"), "api:"), "local:")
 		return a.runStreamHTTP(ctx, name, spec, emit)

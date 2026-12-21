@@ -17,6 +17,8 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
+var newGatewayClient = adapter.NewHardenedGatewayClient
+
 type httpToolCall struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
@@ -70,7 +72,7 @@ func looksLikeUnsupportedTools400(err error) bool {
 }
 
 func stripNativeToolHint(sys string) string {
-	for _, marker := range []string{"\n【多屏协同环境】", "\n【一窗三屏多向直通", "\n[Multi-Pane Workbench]", "\n[Mesh Bus"} {
+	for _, marker := range []string{"\n【多屏协同环境】", "\n【一窗三屏多向直通", "\n[Multi-Pane Workbench]", "\n[Mesh Bus", "\n[Peer Mesh]"} {
 		if idx := strings.Index(sys, marker); idx >= 0 {
 			return sys[:idx]
 		}
@@ -79,6 +81,13 @@ func stripNativeToolHint(sys string) string {
 }
 
 func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
+	if strings.HasPrefix(spec.Route, "custom:") {
+		g, key, ok := a.studio.customGateway(spec.Route)
+		if !ok {
+			return errors.New("unknown custom gateway")
+		}
+		return a.runCustomGateway(ctx, g, key, spec, emit)
+	}
 	preset, ok := lookupStudioHTTPPreset(name)
 	if !ok {
 		return errors.New("unknown model provider")
@@ -87,10 +96,12 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 	if preset.RequiresAPIKey && key == "" {
 		return fmt.Errorf("%s API key not configured (open Models & Keys to set for this session or export %s)", preset.Name, preset.APIKeyEnv)
 	}
-	model := strings.TrimSpace(spec.Model)
-	if model == "" || model == "default" {
-		model = activeModel
-	}
+	spec.Model = normalizeModelChoice(spec.Model, activeModel)
+	return a.runOpenAI(ctx, preset, key, spec, emit)
+}
+
+func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPreset, key string, spec seatExecSpec, emit deltaFunc) error {
+	model := spec.Model
 	if !modelName.MatchString(model) {
 		return errors.New("invalid model name")
 	}
@@ -99,7 +110,9 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 		return errors.New("remote provider must use HTTPS")
 	}
 	scrubOut := func(txt string) string {
-		if preset.LocalLoopback {
+		if strings.HasPrefix(preset.Name, "custom:") {
+			txt = gatewayRedactKey(txt, key)
+		} else if preset.LocalLoopback {
 			return a.studio.scrubLocalText(txt)
 		}
 		return a.studio.scrubText(txt)
@@ -115,9 +128,6 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 	msgs = append(msgs, map[string]any{"role": "user", "content": scrubOut(spec.Prompt)})
 
 	allowTools := spec.PeerTool != nil
-	trackEmit := func(chunk string, reasoning bool) {
-		emit(chunk, reasoning)
-	}
 
 	for round := 0; round <= maxPeerCallsPerTurn; round++ {
 		withTools := allowTools && round < maxPeerCallsPerTurn
@@ -132,12 +142,12 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 			msgs[0]["content"] = scrubOut(system)
 		}
 		roundCtx, cancelRound := context.WithTimeout(ctx, 3*time.Minute)
-		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, trackEmit)
+		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, emit)
 		cancelRound()
 		if err != nil {
 			if status == http.StatusBadRequest && allowTools && round == 0 && textOut == "" && reasonOut == "" && len(toolCalls) == 0 && looksLikeUnsupportedTools400(err) {
 				allowTools = false
-				trackEmit("○ [Provider rejected native tools; retrying as plain completion]\n", true)
+				emit("○ [Provider rejected native tools; retrying as plain completion]\n", true)
 				round--
 				continue
 			}
@@ -149,54 +159,66 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 			}
 			return nil
 		}
-		for ti := range toolCalls {
-			if toolCalls[ti].ID == "" {
-				toolCalls[ti].ID = fmt.Sprintf("call_%d_%d", round+1, ti)
-			}
-		}
-		asstMsg := map[string]any{
-			"role":       "assistant",
-			"content":    scrubOut(textOut),
-			"tool_calls": toolCalls,
-		}
+		reply := map[string]any{"role": "assistant", "content": scrubOut(textOut), "tool_calls": toolCalls}
 		if reasonOut != "" {
-			asstMsg["reasoning_content"] = scrubOut(reasonOut)
+			reply["reasoning_content"] = scrubOut(reasonOut)
 		}
-		msgs = append(msgs, asstMsg)
-		for _, tc := range toolCalls {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		msgs = append(msgs, reply)
+		for i := range toolCalls {
+			tc := &toolCalls[i]
+			if tc.ID == "" {
+				tc.ID = fmt.Sprintf("call_%d_%d", round+1, i)
 			}
-			callID := tc.ID
-			if tc.Function.Name != "tongtou_peer" {
-				trackEmit("○ [Rejected unsupported tool call]\n", true)
-				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": callID, "content": "ERROR: unsupported tool"})
-				continue
+			result, err := spec.httpPeerReply(ctx, tc, scrubOut, emit)
+			if err != nil {
+				return err
 			}
-			var args struct {
-				To       string `json:"to"`
-				Task     string `json:"task"`
-				Converge bool   `json:"converge"`
-			}
-			if uerr := json.Unmarshal([]byte(tc.Function.Arguments), &args); uerr != nil || strings.TrimSpace(args.Task) == "" {
-				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": callID, "content": "ERROR: invalid tongtou_peer arguments (task is required)"})
-				continue
-			}
-			peerOut, perr := spec.PeerTool(ctx, args.To, args.Task, args.Converge)
-			if perr != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				peerOut = "ERROR: " + perr.Error()
-			}
-			msgs = append(msgs, map[string]any{
-				"role":         "tool",
-				"tool_call_id": callID,
-				"content":      scrubOut(peerOut),
-			})
+			msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": tc.ID, "content": result})
 		}
 	}
 	return errors.New("max peer tool rounds exceeded")
+}
+
+// The assistant replay contains the original calls as well as the tool
+// replies. Clean both, even after a concurrent credential wipe.
+func (spec seatExecSpec) httpPeerReply(ctx context.Context, tc *httpToolCall, scrub func(string) string, emit deltaFunc) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	raw := tc.Function.Arguments
+	custom := strings.HasPrefix(spec.Route, "custom:")
+	if custom {
+		tc.ID = scrub(tc.ID)
+		tc.Type = scrub(tc.Type)
+		tc.Function.Name = scrub(tc.Function.Name)
+		tc.Function.Arguments = "{}"
+	}
+	if tc.Function.Name != "tongtou_peer" {
+		emit("○ [Rejected unsupported tool call]\n", true)
+		return "ERROR: unsupported tool", nil
+	}
+	var args struct {
+		To       string `json:"to"`
+		Task     string `json:"task"`
+		Converge bool   `json:"converge"`
+	}
+	if json.Unmarshal([]byte(raw), &args) != nil || strings.TrimSpace(args.Task) == "" {
+		return "ERROR: invalid tongtou_peer arguments (task is required)", nil
+	}
+	if custom {
+		args.Task = scrub(args.Task)
+		args.To = scrub(args.To)
+		clean, _ := json.Marshal(args)
+		tc.Function.Arguments = string(clean)
+	}
+	result, err := spec.PeerTool(ctx, args.To, args.Task, args.Converge)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		result = "ERROR: " + err.Error()
+	}
+	return scrub(result), nil
 }
 
 func (a *webApp) doOneOpenAIRound(
@@ -224,6 +246,9 @@ func (a *webApp) doOneOpenAIRound(
 	if err != nil {
 		return "", "", nil, 0, err
 	}
+	if strings.HasPrefix(preset.Name, "custom:") && redact.VerifyCleanFinalBytes(payload) != nil {
+		return "", "", nil, 0, redact.ErrRedactionFailed
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return "", "", nil, 0, err
@@ -233,12 +258,19 @@ func (a *webApp) doOneOpenAIRound(
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	client, err := newGatewayClient(endpoint, preset.LocalLoopback, a.listenAddr)
+	if err != nil {
+		return "", "", nil, 0, err
+	}
+	if !a.studio.gatewayStillActive(preset, key) {
+		return "", "", nil, 0, errGatewayChanged
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if preset.LocalLoopback {
+		if errors.Is(err, adapter.ErrRelaySSRFBlocked) {
+			return "", "", nil, 0, adapter.ErrRelaySSRFBlocked
+		}
+		if preset.Name == "ollama" {
 			return "", "", nil, 0, fmt.Errorf("cannot connect to local Ollama (%s): ensure ollama serve is running", preset.BaseURL)
 		}
 		return "", "", nil, 0, fmt.Errorf("request to %s failed: %v", preset.Name, err)
@@ -246,6 +278,13 @@ func (a *webApp) doOneOpenAIRound(
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if strings.HasPrefix(preset.Name, "custom:") {
+			// Never expose a gateway's untrusted error body or a partial reflected key.
+			if resp.StatusCode == http.StatusBadRequest && withTools && looksLikeUnsupportedTools400(errors.New(string(raw))) {
+				return "", "", nil, resp.StatusCode, errors.New("gateway rejected tools")
+			}
+			return "", "", nil, resp.StatusCode, fmt.Errorf("gateway HTTP %d", resp.StatusCode)
+		}
 		snippet := truncateUTF8(strings.TrimSpace(redact.RedactCrashText(string(raw))), 200)
 		return "", "", nil, resp.StatusCode, fmt.Errorf("%s HTTP %d: %s", preset.Name, resp.StatusCode, snippet)
 	}

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 type routeQuotaInfo struct {
@@ -301,10 +303,11 @@ func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) str
 	if cached.BalanceText != "" && time.Since(cached.BalanceAt) < 90*time.Second {
 		return cached.BalanceText
 	}
-	client := &http.Client{
-		Timeout:       2500 * time.Millisecond,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	client, err := adapter.NewHardenedGatewayClient(endpoint, false, a.listenAddr)
+	if err != nil {
+		return ""
 	}
+	client.Timeout = 2500 * time.Millisecond
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return ""
@@ -413,13 +416,18 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 
 	// Configured Subscriptions & APIs: live balance (DeepSeek/Kimi) + HTTP rate-limit headers + session tokens
 	for _, m := range a.studio.models() {
+		if strings.HasPrefix(m.Route, "custom:") {
+			quotas[m.Route] = routeQuotaInfo{Route: m.Route, BadgeZH: "自定义网关直连", BadgeEN: "Direct custom gateway",
+				DetailZH: m.Host, DetailEN: m.Host, Source: "custom_gateway"}
+			continue
+		}
 		if m.Group != "subscription" && m.Group != "api" {
 			continue
 		}
 		if !m.Ready {
 			continue
 		}
-		p, ok := lookupStudioHTTPPreset(m.Name)
+		p, ok := lookupStudioHTTPPreset(m.Name, a.studio)
 		if !ok {
 			continue
 		}

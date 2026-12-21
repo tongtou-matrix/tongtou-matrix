@@ -184,7 +184,12 @@ func (s *studioState) activeSecretValues() []string {
 		}
 	}
 	s.mu.RLock()
-	for _, c := range s.creds {
+	for name, c := range s.creds {
+		// Even short local gateway credentials are secrets.
+		if strings.HasPrefix(name, "custom:") && len(c.apiKey) > 0 && len(c.apiKey) < 8 && !seen[c.apiKey] {
+			seen[c.apiKey] = true
+			secrets = append(secrets, c.apiKey)
+		}
 		add(c.apiKey)
 	}
 	for k := range s.peerBridges {
@@ -247,6 +252,7 @@ func (s *studioState) panicWipeAllKeys() int {
 	s.mu.Lock()
 	v := s.vault
 	var kcAccounts []string
+	// Includes all custom:<id> credentials. Non-secret routes survive.
 	wiped := len(s.creds)
 	for name, c := range s.creds {
 		if c.inKeychain {
@@ -315,8 +321,13 @@ func (a *webApp) serveSecuritySelfCheck(w http.ResponseWriter, _ *http.Request) 
 	var allowHosts []string
 	seenHost := map[string]bool{}
 	ramCount, kcCount, envCount := 0, 0, 0
-	for _, p := range allStudioHTTPPresets() {
-		if p.LocalLoopback {
+	presets := allStudioHTTPPresets()
+	gateways, gatewayErr := a.studio.gateways()
+	for _, g := range gateways {
+		presets = append(presets, g.preset())
+	}
+	for _, p := range presets {
+		if p.LocalLoopback && !strings.HasPrefix(p.Name, "custom:") {
 			continue
 		}
 		u, _ := url.Parse(p.BaseURL)
@@ -356,7 +367,8 @@ func (a *webApp) serveSecuritySelfCheck(w http.ResponseWriter, _ *http.Request) 
 		}
 	}
 	jsonReply(w, map[string]any{
-		"ok":                        plaintextHits == 0,
+		"ok":                        plaintextHits == 0 && gatewayErr == nil,
+		"gateway_config_ok":         gatewayErr == nil,
 		"disk_plaintext_keys_found": plaintextHits,
 		"files_scanned":             filesScanned,
 		"bytes_scanned":             bytesScanned,

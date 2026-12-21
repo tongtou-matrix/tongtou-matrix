@@ -4,8 +4,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 )
 
 type studioEffortOpt struct {
@@ -29,6 +31,7 @@ type studioModel struct {
 	Label            string               `json:"label"`
 	Group            string               `json:"group"` // "cli" | "api" | "local" | "simulated"
 	Provider         string               `json:"provider"`
+	ProviderTrust    string               `json:"provider_trust,omitempty"`
 	Vendor           string               `json:"vendor"`
 	DefaultModel     string               `json:"default_model"`
 	ActiveModel      string               `json:"active_model"`
@@ -242,7 +245,15 @@ var subscriptionSpecs = []subPlanSpec{
 	},
 }
 
-func lookupStudioHTTPPreset(name string) (adapter.OpenAICompatPreset, bool) {
+// Without a studio only official presets are visible, including to the
+// system keychain and /session/keys. Custom routes use their own write gate.
+func lookupStudioHTTPPreset(name string, studio ...*studioState) (adapter.OpenAICompatPreset, bool) {
+	if len(studio) == 1 && studio[0] != nil && strings.HasPrefix(name, "custom:") {
+		if g, _, ok := studio[0].customGateway(name); ok {
+			return g.preset(), true
+		}
+		return adapter.OpenAICompatPreset{}, false
+	}
 	if p, ok := adapter.LookupOpenAICompatPreset(name); ok {
 		return p, true
 	}
@@ -452,6 +463,20 @@ func (s *studioState) models() []studioModel {
 		ActiveModel: "offline", Variants: []studioModelVariant{{ID: "offline", Label: "Offline Simulator", Default: true}},
 		Installed: true, KeyConfigured: true, KeySource: "local", Ready: true,
 	})
+	gateways, _ := s.gateways()
+	for _, g := range gateways {
+		p := g.preset()
+		choice := gatewayModelChoice(g.Model)
+		u, _ := url.Parse(g.BaseURL)
+		key, src, _ := s.lookupKey(p)
+		out = append(out, studioModel{
+			Route: p.Name, Name: p.Name, Label: "自定义 · " + g.Name, Group: "api",
+			ProviderTrust: provenance.ProviderTrustUnverifiedRelay, Provider: p.Provider, Vendor: "自定义网关 · " + u.Host, Host: u.Host,
+			DefaultModel: choice, ActiveModel: choice, ModelChoices: []string{choice},
+			Variants:      []studioModelVariant{{ID: choice, Label: g.Model, Default: true}},
+			KeyConfigured: key != "", KeySource: src, Ready: key != "" || g.AllowLocalHTTP,
+		})
+	}
 	for i := range out {
 		annotateModelCapabilities(&out[i])
 	}

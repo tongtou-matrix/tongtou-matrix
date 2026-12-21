@@ -14,6 +14,13 @@ const (
 )
 
 func (in *streamRequest) validateRoster() error {
+	for _, seats := range [][]streamSeatReq{in.Seats, in.PeerSeats} {
+		for i, seat := range seats {
+			if strings.HasPrefix(seat.Route, "custom:") {
+				seats[i].Model = gatewayModelChoice(seat.Model)
+			}
+		}
+	}
 	if in.Mode == "solo" && (len(in.PeerSeats) > 0 || len(in.Seats) > 1 || len(in.ConfiguredRoles) > 1) {
 		return errors.New("solo cannot open peer bridge")
 	}
@@ -78,6 +85,17 @@ func (b *peerBridgeSession) augmentLeadSpec(addr string, spec *seatExecSpec) {
 		spec.ExtraEnv = []string{"TONGTOU_PEER_URL=http://" + addr, "TONGTOU_PEER_CAP=" + b.secret}
 		spec.MeshLine = prefix + shellSingleQuote(selfBinaryPath()) + " peer [--to <role|all>] [--delegate-write] [--converge] \"<neutral brief>\". " +
 			"Default read-only. --delegate-write requires one explicit local CLI --to <lead|deputy_a|deputy_b|blade>, never --converge. Wait synchronously for write access to return."
+	case strings.HasPrefix(spec.Route, "custom:"):
+		spec.Permission = "read_only"
+		if b.app == nil || b.app.studio == nil {
+			return
+		}
+		g, _, ok := b.app.studio.customGateway(spec.Route)
+		if !ok || g.Protocol != gatewayOpenAI {
+			spec.MeshLine = prefix + gatewayChatOnly(b.locale)
+			return
+		}
+		fallthrough
 	case strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "sub:"), strings.HasPrefix(spec.Route, "local:"):
 		spec.PeerTool = b.invokeNativeTool
 		spec.MeshLine = prefix + "tongtou_peer(to, task, converge) for read-only consultation. Set converge=true for formal independent review and unanimous sign-off."

@@ -81,14 +81,16 @@ func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webA
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	return &webApp{
+	app := &webApp{
 		token:    hex.EncodeToString(b),
 		locale:   locale,
 		state:    state,
 		worktree: root,
 		runs:     newRunSession(state, allowMetered),
 		studio:   newStudioState(root, state.dir),
-	}, nil
+	}
+	app.briefs.reviewRunner = app.runStudioBriefSeat
+	return app, nil
 }
 
 func validWebOrigin(u *url.URL) bool {
@@ -177,6 +179,7 @@ func (a *webApp) handler() http.Handler {
 	a.registerWorkbench(mux)
 	a.registerRuns(mux)
 	a.registerStudio(mux)
+	mux.HandleFunc("/api/v1/models/gateways", a.serveCustomGateways)
 	a.registerWorktrees(mux)
 	a.registerAutonomous(mux)
 	a.registerRunner(mux)
@@ -224,6 +227,9 @@ func (a *webApp) handler() http.Handler {
 				return
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
+			if r.URL.Path == briefPrefix+"/preview" && !a.protectBriefPreview(w, r) {
+				return
+			}
 			if r.URL.Path == "/api/v1/workspace" || r.URL.Path == "/api/v1/seat/swap" {
 				a.trackBriefMutation(mux, w, r)
 				return

@@ -1,4 +1,4 @@
-import { action, api, copy, el, icon, localize, notify } from './api.js';
+import { action, api, copy, el, field, icon, localize, notify } from './api.js';
 
 function renderSecurityAuditCard(ctx, container, focusProvider) {
   const auditOut = el('div', 'stack-xs');
@@ -28,7 +28,7 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
         fps.length
           ? el('div', 'stack-xs',
               ...fps.map(fp => el('code', 'mono-xs',
-                `[${fp.source}] ${fp.provider} → https://${fp.target_host} (sha256: ${fp.sha256_short})`)))
+                `[${fp.source}] ${fp.provider} → ${fp.target_host} (sha256: ${fp.sha256_short})`)))
           : null,
         el('div', 'install-row',
           el('code', 'mono-xs', res.verify_net_cmd || 'lsof -nP -iTCP -a -c tongtou'),
@@ -56,8 +56,8 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
         el('strong', '', ['密钥零泄露防线与眼见为实自检', 'Zero-Leakage Key Vault & Self-Verification'])),
       headerBtns),
     el('p', 'muted xs no-margin', [
-      '• 默认纯内存驻留（不写磁盘、前端不可读回）或勾选存入苹果原生 macOS Keychain 硬件加密；已配密钥自动加入动态精确抹除黑名单，手滑粘入对话框也会被拦截，且硬编码锁死官方 HTTPS 域名。',
-      '• Keys live in RAM only (never readable back by UI) or inside encrypted macOS Keychain; configured secrets are dynamically scrubbed from prompts/files and locked strictly to official HTTPS hosts.'
+      '• 默认纯内存驻留（不写磁盘、前端不可读回）或勾选存入苹果原生 macOS Keychain 硬件加密；已配密钥自动加入动态精确抹除黑名单，手滑粘入对话框也会被拦截，自定义网关密钥仅驻留内存，绑定所选网关。',
+      '• Keys live in RAM only (never readable back by UI) or inside encrypted macOS Keychain; configured secrets are dynamically scrubbed from prompts/files and scoped to their endpoint. Custom gateway keys are session-only.'
     ]),
     auditOut);
 }
@@ -160,11 +160,84 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
   return card;
 }
 
+function gatewayCard(ctx, container, focusProvider) {
+  const card = el('div', 'drawer-card stack-sm',
+    el('strong', '', ['自定义兼容网关（OpenAI / Anthropic）', 'Custom gateways (OpenAI / Anthropic)']),
+    el('p', 'muted xs no-margin', [
+      '对话将发往你填写的地址。远程须使用 HTTPS。密钥只存于本次会话，重启后请重新填写。更换地址或模型请新建网关。自定义网关的上游厂商未经核实，独立性标识只区分网关主机。',
+      'Chats go to this endpoint. Remote gateways require HTTPS. Re-enter keys after restart. Add a new route to change endpoint or model. Gateway hosts do not verify upstream vendor independence.'
+    ]));
+  const endpoint = '/models/gateways';
+  const list = el('div', 'stack-sm');
+  const input = (type, hint) => {
+    const node = Object.assign(el('input', 'input-sm'), { type, autocomplete: 'off', spellcheck: false });
+    return localize(node, 'placeholder', hint);
+  };
+  const name = input('text', ['例如 本机推理', 'e.g. Local inference']);
+  const base = input('url', ['https://example.com/v1', 'https://example.com/v1']);
+  const model = input('text', ['网关提供的模型 ID', 'Model ID']);
+  const key = input('password', ['仅本次会话', 'Session only']);
+  const local = Object.assign(el('input'), { type: 'checkbox' });
+  const protocol = el('select', 'select-sm',
+    Object.assign(el('option', '', 'OpenAI (/chat/completions)'), { value: 'openai_compat' }),
+    Object.assign(el('option', '', 'Anthropic (/v1/messages)'), { value: 'anthropic_compat' }));
+  const refresh = res => {
+    ctx.updateModels(res.models);
+    renderModelsDrawer(container, ctx);
+  };
+  const save = action(['保存网关', 'Save gateway'], async () => {
+    for (const control of [name, base, model, ...(local.checked ? [] : [key])]) {
+      if (!control.value.trim()) {
+        control.focus();
+        return notify(['请填写必填项，远程网关需要密钥', 'Complete all fields. Remote gateways require a key.'], true);
+      }
+    }
+    const res = await api(endpoint, {
+      name: name.value.trim(), base_url: base.value.trim(), protocol: protocol.value,
+      model: model.value.trim(), allow_local_http: local.checked, api_key: key.value.trim()
+    });
+    key.value = '';
+    refresh(res);
+    notify(['已保存，可在席位下拉框选择', 'Saved. Select the gateway in a seat menu.']);
+  }, 'btn-primary btn-sm');
+  card.append(list, el('div', 'row wrap', field(['名称', 'Name'], name), field(['协议', 'Protocol'], protocol)),
+    field('Base URL', base), el('div', 'row wrap', field(['默认模型', 'Default model'], model), field('API Key', key)),
+    el('div', 'row spread wrap',
+      el('label', 'row-sm muted xs', local, [
+        '本机推理（仅 127.0.0.1 或 [::1]，可免 Key）',
+        'Local only (127.0.0.1 or [::1], key optional)'
+      ]), save));
+  api(endpoint).then(({ gateways }) => {
+    for (const g of gateways) {
+      const route = 'custom:' + g.id;
+      const ready = ctx.models.find(m => m.route === route)?.ready;
+      const secret = input('password', ready ? ['替换密钥', 'Replace key'] : ['填写密钥', 'Enter key']);
+      const enable = action(['更新密钥', 'Update key'], async () => {
+        if (!secret.value.trim()) return secret.focus();
+        const res = await api(endpoint, { ...g, api_key: secret.value.trim() });
+        secret.value = '';
+        refresh(res);
+      }, 'btn-ghost btn-sm');
+      const remove = action(['删除', 'Delete'], async () => {
+        refresh(await api(endpoint, { id: g.id }, { method: 'DELETE' }));
+      }, 'btn-ghost btn-sm danger-text', 'trash');
+      list.append(el('div', 'model-card stack-xs',
+        el('div', 'row spread wrap', el('strong', '', g.name), ready
+          ? el('span', 'status-pill is-ready', ['已就绪', 'Ready'])
+          : el('span', 'status-pill', ['待填密钥', 'Key needed'])),
+        el('span', 'muted xs', [g.protocol === 'openai_compat' ? 'OpenAI' : 'Anthropic', g.model, g.base_url].join(' · ')),
+        el('div', 'key-form', secret, enable, remove)));
+      if (focusProvider === route) secret.focus();
+    }
+  }).catch(error => notify(error.translations || error.message, true));
+  return card;
+}
+
 export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const models = ctx.models || [];
   const clis = models.filter(m => m.group === 'cli');
   const subs = models.filter(m => m.group === 'subscription');
-  const apis = models.filter(m => m.group === 'api' || m.group === 'local');
+  const apis = models.filter(m => (m.group === 'api' || m.group === 'local') && !m.route.startsWith('custom:'));
 
   const securityCard = renderSecurityAuditCard(ctx, container, focusProvider);
 
@@ -252,5 +325,5 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   apiSection.append(apiGrid);
 
-  container.replaceChildren(securityCard, cliSection, subSection, apiSection);
+  container.replaceChildren(securityCard, gatewayCard(ctx, container, focusProvider), cliSection, subSection, apiSection);
 }

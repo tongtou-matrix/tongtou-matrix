@@ -19,6 +19,42 @@ func rosterPlan(t *testing.T, dir string, clis ...string) trioPlan {
 	return p
 }
 
+const rosterWriteCondition = "Only when assigned an implementation task with actual write access"
+
+func checkTrioRosterRule(t *testing.T, roster string) {
+	t.Helper()
+	for _, want := range []string{"[Peer Mesh]", rosterWriteCondition, "edit affected source modules incrementally in place",
+		"no fragment-only or manual coding handoffs", "report actual checks",
+		"in discussion, review, read-only, or unauthorized turns, do not edit files or claim writes."} {
+		if strings.Count(roster, want) != 1 {
+			t.Fatalf("expected %q once in %q", want, roster)
+		}
+	}
+}
+
+func TestTrioLeadDeliveryRule(t *testing.T) {
+	p := rosterPlan(t, t.TempDir(), "agy", "grok", "codex")
+	const task = "修复登录竞态"
+	const condition = "仅当本轮受命实施且实际具备写权限时"
+	brief := buildTrioLeadBriefWithPrompt(p, nil, task)
+	for _, want := range []string{"[Peer Mesh] Teammates: deputy_a, deputy_b.", condition, "增量修改受影响模块的原生源码",
+		"不得仅交付碎片补丁", "推给用户手工完成", "如实报告验证结果", "讨论、复审、只读或未授权时不得改文件或声称已落盘"} {
+		if strings.Count(brief, want) != 1 {
+			t.Fatalf("expected %q once in %q", want, brief)
+		}
+	}
+	if strings.Contains(brief, rosterWriteCondition) || !strings.HasSuffix(brief, "\n任务："+task) {
+		t.Fatal(brief)
+	}
+	wait := buildTrioLeadBriefWithPrompt(p, nil, "  ")
+	args, pending := prepareTrioLead(p, nil, true, false, task)
+	for _, payload := range []string{wait, strings.Join(args, " "), pending} {
+		if strings.Contains(payload, "[Peer Mesh]") || strings.Contains(payload, condition) || strings.Contains(payload, rosterWriteCondition) {
+			t.Fatalf("injected into blank or raw launch: %q", payload)
+		}
+	}
+}
+
 func TestTrioRosterModes(t *testing.T) {
 	dir := filepath.Join(testStateDir(t), "one's state")
 	t.Setenv("CODEX_HOME", dir)
@@ -43,6 +79,8 @@ func TestTrioRosterModes(t *testing.T) {
 		if err != nil || inject || !strings.Contains(roster, trioStateFlag(dir)) || !strings.Contains(roster, shellSingleQuote(selfBinaryPath())) {
 			t.Fatal(roster, inject, err)
 		}
+		checkTrioRosterRule(t, roster)
+		checkTrioRosterRule(t, pane.Command)
 		for _, other := range m.Panes {
 			if strings.Contains(roster, other.Role) == (other.Role == pane.Role) {
 				t.Fatal(roster, pane.Role)
@@ -76,9 +114,10 @@ func verifyTierTwo(t *testing.T, dir string, m trioSessionManifest) {
 	t.Helper()
 	for _, pane := range m.Panes {
 		roster, inject, err := trioDispatchRoster(dir, m, pane.Role)
-		if err != nil || !inject || pane.RosterMode != "tier2" || strings.Contains(pane.Command, "[Peer Mesh]") {
+		if err != nil || !inject || pane.RosterMode != "tier2" || strings.Contains(pane.Command, "[Peer Mesh]") || strings.Contains(pane.Command, rosterWriteCondition) {
 			t.Fatal(pane, err)
 		}
+		checkTrioRosterRule(t, roster)
 		path := filepath.Join(dir, "trio", pane.RosterID+".roster")
 		data, err := os.ReadFile(path)
 		if err != nil || string(data) != roster {
@@ -115,7 +154,7 @@ func TestTrioPassiveRejectionAndRaw(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pane := range p.Panes {
-		if pane.RosterMode != "raw" || pane.RosterID != "" || strings.Contains(pane.Command, "[Peer Mesh]") {
+		if pane.RosterMode != "raw" || pane.RosterID != "" || strings.Contains(pane.Command, "[Peer Mesh]") || strings.Contains(pane.Command, rosterWriteCondition) {
 			t.Fatal(pane)
 		}
 	}

@@ -1,9 +1,73 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
+
+func TestDeliveryPromptByRoute(t *testing.T) {
+	for _, tc := range []struct {
+		locale, noTools string
+		rules           []string
+	}{
+		{"zh-CN", "本席无本机写文件工具", []string{"本轮", "实际写权限", "增量修改", "碎片补丁", "不得修改文件或声称已落盘"}},
+		{"en", "no local file-write tools", []string{"this turn", "actual write access", "incrementally", "fragments", "do not edit files or claim writes"}},
+	} {
+		for _, mode := range []string{"solo", "trio", "quad"} {
+			base := roleSystemPrompt("lead", mode, tc.locale)
+			for _, rule := range tc.rules {
+				if !strings.Contains(base, rule) {
+					t.Errorf("%s/%s missing %q", tc.locale, mode, rule)
+				}
+			}
+			for _, route := range []string{"api:deepseek", "sub:glm-coding", "custom:test", "local:ollama"} {
+				got := roleSystemPromptForSeat("lead", route, mode, "read_only", tc.locale, false)
+				if !strings.HasPrefix(got, base) || strings.Count(got, tc.noTools) != 1 ||
+					strings.Contains(got, "exact code patches") || strings.Contains(got, "cloud API") || strings.Contains(got, "云端 API") {
+					t.Errorf("%s/%s/%s invalid tool-free instruction: %q", tc.locale, mode, route, got)
+				}
+			}
+			for _, perm := range []string{"workspace", "read_only"} {
+				if got := roleSystemPromptForSeat("lead", "cli:codex", mode, perm, tc.locale, false); got != base {
+					t.Errorf("%s/%s/%s CLI received a tool-free instruction", tc.locale, mode, perm)
+				}
+			}
+		}
+	}
+}
+
+func TestDeliveryHandoffUsesEffectivePermission(t *testing.T) {
+	app, err := newConfiguredWebApp("en", testStateDir(t), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got seatExecSpec
+	app.execSeatHook = func(_ context.Context, spec seatExecSpec, emit deltaFunc) error {
+		got = spec
+		emit("reviewed", false)
+		return nil
+	}
+	parityPost(t, app, "handoff", map[string]string{
+		"from_role": "lead", "to_role": "deputy_b", "to_route": "api:deepseek",
+		"permission": "workspace", "content": "Review the plan",
+	}, 200)
+	if got.Permission != "read_only" || !strings.Contains(got.System, "no local file-write tools") {
+		t.Fatalf("unexpected handoff permission %q or prompt %q", got.Permission, got.System)
+	}
+}
+
+func TestDeliveryPermissionAppliesToCurrentTurn(t *testing.T) {
+	spec := seatExecSpec{System: roleSystemPrompt("lead", "solo", "en"), Permission: "read_only", Prompt: "review"}
+	if cold := buildCLIFullPrompt(spec); !strings.Contains(cold, "Read-only mode for this turn") {
+		t.Fatalf("missing turn-scoped read-only instruction: %q", cold)
+	}
+	spec.SessionID = "existing-session"
+	spec.Permission, spec.Prompt = "workspace", "implement"
+	if got := buildCLIFullPrompt(spec); got != "[Workspace Writable] implement" {
+		t.Fatalf("unexpected resume: %q", got)
+	}
+}
 
 func TestSinglePassReviewDisciplineBuiltIntoTerminalWebAndBlade(t *testing.T) {
 	// 1. Web multi-seat Lead & Reviewer system prompts include the exact rule in both zh-CN and en.

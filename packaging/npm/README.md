@@ -2,9 +2,9 @@
 
 [简体中文](https://gitee.com/tongtou-matrix/tongtou-matrix/blob/main/README.zh-CN.md) · [繁體中文](https://github.com/tongtou-matrix/tongtou-matrix/blob/main/README.zh-TW.md) · [English](https://github.com/tongtou-matrix/tongtou-matrix/blob/main/README.md) · [官网 / Website](https://tongtoumatrix.com/)
 
-通透矩阵是轻量的纯 Go 单文件工作台，只监听本机回环地址，零遥测。先由不同厂商的模型盲审定稿，再由获授权的本地 CLI 将完整、可编译的源码写入工作区，最后按 Git 提交和差异核对本地实测结果。
+通透矩阵（Tongtou Matrix）是一款本地三栏多模型 AI 编程工作台，命令行与 Web 界面随同一个纯 Go 可执行文件分发（Web 服务仅监听本机回环地址，默认 127.0.0.1，工作台零遥测；所选云端请求发往对应服务商）。你可以按需邀请不同厂商的模型独立复核方案；经你授权后，具备写权限的本地 CLI 可直接在现有项目中按受影响模块增量修改原生源码，省去手工拼接碎片代码的步骤。无本机写工具的纯对话席位（云端 HTTP API、自定义网关、本地 HTTP Ollama 与网页简报桥）可参与规划与评审，不直接改动本地文件。Web 工作台可在你确认后运行支持的白名单本地测试预设并记录对应的 Git HEAD 与差异摘要；请按实际构建与测试结果验收。
 
-Tongtou Matrix is a lightweight, pure Go workbench in one executable. Its web server listens only on loopback and collects no telemetry. Agree on a plan through cross-provider blind review, authorize a local CLI to write buildable source in your workspace, then check test results against the exact Git commit and diff.
+Tongtou Matrix is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default 127.0.0.1, zero workbench telemetry; cloud requests go to your selected provider). You can invite models from different providers to review plans independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project, saving manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git HEAD and diff digest — verify every change against actual build and test results.
 
 ![Tongtou Matrix three-pane browser workbench](https://tongtoumatrix.com/assets/workbench-en.png)
 

@@ -352,7 +352,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		OnUsage: func(u seatUsage) {
 			applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 		},
-		System:     roleSystemPrompt(in.ToRole, "trio", locale),
+		System:     roleSystemPromptForSeat(in.ToRole, in.ToRoute, "trio", perm, locale, false),
 		Prompt:     a.studio.pendingSwapContext(threadID, in.ToRole, false) + prompt.String(),
 		Permission: perm,
 		WorkDir:    workDir,

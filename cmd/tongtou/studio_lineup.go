@@ -269,17 +269,14 @@ func isDefaultFlagshipTrio(seats []streamSeatReq) bool {
 
 func roleSystemPromptForSeat(role, route, mode, effPerm, locale string, _ bool) string {
 	base := roleSystemPrompt(role, mode, locale)
-	if mode == "solo" {
+	if strings.HasPrefix(route, "cli:") || effPerm != "read_only" {
 		return base
 	}
-	hasCLI := strings.HasPrefix(route, "cli:")
-	if !hasCLI && effPerm == "read_only" {
-		if locale == "zh-CN" {
-			return base + "\n（注：本席通过云端 API 接入，无本机写文件工具；如需落地改文件可由本机 CLI 席位执行。）"
-		}
-		return base + "\n(Note: Connected via cloud API without local file-write tools; provide review findings and exact code patches.)"
+	if locale == "zh-CN" {
+		return base + "\n本席无本机写文件工具。本轮仅提供评审发现、方案分析或代码参考，不得声称已修改本地文件。"
 	}
-	return base
+	return base + "\nThis seat has no local file-write tools. For this turn, provide only review findings, " +
+		"plan analysis or code examples. Never claim to have changed local files."
 }
 
 func (a *webApp) serveLineup(w http.ResponseWriter, r *http.Request) {

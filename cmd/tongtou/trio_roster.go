@@ -25,6 +25,12 @@ func trioStateFlag(dir string) string {
 }
 
 func buildTrioRoster(dir, role string) string {
+	return buildTrioMeshLine(dir, role) + " Only when assigned an implementation task with actual write access, " +
+		"edit affected source modules incrementally in place (no fragment-only or manual coding handoffs) " +
+		"and report actual checks; in discussion, review, read-only, or unauthorized turns, do not edit files or claim writes."
+}
+
+func buildTrioMeshLine(dir, role string) string {
 	var peers []string
 	for _, other := range []string{"lead", "deputy_a", "deputy_b"} {
 		if role != other {

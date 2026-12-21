@@ -103,7 +103,9 @@ func roleSystemPrompt(role, mode, locale string) string {
 		base := "【运行环境与原生输出准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
 			"请保持官方客户端自然、严谨的工程表达风格，不要自称虚构头衔或套用刻板口号。" +
 			"坚持实事求是、反对盲从：对用户提议与同伴观点基于事实与代码证据评估，发现关键缺陷、矛盾或过度设计直言指出。"
-		base += "可写工作区须从根因一次成型，直接落盘完整可编译运行的原生源码。严禁省略、只给补丁片段，或把可自动完成的编码推给用户。"
+		base += "仅当本轮受命实施、已获授权且具备实际写权限时，才在授权范围内直接增量修改受影响模块的原生源码与测试，力求从根因一次成型。" +
+			"禁止仅交付碎片补丁、占位代码或把可代劳的编码步骤推给用户。如实报告实际验证结果。" +
+			"讨论、复审、只读或未授权时，不得修改文件或声称已落盘。"
 		if mode == "solo" {
 			return base
 		}
@@ -113,7 +115,10 @@ func roleSystemPrompt(role, mode, locale string) string {
 	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript; `.` is already the project root). " +
 		"Speak in your authentic, natural official CLI/model voice without artificial titles or roleplay templates. " +
 		"Never blindly flatter or rubber-stamp user or peer ideas; verify facts and point out flaws candidly."
-	base += " In a writable workspace, fix the root cause in one pass and save complete, buildable, runnable native source files. Never omit code, give diff fragments or push automated coding steps onto the user."
+	base += " Only when assigned implementation work this turn with authorization and actual write access, " +
+		"fix the root cause by editing the affected source modules and tests incrementally in place. " +
+		"Do not leave only patch fragments, placeholders or manual coding steps for the user. Report actual checks. " +
+		"In discussion, review, read-only or unauthorized turns, do not edit files or claim writes."
 	if mode == "solo" {
 		return base
 	}
@@ -145,7 +150,7 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 		b.WriteString("\"). Do NOT run pwd or search ../ parent directories to locate the project; inspect relative paths directly.\n")
 	}
 	if spec.Permission != "workspace" {
-		b.WriteString("[Safety] Read-only mode: do NOT modify, create, or delete user files, and do NOT mutate external apps.\n")
+		b.WriteString("[Safety] Read-only mode for this turn: do NOT modify, create, or delete user files, and do NOT mutate external apps.\n")
 	}
 	b.WriteString("\n")
 	if len(spec.History) > 0 {

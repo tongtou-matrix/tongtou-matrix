@@ -1,12 +1,10 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix</h1>
 
-![Version v0.9.0](https://img.shields.io/badge/version-v0.9.0-blue)
+![Version v0.8.0](https://img.shields.io/badge/version-v0.8.0-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-Tongtou Matrix is a lightweight three-pane workbench. The CLI and web interface ship as one pure Go executable. The web server listens only on loopback, and the workbench sends no telemetry.
-
-For your project, reviewers from different providers first assess the plan independently and resolve disagreements. Once you approve workspace access, a local CLI can write complete, buildable source files directly in your working tree. Local test results identify the exact Git commit and diff you tested, so you can verify the delivery without stitching together patches or following a manual checklist. This helps cut rework.
+Tongtou Matrix is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default 127.0.0.1, zero workbench telemetry; cloud requests go to your selected provider). You can invite models from different providers to review plans independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project, saving manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git HEAD and diff digest — verify every change against actual build and test results.
 
 ## What's new in v0.9.0
 

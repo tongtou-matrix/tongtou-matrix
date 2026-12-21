@@ -415,8 +415,10 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 		discipline := "\n工作纪律：\n" +
 			"- 定位相关代码与文档，在结论中引用证据位置。\n" +
 			"- 按依赖拆分任务，记录验收标准与未决问题。\n" +
-			"- 三档自然发言边界：D1 独答（0 副席消耗）；D2 快商一轮（显式标注“未表决”）；D3 正式任务/定盘（五步收敛 + 口径 A sha256_16 无异议签批）。"
-		return topo + "\n" + buildTrioRoster(plan.rosterStateDir, "lead") + discipline + "\n任务：" + task
+			"- 三档自然发言边界：D1 独答（0 副席消耗）；D2 快商一轮（显式标注“未表决”）；D3 正式任务/定盘（五步收敛 + 口径 A sha256_16 无异议签批）。\n" +
+			"- 仅当本轮受命实施且实际具备写权限时，才在授权范围内直接增量修改受影响模块的原生源码，" +
+			"不得仅交付碎片补丁或把编码步骤推给用户手工完成，如实报告验证结果。讨论、复审、只读或未授权时不得改文件或声称已落盘。"
+		return topo + "\n" + buildTrioMeshLine(plan.rosterStateDir, "lead") + discipline + "\n任务：" + task
 	}
 	return topo + "\n不要调用工具，简短一句确认就绪即可等待用户提问。"
 }

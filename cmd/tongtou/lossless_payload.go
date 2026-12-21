@@ -280,7 +280,7 @@ func encodeBusChunks(effective []byte, prov payloadProvenance, opts busBlobWrite
 		FromSeat: opts.FromSeat, ToSeat: opts.ToSeat, AllowedSeats: slices.Clone(opts.AllowedSeats),
 		ChunkTotal: total, WholeSHA256: prov.EffectiveSHA256(), WholeBytes: len(effective),
 		OriginalSHA256: prov.OriginalSHA256, IsRedactedDerivative: prov.IsRedactedDerivative,
-		DerivativeSHA256: prov.DerivativeSHA256, ExpiresAtUnix: opts.Now.Add(opts.TTL).Unix(),
+		DerivativeSHA256: prov.DerivativeSHA256, ExpiresAtUnix: prov.ExpiresAtUnix,
 	}
 	for idx := range batch {
 		ch.ChunkIndex = idx
@@ -322,7 +322,10 @@ func reconstructBusPayloadChunks(stateDir string, refs []string, expectedSHA str
 		}
 		info, err := root.Lstat(ref)
 		if err != nil {
-			return nil, errBusAttachmentMissing
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, errBusAttachmentMissing
+			}
+			return nil, evidenceGapErr("cannot stat attachment chunk")
 		}
 		ch, err := readBusChunk(root, ref, info)
 		if err != nil || ch.BoundVersion != protocol.SchemaVersion || ch.MetaSHA256 != ch.metadataDigest() {

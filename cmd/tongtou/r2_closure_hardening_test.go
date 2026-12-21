@@ -179,10 +179,15 @@ func TestR2MultiSeatViewerAndPerRecordDegradation(t *testing.T) {
 		t.Fatalf("G4-12: failed --allow-seats wrote unexpected ledger rows: before=%d after=%d err=%v", len(beforeBadACL), len(afterBadACL), err)
 	}
 
-	// R2: --ttl out-of-bounds (< 5m or > 720h) must fail closed (prevents 1s DoS poisoning).
+	// R2 / S-TTL-LAYER: --ttl out-of-bounds (< 5m or > 720h) must fail closed in BOTH CLI and library layers.
 	for _, badTTL := range []string{"1s", "4m59s", "721h"} {
 		if err := runBusSend([]string{"--state-dir", shortState, "--session", "sess-short", "--from", "lead", "--to", "*", "--ttl", badTTL, "--body", "ttl-bound"}); err == nil || !strings.Contains(err.Error(), "between 5m and 720h") {
-			t.Fatalf("R2: expected TTL bounds rejection for %q, got: %v", badTTL, err)
+			t.Fatalf("R2: expected CLI TTL bounds rejection for %q, got: %v", badTTL, err)
+		}
+	}
+	for _, badDur := range []time.Duration{time.Second, 721 * time.Hour} {
+		if _, _, err := storeBusPayloadChunks(sdir, []byte("bad-ttl"), busBlobWriteOpts{Session: "sess-r2", TTL: badDur}); err == nil || !strings.Contains(err.Error(), "between 5m and 720h") {
+			t.Fatalf("S-TTL-LAYER: expected library TTL bounds rejection for %v, got: %v", badDur, err)
 		}
 	}
 
@@ -203,7 +208,7 @@ func TestR2MultiSeatViewerAndPerRecordDegradation(t *testing.T) {
 		t.Fatalf("R1: directed --to long message without --allow-seats must remain routing-only readable by codex, err=%v", err)
 	}
 
-	// R2: Expired attachment degrades per-record without poisoning a newer plain record, while expired-only returns err.
+	// R2 / B-R2-GC: Expired attachment degrades per-record BOTH before GC AND AFTER gcExpiredBusBlobs deletes the file!
 	expRefs, expProv, err := storeBusPayloadChunks(sdir, []byte(strings.Repeat("expired-doc\n", 200)), busBlobWriteOpts{
 		Session: "sess-r2", FromSeat: "lead", ToSeat: "*", TTL: time.Hour, Now: now.Add(-2 * time.Hour),
 	})
@@ -212,14 +217,29 @@ func TestR2MultiSeatViewerAndPerRecordDegradation(t *testing.T) {
 	}
 	mixedExpired := []busRecord{
 		{Seq: 1, Envelope: protocol.Envelope{TaskID: "sess-r2", FromSeat: "lead", ToSeat: "*", ArtifactSHA256: expProv.OriginalSHA256},
-			payload: busPayloadMeta{PayloadBlobRefs: expRefs, PayloadSHA256: expProv.OriginalSHA256, PayloadBytes: expProv.EffectiveBytes}},
+			payload: busPayloadMeta{PayloadBlobRefs: expRefs, PayloadSHA256: expProv.OriginalSHA256, PayloadBytes: expProv.EffectiveBytes, PayloadExpiresAtUnix: expProv.ExpiresAtUnix}},
 		{Seq: 2, Envelope: protocol.Envelope{TaskID: "sess-r2", FromSeat: "lead", ToSeat: "*", Summary: "newer-live-note"}},
 	}
 	if err := hydrateBusRecords(busPath, mixedExpired, "codex"); err != nil {
-		t.Fatalf("R2: expired attachment must degrade per-record without blocking newer plain record, got: %v", err)
+		t.Fatalf("R2(pre-GC): expired attachment must degrade per-record without blocking newer plain record, got: %v", err)
 	}
 	if mixedExpired[0].payload.AttachmentStatus != "expired" || mixedExpired[0].Envelope.ArtifactSHA256 != "" || !strings.Contains(busRecordBody(mixedExpired[0]), "attachment expired") {
-		t.Fatalf("R2: expected degraded expired record 0, got payload=%+v envSHA=%q body=%q", mixedExpired[0].payload, mixedExpired[0].Envelope.ArtifactSHA256, busRecordBody(mixedExpired[0]))
+		t.Fatalf("R2(pre-GC): expected degraded expired record 0, got payload=%+v envSHA=%q body=%q", mixedExpired[0].payload, mixedExpired[0].Envelope.ArtifactSHA256, busRecordBody(mixedExpired[0]))
+	}
+	// Run GC to physically delete expired chunk(s), then re-read a fresh ledger record carrying PayloadExpiresAtUnix!
+	if removed := gcExpiredBusBlobs(sdir, now); removed < 1 {
+		t.Fatalf("B-R2-GC: expected gcExpiredBusBlobs to remove expired chunk, removed=%d", removed)
+	}
+	postGC := []busRecord{
+		{Seq: 1, Envelope: protocol.Envelope{TaskID: "sess-r2", FromSeat: "lead", ToSeat: "*", ArtifactSHA256: expProv.OriginalSHA256},
+			payload: busPayloadMeta{PayloadBlobRefs: expRefs, PayloadSHA256: expProv.OriginalSHA256, PayloadBytes: expProv.EffectiveBytes, PayloadExpiresAtUnix: expProv.ExpiresAtUnix}},
+		{Seq: 2, Envelope: protocol.Envelope{TaskID: "sess-r2", FromSeat: "lead", ToSeat: "*", Summary: "newer-post-gc-note"}},
+	}
+	if err := hydrateBusRecords(busPath, postGC, "codex"); err != nil {
+		t.Fatalf("B-R2-GC(post-GC): expired blob deleted by GC must STILL degrade per-record without blocking newer record, got: %v", err)
+	}
+	if postGC[0].payload.AttachmentStatus != "expired" || postGC[0].Envelope.ArtifactSHA256 != "" || busRecordBody(postGC[1]) != "newer-post-gc-note" {
+		t.Fatalf("B-R2-GC(post-GC): unexpected post-GC result rec0=%+v rec1=%q", postGC[0].payload, busRecordBody(postGC[1]))
 	}
 
 	// R3: Mixed unauthorized + missing/corrupt batch MUST strip unauthorized record regardless of order before returning error.

@@ -16,6 +16,7 @@ type busPayloadMeta struct {
 	PayloadBlobRefs      []string
 	PayloadSHA256        string
 	PayloadBytes         int
+	PayloadExpiresAtUnix int64
 	IsRedactedDerivative bool
 	DerivativeSHA256     string
 	FullBody             string
@@ -34,6 +35,7 @@ type busRecordWire struct {
 	PayloadBlobRefs      []string `json:"payload_blob_refs,omitempty"`
 	PayloadSHA256        string   `json:"payload_sha256,omitempty"`
 	PayloadBytes         int      `json:"payload_bytes,omitempty"`
+	PayloadExpiresAtUnix int64    `json:"payload_expires_at_unix,omitempty"`
 	IsRedactedDerivative bool     `json:"is_redacted_derivative,omitempty"`
 	DerivativeSHA256     string   `json:"derivative_sha256,omitempty"`
 	PayloadBody          string   `json:"payload_body,omitempty"`
@@ -54,6 +56,7 @@ func (r *busRecord) attachBody(path, body string, opts busBlobWriteOpts) error {
 	}
 	r.Envelope.ArtifactSHA256 = prov.EffectiveSHA256()
 	r.payload = busPayloadMeta{PayloadBlobRefs: refs, PayloadSHA256: prov.EffectiveSHA256(), PayloadBytes: len(body),
+		PayloadExpiresAtUnix: prov.ExpiresAtUnix,
 		IsRedactedDerivative: prov.IsRedactedDerivative, DerivativeSHA256: prov.DerivativeSHA256,
 		FullBody: body, HasFullBody: true}
 	return nil
@@ -84,6 +87,7 @@ func (r busRecord) MarshalJSON() ([]byte, error) {
 		PayloadBlobRefs:      m.PayloadBlobRefs,
 		PayloadSHA256:        m.PayloadSHA256,
 		PayloadBytes:         m.PayloadBytes,
+		PayloadExpiresAtUnix: m.PayloadExpiresAtUnix,
 		IsRedactedDerivative: m.IsRedactedDerivative,
 		DerivativeSHA256:     m.DerivativeSHA256,
 		AttachmentStatus:     m.AttachmentStatus,
@@ -104,6 +108,7 @@ func (r *busRecord) UnmarshalJSON(data []byte) error {
 		PayloadBlobRefs:      w.PayloadBlobRefs,
 		PayloadSHA256:        w.PayloadSHA256,
 		PayloadBytes:         w.PayloadBytes,
+		PayloadExpiresAtUnix: w.PayloadExpiresAtUnix,
 		IsRedactedDerivative: w.IsRedactedDerivative,
 		DerivativeSHA256:     w.DerivativeSHA256,
 		AttachmentStatus:     w.AttachmentStatus,
@@ -129,6 +134,7 @@ func marshalBusRecordDisk(rec busRecord) ([]byte, error) {
 		PayloadBlobRefs:      m.PayloadBlobRefs,
 		PayloadSHA256:        m.PayloadSHA256,
 		PayloadBytes:         m.PayloadBytes,
+		PayloadExpiresAtUnix: m.PayloadExpiresAtUnix,
 		IsRedactedDerivative: m.IsRedactedDerivative,
 		DerivativeSHA256:     m.DerivativeSHA256,
 	})
@@ -172,13 +178,16 @@ func hydrateBusRecords(busPath string, recs []busRecord, viewerSeat string) erro
 		}
 		raw, err := reconstructBusPayloadChunks(sdir, m.PayloadBlobRefs, m.PayloadSHA256, m.PayloadBytes, viewerSeat, session, now)
 		if err != nil {
-			if errors.Is(err, errBusAttachmentUnauthorized) || errors.Is(err, errBusAttachmentExpired) {
+			expiredAfterGC := errors.Is(err, errBusAttachmentMissing) && m.PayloadExpiresAtUnix > 0 && now.Unix() > m.PayloadExpiresAtUnix
+			if errors.Is(err, errBusAttachmentUnauthorized) || errors.Is(err, errBusAttachmentExpired) || expiredAfterGC {
 				status := "unauthorized"
-				if errors.Is(err, errBusAttachmentExpired) {
+				degradeErr := err
+				if errors.Is(err, errBusAttachmentExpired) || expiredAfterGC {
 					status = "expired"
+					degradeErr = errBusAttachmentExpired
 				}
 				if firstDegradeErr == nil {
-					firstDegradeErr = err
+					firstDegradeErr = degradeErr
 				}
 				// Strip attachment refs/digests/sizes and Envelope.ArtifactSHA256 for degraded in-memory views.
 				next[i] = busPayloadMeta{AttachmentStatus: status}

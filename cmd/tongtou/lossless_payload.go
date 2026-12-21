@@ -42,6 +42,7 @@ type payloadProvenance struct {
 	EffectiveBytes       int    `json:"effective_bytes"`
 	IsRedactedDerivative bool   `json:"is_redacted_derivative"`
 	DerivativeSHA256     string `json:"derivative_sha256,omitempty"`
+	ExpiresAtUnix        int64  `json:"expires_at_unix,omitempty"`
 }
 
 func (p payloadProvenance) EffectiveSHA256() string {
@@ -216,6 +217,9 @@ func storeBusPayloadChunks(stateDir string, effective []byte, opts busBlobWriteO
 	if opts.TTL == 0 {
 		opts.TTL = defaultBusBlobTTL
 	}
+	if opts.TTL < minBusBlobTTL || opts.TTL > maxBusBlobTTL {
+		return nil, payloadProvenance{}, evidenceGapErr("attachment ttl must be between 5m and 720h")
+	}
 	if opts.BoundVersion == "" {
 		opts.BoundVersion = protocol.SchemaVersion
 	}
@@ -226,6 +230,7 @@ func storeBusPayloadChunks(stateDir string, effective []byte, opts busBlobWriteO
 	if err != nil {
 		return nil, payloadProvenance{}, err
 	}
+	prov.ExpiresAtUnix = opts.Now.Add(opts.TTL).Unix()
 	batch, err := encodeBusChunks(effective, prov, opts)
 	if err != nil {
 		return nil, payloadProvenance{}, err
@@ -294,6 +299,7 @@ func encodeBusChunks(effective []byte, prov payloadProvenance, opts busBlobWrite
 var (
 	errBusAttachmentUnauthorized = evidenceGapErr("attachment seat unauthorized")
 	errBusAttachmentExpired      = evidenceGapErr("attachment chunk expired")
+	errBusAttachmentMissing      = evidenceGapErr("missing attachment chunk")
 )
 
 func reconstructBusPayloadChunks(stateDir string, refs []string, expectedSHA string, expectedBytes int, viewerSeat, expectedSession string, now time.Time) ([]byte, error) {
@@ -316,7 +322,7 @@ func reconstructBusPayloadChunks(stateDir string, refs []string, expectedSHA str
 		}
 		info, err := root.Lstat(ref)
 		if err != nil {
-			return nil, evidenceGapErr("missing attachment chunk")
+			return nil, errBusAttachmentMissing
 		}
 		ch, err := readBusChunk(root, ref, info)
 		if err != nil || ch.BoundVersion != protocol.SchemaVersion || ch.MetaSHA256 != ch.metadataDigest() {

@@ -22,6 +22,7 @@ type streamSeatReq struct {
 }
 
 type streamRequest struct {
+	OllamaPage      string          `json:"ollama_page,omitempty"`
 	ConfiguredRoles []string        `json:"configured_roles,omitempty"`
 	ThreadID        string          `json:"thread_id,omitempty"`
 	Worktree        string          `json:"worktree,omitempty"`
@@ -311,6 +312,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		defer a.closeLeadPeerBridge(peerBridge)
 	}
 	results := make([]threadSeatTurn, len(in.Seats))
+	specs := a.streamSpecs(in, streamInputs{
+		threadID: threadID, workDir: workDir, normWorkDir: normWorkDir, permission: reqPerm, mode: mode, locale: locale,
+		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute,
+	})
+	batchErr := a.checkStreamBatch(r.Context(), specs)
 	callerDraftEnvs := make([]*protocol.Envelope, len(in.Seats))
 	var wg sync.WaitGroup
 	for i, seat := range in.Seats {
@@ -318,8 +324,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		seatCtx := seatCtxs[i]
 		execID := seatExecIDs[i]
 		m := byRoute[seat.Route]
-		mdl := normalizeModelChoice(seat.Model, m.ActiveModel)
-		eff := normalizeModelChoice(seat.Effort, m.DefaultEffort)
+		mdl, eff := specs[i].Model, specs[i].Effort
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -328,12 +333,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				a.studio.clearSeatCancel(execID, seat.Role)
 			}()
 			started := time.Now()
-			effPerm := capabilityAwarePermission(reqPerm, seat.Route, len(in.Seats), i, seat.Role)
-			lcTh := existingTh
-			if lcTh != nil && normWorkDir != "" && lcTh.Worktree != "" && normalizeWorktreeLockKey(lcTh.Worktree) != normWorkDir {
-				lcTh = nil
-			}
-			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(lcTh, seat.Role, outboundPrompt)
+			execSpec := specs[i]
+			effPerm := execSpec.Permission
 			strength := streamEffort(seat.Route, mdl, eff)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
@@ -343,23 +344,22 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				peerBridge.setCallerTrace(execID, func(chunk string) { appendBoundedLocked(&bufMu, &reasonBuf, chunk, maxSeatBytes) })
 			}
 			reportedTokens, reportedCached, reportedHasCached := 0, 0, false
-			execSpec := seatExecSpec{
-				ThreadID: threadID, Role: seat.Role, Route: seat.Route, Model: mdl, Effort: eff,
-				OnUsage: func(u seatUsage) {
-					applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
-				},
-				System: roleSystemPromptForSeat(seat.Role, seat.Route, mode, effPerm, locale, flagshipTrio),
-				Prompt: seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
+			execSpec.OnUsage = func(u seatUsage) {
+				applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 			}
 			peerBridge.augmentLeadSpec(a.listenAddr, &execSpec)
-			err := a.execMeshStream(seatCtx, execSpec, peerBridge, func(chunk string, reasoning bool) {
-				if reasoning {
-					appendBoundedLocked(&bufMu, &reasonBuf, chunk, maxSeatBytes)
-				} else {
-					appendBoundedLocked(&bufMu, &outBuf, chunk, maxSeatBytes)
-				}
-				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "exec_id": execID})
-			})
+			execSpec.confirmOllama = a.ollamaPrompt(in, sse, execID)
+			err := batchErr
+			if err == nil {
+				err = a.execMeshStream(seatCtx, execSpec, peerBridge, func(chunk string, reasoning bool) {
+					if reasoning {
+						appendBoundedLocked(&bufMu, &reasonBuf, chunk, maxSeatBytes)
+					} else {
+						appendBoundedLocked(&bufMu, &outBuf, chunk, maxSeatBytes)
+					}
+					sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "exec_id": execID})
+				})
+			}
 			timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(seatCtx.Err(), context.DeadlineExceeded)
 			seatStopped := !a.studio.clearSeatCancel(execID, seat.Role) || errors.Is(seatCtx.Err(), context.Canceled)
 			elapsed := time.Since(started).Milliseconds()
@@ -394,6 +394,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				"status":     status,
 				"elapsed_ms": elapsed,
 				"error":      errMsg,
+				"error_code": ollamaCode(err),
 				"exec_id":    execID,
 			})
 		}()

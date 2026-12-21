@@ -100,6 +100,12 @@ Use Brief Bridge on macOS/Linux to combine long-form web research subscriptions 
 
 Use `tongtou seats` to list CLI and API route presets.
 
+### Local Ollama context
+
+Load the selected model locally and check its context with `ollama ps`. The built-in route reads `/api/ps` on loopback before each request. A missing window on a machine with less than 24 GiB of RAM may indicate a 4096-token limit. That hint never authorizes a batch.
+
+The estimate counts each byte of the final JSON once, including history and tools, plus 1024 output tokens and a margin of 256 + 16 per message. Tokenization and model templates can differ. A single interactive Studio chat asks for confirmation for each request, including tool rounds. Automated runs and reviews stop on an unknown or insufficient window. Check the model tag and reload with a larger context if needed. The workbench never adjusts your environment, trims input to fit, or switches to a cloud route.
+
 ### Managed worktree cleanup
 
 The workbench reports local file risks using short, process-scoped path IDs. It never stashes or transfers local files between checkouts. A managed checkout must be clean, inactive, and merged into the main checkout's current branch. Forced deletion is disabled. Stop external writers first. Immediately before starting a Git mutation, the workbench reopens the pinned directories without following links and checks their identities. A mismatch blocks Git from starting. Other processes must still respect the workspace lock because Git opens the paths after this check.

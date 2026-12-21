@@ -73,6 +73,7 @@ type sealedCandidate struct {
 }
 
 type runSession struct {
+	listenAddr   string
 	state        *localState
 	allowMetered bool
 	factory      func(runPlan) (adapter.SeatAdapter, error)

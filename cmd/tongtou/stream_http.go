@@ -118,14 +118,7 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 		return a.studio.scrubText(txt)
 	}
 
-	msgs := make([]map[string]any, 0, len(spec.History)+6)
-	if spec.System != "" || spec.MeshLine != "" {
-		msgs = append(msgs, map[string]any{"role": "system", "content": scrubOut(spec.System)})
-	}
-	for _, h := range spec.History {
-		msgs = append(msgs, map[string]any{"role": h.Role, "content": scrubOut(h.Content)})
-	}
-	msgs = append(msgs, map[string]any{"role": "user", "content": scrubOut(spec.Prompt)})
+	msgs := openAIMessages(spec, scrubOut)
 
 	allowTools := spec.PeerTool != nil
 
@@ -142,7 +135,7 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 			msgs[0]["content"] = scrubOut(system)
 		}
 		roundCtx, cancelRound := context.WithTimeout(ctx, 3*time.Minute)
-		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, emit)
+		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, emit, spec.confirmOllama)
 		cancelRound()
 		if err != nil {
 			if status == http.StatusBadRequest && allowTools && round == 0 && textOut == "" && reasonOut == "" && len(toolCalls) == 0 && looksLikeUnsupportedTools400(err) {
@@ -228,21 +221,17 @@ func (a *webApp) doOneOpenAIRound(
 	msgs []map[string]any,
 	withTools bool,
 	emit deltaFunc,
+	confirm adapter.OllamaConfirm,
 ) (string, string, []httpToolCall, int, error) {
-	reqMap := map[string]any{
-		"model":    model,
-		"messages": msgs,
-		"stream":   true,
-	}
-	if withTools {
-		reqMap["tools"] = peerToolSchemaDefinition()
-	}
-	if eff := validEffort(effort); eff != "" && (strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4") || strings.HasPrefix(model, "grok-4")) {
-		if eff == "low" || eff == "medium" || eff == "high" {
-			reqMap["reasoning_effort"] = eff
+	local := preset.Name == "ollama"
+	if local {
+		p, _ := adapter.LookupOpenAICompatPreset("ollama")
+		if p != preset || endpoint != p.BaseURL+"/chat/completions" {
+			return "", "", nil, 0, adapter.ErrRelaySSRFBlocked
 		}
+		key = ""
 	}
-	payload, err := json.Marshal(reqMap)
+	payload, err := openAIWire(model, effort, msgs, withTools, local)
 	if err != nil {
 		return "", "", nil, 0, err
 	}
@@ -264,6 +253,11 @@ func (a *webApp) doOneOpenAIRound(
 	}
 	if !a.studio.gatewayStillActive(preset, key) {
 		return "", "", nil, 0, errGatewayChanged
+	}
+	if local {
+		if _, err = adapter.CheckOllamaRound(ctx, client, model, payload, confirm); err != nil {
+			return "", "", nil, 0, err
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -291,44 +285,7 @@ func (a *webApp) doOneOpenAIRound(
 	a.studio.recordHTTPQuotaHeaders(preset.Name, resp.Header, (len(payload)+3)/4)
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		if rerr != nil {
-			return "", "", nil, resp.StatusCode, rerr
-		}
-		var single struct {
-			Error   json.RawMessage `json:"error"`
-			Choices []struct {
-				FinishReason string `json:"finish_reason"`
-				Message      struct {
-					Content          string         `json:"content"`
-					ReasoningContent string         `json:"reasoning_content"`
-					ToolCalls        []httpToolCall `json:"tool_calls"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal(raw, &single) != nil {
-			return "", "", nil, resp.StatusCode, fmt.Errorf("%s returned malformed JSON response", preset.Name)
-		}
-		if rawErr := bytes.TrimSpace(single.Error); len(rawErr) > 0 && string(rawErr) != "null" {
-			return "", "", nil, resp.StatusCode, fmt.Errorf("%s response error: %s", preset.Name, redact.RedactCrashText(string(rawErr)))
-		}
-		if len(single.Choices) > 0 {
-			msg := single.Choices[0].Message
-			if msg.ReasoningContent != "" {
-				emit(msg.ReasoningContent, true)
-			}
-			if msg.Content != "" {
-				emit(msg.Content, false)
-			}
-			if ferr := validateOpenAIFinishReason(preset.Name, single.Choices[0].FinishReason, true); ferr != nil {
-				return msg.Content, msg.ReasoningContent, nil, resp.StatusCode, ferr
-			}
-			if msg.Content == "" && msg.ReasoningContent == "" && len(msg.ToolCalls) == 0 {
-				return "", "", nil, resp.StatusCode, errors.New("empty provider response")
-			}
-			return msg.Content, msg.ReasoningContent, msg.ToolCalls, resp.StatusCode, nil
-		}
-		return "", "", nil, resp.StatusCode, errors.New("empty provider response")
+		return openAIJSONReply(resp, preset.Name, emit)
 	}
 	var textBuf, reasonBuf strings.Builder
 	var sawAny bool
@@ -366,6 +323,7 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 	const maxToolArgBytes = 64 << 10
 	byIdx := map[int]*httpToolCall{}
 	sawTerminator := false
+	local := providerName == "ollama"
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -376,10 +334,13 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 			continue
 		}
 		if data == "[DONE]" {
-			sawTerminator = true
+			if !local {
+				sawTerminator = true
+			}
 			continue
 		}
 		var chunk struct {
+			Usage   json.RawMessage `json:"usage"`
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
@@ -411,6 +372,9 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 			}
 			return nil, fmt.Errorf("%s stream error: %s", providerName, redact.RedactCrashText(msg))
 		}
+		if local && (invalidOllamaUsage(chunk.Usage) || len(chunk.Choices) > 1 || sawTerminator && len(chunk.Choices) > 0) {
+			return nil, errors.New("OLLAMA_PARTIAL_RESPONSE")
+		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
@@ -429,6 +393,9 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 		}
 		for _, tc := range d.ToolCalls {
 			if tc.Index < 0 || tc.Index >= maxToolCallsPerMsg {
+				if local {
+					return nil, errors.New("OLLAMA_PARTIAL_TOOL")
+				}
 				continue
 			}
 			cur, ok := byIdx[tc.Index]
@@ -444,6 +411,9 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 			}
 			if tc.Type != "" {
 				cur.Type = tc.Type
+			}
+			if local && (len(cur.Function.Name)+len(tc.Function.Name) > 128 || len(cur.Function.Arguments)+len(tc.Function.Arguments) > maxToolArgBytes) {
+				return nil, errors.New("OLLAMA_PARTIAL_TOOL")
 			}
 			if tc.Function.Name != "" && len(cur.Function.Name) < 128 {
 				cur.Function.Name += tc.Function.Name
@@ -472,6 +442,9 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 		if tc := byIdx[k]; tc != nil && tc.Function.Name != "" {
 			out = append(out, *tc)
 		}
+	}
+	if local && (len(out) != len(byIdx) || !validOllamaTools(out)) {
+		return nil, errors.New("OLLAMA_PARTIAL_TOOL")
 	}
 	return out, nil
 }

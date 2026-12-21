@@ -226,10 +226,8 @@ func (a *webApp) commitBriefReview(r *http.Request, in briefCommitRequest) ([]by
 	if tx.refusal != "" {
 		return tx.finish("blocked", tx.refusal)
 	}
-	for _, req := range tx.requests {
-		if _, err := a.verifiedBriefMessages(req); err != nil {
-			return tx.finish("blocked", "final_byte_redaction_failed")
-		}
+	if reason := a.checkBriefBatch(r.Context(), tx.requests); reason != "" {
+		return tx.finish("blocked", reason)
 	}
 	return tx.dispatch(r.Context(), tx.requests)
 }
@@ -308,6 +306,11 @@ func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) (
 	err := redact.ErrRedactionFailed
 	if cleanBriefDispatch(req) {
 		result, err = tx.runner(ctx, req)
+	}
+	if code := ollamaCode(err); code != "" {
+		r.ModelCalls--
+		delete(r.DispatchLedger, req.IdempotencyKey)
+		return tx.finish("blocked", code)
 	}
 	if errors.Is(err, redact.ErrRedactionFailed) {
 		r.ModelCalls--
@@ -436,13 +439,7 @@ func (a *webApp) verifiedBriefMessages(req briefSeatDispatch) ([]map[string]any,
 		scrub = a.studio.scrubLocalText
 	}
 	messages := []map[string]any{{"role": "system", "content": scrub(req.System)}, {"role": "user", "content": scrub(req.Prompt)}}
-	dispatchPayload := map[string]any{"model": req.Model, "stream": true, "messages": messages}
-	if strings.HasPrefix(req.Model, "o3") || strings.HasPrefix(req.Model, "o4") || strings.HasPrefix(req.Model, "grok-4") {
-		if eff := validEffort(req.Effort); eff == "low" || eff == "medium" || eff == "high" {
-			dispatchPayload["reasoning_effort"] = eff
-		}
-	}
-	if wire, err := json.Marshal(dispatchPayload); err != nil || redact.VerifyCleanFinalBytes(wire) != nil {
+	if wire, err := openAIWire(req.Model, req.Effort, messages, false, req.Route == "local:ollama"); err != nil || redact.VerifyCleanFinalBytes(wire) != nil {
 		return nil, redact.ErrRedactionFailed
 	}
 	return messages, nil
@@ -465,7 +462,7 @@ func (a *webApp) runBriefSeat(ctx context.Context, req briefSeatDispatch) (brief
 	} else {
 		err = a.briefHTTPRound(ctx, spec, req, emit)
 	}
-	if errors.Is(err, redact.ErrRedactionFailed) {
+	if errors.Is(err, redact.ErrRedactionFailed) || ollamaCode(err) != "" {
 		return briefSeatResult{}, err
 	}
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(summary.String()) == "" {
@@ -492,6 +489,6 @@ func (a *webApp) briefHTTPRound(ctx context.Context, spec seatExecSpec, req brie
 	if err != nil {
 		return err
 	}
-	_, _, _, _, err = a.doOneOpenAIRound(ctx, preset, endpoint, key, spec.Model, spec.Effort, messages, false, emit)
+	_, _, _, _, err = a.doOneOpenAIRound(ctx, preset, endpoint, key, spec.Model, spec.Effort, messages, false, emit, nil)
 	return err
 }

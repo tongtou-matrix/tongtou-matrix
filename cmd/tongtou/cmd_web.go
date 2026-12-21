@@ -27,6 +27,7 @@ import (
 )
 
 type webApp struct {
+	ollama       ollamaChallenges
 	runnerOnce   sync.Once
 	runner       *managedProcessRegistry
 	state        *localState
@@ -178,6 +179,7 @@ func (a *webApp) handler() http.Handler {
 	mux := http.NewServeMux()
 	a.registerWorkbench(mux)
 	a.registerRuns(mux)
+	mux.HandleFunc("POST /api/v1/ollama/confirm", a.serveOllamaConfirm)
 	a.registerStudio(mux)
 	mux.HandleFunc("/api/v1/models/gateways", a.serveCustomGateways)
 	a.registerWorktrees(mux)
@@ -446,6 +448,7 @@ func runWeb(args []string) error {
 
 func serveWorkbench(app *webApp, listener net.Listener) error {
 	app.listenAddr = listener.Addr().String()
+	app.runs.listenAddr = app.listenAddr
 	app.listenOrigin = "http://" + app.listenAddr
 	server := &http.Server{Handler: app.handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}

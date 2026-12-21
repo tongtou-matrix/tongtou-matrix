@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)`)
@@ -48,26 +50,27 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
-	MeshLine   string
-	PeerChild  bool
-	rootBridge *peerBridgeSession
-	writeLease *peerBridgeSession
-	ThreadID   string
-	Role       string
-	Route      string
-	Model      string
-	Effort     string
-	SessionID  string
-	OnSession  func(string)
-	OnUsage    func(seatUsage)
-	System     string
-	Prompt     string
-	History    []chatMessage
-	Permission string // "read_only" | "workspace"
-	WorkDir    string
-	Locale     string
-	ExtraEnv   []string
-	PeerTool   func(ctx context.Context, to, task string, converge bool) (string, error)
+	confirmOllama adapter.OllamaConfirm
+	MeshLine      string
+	PeerChild     bool
+	rootBridge    *peerBridgeSession
+	writeLease    *peerBridgeSession
+	ThreadID      string
+	Role          string
+	Route         string
+	Model         string
+	Effort        string
+	SessionID     string
+	OnSession     func(string)
+	OnUsage       func(seatUsage)
+	System        string
+	Prompt        string
+	History       []chatMessage
+	Permission    string // "read_only" | "workspace"
+	WorkDir       string
+	Locale        string
+	ExtraEnv      []string
+	PeerTool      func(ctx context.Context, to, task string, converge bool) (string, error)
 }
 
 type effortReceipt struct {

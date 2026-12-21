@@ -342,6 +342,10 @@ func TestMeshHTTPWithdrawal(t *testing.T) {
 			}
 			rounds, calls := 0, 0
 			meshHandlerTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					ollamaFixture(t, w, r, "test:latest", 32768)
+					return
+				}
 				var body struct {
 					Tools    []any
 					Messages []map[string]any

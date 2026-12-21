@@ -156,7 +156,7 @@ func NewOpenAICompatAdapter(cfg OpenAICompatConfig) (*OpenAICompatAdapter, error
 	if cfg.Pricing != nil && (cfg.Pricing.PromptMicroUSDPer1M < 0 || cfg.Pricing.CompletionMicroUSDPer1M < 0) {
 		return nil, ErrCostOverflow
 	}
-	client, err := hardenedClientWithFixture(cfg.Client, cfg.Timeout, cfg.allowLoopbackFixture)
+	client, err := compatClient(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,8 @@ func (a *OpenAICompatAdapter) Capabilities(context.Context) (CapManifest, error)
 
 type openAIResponse struct {
 	Choices []struct {
-		Message struct {
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
@@ -293,7 +294,9 @@ func (a *OpenAICompatAdapter) Dispatch(ctx context.Context, env protocol.Envelop
 	}
 	var body []byte
 	var err error
-	if classifyProviderTrust(a.endpoint, "") == relayTrust && !a.cfg.allowLoopbackFixture && !(a.cfg.ZeroCostLocal && a.cfg.Provider == "ollama") {
+	if a.cfg.Provider == "ollama" {
+		body, err = a.localBody(ctx, env)
+	} else if classifyProviderTrust(a.endpoint, "") == relayTrust && !a.cfg.allowLoopbackFixture {
 		body, err = relayBodyFromContext(ctx)
 	} else {
 		body, err = json.Marshal(map[string]any{"model": a.cfg.Model, "messages": []map[string]string{{"role": "user", "content": env.Summary}}, "metadata": map[string]string{"stage_id": env.StageID}})
@@ -351,6 +354,9 @@ func (a *OpenAICompatAdapter) Dispatch(ctx context.Context, env protocol.Envelop
 	}
 	if len(parsed.Choices) == 0 || parsed.Choices[0].Message.Content == "" {
 		return DispatchResult{}, fmt.Errorf("empty provider response")
+	}
+	if a.cfg.Provider == "ollama" && !completeLocalReply(parsed) {
+		return DispatchResult{}, errors.New("OLLAMA_PARTIAL_RESPONSE")
 	}
 	cost, known, err := a.measuredCost(parsed)
 	if err != nil {

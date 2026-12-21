@@ -353,6 +353,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) (Dispatc
 	if req.ExternalActionID == "" || req.IdempotencyKey == "" {
 		return DispatchResult{}, ErrGateUnavailable
 	}
+	if local, ok := seat.adapter.(interface {
+		preflightLocal(context.Context, protocol.Envelope) (context.Context, error)
+	}); ok {
+		ctx, err = local.preflightLocal(ctx, req.Envelope)
+		if err != nil {
+			return DispatchResult{}, err
+		}
+	}
 	if err := d.prepareDispatchAction(ctx, req, cap, reserved); err != nil {
 		return DispatchResult{}, err
 	}
@@ -383,6 +391,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) (Dispatc
 	}()
 	result, err := seat.adapter.Dispatch(authorizedContext(dispatchCtx), req.Envelope)
 	if err != nil {
+		if gate, ok := errors.AsType[*OllamaError](err); ok {
+			return DispatchResult{}, d.indeterminate(req.ExternalActionID, errors.Join(ErrExternalIndeterminate, gate))
+		}
 		if errors.Is(err, ErrCredentialRevoked) {
 			revokeErr := d.RevokeCredential(ctx, req.Envelope.TaskID, req.Envelope.ToSeat, req.EgressGrantID, "adapter credential changed")
 			return DispatchResult{}, errors.Join(d.indeterminate(req.ExternalActionID, errors.Join(ErrCredentialRevoked, ErrExternalIndeterminate)), revokeErr)

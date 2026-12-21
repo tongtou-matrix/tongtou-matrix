@@ -217,6 +217,10 @@ function reviewStatus(receipt) {
     receipt.same_source_warning && el('strong', 'diff-action-error', ['同源提示', 'Same-source warning']),
     el('span', 'muted', ['模型调用 ', 'Model calls '], receipt.model_calls),
     receipt.stop_reason && el('code', '', receipt.stop_reason),
+    receipt.stop_reason?.startsWith('OLLAMA_') && el('span', 'muted', [
+      '用 ollama ps 核对本地模型与窗口，必要时增大窗口后重新加载。',
+      'Check the local model and context with ollama ps. Reload with a larger window if needed.'
+    ]),
     receipt.needs_reconciliation && el('strong', 'diff-action-error',
       ['调用结果不明，请先核对账单。', 'Outcome unknown. Check billing before retrying.'])
   );

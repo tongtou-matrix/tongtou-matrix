@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +85,9 @@ func TestRunNoVersionExecution(t *testing.T) {
 
 func TestRunOllamaModel(t *testing.T) {
 	a := runApp(t, false)
+	meshHandlerTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ollamaFixture(t, w, r, "llama3:8b", 32768)
+	}))
 	sent := make(chan protocol.Envelope, 1)
 	a.runs.factory = func(p runPlan) (adapter.SeatAdapter, error) {
 		seat, err := makeRunAdapter(p)

@@ -343,7 +343,10 @@ export function createStreamRunner(deps) {
     bumpStream(activeStreamKey, 1);
 
     try {
+      const ollamaPage = seats.length === 1 && seats[0].route === 'local:ollama' && pipeline === 'blind'
+        ? crypto.randomUUID() : undefined;
       await apiStream('/stream', {
+        ollama_page: ollamaPage,
         thread_id: tid, worktree: ctx.workspace?.path_id || '', prompt: promptText,
         mode: state.mode, pipeline, permission: effectivePerm, redact: true, attach_diff: false,
         files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats, configured_roles: configuredRoles
@@ -377,6 +380,17 @@ export function createStreamRunner(deps) {
               `Skipped ${info.skipped_files.length} unreadable/oversized file(s): ${info.skipped_files.join(', ')}`
             ], true);
           }
+        },
+        window_budget: ev => {
+          if (!ollamaPage || !ev?.challenge_id || gen !== state.threadGeneration || localAbort.signal.aborted) return;
+          const b = ev.budget;
+          const windowSize = b.window || (b.clue_4k ? '未知（4096 仅为线索）' : '未知');
+          const accept = window.confirm(t(
+            `本地 Ollama 可能截断输入。窗口 ${windowSize}，按字节估算共 ${b.total} tokens（输入 ${b.input_estimate}、工具 ${b.tool_estimate}、输出预留 ${b.output_reserve}、余量 ${b.margin}）。\n仅本次继续本地对话？`,
+            ev.warning + '\nContinue locally for this request only?'
+          ));
+          api('/ollama/confirm', { challenge_id: ev.challenge_id, page: ollamaPage, accept })
+            .catch(() => notify(['本次确认失效，未重试。', 'Confirmation failed. No retry was sent.'], true));
         },
         envelope: env => {
           if (gen !== state.threadGeneration) return;

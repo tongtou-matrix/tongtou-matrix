@@ -17,13 +17,16 @@ import (
 )
 
 type runSeatResult struct {
-	Role      string `json:"role"`
-	Route     string `json:"route"`
-	Model     string `json:"model"`
-	Phase     string `json:"phase"`
-	Output    string `json:"output,omitempty"`
-	CostKnown bool   `json:"cost_known"`
-	Spent     int64  `json:"spent_micro_usd"`
+	Window    *adapter.WindowBudget `json:"window_budget,omitempty"`
+	ErrorCode string                `json:"error_code,omitempty"`
+	Guidance  string                `json:"guidance,omitempty"`
+	Role      string                `json:"role"`
+	Route     string                `json:"route"`
+	Model     string                `json:"model"`
+	Phase     string                `json:"phase"`
+	Output    string                `json:"output,omitempty"`
+	CostKnown bool                  `json:"cost_known"`
+	Spent     int64                 `json:"spent_micro_usd"`
 }
 
 type runResult struct {
@@ -144,6 +147,9 @@ func (b *runBatch) dispatch(ctx context.Context, i int, model string) runSeatRes
 	seat := runSeatResult{Role: req.Envelope.ToSeat, Route: req.RouteKey, Model: model, Phase: "rejected"}
 	out, err := b.dispatcher.Dispatch(ctx, req)
 	if err != nil {
+		if gate, ok := errors.AsType[*adapter.OllamaError](err); ok {
+			seat.Window, seat.ErrorCode, seat.Guidance = &gate.Budget, gate.Budget.Code, gate.Error()
+		}
 		if action, e := b.store.GetExternalAction(req.ExternalActionID); e == nil {
 			seat.Phase = action.Phase
 		}
@@ -200,12 +206,23 @@ func (s *runSession) execute(ctx context.Context, card runPreview) (runResult, e
 	if err != nil {
 		return runResult{}, err
 	}
-	var wg sync.WaitGroup
-	for i, p := range card.Plans {
-		wg.Go(func() { result.Seats[i] = b.dispatch(ctx, i, p.Model) })
+	if s.checkLocalBatch(ctx, b, &result, card) {
+		var wg sync.WaitGroup
+		for i, p := range card.Plans {
+			wg.Go(func() {
+				seat := b.dispatch(ctx, i, p.Model)
+				if seat.Window == nil {
+					seat.Window = result.Seats[i].Window
+				}
+				result.Seats[i] = seat
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 	for _, seat := range result.Seats {
+		if seat.Guidance != "" {
+			result.Warning = seat.Guidance
+		}
 		result.Complete = result.Complete && seat.Phase == "receipt"
 	}
 	result.Grade = b.grade(result.Complete)

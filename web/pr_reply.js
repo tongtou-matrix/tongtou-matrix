@@ -11,7 +11,7 @@ function draftPreview({ markdown, sha256_16 }, checkCurrent) {
     throw Error(t('草稿内容或摘要缺失。', 'Missing draft or digest.'));
   }
   // Keep the Markdown inert and copy the exact bytes returned for this preview.
-  const preview = el('pre', 'brief-result', markdown);
+  const preview = el('pre', 'brief-result pr-reply-preview', markdown);
   preview.tabIndex = 0;
   const copy = action(['复制草稿', 'Copy draft'], async () => {
     checkCurrent();

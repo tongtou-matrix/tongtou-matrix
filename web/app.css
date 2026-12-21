@@ -360,21 +360,26 @@ html, body {
 
 /* --- Top Slim Toolbar --- */
 .toolbar {
-  height: 48px;
+  min-height: 46px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 14px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-rail);
 }
 .toolbar-left, .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 5px;
   min-width: 0;
+}
+.toolbar-right {
+  margin-inline-start: auto;
 }
 .mode-seg {
   display: inline-flex;
@@ -382,17 +387,18 @@ html, body {
   border-radius: 9px;
   background: var(--bg-app);
   border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .seg-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  padding: 4px 9px;
   border-radius: 7px;
   border: 0;
   background: transparent;
   color: var(--text-soft);
-  font: 500 12.5px var(--font-sans);
+  font: 500 12px var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -461,15 +467,16 @@ html, body {
 .tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 5px;
+  padding: 4px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-pane);
   color: var(--text-soft);
-  font: 500 12.5px var(--font-sans);
+  font: 500 12px var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .tool-btn:hover { color: var(--text); border-color: var(--border-strong); }
 .tool-btn.is-accent {
@@ -1598,6 +1605,11 @@ html, body {
   border-radius: 7px;
   font: 11.5px/1.5 var(--font-mono);
 }
+.drawer .brief-result,
+.pr-reply-preview {
+  max-height: none;
+  overflow-y: visible;
+}
 .brief-receipt summary { cursor: pointer; }
 
 /* --- Diff & Receipts --- */
@@ -2161,8 +2173,15 @@ html, body {
 .lineup-rules-box p { margin: 5px 0 0; white-space: pre-line; line-height: 1.5; color: var(--muted); }
 .new-win-btn { text-decoration: none; }
 .proj-top-btn {
-  max-width: 190px;
+  max-width: 150px;
+  min-width: 0;
+  flex-shrink: 1;
   font-weight: 600;
+}
+@media (max-width: 1600px) {
+  .toolbar .new-win-btn .kbd-inline {
+    display: none;
+  }
 }
 .proj-top-name {
   overflow: hidden;

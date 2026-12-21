@@ -116,6 +116,10 @@ class ProcessBar {
   }
 
   show(open) {
+    if (open) {
+      const next = binding(this.ctx);
+      if (this.scope !== next) this.rebind(next, true);
+    }
     this.confirm.checked = false;
     this.panel.hidden = !open;
     this.toggle.setAttribute('aria-expanded', String(open));
@@ -209,11 +213,11 @@ class ProcessBar {
     this.results.replaceChildren(...(ev ? [evidenceCard(ev)] : []));
   }
 
-  rebind(next) {
+  rebind(next, keepOpen = false) {
     this.scope = next;
     this.latest = this.lastResult = this.lastRunning = undefined;
     this.unavailable = true;
-    this.show(false);
+    if (!keepOpen) this.show(false);
     this.results.replaceChildren();
     this.preset.replaceChildren();
     this.path.textContent = this.ctx.workspace?.path || '';

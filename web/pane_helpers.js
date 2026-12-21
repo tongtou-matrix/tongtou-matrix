@@ -106,8 +106,11 @@ export function effectiveClientVendor(m, selectedModel = '') {
 
 export function gradeMeta(grade, activeSeats, models) {
   const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
-  // An old turn may predate relay trust checks or refer to a different lineup.
-  if (grade === 'cross_vendor_independent') grade = lineupGrade(activeSeats, byRoute);
+  // Always reflect the active multi-seat lineup rather than clamping a 3-pane
+  // view to "Solo Focus" after a single-pane side message or relay downgrade.
+  if (activeSeats.length > 1 && (!grade || grade === 'solo' || grade === 'cross_vendor_independent')) {
+    grade = lineupGrade(activeSeats, byRoute);
+  }
   const vendors = [...new Set(activeSeats.map(s => effectiveClientVendor(byRoute[s.route], s.model)).filter(Boolean))];
   if (grade === 'solo' || activeSeats.length <= 1) {
     return { cls: 'is-solo', text: ['单屏专注', 'Solo Focus'] };
@@ -453,7 +456,7 @@ export function replayThreadTurns(thread, state, hooks) {
         persisted: true
       });
     }
-    updateLamp(turn.independence_grade || turn.grade);
+    updateLamp();
     for (const spec of SEAT_SPECS) {
       if (markerSets[spec.role]?.has(turnNum)) appendContextResetDivider(state.paneUI, spec.role, turnNum);
     }

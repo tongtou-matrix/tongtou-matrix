@@ -50,12 +50,13 @@ export function createWorkbench(ctx) {
     paneAttachments: { lead: [], deputy_a: [], deputy_b: [], blade: [] }
   };
 
+  let swapping = false;
   let streamRunner = null;
   let lifecycle = null;
   const filePicker = createFilePickerController({ ctx, rootEl, state });
 
   function anySeatBusy() {
-    return Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
+    return swapping || Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
   }
 
   function ensureThreadId() {
@@ -172,17 +173,24 @@ export function createWorkbench(ctx) {
 
   const permBtn = el('button', 'tool-btn', icon('zap'), el('span', '', ['可写', 'Writable']));
   permBtn.type = 'button';
-  localize(permBtn, 'title', [
+  const chatNotice = [
+    '当前主写席为纯对话模式（只读规划/综合，写盘由本地 CLI 席位或编辑器执行）',
+    'The lead can plan and synthesize only. Use a local CLI seat or editor to write files.'
+  ];
+  const permissionTip = [
     '切换工作区读写权限：可写模式下单席可改文件（多席同目录并发自动锁单写手，协审席始终只读）；只读模式下 AGY/Grok/Codex/Claude 均启用 CLI 级只读与工具锁（无沙箱锁的 Gemini/Qwen/Kimi CLI 在只读模式下拒绝运行，可改选其 API 通道或切可写模式）',
     'Toggle workspace write access: Writable enables single-writer file edits; Read-Only enforces CLI-level tool/sandbox locks on AGY/Grok/Codex/Claude (unverified Gemini/Qwen/Kimi CLIs are blocked in Read-Only mode)'
-  ]);
+  ];
   function syncPermBtn() {
     const isWrite = state.permission === 'workspace';
+    const chatOnly = isWrite && /^(api|sub|local):/.test(state.seatConfig.lead.route);
+    localize(permBtn, 'title', chatOnly ? chatNotice : permissionTip);
     permBtn.classList.toggle('is-warn', isWrite);
     permBtn.replaceChildren(
       icon(isWrite ? 'zap' : 'lock'),
-      el('span', '', isWrite ? ['可写', 'Writable'] : ['只读', 'Read-Only'])
+      el('span', '', chatOnly ? ['可写 · 主写席仅对话', 'Writable · Chat-only lead'] : isWrite ? ['可写', 'Writable'] : ['只读', 'Read-Only'])
     );
+    return chatOnly;
   }
   permBtn.onclick = () => {
     if (state.permission === 'read_only' && !ctx.workspace?.path) {
@@ -191,7 +199,7 @@ export function createWorkbench(ctx) {
       return;
     }
     state.permission = state.permission === 'read_only' ? 'workspace' : 'read_only';
-    syncPermBtn();
+    if (syncPermBtn()) notify(chatNotice);
   };
   syncPermBtn();
 
@@ -247,8 +255,21 @@ export function createWorkbench(ctx) {
 
   const lineup = createLineupController(ctx, {
     getSeatConfig: () => state.seatConfig,
-    applyPreset: async seats => {
-      if (anySeatBusy()) return;
+    getGeneration: () => state.threadGeneration,
+    hasContext: () => Boolean(state.knownTurnCount || state.lifecycle?.steps?.length || state.lifecycle?.compacted_brief),
+    setSwapping: value => { swapping = value; syncSeatLockStates(); },
+    onLeadSwap: res => {
+      if (res.lifecycle) {
+        if (state.currentThreadObj) state.currentThreadObj.lifecycle = res.lifecycle;
+        lifecycle.update(res.lifecycle);
+      }
+      refreshQuotas();
+      const chatOnly = syncPermBtn();
+      if (res.warning_zh || res.permission_notice) return [res.warning_zh || res.permission_notice, res.warning_en || chatNotice[1]];
+      if (chatOnly) return chatNotice;
+    },
+    applyPreset: async (seats, announce) => {
+      if (anySeatBusy()) return false;
       const hasHistory = Boolean(state.currentThreadId && state.currentThreadObj?.turns?.length);
       for (const st of seats) {
         if (!state.seatConfig[st.role]) continue;
@@ -256,26 +277,30 @@ export function createWorkbench(ctx) {
         const nextCfg = { route: st.route, model: st.model || '', effort: st.effort || '' };
         state.seatConfig[st.role] = nextCfg;
         state.paneUI[st.role]?.syncControls();
-        if (hasHistory && prevCfg.route !== nextCfg.route) {
-          await lineup.handleSwap({
+        if (prevCfg.route !== nextCfg.route || prevCfg.model !== nextCfg.model) {
+          const ok = await lineup.handleSwap({
+            announce: (msg, warn) => { if (st.role === 'lead' || warn) announce(msg, warn); },
             role: st.role, prevCfg, nextCfg: state.seatConfig[st.role],
             threadId: state.currentThreadId, hasHistory, isBusy: false,
             permission: state.permission, activeSeats: activeSeatPayload(),
-            onRevert: old => { state.seatConfig[st.role] = old; state.paneUI[st.role]?.syncControls(); },
+            onRevert: old => { state.seatConfig[st.role] = old; state.paneUI[st.role]?.syncControls(); updateLamp(); },
             onEnvelope: env => { state.currentEnvelopes.push(env); syncBusToCtx(); }
           });
+          if (!ok) return false;
         }
       }
       lineup.syncButtonLabel();
       updateLamp();
       if (!state.currentThreadId && state.paneUI.lead?.stream.querySelector('.lead-welcome')) renderPaneEmpty('lead');
+      return true;
     }
   });
 
   function syncSeatLockStates() {
-    const closing = Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.());
+    const closing = swapping || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.());
     const anyBusy = anySeatBusy() || state.workspaceSwitching;
     const masterBusy = Boolean(state.activeMasterRun) || state.masterStreaming || closing;
+    permBtn.disabled = swapping;
     lineup.setLocked(anyBusy);
     btnSolo.disabled = anyBusy;
     btnTrio.disabled = anyBusy;
@@ -284,6 +309,7 @@ export function createWorkbench(ctx) {
       const ui = state.paneUI[spec.role];
       if (!ui) continue;
       const lockPane = masterBusy || state.workspaceSwitching || ui.busy;
+      ui.paneInput.disabled = swapping;
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
@@ -306,6 +332,7 @@ export function createWorkbench(ctx) {
   );
 
   function updateLamp(gradeOverride = '') {
+    syncPermBtn();
     const allActive = activeRoles().map(role => ({ role, route: state.seatConfig[role].route, model: state.seatConfig[role].model }));
     const g = gradeOverride || computeClientGrade(allActive, ctx.models);
     const info = gradeMeta(g, allActive, ctx.models);
@@ -492,12 +519,14 @@ export function createWorkbench(ctx) {
     stage.append(paneEl);
   }
 
+  let quotaSeq = 0;
   async function refreshQuotas() {
+    const seq = ++quotaSeq;
     const gen = state.threadGeneration;
     try {
       const qPath = '/quotas' + (state.currentThreadId ? '?thread_id=' + encodeURIComponent(state.currentThreadId) : '');
       const res = await api(qPath);
-      if (gen !== state.threadGeneration) return;
+      if (gen !== state.threadGeneration || seq !== quotaSeq) return;
       state.quotaMap = res.quotas || {};
       state.leadCtxPct = res.lead_ctx_pct || 0;
       if (res.lifecycle) state.lifecycle = res.lifecycle;
@@ -562,7 +591,7 @@ export function createWorkbench(ctx) {
     state.seatConfig.lead = { route, ...defaultVariantFor(m) };
     state.paneUI.lead.syncControls();
     updateLamp();
-    await lineup.handleSwap({
+    const ok = await lineup.handleSwap({
       role: 'lead', prevCfg, nextCfg: state.seatConfig.lead,
       threadId: state.currentThreadId,
       hasHistory: Boolean(state.currentThreadId && state.currentThreadObj?.turns?.length),
@@ -571,7 +600,7 @@ export function createWorkbench(ctx) {
       onRevert: old => { state.seatConfig.lead = old; state.paneUI.lead.syncControls(); updateLamp(); },
       onEnvelope: env => { state.currentEnvelopes.push(env); syncBusToCtx(); }
     });
-    if (!m.ready) ctx.drawer.open('models', m.name);
+    if (ok && !m.ready) ctx.drawer.open('models', m.name);
   }
 
   syncProjectTitle();
@@ -579,7 +608,16 @@ export function createWorkbench(ctx) {
 
   return {
     newThread: streamRunner.newThread,
-    loadThread: streamRunner.loadThread,
+    async loadThread(thread) {
+      const loading = streamRunner.loadThread(thread);
+      const gen = state.threadGeneration;
+      await loading;
+      const pending = thread.pending_lead;
+      if (gen !== state.threadGeneration || !pending || !ctx.models.some(m => m.route === pending.route)) return;
+      state.seatConfig.lead = { route: pending.route, model: pending.model || '', effort: pending.effort || '' };
+      state.paneUI.lead.syncControls();
+      updateLamp();
+    },
     refreshModels,
     applyMode,
     runDemo: streamRunner.runDemo,

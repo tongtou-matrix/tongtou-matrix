@@ -162,8 +162,8 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.Permission == "workspace" && strings.TrimSpace(spec.WorkDir) == "" {
 		return errors.New("workspace write mode requires a bound project directory")
 	}
-	if spec.Permission != "workspace" && (name == "gemini" || name == "qwen" || name == "kimi") {
-		return fmt.Errorf("%s CLI lacks a verified read-only no-shell flag; switch to Writable mode or use AGY/Grok/Codex/Claude/API routes for strict read-only audit", name)
+	if spec.Permission != "workspace" && noReadOnlyCLI(name) {
+		return readOnlyCLIRefusal(name)
 	}
 	binPath, err := exec.LookPath(name)
 	if err != nil {

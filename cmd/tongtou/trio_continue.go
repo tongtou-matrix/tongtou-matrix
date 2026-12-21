@@ -22,7 +22,7 @@ func formatShellArgs(bin string, args []string) string {
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, bin)
 	for _, a := range args {
-		if strings.ContainsAny(a, " \"'\t") {
+		if !plainTrioArg.MatchString(a) {
 			parts = append(parts, shellSingleQuote(a))
 		} else {
 			parts = append(parts, a)
@@ -31,8 +31,7 @@ func formatShellArgs(bin string, args []string) string {
 	return strings.Join(parts, " ")
 }
 
-// trioSeatContinueArgs returns the verified official CLI flags to resume the most recent
-// persisted conversation in the current working directory across window closes / reboots.
+// Only append verified native resume flags. Other CLIs use reportColdResume on fresh panes.
 func trioSeatContinueArgs(cliName string) []string {
 	base, _ := trioSeatDefaultArgs(cliName)
 	out := append([]string(nil), base...)

@@ -411,42 +411,6 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 	return topo + "\n不要调用工具，简短一句确认就绪即可等待用户提问。"
 }
 
-func trioLeadLaunchArgs(plan trioPlan, subMap map[string]string, cliName string, rawMode, contMode bool, initialPrompt string) (args []string, prePrintVerify bool) {
-	if contMode {
-		return trioSeatContinueArgs(cliName), false
-	}
-	baseArgs, _ := trioSeatDefaultArgs(cliName)
-	task := strings.TrimSpace(initialPrompt)
-	if task == "" {
-		// True 0-token blank launch: do not pass --prompt-interactive or positional prompt.
-		return baseArgs, false
-	}
-	if rawMode {
-		return trioLeadArgsWithBrief(cliName, baseArgs, task, false)
-	}
-	brief := buildTrioLeadBriefWithPrompt(plan, subMap, task)
-	return trioLeadArgsWithBrief(cliName, baseArgs, brief, false)
-}
-
-func trioLeadArgsWithBrief(cliName string, baseArgs []string, brief string, rawMode bool) (args []string, prePrintVerify bool) {
-	if rawMode || strings.TrimSpace(brief) == "" {
-		return baseArgs, false
-	}
-	out := append([]string(nil), baseArgs...)
-	switch cliName {
-	case "agy":
-		return append(out, "--prompt-interactive", brief), false
-	case "grok", "codex":
-		return append(out, brief), false
-	case "claude":
-		return append(out, "--autocompact", "auto", brief), false
-	default:
-		// For gemini / qwen / kimi CLIs whose interactive prompt flags vary by version,
-		// print the 0-token Go readiness table immediately before exec without risking an unknown flag.
-		return out, true
-	}
-}
-
 // interactivePickTrioSeats provides an optional terminal lineup selector (--pick or when a default CLI is missing).
 func interactivePickTrioSeats(curLead, curA, curB string) (string, string, string, error) {
 	allCLIs := []string{"agy", "grok", "codex", "claude", "gemini", "qwen", "kimi"}

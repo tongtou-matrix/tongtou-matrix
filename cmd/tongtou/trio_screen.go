@@ -20,7 +20,7 @@ var (
 		"what can i help with?": true, "what can i help you with?": true, "what would you like to do?": true, "how can i help?": true, "how can i help you?": true,
 	}
 	loadingBusyTokens = []string{"loading", "thinking", "working", "connecting", "initializing", "starting", "booting", "generating", "running", "still streaming", "streaming", "waiting for response", "esc to interrupt", "ctrl+c to cancel", "ctrl-c to cancel", "加载中", "思考中", "处理中", "正在生成"}
-	awaitPanePatterns  = [][2]string{
+	awaitPanePatterns = [][2]string{
 		{"do you trust the contents", "trust confirmation prompt"}, {"trust this folder", "trust folder prompt"}, {"do you want to proceed", "confirmation prompt"},
 		{"please sign in", "sign-in prompt"}, {"sign in to", "sign-in prompt"}, {"sign in with", "sign-in prompt"}, {"login required", "sign-in prompt"},
 		{"enter api key", "API key prompt"}, {"enter your api key", "API key prompt"}, {"paste your api key", "API key prompt"}, {"api key:", "API key prompt"}, {"api key required", "API key prompt"},
@@ -56,7 +56,7 @@ func normalizeScreenText(screenText string) string {
 
 func isPromptPlaceholder(rest string) bool {
 	low := strings.ToLower(strings.TrimSpace(rest))
-	return low == "" || exactPromptPlaceholders[low]
+	return low == "" || exactPromptPlaceholders[low] || trioExtraPlaceholder.MatchString(low)
 }
 
 func isDedicatedPromptGlyph(g rune) bool {

@@ -141,7 +141,7 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 		return errors.New("tmux is required for --backend tmux (install via: brew install tmux, or use 'tongtou web --open')")
 	}
 	if reusedLive {
-		return attachTmuxSession(plan.TmuxPath, plan.Session)
+		return reattachTrioLead(plan, stateDirOverride, rawMode, initialPrompt)
 	}
 	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree).CombinedOutput()
 	if err != nil {
@@ -178,16 +178,7 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 	subMap := map[string]string{"lead": p0, "deputy_a": p1, "deputy_b": p2}
 	configureTmuxTrioLayout(plan.TmuxPath, plan, [3]string{p0, p1, p2})
 
-	leadCmd := plan.Panes[0].Command
-	if !contMode && strings.TrimSpace(initialPrompt) != "" {
-		leadArgs, _ := trioLeadLaunchArgs(plan, subMap, plan.Panes[0].CLI, rawMode, false, initialPrompt)
-		prefix := "env "
-		if plan.Panes[0].CLI == "agy" {
-			prefix = "env AGY_CLI_AUTO_COMPACT_OVERRIDE=60% "
-		}
-		leadCmd = fmt.Sprintf("%sTONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
-			prefix, shellSingleQuote(plan.Session), formatShellArgs(plan.Panes[0].CLI, leadArgs))
-	}
+	leadCmd, pending := tmuxTrioLeadCommand(plan, subMap, rawMode, contMode, initialPrompt)
 	if respOut, rerr := exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(leadCmd)).CombinedOutput(); rerr != nil {
 		return rollback("failed to launch lead pane: " + strings.TrimSpace(string(respOut)))
 	}
@@ -195,6 +186,9 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 		return rollback("failed to save trio manifest: " + serr.Error())
 	}
 	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
+	if err := startTmuxTrioBrief(plan, stateDirOverride, p0, pending, contMode); err != nil {
+		return err
+	}
 	return attachTmuxSession(plan.TmuxPath, plan.Session)
 }
 

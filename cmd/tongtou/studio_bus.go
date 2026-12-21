@@ -315,16 +315,16 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	var outBuf, reasonBuf strings.Builder
 	reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 	err := a.execSeatStream(hCtx, seatExecSpec{
-		ThreadID:   threadID,
-		Role:       in.ToRole,
-		Route:      in.ToRoute,
-		Model:      in.ToModel,
-		Effort:     in.ToEffort,
+		ThreadID: threadID,
+		Role:     in.ToRole,
+		Route:    in.ToRoute,
+		Model:    in.ToModel,
+		Effort:   in.ToEffort,
 		OnUsage: func(u seatUsage) {
 			applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 		},
 		System:     roleSystemPrompt(in.ToRole, "trio", locale),
-		Prompt:     prompt.String(),
+		Prompt:     a.studio.pendingSwapContext(threadID, in.ToRole, false) + prompt.String(),
 		Permission: perm,
 		WorkDir:    workDir,
 		Locale:     locale,
@@ -418,59 +418,4 @@ func (s *studioState) hasActiveRun(threadID string) bool {
 		return s.activeThreadRuns[threadID] > 0
 	}
 	return len(s.seatCancels) > 0 || len(s.activeThreadRuns) > 0
-}
-
-func (s *studioState) consumeSwapBrief(threadID, role string) string {
-	if threadID == "" || role == "" {
-		return ""
-	}
-	key := threadID + "|" + role
-	s.mu.Lock()
-	brief := s.swapBriefs[key]
-	delete(s.swapBriefs, key)
-	s.mu.Unlock()
-	return brief
-}
-
-func (s *studioState) recordCrossVendorSwap(threadID, role, fromLabel, toLabel, fromProv, toProv string) (string, string, *protocol.Envelope) {
-	s.mu.Lock()
-	var th *studioThread
-	for _, item := range s.threads {
-		if item.ID == threadID {
-			th = item
-			break
-		}
-	}
-	if th == nil || len(th.Turns) == 0 {
-		s.mu.Unlock()
-		return "", "", nil
-	}
-	var sb strings.Builder
-	sb.WriteString("[Mid-Task Seat Swap Handoff Brief · role=" + role + " | " + fromLabel + " (" + fromProv + ") -> " + toLabel + " (" + toProv + ")]\n")
-	last := th.Turns[len(th.Turns)-1]
-	if last.Synthesis != "" {
-		sb.WriteString("Latest Converged Synthesis (sha256_16=" + last.SynthesisSHA16 + "):\n" + truncateUTF8(last.Synthesis, 1400) + "\n")
-	} else {
-		sb.WriteString("Latest Task Prompt: " + truncateUTF8(last.Prompt, 360) + "\n")
-		for _, st := range last.Seats {
-			if st.Output != "" {
-				sb.WriteString("- " + st.Role + " (" + st.Label + "): " + truncateUTF8(st.Output, 420) + "\n")
-			}
-		}
-	}
-	brief := sb.String()
-	sha16, _ := sealCaliberASynthesis("swap-"+threadID, brief)
-	if s.swapBriefs == nil {
-		s.swapBriefs = make(map[string]string)
-	}
-	s.swapBriefs[threadID+"|"+role] = "[Seat Swap Context sha256_16=" + sha16 + "]\n" + brief + "\n"
-	var envPtr *protocol.Envelope
-	summary := "SEAT_SWAP " + role + ": " + fromLabel + " -> " + toLabel + " (sha256_16=" + sha16 + ")"
-	if env, ok := mintBusEnvelope(last.RunID, "brief", "coordinator", role, "handoff", summary); ok {
-		th.Turns[len(th.Turns)-1].Envelopes = append(th.Turns[len(th.Turns)-1].Envelopes, env)
-		envPtr = &env
-	}
-	s.saveThreadsLocked()
-	s.mu.Unlock()
-	return brief, sha16, envPtr
 }

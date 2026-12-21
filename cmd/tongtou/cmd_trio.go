@@ -60,7 +60,7 @@ func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	case "codex":
 		return []string{"--no-alt-screen", "-m", "gpt-6.3-astra", "-c", `model_reasoning_effort="high"`}, "GPT-6.3-Astra · high"
 	case "claude":
-		return []string{"--model", "sonnet", "--effort", "high"}, "Claude Sonnet 5.5 · high"
+		return []string{"--model", "sonnet", "--effort", "high", "--autocompact", "auto"}, "Claude Sonnet 5.5 · high"
 	case "gemini":
 		return []string{"-m", "gemini-2.5-pro"}, "Gemini 2.5 Pro"
 	case "qwen":
@@ -356,7 +356,6 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 }
 
 func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, reusedLive bool, initialPrompt string) error {
-	_ = reusedLive
 	uuid := detectITermSessionUUID()
 	if uuid == "" {
 		return errors.New("native iTerm2 session not detected; open a fresh iTerm2 tab or pass --backend tmux")
@@ -385,6 +384,7 @@ func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, con
 		}
 		if created {
 			createdSubs = append(createdSubs, subSess)
+			reportColdResume(plan, stateDirOverride, pane, contMode, "")
 			deferredSeats = append(deferredSeats, trioDeferredSeat{
 				ParentSession: plan.Session, Role: pane.Role, CLI: pane.CLI, Session: subSess, Command: pane.Command,
 			})
@@ -455,7 +455,7 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 	}
 
 	leadPane := plan.Panes[0]
-	leadArgs, _ := trioLeadLaunchArgs(plan, subMap, leadPane.CLI, rawMode, contMode, initialPrompt)
+	leadArgs, pending := prepareTrioLead(plan, subMap, rawMode, contMode, initialPrompt)
 	var sessLead string
 	if leadPane.CLI != "agy" {
 		sessLead = plan.Session + "-lead"
@@ -466,12 +466,15 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 			return lerr
 		}
 		if created {
-			createdSubs = append(createdSubs, sessLead)
+			pending = reportColdResume(plan, stateDirOverride, leadPane, contMode, pending)
 		}
 		subMap["lead"] = sessLead
 	}
 	if serr := saveTrioManifestWithState(stateDirOverride, plan, subMap); serr != nil {
 		return fmt.Errorf("failed to save trio session manifest: %w", serr)
+	}
+	if err := deliverTrioLead(plan, stateDirOverride, sessLead, pending); err != nil {
+		return err
 	}
 	checks, verifyErr := runTrioVerifyLiveReport(stateDirOverride, plan.Session, false)
 	if launchErr != nil || verifyErr != nil {

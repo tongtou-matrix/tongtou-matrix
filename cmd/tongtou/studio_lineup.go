@@ -1,12 +1,8 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
-
-	"github.com/tongtou-matrix/tongtou-matrix/internal/observe"
-	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 type seatRoleCharter struct {
@@ -295,82 +291,9 @@ func (a *webApp) serveLineup(w http.ResponseWriter, r *http.Request) {
 // State 2 (Idle same-vendor tier shift) -> seamless session continuity;
 // State 3 (Idle cross-vendor mid-thread replacement) -> Caliber-A handoff brief + SEAT_SWAP bus/audit record.
 func (a *webApp) serveSeatSwap(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ThreadID   string          `json:"thread_id"`
-		Role       string          `json:"role"`
-		FromRoute  string          `json:"from_route"`
-		FromModel  string          `json:"from_model"`
-		ToRoute    string          `json:"to_route"`
-		ToModel    string          `json:"to_model"`
-		ToEffort   string          `json:"to_effort"`
-		Permission string          `json:"permission"`
-		Seats      []streamSeatReq `json:"seats"`
-	}
+	var in seatSwapRequest
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if a.studio.hasActiveRun(in.ThreadID) {
-		http.Error(w, "任务运行中已硬件锁定席位模型；如需更换请先点击停止当前回合 / Active run in progress; stop the running turn before switching models", http.StatusConflict)
-		return
-	}
-	models := a.studio.models()
-	byRoute := make(map[string]studioModel, len(models))
-	for _, m := range models {
-		byRoute[m.Route] = m
-	}
-	fromM, toM := byRoute[in.FromRoute], byRoute[in.ToRoute]
-	if toM.Route == "" {
-		http.Error(w, "unknown target model route", http.StatusBadRequest)
-		return
-	}
-	fromProv := effectiveSeatProvider(fromM, in.FromModel)
-	toProv := effectiveSeatProvider(toM, in.ToModel)
-	grade := "cross_vendor_independent"
-	if len(in.Seats) > 0 {
-		grade = evaluateProvenanceGrade(models, in.Seats)
-	}
-	capWarningZH, capWarningEN := "", ""
-	if in.Role == "lead" && in.Permission == "workspace" && !toM.HasLocalTools {
-		capWarningZH = "提示：新选左席为纯云端 API（无本机文件读写能力），建议代码修改任务左席选用本机 CLI（如 AGY / Claude / Codex），或切换为只读讨论模式。"
-		capWarningEN = "Note: Selected Lead is a cloud API without local file tools; use a local CLI for workspace edits or switch to read-only mode."
-	}
-	// State 2: Same-vendor / same-route tier shift (e.g. AGY Neon -> Carbon)
-	if in.FromRoute == in.ToRoute || (fromProv != "" && fromProv == toProv) {
-		jsonReply(w, map[string]any{
-			"ok":                 true,
-			"swap_kind":          "same_vendor_tier",
-			"session_preserved":  in.FromRoute == in.ToRoute,
-			"independence_grade": grade,
-			"has_local_tools":    toM.HasLocalTools,
-			"warning_zh":         capWarningZH,
-			"warning_en":         capWarningEN,
-			"message_zh":         fmt.Sprintf("%s 已同厂切换为 %s（上下文记忆无缝续接）", in.Role, toM.Label),
-			"message_en":         fmt.Sprintf("%s shifted to %s within vendor (context preserved)", in.Role, toM.Label),
-		})
-		return
-	}
-	// State 3: Cross-vendor mid-thread replacement -> mint handoff brief + audit record
-	var sha16 string
-	var swapEnv *protocol.Envelope
-	if in.ThreadID != "" {
-		brief, digest, env := a.studio.recordCrossVendorSwap(in.ThreadID, in.Role, fromM.Label, toM.Label, fromProv, toProv)
-		sha16 = digest
-		swapEnv = env
-		if brief != "" && a.state != nil && a.state.audit != nil {
-			rec := observe.TaskRecord{TaskID: in.ThreadID, StageID: "seat_swap", State: "swapped", LeadSeat: "lead"}
-			_, _ = a.state.audit.Append(rec, "studio.seat_swap", "tongtou", fmt.Sprintf("role=%s %s->%s sha256_16=%s", in.Role, in.FromRoute, in.ToRoute, sha16))
-		}
-	}
-	jsonReply(w, map[string]any{
-		"ok":                 true,
-		"swap_kind":          "cross_vendor_handoff",
-		"handoff_sha256_16":  sha16,
-		"envelope":           swapEnv,
-		"independence_grade": grade,
-		"has_local_tools":    toM.HasLocalTools,
-		"warning_zh":         capWarningZH,
-		"warning_en":         capWarningEN,
-		"message_zh":         fmt.Sprintf("席位切换完成：%s → %s（已自动预置交接简报并记入审计链）", fromM.Label, toM.Label),
-		"message_en":         fmt.Sprintf("Seat swapped: %s → %s (handoff brief staged & recorded in audit chain)", fromM.Label, toM.Label),
-	})
+	a.applySeatSwap(w, in)
 }

@@ -72,9 +72,11 @@ export function createLineupController(ctx, hooks) {
       applyBtn.disabled = locked;
       applyBtn.onclick = async () => {
         if (locked) return;
-        await hooks.applyPreset(p.seats);
+        const messages = [];
+        if (!await hooks.applyPreset(p.seats, (msg, warn) => messages.push({ msg, warn }))) return;
         backdrop.hidden = true;
-        notify([`已切换至：${p.badge_zh}`, `Applied: ${p.badge_en}`]);
+        const label = [`已切换至 ${p.badge_zh}`, `Applied ${p.badge_en}`];
+        notify(label.map((text, i) => [text, ...messages.map(m => m.msg[i])].join(' · ')), messages.some(m => m.warn));
       };
       return el('div', 'lineup-preset-row',
         el('div', 'lineup-preset-info',
@@ -142,50 +144,57 @@ export function createLineupController(ctx, hooks) {
   backdrop.onclick = () => { backdrop.hidden = true; };
   button.onclick = () => openModal();
 
-  async function handleSwap({ role, prevCfg, nextCfg, threadId, hasHistory, isBusy, permission, activeSeats, onRevert, onEnvelope }) {
+  async function handleSwap({ role, prevCfg, nextCfg, threadId, hasHistory, isBusy, permission, activeSeats, onRevert, onEnvelope, announce = notify }) {
     if (isBusy) {
       onRevert(prevCfg);
       notify(['任务运行中已硬件锁定席位模型；如需更换请先点击停止当前回合', 'Active run in progress; stop the seat first before switching models'], true);
       return false;
     }
     syncButtonLabel();
-    const nextM = ctx.models.find(x => x.route === nextCfg.route);
-    if (role === 'lead' && permission === 'workspace' && nextM && !nextM.has_local_tools) {
-      notify([
-        '提示：当前左席选为纯云端 API（无本机写文件工具），改代码任务推荐左席使用本机 CLI（AGY / Claude / Codex）或切为只读讨论',
-        'Note: Cloud API Lead has no local file-write tools; use a local CLI Lead for code edits or switch to read-only'
-      ], true);
-    }
-    if (!threadId || !hasHistory || (prevCfg.route === nextCfg.route && prevCfg.model === nextCfg.model)) {
-      return true;
-    }
-    try {
-      const res = await api('/seat/swap', {
-        thread_id: threadId,
-        role,
-        from_route: prevCfg.route,
-        from_model: prevCfg.model || '',
-        to_route: nextCfg.route,
-        to_model: nextCfg.model || '',
-        to_effort: nextCfg.effort || '',
-        permission,
-        seats: activeSeats
-      });
-      if (res.envelope) onEnvelope?.(res.envelope);
-      if (res.swap_kind === 'cross_vendor_handoff') {
-        ctx.refreshHistory?.();
-        notify([res.message_zh, res.message_en]);
-      } else if (prevCfg.model !== nextCfg.model) {
-        notify([res.message_zh, res.message_en]);
+    if (prevCfg.route === nextCfg.route && prevCfg.model === nextCfg.model) return true;
+    const gen = hooks.getGeneration();
+    let res = {};
+    if (threadId && (hasHistory || hooks.hasContext())) {
+      hooks.setSwapping(true);
+      try {
+        res = await api('/seat/swap', {
+          thread_id: threadId,
+          role,
+          from_route: prevCfg.route,
+          from_model: prevCfg.model || '',
+          to_route: nextCfg.route,
+          to_model: nextCfg.model || '',
+          to_effort: nextCfg.effort || '',
+          permission,
+          seats: activeSeats
+        });
+      } catch (err) {
+        if (gen !== hooks.getGeneration()) return false;
+        onRevert(prevCfg);
+        syncButtonLabel();
+        notify(err.translations || err.message, true);
+        return false;
+      } finally {
+        hooks.setSwapping(false);
       }
-      if (res.warning_zh) notify([res.warning_zh, res.warning_en], true);
-      return true;
-    } catch (err) {
-      onRevert(prevCfg);
-      syncButtonLabel();
-      notify(err.translations || err.message, true);
-      return false;
+      if (gen !== hooks.getGeneration()) return false;
+      if (res.envelope) onEnvelope?.(res.envelope);
+      if ((res.swap_state || res.swap_kind) === 'cross_vendor_handoff') ctx.refreshHistory?.();
     }
+    if (role === 'lead') {
+      const notice = hooks.onLeadSwap(res);
+      const label = ctx.models.find(x => x.route === nextCfg.route)?.label || nextCfg.route;
+      const sha = res.handoff_sha16 || res.handoff_sha256_16;
+      const msg = sha
+        ? [`主写席已无损切换至 ${label} · 交接封印 sha256_16=${sha}`, `Lead switched to ${label} · Handoff sha256_16=${sha}`]
+        : [res.message_zh || `主写席已切换至 ${label}`, res.message_en || `Lead switched to ${label}`];
+      announce(notice ? msg.map((line, i) => line + ' · ' + notice[i]) : msg, Boolean(notice));
+    } else if (res.warning_zh) {
+      announce([res.warning_zh, res.warning_en], true);
+    } else if (res.message_zh) {
+      announce([res.message_zh, res.message_en]);
+    }
+    return true;
   }
 
   return { button, backdrop, syncButtonLabel, setLocked, handleSwap, openModal };

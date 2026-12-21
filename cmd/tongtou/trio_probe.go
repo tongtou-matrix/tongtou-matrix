@@ -49,7 +49,7 @@ type tmuxExecFn func(name string, args ...string) (string, error)
 type procListFn func() ([]procEntry, error)
 
 var (
-	ansiEscapeRe   = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiEscapeRe              = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	trioProcLister procListFn = listSystemProcesses
 )
 
@@ -111,7 +111,7 @@ func isBareShellCmd(cmd string) bool {
 func isRuntimeWrapper(cmd string) bool {
 	b := cmdBaseName(cmd)
 	switch b {
-	case "node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "tsx", "ruby", "perl", "env":
+	case "node", "nodejs", "bun", "deno", "python", "python3", "uv", "uvx", "npx", "tsx", "ruby", "perl", "env":
 		return true
 	}
 	return strings.HasPrefix(b, "python3.") || strings.HasPrefix(b, "node")
@@ -119,6 +119,7 @@ func isRuntimeWrapper(cmd string) bool {
 
 var cliPackageHints = map[string]string{
 	"codex": "@openai/codex", "gemini": "@google/gemini-cli", "qwen": "@qwen-code/qwen-code", "agy": "antigravity",
+	"kimi": "moonshot",
 }
 
 func tokenMatchesCLI(tok, expected string) bool {
@@ -126,6 +127,9 @@ func tokenMatchesCLI(tok, expected string) bool {
 	clean := strings.Trim(strings.TrimSpace(tok), "\"'")
 	if expected == "" || clean == "" {
 		return false
+	}
+	if expected == "kimi" {
+		return isKimiEntrypoint(clean)
 	}
 	b := cmdBaseName(clean)
 	if b == expected || strings.HasPrefix(b, expected+"-") || strings.HasPrefix(b, expected+".") || strings.HasPrefix(b, expected+"_") {
@@ -155,6 +159,9 @@ func processMatchesCLI(comm, args, expectedCLI string) bool {
 		return true
 	}
 	if (isRuntimeWrapper(argv0Base) || isRuntimeWrapper(commBase)) && len(argToks) > 1 {
+		if expected == "kimi" {
+			return kimiWrapperMatches(argToks[1:])
+		}
 		for _, tok := range argToks[1:] {
 			if tok != "" && !strings.HasPrefix(tok, "-") && !strings.Contains(tok, "=") && tokenMatchesCLI(tok, expected) {
 				return true

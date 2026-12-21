@@ -48,10 +48,10 @@ var (
 		`^(?:~(?:/[a-z0-9._/@:+-]+)?|/[a-z0-9._-]+/[a-z0-9._/@:+-]+|\./[a-z0-9._/@:+-]+|[a-z]:\\[a-z0-9._\\@:+-]+)$`,
 	)
 	footerCompanionQuotaLineRe = regexp.MustCompile(
-		`^(?:(?:收口线|清屏线)\s+\d+(?:\.\d+)?[km](?:\s*\(/usage\))?|/usage查总额|达\d+[km]建议清屏|3×建议/(?:new|clear)|(?:codex|claude|grok|gemini|agy)\s+(?:就绪|额度就绪|自动压缩就绪|自动压缩|官方\s*cli\s*直连))$`,
+		`^(?:(?:收口线|清屏线)\s+\d+(?:\.\d+)?[km](?:\s*\(/usage\))?|/usage查总额|达\d+[km]建议清屏|3×建议/(?:new|clear)|(?:codex|claude|grok|gemini|agy|kimi|qwen)\s+(?:就绪|额度就绪|自动压缩就绪|自动压缩|官方\s*cli\s*直连))$`,
 	)
 	footerCompanionQuotaBadgeRe = regexp.MustCompile(
-		`^(?:(?:codex|claude|grok|gemini|agy)\s+)?` + footerQuotaTok + `(?:\s+` + footerQuotaTok + `)*(?:\s*\(剩\d{1,3}%\))?$`,
+		`^(?:(?:codex|claude|grok|gemini|agy|kimi|qwen)\s+)?` + footerQuotaTok + `(?:\s+` + footerQuotaTok + `)*(?:\s*\(剩\d{1,3}%\))?$`,
 	)
 )
 
@@ -106,6 +106,7 @@ func isPrimaryFooterSegment(seg string) bool {
 		footerPrimaryGPTRe.MatchString(seg) ||
 		footerPrimaryGrokRe.MatchString(seg) ||
 		footerPrimaryGeminiRe.MatchString(seg) ||
+		trioExtraModelFooter.MatchString(seg) ||
 		footerPrimaryClaudeRe.MatchString(seg) ||
 		footerPrimaryShortcutRe.MatchString(seg)
 }

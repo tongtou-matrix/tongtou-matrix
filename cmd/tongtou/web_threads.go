@@ -58,6 +58,10 @@ type threadTurn struct {
 }
 
 type studioThread struct {
+	PendingSwapBriefs map[string]string `json:"pending_swap_briefs,omitempty"`
+	PendingSwapSHA16  map[string]string `json:"pending_swap_sha16,omitempty"`
+	PendingLead       *streamSeatReq    `json:"pending_lead,omitempty"`
+
 	ID             string            `json:"id"`
 	Title          string            `json:"title"`
 	Mode           string            `json:"mode"`
@@ -260,6 +264,9 @@ func (s *studioState) upsertTurnWithClearSnapshot(threadID, mode, worktree strin
 }
 
 func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree string, turn threadTurn, startClearSeq map[string]uint64) (*studioThread, error) {
+	if err := s.auditCLIRefusals(turn.RunID, "draft", turn.Seats); err != nil {
+		return &studioThread{ID: threadID}, err
+	}
 	turn.Prompt = s.scrubLocalText(turn.Prompt)
 	if turn.Worktree == "" && worktree != "" {
 		turn.Worktree = worktree
@@ -286,6 +293,7 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			thCopy.Turns = append(append([]threadTurn(nil), orig.Turns...), turn)
 			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 			s.syncThreadClearSeqLocked(&thCopy)
+			acknowledgeSwaps(&thCopy, turn)
 			thCopy.UpdatedAt = now
 			if mode != "" {
 				thCopy.Mode = mode
@@ -297,10 +305,10 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			saveErr := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, turn.RunID)
 			if saveErr == nil {
 				if committed := s.findThreadLocked(orig.ID); committed != nil {
-					return cloneStudioThread(committed), nil
+					return cloneSwapThread(committed), nil
 				}
 			}
-			return cloneStudioThread(&thCopy), saveErr
+			return cloneSwapThread(&thCopy), saveErr
 		}
 	}
 	id := threadID
@@ -332,13 +340,16 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			delete(s.pendingSessions, k)
 		}
 		if committed := s.findThreadLocked(th.ID); committed != nil {
-			return cloneStudioThread(committed), nil
+			return cloneSwapThread(committed), nil
 		}
 	}
-	return cloneStudioThread(th), saveErr
+	return cloneSwapThread(th), saveErr
 }
 
 func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) error {
+	if err := s.auditCLIRefusals(runID, "cross_exam", critiques); err != nil {
+		return err
+	}
 	clean := make([]threadSeatTurn, len(critiques))
 	for i := range critiques {
 		clean[i] = s.sanitizeSeatTurn(critiques[i])
@@ -430,6 +441,7 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 		thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
 		thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
+		dropPendingSwap(&thCopy, role)
 		clearRoleSessionsLocked(&thCopy, role)
 		turnCount := len(thCopy.Turns)
 		appendResetMarker(&thCopy, role, turnCount)
@@ -480,7 +492,7 @@ func (s *studioState) getThread(id string) *studioThread {
 	defer s.mu.RUnlock()
 	for _, th := range s.threads {
 		if th.ID == id {
-			return cloneStudioThread(th)
+			return cloneSwapThread(th)
 		}
 	}
 	return nil

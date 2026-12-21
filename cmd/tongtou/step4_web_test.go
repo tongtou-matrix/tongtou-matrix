@@ -36,6 +36,8 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	app.listenAddr, app.listenOrigin = "127.0.0.1:17788", "http://127.0.0.1:17788"
+
 	// 1. Auth required on GET and POST
 	unauthGet := autonomousHTTPReq(app, http.MethodGet, "/api/autonomous?worktree="+url.QueryEscape(dirA), "", "")
 	if unauthGet.Code != http.StatusUnauthorized {
@@ -58,7 +60,14 @@ func TestAutonomousAPIAuthAndWorktreeIsolation(t *testing.T) {
 	if respA.Enabled || respA.WatchdogState != "watching" {
 		t.Fatalf("expected default watching state, got %+v", respA)
 	}
-	if respA.Guardrails.ClaudeKey != "1" || respA.Guardrails.CodexKey != "y+Enter" || respA.Guardrails.MaxRestarts != 2 {
+	var flags struct {
+		ScreenTextAutoApprove *bool `json:"screen_text_auto_approve"`
+	}
+	if err := json.Unmarshal(getA.Body.Bytes(), &flags); err != nil || flags.ScreenTextAutoApprove == nil || *flags.ScreenTextAutoApprove {
+		t.Fatalf("expected explicit screen_text_auto_approve=false, got %s", getA.Body.String())
+	}
+	if respA.Guardrails.ClaudeKey != "disabled (manual only)" ||
+		respA.Guardrails.CodexKey != "disabled (manual only)" || respA.Guardrails.MaxRestarts != 2 {
 		t.Fatalf("unexpected guardrails: %+v", respA.Guardrails)
 	}
 	if len(respA.Guardrails.DenySummary) < 6 {
@@ -169,13 +178,13 @@ func TestFormatConvergenceVerdictLabel(t *testing.T) {
 func TestQuickConsultUnvotedLabelAndLeadSystemPrompt(t *testing.T) {
 	// 1. roleSystemPrompt contains Two-Ledger + D1/D2/D3 discipline
 	zhPrompt := roleSystemPrompt("lead", "trio", "zh-CN")
-	for _, want := range []string{"/new", "/clear", "5h/周额度", "D1", "D2", "D3", "未表决"} {
+	for _, want := range []string{"整条线程重开用 `/new`", "单席软清屏用 `/clear`", "5h/周额度", "D1", "D2", "D3", "未表决"} {
 		if !strings.Contains(zhPrompt, want) {
 			t.Fatalf("zh lead prompt missing %q: %s", want, zhPrompt)
 		}
 	}
 	enPrompt := roleSystemPrompt("lead", "trio", "en")
-	for _, want := range []string{"/new", "/clear", "5h/weekly quota", "D1", "D2", "D3", "Unvoted"} {
+	for _, want := range []string{"`/new` to restart the entire thread", "`/clear` to reset one seat", "5h/weekly quota", "D1", "D2", "D3", "Unvoted"} {
 		if !strings.Contains(enPrompt, want) {
 			t.Fatalf("en lead prompt missing %q: %s", want, enPrompt)
 		}

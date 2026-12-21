@@ -24,7 +24,7 @@ type watchAuditEntry struct {
 	CLI        string    `json:"cli"`
 	PaneID     string    `json:"pane_id"`
 	FgPID      int       `json:"fg_pid,omitempty"`
-	Action     string    `json:"action"` // "auto_approve" | "auto_restart"
+	Action     string    `json:"action"`
 	Keys       []string  `json:"keys,omitempty"`
 	Reason     string    `json:"reason"`
 	PromptHash string    `json:"prompt_hash,omitempty"`
@@ -134,7 +134,7 @@ func saveWatchRestartCount(stateDirOverride, session, role string, count int) er
 	return writeAtomicFile(p, raw)
 }
 
-func loadApprovedPromptKeys(stateDirOverride, session string) map[string]bool {
+func loadBlockedPromptKeys(stateDirOverride, session string) map[string]bool {
 	out := map[string]bool{}
 	sdir, err := resolveStateDir(stateDirOverride)
 	if err != nil {
@@ -150,7 +150,7 @@ func loadApprovedPromptKeys(stateDirOverride, session string) map[string]bool {
 			continue
 		}
 		var ent watchAuditEntry
-		if json.Unmarshal([]byte(ln), &ent) != nil || ent.Action != "auto_approve" {
+		if json.Unmarshal([]byte(ln), &ent) != nil || ent.Action != blockedApprovalAction {
 			continue
 		}
 		if session != "" && ent.Session != session {
@@ -158,10 +158,6 @@ func loadApprovedPromptKeys(stateDirOverride, session string) map[string]bool {
 		}
 		if ent.DedupKey != "" {
 			out[ent.DedupKey] = true
-		}
-		if ent.Session != "" && ent.PaneID != "" && ent.PromptHash != "" {
-			out[fmt.Sprintf("%s|%s|%d|%s", ent.Session, ent.PaneID, ent.FgPID, ent.PromptHash)] = true
-			out[fmt.Sprintf("%s|%s|%s", ent.Session, ent.PaneID, ent.PromptHash)] = true
 		}
 	}
 	return out
@@ -234,21 +230,18 @@ const watchUsage = `usage: tongtou watch [--session SID] [--interval 10s] [--sta
 Zero-token pure-Go per-session watchdog for a 'tongtou trio' workspace:
   - Polls pane watermarks, foreground CLI processes, copy-mode (pane_in_mode), compacting context, and stall hashes
   - Emits deduplicated bus events (SEAT_NEEDS_USER, COMPACT_TIMEOUT_ALERT, STALL_ALERT, SEAT_EXITED); never auto-Esc
-  - With --autonomous (or saved per-worktree opt-in), safely single-approves read-only/local-test Claude/Codex prompts
-    with fail-closed audit logging (~/.tongtou/watch-audit.jsonl) and caps bare-shell auto-restarts at 2 per seat.`
+  - Screen text never authorizes a command or approval key. Confirm prompts manually.
+  - With --autonomous or saved opt-in, restart an owned bare shell at most twice per seat.`
 
 func resolveWatchAutonomous(stateDirOverride, worktree string, explicitAuto, explicitNoAuto bool) bool {
-	if explicitNoAuto {
+	pref, found, disabled, err := autonomousPreference(stateDirOverride, worktree)
+	if err != nil {
 		return false
 	}
-	if explicitAuto {
-		return true
+	if pref.LegacyDowngraded {
+		fmt.Fprintln(os.Stderr, pref.MigrationNotice)
 	}
-	if strings.TrimSpace(worktree) == "" {
-		return false
-	}
-	pref, ok, err := loadAutonomousPrefWithState(stateDirOverride, worktree)
-	return err == nil && ok && pref.Enabled
+	return !explicitNoAuto && !disabled && (pref.Enabled || (!found && explicitAuto))
 }
 
 func runWatch(args []string) error {
@@ -263,7 +256,7 @@ func runWatch(args []string) error {
 	interval := fs.Duration("interval", 10*time.Second, "poll interval (min 2s)")
 	stallTimeout := fs.Duration("stall-timeout", 8*time.Minute, "busy stall alert timeout")
 	compactTimeout := fs.Duration("compact-timeout", 15*time.Minute, "compacting context alert timeout")
-	autonomous := fs.Bool("autonomous", false, "enable guarded single-approval and max-2 bare-shell restart")
+	autonomous := fs.Bool("autonomous", false, "allow up to two owned bare-shell restarts per seat")
 	noAutonomous := fs.Bool("no-autonomous", false, "disable autonomous mode even if saved for this worktree")
 	once := fs.Bool("once", false, "run a single watchdog tick and exit")
 	asJSON := fs.Bool("json", false, "emit JSON tick summaries")

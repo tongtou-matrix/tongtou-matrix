@@ -96,8 +96,8 @@ function outboundSection(request, signal) {
     if (text.value !== draft || selected !== provider) return;
     output.replaceChildren(
       el('p', 'drawer-lead', [
-        '脱敏文本已复制 → 网页内按 ⌘V 粘贴；如需深度调研，请在输入框下方点开 Deep Research。',
-        'Redacted text copied → press ⌘V / Ctrl+V in the web chat; enable Deep Research from the web toolbar if needed.'
+        '脱敏文本已复制 → 请确认已切至目标订阅账号，按 ⌘V 粘贴；如需深度调研，在网页输入框「工具 / 更多工具」中点开 Deep Research。',
+        'Redacted text copied → confirm your target subscription account, press ⌘V / Ctrl+V; for deep research, open Tools / More Tools -> Deep Research.'
       ]),
       link
     );
@@ -245,17 +245,17 @@ function frozenReview(data) {
   const eligible = (data.authorized_providers || []).length;
   const notice = eligible > 0
     ? el('p', 'brief-callout', [
-      `已就绪 ${eligible} 个无工具席位（${data.authorized_providers.join(', ')}）。点击「归档并自动盲审」将自动派发只读盲审，可能产生费用。`,
+      `已就绪 ${eligible} 个纯对话席位（${data.authorized_providers.join(', ')}）。点击「归档并自动盲审」将自动派发只读盲审，可能产生费用。`,
       `${eligible} tool-free seat(s) ready (${data.authorized_providers.join(', ')}). Auto Blind Review dispatches read-only calls; charges may apply.`
     ])
     : el('p', 'brief-callout', [
-      '当前阵容均为本地 CLI（带本机工具权限）。为防网页外部文本注入越权调用工具，自动盲审仅派发无工具席位（API Key / 国内 Coding 订阅 / 本地 Ollama）。推荐点「归档并载入主工作台」由您确认后交三席处理。',
+      '当前阵容均为本地 CLI（带本机工具权限）。为防网页外部文本注入越权调用工具，自动盲审仅派发给纯对话席位（API Key / 国内 Coding 订阅 / 本地 Ollama）。推荐点「归档并载入主工作台」由您确认后交三席处理。',
       'Current seats are local CLIs (with local tools). To block prompt-injection tool execution, Auto Blind Review only dispatches to tool-free seats (API / Coding Plan / Ollama). Use "Archive & Load to Workbench" to send to your 3-pane CLIs.'
     ]);
   return el('div', 'stack-xs',
     el('strong', '', ['已锁定的只读席位', 'Frozen read-only seats']),
     el('pre', 'brief-result', seats.join('\n') || '—'),
-    el('p', 'drawer-lead', ['已授权无工具提供商 ', 'Authorized tool-free providers '], data.authorized_providers?.join(', ') || t('无（当前为本地 CLI）', 'None (local CLIs active)')),
+    el('p', 'drawer-lead', ['已授权的纯对话席位提供商 ', 'Authorized tool-free providers '], data.authorized_providers?.join(', ') || t('无（当前为本地 CLI）', 'None (local CLIs active)')),
     el('strong', '', ['模型调用上限 ', 'Model call limit '], data.budget_cap),
     notice
   );
@@ -331,7 +331,7 @@ function inboundSection(request, refresh, signal, ctx) {
     const review = action(
       eligible > 0
         ? ['归档并自动盲审', 'Archive & Auto Blind Review']
-        : ['归档并自动盲审（需无工具席位）', 'Auto Blind Review (Needs Tool-Free Seat)'],
+        : ['归档并自动盲审（需纯对话席位）', 'Auto Blind Review (Needs Tool-Free Seat)'],
       () => commit('review', false),
       eligible > 0 ? 'btn-primary' : 'btn-ghost'
     );
@@ -350,7 +350,7 @@ function inboundSection(request, refresh, signal, ctx) {
       loadBtn.disabled = archive.disabled = review.disabled = preview.disabled = true;
       statusLine.hidden = false;
       statusLine.textContent = kind === 'review'
-        ? t('正在派发无工具席位盲审，请稍候…', 'Dispatching read-only blind review…')
+        ? t('正在派发给纯对话席位盲审，请稍候…', 'Dispatching read-only blind review…')
         : t('正在脱敏归档…', 'Archiving redacted brief…');
       let receipt;
       try {

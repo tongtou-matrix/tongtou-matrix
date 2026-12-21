@@ -309,7 +309,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 	mustAcceptFooters := []string{
 		"ctx 1k",
 		"● | ctx 11% | G5h 已用4.4% G周 已用78% | C5h 已用0% C周 已用65%",
-		"● | ctx 42% (108.0k/256k) | 收口线 300k · /usage查总额",
+		"● | ctx 36% (108.0k/300k) | 收口线 300k · /usage查总额",
 		"● │ ctx 未知 │ 清屏线 300k (/usage)",
 		"● | ctx 12% | Codex 5h 已用 12% · 周 45% | 3×建议/new",
 		"Grok 4.7 (medium) · always-approve",

@@ -57,25 +57,13 @@ func TestGuardrailDenyAndSafeAutoApproval(t *testing.T) {
 		}
 	}
 
-	// Safe Claude single-allow (read-only command, even when option 2 exists — NEVER returns "2").
-	claudeSafe := "Bash(git status)\nDo you want to proceed?\n1. Yes\n2. Yes, and don't ask again for git status\n3. No"
-	keys, _, ok := evaluateSafeAutoApproval("claude", claudeSafe)
-	if !ok || !reflect.DeepEqual(keys, []string{"1"}) {
-		t.Fatalf("expected claude safe approval ['1'], got ok=%v keys=%v", ok, keys)
-	}
-
-	// Safe Codex single-allow (NEVER returns "1", must return ["y", "Enter"]).
-	codexSafe := "Run command: go test ./cmd/tongtou\nYes, proceed (y)\nNo (n)"
-	keys, _, ok = evaluateSafeAutoApproval("codex", codexSafe)
-	if !ok || !reflect.DeepEqual(keys, []string{"y", "Enter"}) {
-		t.Fatalf("expected codex safe approval ['y','Enter'], got ok=%v keys=%v", ok, keys)
-	}
-
-	// Must reject: persistent allow without safe single-allow, compound shell ops, AGY/Grok, git commit, gofmt -w.
+	// Even formerly allow-listed prompts must never yield keys.
 	rejectCases := []struct {
 		cli    string
 		screen string
 	}{
+		{"codex", "Run command: go test ./cmd/tongtou\nYes, proceed (y)\nNo (n)"},
+		{"claude", "Bash(git status)\nDo you want to proceed?\n1. Yes\n2. Yes, and don't ask again"},
 		{"claude", "Bash(git status)\nDo you want to proceed?\n1. Yes, and don't ask again\n2. No"},
 		{"claude", "Bash(git status)\nAllow always?"},
 		{"claude", "Bash(git status)\n以后都允许"},
@@ -243,19 +231,19 @@ func TestWatchdogStateMachine(t *testing.T) {
 		t.Fatalf("expected 0 keys when audit write fails, got %v", sentKeys)
 	}
 
-	// 3. When audit succeeds, sends ["1"] once and deduplicates subsequent identical prompt ticks.
+	// 3. Retry failed audit, then deduplicate identical blocked prompts.
 	auditErr = nil
 	if _, err := wd.Tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(sentKeys) != 1 || sentKeys[0][len(sentKeys[0])-1] != "1" || auditCount != 1 {
-		t.Fatalf("expected 1 auto-approve key '1' with 1 audit record, got keys=%v audit=%d", sentKeys, auditCount)
+	if len(sentKeys) != 0 || auditCount != 1 {
+		t.Fatalf("expected no approval keys with 1 audit record, got keys=%v audit=%d", sentKeys, auditCount)
 	}
 	if _, err := wd.Tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(sentKeys) != 1 {
-		t.Fatalf("expected deduplicated at-most-once approval, got keys=%v", sentKeys)
+	if len(sentKeys) != 0 || auditCount != 1 {
+		t.Fatalf("expected deduplicated blocked approval, got keys=%v", sentKeys)
 	}
 
 	// 4. pane_in_mode=1 blocks keys & emits SEAT_NEEDS_USER.
@@ -265,7 +253,7 @@ func TestWatchdogStateMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Seats[0].State != watchStateNeedsUser || len(sentKeys) != 1 {
+	if res.Seats[0].State != watchStateNeedsUser || len(sentKeys) != 0 {
 		t.Fatalf("expected pane_in_mode=1 to block keys and report NEEDS_USER, got state=%s keys=%v", res.Seats[0].State, sentKeys)
 	}
 	paneInMode = "0"
@@ -288,7 +276,7 @@ func TestWatchdogStateMachine(t *testing.T) {
 	if !strings.Contains(lastEvt, "COMPACT_TIMEOUT_ALERT") || !strings.Contains(lastEvt, "do_not_auto_esc") {
 		t.Fatalf("expected COMPACT_TIMEOUT_ALERT with no-Esc note, got %q", lastEvt)
 	}
-	if len(sentKeys) != 1 {
+	if len(sentKeys) != 0 {
 		t.Fatalf("expected 0 Esc keys during compacting timeout, got keys=%v", sentKeys)
 	}
 

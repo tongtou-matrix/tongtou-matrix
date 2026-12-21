@@ -353,7 +353,7 @@ func backgroundCompactAGY(sessionIDs []string) {
 
 // closeSliceGovernance executes post-slice context hygiene once a step reaches verdict/seal (idle):
 // 1. Seals a self-contained Caliber-A sha256_16 handoff brief for the next step.
-// 2. Resets Deputy A, Deputy B, and 4th Blade sessions (/new equivalent) to prevent token snowballing.
+// 2. Resets Deputy A, Deputy B, and 4th Blade seat contexts (scrollback kept) to prevent token snowballing.
 // 3. Marks the current decomposed step done and advances ActiveStep.
 // 4. Compacts Lead context automatically if LeadPct >= 60% (or when forceCompactLead is requested).
 func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, forceCompactLead bool) threadLifecycle {
@@ -386,6 +386,7 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
 			thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
 			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
+			s.syncThreadClearSeqLocked(&thCopy)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 			resetRoles := []string{"deputy_a", "deputy_b", "blade"}
 			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
@@ -393,6 +394,7 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 				return *newDefaultLifecycle(), nil, 0, err
 			}
+			s.publishClearSeqLocked(&thCopy)
 			actualLC, actualIdx := s.committedCloseResultLocked(orig.ID, len(thCopy.Turns), lc)
 			backgroundCompactAGY(oldLeadSIDs)
 			return actualLC, resetRoles, actualIdx, nil
@@ -432,9 +434,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	}
 
 	// Reset only the targeted non-lead roles (participating seats on auto-converge, or all deputies when idle)
-	for _, role := range resetRoles {
-		resetRoleOnCloseLocked(target, lc, role)
-	}
+	resetClosedRolesLocked(target, lc, resetRoles)
 	lc.LastResetRoles = append([]string(nil), resetRoles...)
 	lc.LastResetTurnIdx = len(target.Turns)
 	if runID != "" {
@@ -461,7 +461,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	}
 
 	var oldLeadSIDs []string
-	eventMsg := fmt.Sprintf("slice #%d closed (sha256_16=%s): deputies reset (/new)", lc.SlicesClosed, sha16)
+	eventMsg := fmt.Sprintf("slice #%d closed (sha256_16=%s): deputy seat context reset (scrollback kept)", lc.SlicesClosed, sha16)
 	if lc.LeadPct >= leadAutoCompactThreshold || forceCompactLead {
 		var digest strings.Builder
 		digest.WriteString(fmt.Sprintf("Slices completed: %d. Latest sealed synthesis (sha256_16=%s):\n%s", lc.SlicesClosed, lc.LatestHandoffSHA16, truncateUTF8(lc.LatestHandoffBrief, 1600)))

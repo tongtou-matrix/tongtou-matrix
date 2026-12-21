@@ -299,18 +299,18 @@ func formatGrokQuotaLine(toks int, found, tmuxStyled bool) string {
 		}
 		return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=#94a3b8]300k #[fg=#64748b](/usage)"
 	}
-	pct := min(100, (toks*100)/256000)
+	pct := min(toks, deputyAbsoluteTokenLimit) * 100 / deputyAbsoluteTokenLimit
 	kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
-	warn300k := toks >= 300000
+	warn300k := toks >= deputyAbsoluteTokenLimit
 	if !tmuxStyled {
-		line := fmt.Sprintf("● | ctx %d%% (%s/256k) | 收口线 300k · /usage查总额", pct, kStr)
+		line := fmt.Sprintf("● | ctx %d%% (%s/300k) | 收口线 300k · /usage查总额", pct, kStr)
 		if warn300k {
 			line += " | 达300k建议清屏"
 		}
 		return line
 	}
 	col := tmuxPctColor(pct)
-	line := fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/256k) #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=%s]300k #[fg=#64748b](/usage)",
+	line := fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/300k) #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=%s]300k #[fg=#64748b](/usage)",
 		col, pct, kStr, col)
 	if warn300k {
 		line += " #[fg=#475569]│ #[fg=#f59e0b]达300k建议清屏"

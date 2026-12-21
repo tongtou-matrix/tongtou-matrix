@@ -161,6 +161,8 @@ func (s *studioState) commitConvergenceOutcome(
 		thCopy.CLISessions = maps.Clone(orig.CLISessions)
 		thCopy.ClearedTurnIdx = maps.Clone(orig.ClearedTurnIdx)
 		thCopy.ResetMarkers = cloneResetMarkers(orig.ResetMarkers)
+		thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
+		s.syncThreadClearSeqLocked(&thCopy)
 		thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 		thCopy.Turns = append([]threadTurn(nil), orig.Turns...)
 		found := false
@@ -198,6 +200,7 @@ func (s *studioState) commitConvergenceOutcome(
 		if err := s.saveThreadsCandidateLockedWithTarget(next, threadID, runID); err != nil {
 			return false, *newDefaultLifecycle(), err
 		}
+		s.publishClearSeqLocked(&thCopy)
 		if committed := s.findThreadLocked(threadID); committed != nil && committed.Lifecycle != nil {
 			lc = *cloneLifecycle(committed.Lifecycle)
 		}

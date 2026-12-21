@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -55,24 +52,6 @@ var (
 		{regexp.MustCompile(`(?i)(^|[^a-z0-9_])docker($|[^a-z0-9_])`), "container command docker"},
 		{regexp.MustCompile(`(?i)(^|[^a-z0-9_])kubectl($|[^a-z0-9_])`), "cluster command kubectl"},
 	}
-
-	compoundShellOps = []string{"&&", "||", ";", "|", ">", "$(", "`"}
-
-	alwaysAllowPhrases = []string{"don't ask again", "dont ask again", "allow always", "以后都允许"}
-
-	safeReadOnlyPrefixes = []string{
-		"git status",
-		"git diff",
-		"git log",
-		"go test",
-		"gofmt",
-		"ls",
-		"rg",
-		"grep",
-		"cat",
-		"head",
-		"tail",
-	}
 )
 
 // checkGuardrailDeny enforces the hard deny-list for destructive commands, git mutations,
@@ -92,170 +71,30 @@ func checkGuardrailDeny(text string) (bool, string) {
 	return false, ""
 }
 
-func containsAlwaysAllowPhrase(s string) bool {
-	low := strings.ToLower(s)
-	for _, p := range alwaysAllowPhrases {
-		if strings.Contains(low, p) {
-			return true
-		}
+// Screen contents can explain a denial, never supply approval keys.
+func evaluateSafeAutoApproval(_, screen string) ([]string, string, bool) {
+	if blocked, reason := checkGuardrailDeny(screen); blocked {
+		return nil, reason, false
 	}
-	return false
-}
-
-func containsCompoundShellOp(s string) bool {
-	for _, op := range compoundShellOps {
-		if strings.Contains(s, op) {
-			return true
-		}
-	}
-	return false
-}
-
-func stripCommandFraming(line string) string {
-	s, _ := unwrapBoxFrame(line)
-	s = strings.TrimSpace(s)
-	s = strings.TrimLeft(s, "•●◆▸▪$ ")
-	s = strings.TrimSpace(s)
-	for _, pfx := range []string{"Bash(", "bash(", "Command:", "command:", "Run command:", "run command:", "Run:", "run:", "cmd:"} {
-		if strings.HasPrefix(s, pfx) {
-			s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
-			if strings.HasSuffix(pfx, "(") && strings.HasSuffix(s, ")") {
-				s = strings.TrimSpace(strings.TrimSuffix(s, ")"))
-			}
-		}
-	}
-	return strings.TrimSpace(s)
-}
-
-func matchSafeReadOnlyCommand(cmd string) (string, bool) {
-	if cmd == "" || containsCompoundShellOp(cmd) {
-		return "", false
-	}
-	low := strings.ToLower(strings.TrimSpace(cmd))
-	for _, pfx := range safeReadOnlyPrefixes {
-		if low == pfx || strings.HasPrefix(low, pfx+" ") || strings.HasPrefix(low, pfx+"\t") {
-			if pfx == "gofmt" {
-				// Reject in-place write flag (-w).
-				for _, tok := range strings.Fields(low)[1:] {
-					if tok == "-w" || (strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'w')) {
-						return "", false
-					}
-				}
-			}
-			return pfx, true
-		}
-	}
-	return "", false
-}
-
-// evaluateSafeAutoApproval decides whether a confirmation prompt can be safely approved
-// once under --autonomous mode. Never approves destructive/sensitive prompts, never picks
-// option "2" or "always allow", never allows compound shell operators, and only supports
-// strict Claude and Codex single-allow framing.
-func evaluateSafeAutoApproval(cli, fullScreen string) (keySeq []string, reason string, ok bool) {
-	clean := normalizeScreenText(fullScreen)
-	if blocked, denyReason := checkGuardrailDeny(clean); blocked {
-		return nil, "guardrail denied: " + denyReason, false
-	}
-
-	cli = strings.ToLower(strings.TrimSpace(cli))
-	lines := strings.Split(clean, "\n")
-
-	var promptLineIdx = -1
-	var candidateKeys []string
-
-	switch cli {
-	case "claude":
-		hasProceed := false
-		hasSafeOne := false
-		for i, raw := range lines {
-			ln := strings.TrimSpace(raw)
-			low := strings.ToLower(ln)
-			if strings.Contains(low, "do you want to proceed?") {
-				hasProceed = true
-				if promptLineIdx < 0 {
-					promptLineIdx = i
-				}
-			}
-			if strings.Contains(low, "1. yes") {
-				if containsAlwaysAllowPhrase(low) {
-					return nil, "option 1 is persistent allow; refusing", false
-				}
-				hasSafeOne = true
-			}
-		}
-		if !hasProceed || !hasSafeOne {
-			if containsAlwaysAllowPhrase(clean) {
-				return nil, "persistent allow prompt without safe single-allow option", false
-			}
-			return nil, "claude confirmation framing not matched", false
-		}
-		candidateKeys = []string{"1"}
-
-	case "codex":
-		hasSafeY := false
-		for i, raw := range lines {
-			ln := strings.TrimSpace(raw)
-			low := strings.ToLower(ln)
-			if strings.Contains(low, "yes, proceed (y)") {
-				if containsAlwaysAllowPhrase(low) {
-					return nil, "codex option is persistent allow; refusing", false
-				}
-				hasSafeY = true
-				if promptLineIdx < 0 {
-					promptLineIdx = i
-				}
-			}
-		}
-		if !hasSafeY {
-			if containsAlwaysAllowPhrase(clean) {
-				return nil, "persistent allow prompt without safe single-allow option", false
-			}
-			return nil, "codex confirmation framing not matched", false
-		}
-		candidateKeys = []string{"y", "Enter"}
-
-	default:
-		return nil, "auto-approval disabled for CLI " + cli, false
-	}
-
-	// Inspect command lines preceding the confirmation prompt.
-	scanEnd := promptLineIdx
-	if scanEnd <= 0 {
-		scanEnd = len(lines)
-	}
-	scanStart := max(0, scanEnd-20)
-	matchedCmd := ""
-	for i := scanStart; i < scanEnd; i++ {
-		cand := stripCommandFraming(lines[i])
-		if cand == "" || isHorizontalSeparatorLine(cand) {
-			continue
-		}
-		if containsCompoundShellOp(cand) {
-			return nil, "compound shell operator blocked in command", false
-		}
-		if m, mok := matchSafeReadOnlyCommand(cand); mok {
-			matchedCmd = m
-		}
-	}
-	if matchedCmd == "" {
-		return nil, "no whitelisted read-only/local-test command detected", false
-	}
-	return candidateKeys, "safe single-allow (" + cli + "): " + matchedCmd, true
+	return nil, manualApprovalDetail, false
 }
 
 // Per-Worktree Autonomous Preference Store (~/.tongtou/autonomous.json)
 
 type autonomousPrefEntry struct {
-	Enabled   bool      `json:"enabled"`
-	Worktree  string    `json:"worktree"`
-	AckNote   string    `json:"ack_note,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	LegacyDowngraded bool      `json:"legacy_downgraded,omitempty"`
+	MigrationNotice  string    `json:"migration_notice,omitempty"`
+	Enabled          bool      `json:"enabled"`
+	Worktree         string    `json:"worktree"`
+	AckNote          string    `json:"ack_note,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type autonomousPrefStore struct {
-	Version   int                            `json:"version"`
-	Worktrees map[string]autonomousPrefEntry `json:"worktrees"`
+	StopGeneration     uint64                         `json:"stop_generation,omitempty"`
+	PrivilegedDisabled bool                           `json:"privileged_disabled,omitempty"`
+	Version            int                            `json:"version"`
+	Worktrees          map[string]autonomousPrefEntry `json:"worktrees"`
 }
 
 func canonicalWorktreeKey(worktree string) (string, error) {
@@ -281,52 +120,13 @@ func autonomousPrefPath(stateDirOverride string) (string, error) {
 	return filepath.Join(sdir, "autonomous.json"), nil
 }
 
-func readAutonomousPrefStore(p string) (autonomousPrefStore, error) {
-	store := autonomousPrefStore{Version: 1, Worktrees: map[string]autonomousPrefEntry{}}
-	raw, err := os.ReadFile(p)
-	if os.IsNotExist(err) {
-		return store, nil
-	}
-	if err != nil {
-		return store, err
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return store, nil
-	}
-	if err := json.Unmarshal(raw, &store); err != nil {
-		return autonomousPrefStore{Version: 1, Worktrees: map[string]autonomousPrefEntry{}}, err
-	}
-	if store.Worktrees == nil {
-		store.Worktrees = map[string]autonomousPrefEntry{}
-	}
-	if store.Version == 0 {
-		store.Version = 1
-	}
-	return store, nil
-}
-
 func loadAutonomousPref(worktree string) (autonomousPrefEntry, bool, error) {
 	return loadAutonomousPrefWithState("", worktree)
 }
 
 func loadAutonomousPrefWithState(stateDirOverride, worktree string) (autonomousPrefEntry, bool, error) {
-	key, err := canonicalWorktreeKey(worktree)
-	if err != nil {
-		return autonomousPrefEntry{}, false, err
-	}
-	p, err := autonomousPrefPath(stateDirOverride)
-	if err != nil {
-		return autonomousPrefEntry{}, false, err
-	}
-	store, err := readAutonomousPrefStore(p)
-	if err != nil {
-		return autonomousPrefEntry{}, false, err
-	}
-	ent, ok := store.Worktrees[key]
-	if !ok {
-		return autonomousPrefEntry{Enabled: false, Worktree: key}, false, nil
-	}
-	return ent, true, nil
+	ent, found, _, err := autonomousPreference(stateDirOverride, worktree)
+	return ent, found, err
 }
 
 func saveAutonomousPref(worktree string, enabled bool, ackNote string) (autonomousPrefEntry, error) {
@@ -334,39 +134,23 @@ func saveAutonomousPref(worktree string, enabled bool, ackNote string) (autonomo
 }
 
 func saveAutonomousPrefWithState(stateDirOverride, worktree string, enabled bool, ackNote string) (autonomousPrefEntry, error) {
+	if enabled && isPrivilegedDisabledEnv() {
+		return autonomousPrefEntry{}, errPrivilegedDisabled
+	}
 	key, err := canonicalWorktreeKey(worktree)
 	if err != nil {
 		return autonomousPrefEntry{}, err
 	}
-	p, err := autonomousPrefPath(stateDirOverride)
+	store, err := updateAutonomousPrefs(stateDirOverride, func(store *autonomousPrefStore) {
+		if enabled {
+			store.PrivilegedDisabled = false
+		}
+		store.Worktrees[key] = autonomousPrefEntry{
+			Enabled: enabled, Worktree: key, AckNote: strings.TrimSpace(ackNote), UpdatedAt: time.Now().UTC(),
+		}
+	})
 	if err != nil {
 		return autonomousPrefEntry{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return autonomousPrefEntry{}, err
-	}
-	unlock, lerr := acquireFileLock(filepath.Join(filepath.Dir(p), "autonomous.lock"), 5*time.Second)
-	if lerr != nil {
-		return autonomousPrefEntry{}, fmt.Errorf("lock autonomous prefs: %w", lerr)
-	}
-	defer unlock()
-	store, err := readAutonomousPrefStore(p)
-	if err != nil {
-		store = autonomousPrefStore{Version: 1, Worktrees: map[string]autonomousPrefEntry{}}
-	}
-	ent := autonomousPrefEntry{
-		Enabled:   enabled,
-		Worktree:  key,
-		AckNote:   strings.TrimSpace(ackNote),
-		UpdatedAt: time.Now().UTC(),
-	}
-	store.Worktrees[key] = ent
-	raw, err := json.MarshalIndent(store, "", "  ")
-	if err != nil {
-		return autonomousPrefEntry{}, err
-	}
-	if err := writeAtomicFile(p, raw); err != nil {
-		return autonomousPrefEntry{}, err
-	}
-	return ent, nil
+	return store.Worktrees[key], nil
 }

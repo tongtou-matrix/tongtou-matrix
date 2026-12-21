@@ -15,11 +15,16 @@ type autonomousGuardrailsView struct {
 }
 
 type autonomousStatusResponse struct {
-	Enabled       bool                     `json:"enabled"`
-	Worktree      string                   `json:"worktree"`
-	UpdatedAt     string                   `json:"updated_at"`
-	WatchdogState string                   `json:"watchdog_state"`
-	Guardrails    autonomousGuardrailsView `json:"guardrails"`
+	ScreenTextAutoApprove bool                     `json:"screen_text_auto_approve"`
+	PrivilegedDisabled    bool                     `json:"privileged_disabled"`
+	PrivilegedDisabledEnv bool                     `json:"privileged_disabled_env"`
+	LegacyDowngraded      bool                     `json:"legacy_downgraded"`
+	MigrationNotice       string                   `json:"migration_notice"`
+	Enabled               bool                     `json:"enabled"`
+	Worktree              string                   `json:"worktree"`
+	UpdatedAt             string                   `json:"updated_at"`
+	WatchdogState         string                   `json:"watchdog_state"`
+	Guardrails            autonomousGuardrailsView `json:"guardrails"`
 }
 
 type autonomousUpdateRequest struct {
@@ -41,14 +46,16 @@ func defaultAutonomousGuardrails() autonomousGuardrailsView {
 	deny := make([]string, len(defaultAutonomousDenySummary))
 	copy(deny, defaultAutonomousDenySummary)
 	return autonomousGuardrailsView{
-		ClaudeKey:   "1",
-		CodexKey:    "y+Enter",
-		MaxRestarts: 2,
+		ClaudeKey:   "disabled (manual only)",
+		CodexKey:    "disabled (manual only)",
+		MaxRestarts: watchMaxAutoRestarts,
 		DenySummary: deny,
 	}
 }
 
 func (a *webApp) registerAutonomous(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/autonomous/kill-all", a.serveKillAll)
+	mux.HandleFunc("POST /api/v1/autonomous/kill-all", a.serveKillAll)
 	mux.HandleFunc("GET /api/autonomous", a.serveGetAutonomous)
 	mux.HandleFunc("POST /api/autonomous", a.servePostAutonomous)
 	mux.HandleFunc("GET /api/v1/autonomous", a.serveGetAutonomous)
@@ -73,7 +80,7 @@ func (a *webApp) resolveAutonomousWorktree(raw string) (string, error) {
 	return canonicalWorktreeKey(wt)
 }
 
-func buildAutonomousResponse(ent autonomousPrefEntry) autonomousStatusResponse {
+func buildAutonomousResponse(ent autonomousPrefEntry, disabled bool) autonomousStatusResponse {
 	state := "watching"
 	if ent.Enabled {
 		state = "autonomous"
@@ -83,11 +90,16 @@ func buildAutonomousResponse(ent autonomousPrefEntry) autonomousStatusResponse {
 		updatedAt = ent.UpdatedAt.UTC().Format(time.RFC3339)
 	}
 	return autonomousStatusResponse{
-		Enabled:       ent.Enabled,
-		Worktree:      ent.Worktree,
-		UpdatedAt:     updatedAt,
-		WatchdogState: state,
-		Guardrails:    defaultAutonomousGuardrails(),
+		Enabled:               ent.Enabled,
+		ScreenTextAutoApprove: false,
+		PrivilegedDisabled:    disabled,
+		PrivilegedDisabledEnv: isPrivilegedDisabledEnv(),
+		LegacyDowngraded:      ent.LegacyDowngraded,
+		MigrationNotice:       ent.MigrationNotice,
+		Worktree:              ent.Worktree,
+		UpdatedAt:             updatedAt,
+		WatchdogState:         state,
+		Guardrails:            defaultAutonomousGuardrails(),
 	}
 }
 
@@ -104,17 +116,28 @@ func (a *webApp) serveGetAutonomous(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "worktree_required"})
 		return
 	}
-	ent, _, err := loadAutonomousPrefWithState(a.autonomousStateDir(), wt)
+	a.replyAutonomous(w, wt)
+}
+
+func (a *webApp) replyAutonomous(w http.ResponseWriter, wt string) {
+	ent, _, disabled, err := autonomousPreference(a.autonomousStateDir(), wt)
 	if err != nil {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "load_failed"})
 		return
 	}
-	jsonReply(w, buildAutonomousResponse(ent))
+	jsonReply(w, buildAutonomousResponse(ent, disabled))
 }
 
 func (a *webApp) servePostAutonomous(w http.ResponseWriter, r *http.Request) {
 	var in autonomousUpdateRequest
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Enabled && !a.allowAutonomousWrite(w, r) {
+		return
+	}
+	if in.Enabled && isPrivilegedDisabledEnv() {
+		writeJSONStatus(w, http.StatusForbidden, map[string]string{"error": "privileged_disabled"})
 		return
 	}
 	wt, err := a.resolveAutonomousWorktree(in.Worktree)
@@ -130,10 +153,10 @@ func (a *webApp) servePostAutonomous(w http.ResponseWriter, r *http.Request) {
 	if in.Enabled {
 		ackNote = "web_ui_confirmed"
 	}
-	ent, err := saveAutonomousPrefWithState(a.autonomousStateDir(), wt, in.Enabled, ackNote)
+	_, err = saveAutonomousPrefWithState(a.autonomousStateDir(), wt, in.Enabled, ackNote)
 	if err != nil {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "save_failed"})
 		return
 	}
-	jsonReply(w, buildAutonomousResponse(ent))
+	a.replyAutonomous(w, wt)
 }

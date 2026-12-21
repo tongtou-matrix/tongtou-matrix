@@ -26,8 +26,8 @@ export function createLifecycleController({
     decomposeBtn,
     'title',
     [
-      '将复杂大任务自动拆分为 3–5 个顺序子步骤：每步收口自动重置两审席上下文(/new)，主写席达 60% 自动压缩',
-      'Auto-split large task into sequential steps with post-step deputy /new reset and 60% Lead compaction'
+      '将复杂大任务自动拆分为 3–5 个顺序子步骤：每步收口自动为各审席执行单席软清屏（保留滚屏），主写席达 60% 自动压缩',
+      'Split a large task into 3–5 steps. Each step ends with a deputy seat context reset (scrollback kept) and Lead compaction at 60%'
     ]
   );
 
@@ -74,8 +74,8 @@ export function createLifecycleController({
       closeStepBtn.type = 'button';
       closeStepBtn.disabled = closingStep;
       localize(closeStepBtn, 'title', [
-        '封印本步 sha256_16 交接单，重置两审席上下文(/new)，主写席达 60% 自动压缩并推进下一步',
-        'Seal sha256_16 handoff, reset deputy sessions (/new), compact Lead if >=60%, and advance step'
+        '封印本步 sha256_16 交接单，为各审席执行单席软清屏（保留滚屏），主写席达 60% 自动压缩并推进下一步',
+        'Seal the sha256_16 handoff, run a deputy seat context reset (scrollback kept), compact Lead at 60%, and advance'
       ]);
       closeStepBtn.onclick = () => closeCurrentStep(false);
       actions.append(runStepBtn, closeStepBtn);

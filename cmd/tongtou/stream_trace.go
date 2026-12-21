@@ -309,7 +309,7 @@ func filteredCLIEnv(cliName string) []string {
 		"qwen":   "DASHSCOPE_API_KEY",
 		"kimi":   "MOONSHOT_API_KEY",
 	}[cliName]
-	blocked := map[string]bool{}
+	blocked := map[string]bool{"AGY_CLI_AUTO_COMPACT_OVERRIDE": true}
 	for _, p := range allStudioHTTPPresets() {
 		if p.APIKeyEnv != "" && !strings.EqualFold(p.APIKeyEnv, allowedKey) {
 			blocked[strings.ToUpper(p.APIKeyEnv)] = true
@@ -327,7 +327,10 @@ func filteredCLIEnv(cliName string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "NO_COLOR=1", "TERM=dumb")
+	if strings.EqualFold(cliName, "agy") {
+		out = append(out, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%")
+	}
+	out = append(out, "NO_COLOR=1", "TERM=dumb")
 	if cliName == "grok" {
 		out = append(out, "GROK_LAYOUT_INNER=1")
 	}

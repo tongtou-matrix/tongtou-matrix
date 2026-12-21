@@ -269,6 +269,27 @@ func participatingDeputyRoles(seats []threadSeatTurn) []string {
 	return out
 }
 
+// Only a slice close advances epochs here. Manual /clear sets its own
+// epoch before calling resetRoleOnCloseLocked.
+func resetClosedRolesLocked(target *studioThread, lc *threadLifecycle, roles []string) {
+	if target.ClearSeq == nil {
+		target.ClearSeq = make(map[string]uint64)
+	}
+	for _, role := range roles {
+		target.ClearSeq[role]++
+		resetRoleOnCloseLocked(target, lc, role)
+	}
+}
+
+// seatClearSeq consults the in-memory cache first. Publish only after the
+// candidate has been saved, so a failed close leaves both views untouched.
+func (s *studioState) publishClearSeqLocked(th *studioThread) {
+	if s.threadClearSeq == nil {
+		s.threadClearSeq = make(map[string]map[string]uint64)
+	}
+	s.threadClearSeq[th.ID] = maps.Clone(th.ClearSeq)
+}
+
 func resetRoleOnCloseLocked(target *studioThread, lc *threadLifecycle, role string) {
 	clearRoleSessionsLocked(target, role)
 	if len(target.Turns) > 0 {

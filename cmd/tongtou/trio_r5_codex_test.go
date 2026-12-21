@@ -33,7 +33,7 @@ func TestCodexR5B01SeparatorBoundedInputRegion(t *testing.T) {
 	// Real structured quota/status footers below separator (or without prose) remain READY_IDLE.
 	idleScreens := []string{
 		"Codex\n›\n───\nctx 1k",
-		"Codex\n›\n───\n● | ctx 42% (108.0k/256k) | 收口线 300k · /usage查总额",
+		"Codex\n›\n───\n● | ctx 36% (108.0k/300k) | 收口线 300k · /usage查总额",
 		"Codex\n›\n───\n● │ ctx 未知 │ 清屏线 300k (/usage)",
 		"Codex\n›\n───\nShift+Tab:mode │ ? for shortcuts",
 	}

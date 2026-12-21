@@ -1,46 +1,18 @@
-(() => {
+(async () => {
+  const { api, notify, t } = await import('./api.js');
   const BTN_ID = 'autonomous-toggle-btn';
   const MODAL_ID = 'autonomous-confirm-modal';
   const TAB_WORKTREE_KEY = 'tongtou.tab_worktree';
   let reqSeq = 0;
-  const state = {
-    known: false,
-    enabled: false,
-    worktree: '',
-    guardrails: {
-      claude_key: '1',
-      codex_key: 'y+Enter',
-      max_restarts: 2,
-      deny_summary: ['rm -rf', 'sudo', 'git push', 'git commit', 'trust folder', 'login/billing']
-    },
-    busy: false
-  };
+  let busy = false;
+  let status;
+  const kill = document.createElement('button');
+  const banner = document.createElement('div');
 
-  const isZH = () => (document.documentElement.lang || '').toLowerCase().startsWith('zh');
-  const t = (zh, en) => (isZH() ? zh : en);
-
-  function readToken() {
-    try {
-      const saved = sessionStorage.getItem('tongtou.capability');
-      if (/^[a-f0-9]{64}$/.test(saved || '')) return saved;
-    } catch { /* ignore */ }
-    const hashTok = new URLSearchParams(location.hash.slice(1)).get('token');
-    return /^[a-f0-9]{64}$/.test(hashTok || '') ? hashTok : '';
-  }
-
-  async function authedJSON(url, body) {
-    const tok = readToken();
-    if (!tok) throw new Error('missing_token');
-    const opts = { method: body !== undefined ? 'POST' : 'GET', credentials: 'same-origin', headers: { 'X-Tongtou-Token': tok } };
-    if (body !== undefined) {
-      opts.headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body);
-    }
-    const resp = await fetch(url, opts);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    return data;
-  }
+  const scope = () => t(
+    '屏幕文本绝不自动批准写盘/命令，仅限观察、告警与自有空壳进程有限重启（最多 2 次）。',
+    'Screen text never authorizes writes or commands. Only monitoring, alerts and up to two restarts of our own idle shell are allowed.'
+  );
 
   function readActiveTabWorktree() {
     const inp = document.querySelector('#worktree-input, [data-worktree-input]');
@@ -55,53 +27,61 @@
   async function resolveWorktree() {
     const active = readActiveTabWorktree();
     try {
-      const ws = await authedJSON('/api/v1/workspace' + (active ? '?worktree=' + encodeURIComponent(active) : ''));
+      const ws = await api('/workspace' + (active ? '?worktree=' + encodeURIComponent(active) : ''));
       if (ws && typeof ws.path === 'string' && ws.path) return ws.path;
     } catch { /* fallback to active tab worktree */ }
-    return active || state.worktree || '';
+    return active;
   }
 
   function renderButton() {
+    kill.disabled = busy;
+    kill.textContent = t('一键关闭全部特权', 'Disable All Privileges');
+    kill.title = t('立即停用所有工作区的特权', 'Disable privileges for all worktrees immediately');
+
+    banner.hidden = !(status?.legacy_downgraded || status?.migration_notice);
+    banner.textContent = banner.hidden ? '' : status.migration_notice || t(
+      '升级后已关闭旧版自动审批。如需有限重启，请重新确认开启。',
+      'Legacy automatic approval is now off. Confirm again to enable bounded restarts.'
+    );
+
     const btn = document.getElementById(BTN_ID);
     if (!btn) return;
-    btn.disabled = state.busy;
-    btn.classList.toggle('is-on', state.known && state.enabled);
-    btn.classList.toggle('is-unknown', !state.known);
+    const enabled = Boolean(status?.enabled && !status.privileged_disabled);
+    btn.disabled = busy || Boolean(status?.privileged_disabled_env);
+    btn.classList.toggle('is-on', enabled);
+    btn.classList.toggle('is-unknown', !status);
+    btn.setAttribute('aria-pressed', String(enabled));
     const dot = document.createElement('span');
     dot.className = 'auto-dot';
     dot.setAttribute('aria-hidden', 'true');
-    if (!state.known) {
+    if (!status) {
       btn.replaceChildren(dot, t('未知', 'Unknown'));
-      btn.title = t('尚未连接到本地守望服务', 'Disconnected from local watchdog service');
-      btn.setAttribute('aria-pressed', 'false');
+      btn.title = t('点击刷新守望状态', 'Click to refresh watchdog status');
       return;
     }
-    if (state.enabled) {
-      btn.replaceChildren(dot, t('自主: 开', 'Auto: On'));
-      btn.title = t(`仅绑定当前目录（${state.worktree}）；点击立即撤回自主模式`, `Scoped to current worktree (${state.worktree}); click to revoke immediately`);
-      btn.setAttribute('aria-pressed', 'true');
-      return;
-    }
-    btn.replaceChildren(dot, t('自主: 关', 'Auto: Off'));
-    btn.title = t(`当前为只读守望模式（${state.worktree || '当前工作区'}）；点击确认后开启受控自主模式`, `Read-only watching mode (${state.worktree || 'current worktree'}); click to opt in with guardrails`);
-    btn.setAttribute('aria-pressed', 'false');
+    const label = status.privileged_disabled
+      ? t('特权已停', 'Privileges Off')
+      : enabled ? t('自主: 开', 'Auto: On') : t('自主: 关', 'Auto: Off');
+    btn.replaceChildren(dot, label);
+    const action = status.privileged_disabled_env
+      ? t('环境变量已禁用全部特权', 'Privileges disabled by environment')
+      : enabled ? t('点击撤回有限重启权限', 'Click to revoke bounded restarts')
+                : t('点击确认开启有限重启', 'Click to opt into bounded restarts');
+    btn.title = `${action} (${status.worktree})\n${scope()}`;
   }
 
   async function refreshState() {
+    if (busy) return; // Each write refreshes the active tab when done.
     const seq = ++reqSeq;
     try {
       const wt = await resolveWorktree();
       if (seq !== reqSeq) return;
-      const data = await authedJSON('/api/autonomous' + (wt ? '?worktree=' + encodeURIComponent(wt) : ''));
+      const data = await api('/autonomous' + (wt ? '?worktree=' + encodeURIComponent(wt) : ''));
       if (seq !== reqSeq) return;
-      state.known = true;
-      state.enabled = Boolean(data.enabled);
-      state.worktree = data.worktree || wt || '';
-      if (data.guardrails) state.guardrails = data.guardrails;
+      status = data;
     } catch {
       if (seq !== reqSeq) return;
-      state.known = false;
-      state.enabled = false;
+      status = undefined;
     }
     renderButton();
   }
@@ -111,34 +91,38 @@
     if (existing) existing.remove();
   };
 
-  async function submitToggle(enabled, confirmed) {
+  async function updatePrivileges(change) {
+    if (busy) return;
+    closeConfirmModal();
     const seq = ++reqSeq;
-    state.busy = true;
+    busy = true;
     renderButton();
     try {
-      const wt = await resolveWorktree();
-      const data = await authedJSON('/api/autonomous', { worktree: wt, enabled, confirmed });
-      if (seq !== reqSeq) return;
-      state.known = true;
-      state.enabled = Boolean(data.enabled);
-      state.worktree = data.worktree || wt;
-      if (data.guardrails) state.guardrails = data.guardrails;
-    } catch {
-      if (seq !== reqSeq) return;
-      state.known = false;
-    } finally {
-      if (seq === reqSeq) {
-        state.busy = false;
-        renderButton();
+      if (change) {
+        const data = await api('/autonomous', change);
+        if (seq === reqSeq) status = data;
+      } else {
+        notify(['正在关闭所有工作区的特权…', 'Disabling privileges for all worktrees…']);
+        // POST /api/v1/autonomous/kill-all is global, independent of the active tab.
+        const data = await api('/autonomous/kill-all', {});
+        if (!data.privileged_disabled || data.enabled) throw Error('kill_all_unconfirmed');
+        if (status) status = { ...status, enabled: false, privileged_disabled: true };
+        notify(['已关闭所有工作区的全部特权。', 'All privileges disabled for every worktree.']);
       }
+    } catch {
+      status = undefined;
+      notify(change ? ['更改特权失败。', 'Failed to change privileges.']
+                    : ['未能确认全部特权已关闭，请重试。', 'Could not confirm shutdown. Retry.'], true);
+    } finally {
+      busy = false;
+      renderButton();
+      await refreshState();
     }
   }
 
-  async function openConfirmModal() {
+  function openConfirmModal() {
     closeConfirmModal();
-    const g = state.guardrails;
-    const deny = (g.deny_summary || []).join(', ');
-    const wt = (await resolveWorktree()) || state.worktree || t('当前工作区', 'current worktree');
+    const wt = status.worktree;
     const backdrop = document.createElement('div');
     backdrop.id = MODAL_ID;
     backdrop.className = 'auto-modal-backdrop';
@@ -153,11 +137,10 @@
     const list = document.createElement('ul');
     list.className = 'auto-modal-list';
     const items = [
-      t(`绑定范围：仅对当前工作区生效（${wt}）`, `Scope: bound strictly to current worktree (${wt})`),
-      t(`放行策略：AGY / Grok 走工作区受控模式；本地只读与单测单次确认按对应 CLI 快捷键自动放行（Codex ${g.codex_key}、Claude ${g.claude_key}），严禁永久授权`,
-        `Approval policy: AGY / Grok run workspace-scoped; safe local read/test single-prompts auto-approve per CLI (Codex ${g.codex_key}, Claude ${g.claude_key}), never "2"/always`),
-      t(`硬拒绝黑名单：${deny}`, `Hard deny-list: ${deny}`),
-      t(`崩溃自愈上限：最多重启 ${g.max_restarts} 次，超限转人工`, `Max crash restarts: ${g.max_restarts}, then escalate to human`)
+      t(`仅对当前工作区生效（${wt}）`, `Current worktree only (${wt})`),
+      scope(),
+      t('如已关闭全部特权，确认开启将解除全局停用。其他工作区仍保持关闭。',
+        'Confirming lifts the global stop. Other worktrees disabled by the stop remain off.')
     ];
     for (const line of items) {
       const li = document.createElement('li');
@@ -177,10 +160,7 @@
     okBtn.type = 'button';
     okBtn.className = 'pill-btn auto-modal-confirm';
     okBtn.textContent = t('确认开启自主模式', 'Confirm & Enable');
-    okBtn.onclick = async () => {
-      closeConfirmModal();
-      await submitToggle(true, true);
-    };
+    okBtn.onclick = () => updatePrivileges({ worktree: wt, enabled: true, confirmed: true });
 
     actions.append(cancelBtn, okBtn);
     box.append(title, list, actions);
@@ -197,23 +177,38 @@
     btn.type = 'button';
     btn.className = 'pill-btn auto-pill';
     btn.addEventListener('click', () => {
-      if (state.busy) return;
-      if (!state.known) return refreshState();
-      if (state.enabled) submitToggle(false, false);
+      if (busy) return;
+      if (!status?.worktree) return refreshState();
+      if (status.enabled) updatePrivileges({ worktree: status.worktree, enabled: false, confirmed: false });
       else openConfirmModal();
     });
-    right.prepend(btn);
+    right.prepend(btn, kill);
     renderButton();
   }
 
   function boot() {
+    kill.type = 'button';
+    kill.id = 'autonomous-kill-all';
+    kill.className = 'pill-btn';
+    kill.onclick = () => updatePrivileges();
+    banner.className = 'brief-callout';
+    banner.setAttribute('role', 'status');
+    banner.hidden = true;
+    document.getElementById('toolbar')?.after(banner);
     ensureButtonMounted();
     const toolbar = document.getElementById('toolbar');
     if (toolbar) new MutationObserver(ensureButtonMounted).observe(toolbar, { childList: true, subtree: true });
     new MutationObserver(renderButton).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshState(); });
-    window.addEventListener('tongtou:worktree-changed', () => refreshState());
-    window.addEventListener('storage', (e) => { if (!e.key || e.key === TAB_WORKTREE_KEY) refreshState(); });
+    function worktreeChanged() {
+      ++reqSeq;
+      closeConfirmModal();
+      status = undefined;
+      renderButton();
+      refreshState();
+    }
+    window.addEventListener('tongtou:worktree-changed', worktreeChanged);
+    window.addEventListener('storage', e => { if (!e.key || e.key === TAB_WORKTREE_KEY) worktreeChanged(); });
     setTimeout(refreshState, 120);
   }
 

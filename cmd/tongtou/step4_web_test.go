@@ -178,13 +178,13 @@ func TestFormatConvergenceVerdictLabel(t *testing.T) {
 func TestQuickConsultUnvotedLabelAndLeadSystemPrompt(t *testing.T) {
 	// 1. roleSystemPrompt contains Two-Ledger + D1/D2/D3 discipline
 	zhPrompt := roleSystemPrompt("lead", "trio", "zh-CN")
-	for _, want := range []string{"整条线程重开用 `/new`", "单席软清屏用 `/clear`", "5h/周额度", "D1", "D2", "D3", "未表决"} {
+	for _, want := range []string{"一次成型", "5h/周额度", "D1", "D2", "D3", "未表决"} {
 		if !strings.Contains(zhPrompt, want) {
 			t.Fatalf("zh lead prompt missing %q: %s", want, zhPrompt)
 		}
 	}
 	enPrompt := roleSystemPrompt("lead", "trio", "en")
-	for _, want := range []string{"`/new` to restart the entire thread", "`/clear` to reset one seat", "5h/weekly quota", "D1", "D2", "D3", "Unvoted"} {
+	for _, want := range []string{"root cause", "5h/weekly quota", "D1", "D2", "D3", "Unvoted"} {
 		if !strings.Contains(enPrompt, want) {
 			t.Fatalf("en lead prompt missing %q: %s", want, enPrompt)
 		}

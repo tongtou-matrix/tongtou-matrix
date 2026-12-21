@@ -48,6 +48,10 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
+	MeshLine   string
+	PeerChild  bool
+	rootBridge *peerBridgeSession
+	writeLease *peerBridgeSession
 	ThreadID   string
 	Role       string
 	Route      string
@@ -99,40 +103,34 @@ func roleSystemPrompt(role, mode, locale string) string {
 		base := "【运行环境与原生输出准则】你在 Tongtou Matrix 工作台分屏中运行（非 tmux 终端，请勿执行 tty/tmux/osascript；项目根目录即当前目录 `.`，取证请直接精读相对路径）。" +
 			"请保持官方客户端自然、严谨的工程表达风格，不要自称虚构头衔或套用刻板口号。" +
 			"坚持实事求是、反对盲从：对用户提议与同伴观点基于事实与代码证据评估，发现关键缺陷、矛盾或过度设计直言指出。"
+		base += "可写工作区须从根因一次成型，直接落盘完整可编译运行的原生源码。严禁省略、只给补丁片段，或把可自动完成的编码推给用户。"
 		if mode == "solo" {
 			return base
 		}
-		extra := ""
-		if role == "lead" {
-			extra = "\n【并行提速与 L1 斥候瘦身】跨仓/大文件排查优先派生轻模型只读斥候（`research`）并行取证并只回 `file:line` 摘要，禁止主窗串行通读几十个文件撑爆上下文；遇多席联合审查，快速锁定基线后**同轮并行**派生自己的只读斥候并调用 `tongtou peer --converge` 唤醒审席 A/B，三席同步并跑不要干等。\n" +
-				"【双账本成本纪律】区分单会话上下文水位与 5h/周额度两本账；空闲或收口后，单席软清屏用 `/clear`（保留滚屏），整条线程重开用 `/new`。\n" +
-				"【三档自然对话边界】D1 单席直答（日常问答免走总线）；D2 快速征询（`tongtou peer` 不带 `--converge`，回执标为「未表决」，严禁宣称达成共识）；D3 正式盲审定盘（`tongtou peer --converge`，经交叉质询与口径 A `sha256_16` 全票签批）。"
-		}
+		extra := "\n区分单会话上下文与 5h/周额度。D1 单席直答。D2 快速征询标为未表决，不可宣称共识。D3 正式独立盲审需交叉质询与口径 A 全票签批。仅使用当轮实际授权的能力。"
 		return base + "（当前分屏：" + roleShortZH(role) + " / " + role + "）\n" + singlePassReviewRuleZH + extra
 	}
 	base := "[Environment & Native Voice] Running inside a Tongtou Matrix workbench pane (not tmux; do not run tty/tmux/osascript; `.` is already the project root). " +
 		"Speak in your authentic, natural official CLI/model voice without artificial titles or roleplay templates. " +
 		"Never blindly flatter or rubber-stamp user or peer ideas; verify facts and point out flaws candidly."
+	base += " In a writable workspace, fix the root cause in one pass and save complete, buildable, runnable native source files. Never omit code, give diff fragments or push automated coding steps onto the user."
 	if mode == "solo" {
 		return base
 	}
-	extra := ""
-	if role == "lead" {
-		extra = "\n[Parallel Scouts & Fast Peer Dispatch] For multi-file or cross-repo audits, fan out lightweight read-only `research` subagents returning `file:line` summaries instead of serially reading dozens of files in the main context; for joint reviews, lock the baseline quickly and invoke your own `research` scout in parallel alongside `tongtou peer --converge` so all three seats work concurrently instead of idling.\n" +
-			"[Two-Ledger Cost Discipline] Separate per-session context level from 5h/weekly quota; when idle or after a slice, use `/clear` to reset one seat and keep scrollback. Use `/new` to restart the entire thread.\n" +
-			"[3-Tier Natural Speech Boundary] D1 solo direct reply (skip bus overhead); D2 quick consult (`tongtou peer` without `--converge`, explicitly labeled Unvoted and never claiming consensus); D3 formal blind review & convergence (`tongtou peer --converge`, cross-exam + Caliber-A `sha256_16` sign-off)."
-	}
+	extra := "\nTrack session context separately from the 5h/weekly quota. D1 direct answer. D2 quick consultation is Unvoted and cannot establish consensus. D3 independent review requires cross-examination and unanimous Caliber-A sign-off. Use only capabilities granted this turn."
 	return base + " (Current pane: " + role + ")\n" + singlePassReviewRuleEN + extra
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {
-	// When resuming an already-warm native CLI session, send only the fresh turn delta
-	// so the CLI hits 95%+ prompt cache instead of re-prefilling history & role preambles!
 	if spec.SessionID != "" {
-		if spec.Permission != "workspace" {
-			return "[Read-Only Turn] " + spec.Prompt
+		marker := "[Read-Only Turn]"
+		if spec.Permission == "workspace" {
+			marker = "[Workspace Writable]"
 		}
-		return "[Workspace Writable] " + spec.Prompt
+		if spec.MeshLine != "" {
+			return marker + "\n" + spec.MeshLine + "\n" + spec.Prompt
+		}
+		return marker + " " + spec.Prompt
 	}
 	var b strings.Builder
 	if spec.System != "" {
@@ -162,12 +160,26 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 		}
 		b.WriteString("\n")
 	}
+	if spec.MeshLine != "" {
+		b.WriteString("[Peer Mesh]\n" + spec.MeshLine + "\n")
+	}
 	b.WriteString("[Task]\n")
 	b.WriteString(spec.Prompt)
 	return b.String()
 }
 
 func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {
+	if spec.PeerChild {
+		spec.PeerTool = nil
+		spec.ExtraEnv = nil
+		spec.MeshLine = ""
+		if spec.writeLease == nil {
+			spec.Permission = "read_only"
+		}
+	}
+	if spec.ThreadID != "" && strings.HasPrefix(spec.Route, "cli:") {
+		a.studio.bindMeshSession(&spec)
+	}
 	if a.execSeatHook != nil {
 		return a.execSeatHook(ctx, spec, emit)
 	}
@@ -187,17 +199,6 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			}
 			if spec.Effort == "" {
 				spec.Effort = "medium"
-			}
-		}
-		if spec.ThreadID != "" {
-			if spec.SessionID == "" {
-				spec.SessionID = a.studio.getCLISessionForWorkDir(spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission)
-			}
-			if spec.OnSession == nil {
-				tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission
-				spec.OnSession = func(sid string) {
-					a.studio.setCLISessionForWorkDir(tid, wd, role, route, perm, sid)
-				}
 			}
 		}
 		return runStreamCLI(ctx, cliBin, spec, emit)

@@ -358,25 +358,29 @@ func TestAntiCrossWindowControlledSend(t *testing.T) {
 	setTestFGProcs(t, procEntry{PID: 4242, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"})
 	var calls [][]string
 	goodCaps := 0
+	var staged string
 	goodRunner := func(_ string, args ...string) (string, error) {
 		calls = append(calls, args)
+		if args[0] == "load-buffer" {
+			staged = readTrioPaste(t, args)
+		}
 		if len(args) > 0 && args[0] == "display-message" {
-			return "%1|4242|grok|tongtou-win-01|deputy_a", nil
+			return "%1|4242|grok|tongtou-win-01|deputy_a|" + sdir, nil
 		}
 		if len(args) > 0 && args[0] == "capture-pane" {
 			goodCaps++
 			if goodCaps == 1 {
 				return "Grok 4.7 (medium)\n> ", nil
 			}
-			return "Grok 4.7 (medium)\n> audit auth", nil
+			return "Grok 4.7 (medium)\n> " + staged, nil
 		}
 		return "", nil
 	}
 	if err := runTrioControlledSend(sdir, "", "deputy_a", "audit auth", goodRunner); err != nil {
 		t.Fatalf("expected clean controlled send, got %v", err)
 	}
-	if len(calls) != 6 || calls[2][1] != "-l" || calls[2][3] != "%1" || calls[3][0] != "display-message" || calls[5][2] != "%1" || calls[5][3] != "Enter" {
-		t.Fatalf("expected probe + pinned literal send + pre-Enter re-probe + pinned Enter, got %v", calls)
+	if len(calls) != 7 || calls[3][0] != "paste-buffer" || calls[3][6] != "%1" || calls[4][0] != "display-message" || calls[6][2] != "%1" || calls[6][3] != "Enter" {
+		t.Fatalf("expected probe + pinned paste + pre-Enter re-probe + pinned Enter, got %v", calls)
 	}
 }
 

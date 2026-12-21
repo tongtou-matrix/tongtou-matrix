@@ -134,7 +134,7 @@ func TestR3TrioProbePositivePromptAndForegroundB01(t *testing.T) {
 			if reset {
 				msg = ""
 			}
-			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, codex900)
+			err := replayTrioScreen(t, sdir, sid, "deputy_b", msg, reset, r, codex900)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || keys != 0 {
 				t.Fatalf("%s reset=%v: expected %s with 0 keys, got err=%v keys=%d", tc.name, reset, tc.wantErr, err, keys)
 			}
@@ -231,7 +231,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 		procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
 		procEntry{PID: 402, PPID: 1, Stat: "S+", Comm: "grok", Args: "grok"},
 	)
-	if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_a", "check auth", false, pidChangeRunner, b03Procs); err == nil || !strings.Contains(err.Error(), "ERR_PANE_INSTANCE_CHANGED") || sentEnter {
+	if err := replayTrioScreen(t, sdir, sid, "deputy_a", "check auth", false, pidChangeRunner, b03Procs); err == nil || !strings.Contains(err.Error(), "ERR_PANE_INSTANCE_CHANGED") || sentEnter {
 		t.Fatalf("PID 401->402 must abort with ERR_PANE_INSTANCE_CHANGED and 0 Enter; err=%v sentEnter=%v", err, sentEnter)
 	}
 
@@ -271,7 +271,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 			}
 			return "", nil
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, tc.role, tc.msg, tc.reset, r, mockFGProcList(procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: tc.cli, Args: tc.cli}))
+		err := replayTrioScreen(t, sdir, sid, tc.role, tc.msg, tc.reset, r, mockFGProcList(procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: tc.cli, Args: tc.cli}))
 		if err == nil || !strings.Contains(err.Error(), "ERR_DRAFT_OWNERSHIP_MISMATCH") || entered {
 			t.Fatalf("%s: expected ERR_DRAFT_OWNERSHIP_MISMATCH with 0 Enter, got err=%v entered=%v", tc.name, err, entered)
 		}
@@ -304,7 +304,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithDeps(sdir, sid, tc.role, tc.msg, false, r, mockFGProcList(procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: tc.cli, Args: tc.cli})); err != nil || enters != 1 {
+		if err := replayTrioScreen(t, sdir, sid, tc.role, tc.msg, false, r, mockFGProcList(procEntry{PID: 401, PPID: 1, Stat: "S+", Comm: tc.cli, Args: tc.cli})); err != nil || enters != 1 {
 			t.Fatalf("positive control %d failed: err=%v enters=%d", i, err, enters)
 		}
 	}

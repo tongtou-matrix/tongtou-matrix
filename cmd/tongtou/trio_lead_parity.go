@@ -79,7 +79,7 @@ func trioLeadLaunchArgs(plan trioPlan, subMap map[string]string, cliName string,
 		base = trioSeatContinueArgs(cliName)
 	}
 	task := strings.TrimSpace(initialPrompt)
-	if task == "" || (contMode && cliName == "agy") {
+	if task == "" {
 		return base, false
 	}
 	if !rawMode {
@@ -102,6 +102,9 @@ func prepareTrioLead(plan trioPlan, subMap map[string]string, rawMode, contMode 
 
 func tmuxTrioLeadCommand(plan trioPlan, subMap map[string]string, rawMode, contMode bool, initialPrompt string) (string, string) {
 	lead := plan.Panes[0]
+	if lead.RosterMode != "" && strings.TrimSpace(initialPrompt) == "" {
+		return lead.Command, ""
+	}
 	args, pending := prepareTrioLead(plan, subMap, rawMode, contMode, initialPrompt)
 	prefix := "env "
 	if lead.CLI == "agy" {
@@ -152,7 +155,7 @@ func startTmuxTrioBrief(plan trioPlan, stateDir, leadTarget, pending string, con
 }
 
 func reattachTrioLead(plan trioPlan, stateDir string, rawMode bool, initialPrompt string) error {
-	if strings.TrimSpace(initialPrompt) != "" && plan.Panes[0].CLI != "agy" {
+	if strings.TrimSpace(initialPrompt) != "" {
 		m, err := loadTrioManifestFromState(stateDir, plan.Session)
 		if err != nil {
 			return err
@@ -197,7 +200,7 @@ func deliverTrioLead(plan trioPlan, stateDir, target, pending string) error {
 	if sanitizeDispatchMessage(msg) != msg {
 		return fmt.Errorf("简报引用含受保护信息，请手动读取 %q", path)
 	}
-	if err := runTrioControlledSend(stateDir, plan.Session, "lead", msg, nil); err != nil {
+	if err := runTrioLauncherInitialSend(stateDir, plan.Session, "lead", msg); err != nil {
 		return fmt.Errorf("请核对左席 %q 的简报投递状态，文件 %q (%w)", target, path, err)
 	}
 	return nil

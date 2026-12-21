@@ -368,6 +368,10 @@ func TestV090ColdResumeAndControlledSend(t *testing.T) {
 	}
 	procs := mockFGProcList(procEntry{PID: 1234, Stat: "S+", Comm: "kimi", Args: "kimi"})
 	err = runTrioControlledSendWithDeps(dir, plan.Session, "lead", msg, false, runner, procs)
+	if err == nil || !strings.Contains(err.Error(), "ERR_CALLER_SEAT_UNKNOWN") || enters != 0 {
+		t.Fatal(err, enters)
+	}
+	err = sendTrioDispatch(dir, plan.Session, "lead", msg, false, trioSendDeps{runner: runner, lister: procs}, callerLauncher, nil)
 	if err != nil || enters != 1 || draft != msg {
 		t.Fatal(err, enters, draft)
 	}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestWebRejectsPublicBind(t *testing.T) {
@@ -118,19 +117,13 @@ func TestWebStaticAndEventStream(t *testing.T) {
 			t.Errorf("unexpected static entry %s: %d", path, got.Code)
 		}
 	}
-	server := httptest.NewServer(app.handler())
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/events", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/api/v1/events", nil)
 	req.Header.Set("Authorization", "Bearer "+app.token)
-	resp, err := server.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := httptest.NewRecorder()
+	app.handler().ServeHTTP(rec, req)
+	resp := rec.Result()
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("event status: %d", resp.StatusCode)

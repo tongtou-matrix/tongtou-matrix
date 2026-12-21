@@ -308,6 +308,7 @@ func TestDispatchIDIdempotentLedger(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	worktree := t.TempDir()
 	sid := "tt-dsp-ledger-01"
+	t.Setenv("TONGTOU_SEAT", "lead")
 	writeWatchTestManifest(t, stateDir, sid, worktree, "claude")
 
 	var keysSent []string
@@ -322,6 +323,10 @@ func TestDispatchIDIdempotentLedger(t *testing.T) {
 				return "❯ Type a message\n", nil
 			}
 			return "❯ " + staged + "\n", nil
+		}
+		if args[0] == "load-buffer" {
+			staged = readTrioPaste(t, args)
+			keysSent = append(keysSent, staged)
 		}
 		if len(args) > 0 && args[0] == "send-keys" {
 			keysSent = append(keysSent, strings.Join(args, " "))
@@ -380,6 +385,7 @@ func TestDispatchIDIdempotentLedger(t *testing.T) {
 
 	// Case 3: Post-Enter persistent bus failure -> marked pending_verify, still 0 duplicate Enter!
 	staged = ""
+	clearTrioFixtureState(t, stateDir, sid, "deputy_b")
 	enterCount = 0
 	var journalStatuses []string
 	err = runTrioControlledSendWithSendDeps(stateDir, sid, "deputy_b", "second task", false, trioSendDeps{

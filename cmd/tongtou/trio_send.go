@@ -264,6 +264,10 @@ func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message
 }
 
 func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, deps trioSendDeps) error {
+	return sendTrioDispatch(stateDirOverride, sessionArg, toRole, message, resetIdle, deps, callerPeerSeat, nil)
+}
+
+func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, deps trioSendDeps, caller callerKind, receipt *trioReplyCursor) error {
 	runner, lister := deps.runner, deps.lister
 	writeJournal := deps.writeJournal
 	if writeJournal == nil {
@@ -273,7 +277,7 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		return errors.New("ERR_CONFLICTING_FLAGS: --message and --reset-idle are mutually exclusive")
 	}
 	toRole = strings.ToLower(strings.TrimSpace(toRole))
-	if toRole != "deputy_a" && toRole != "deputy_b" && toRole != "lead" {
+	if !validTrioRole(toRole) {
 		return errors.New("--to must be deputy_a, deputy_b, or lead")
 	}
 	var cleanMsg string
@@ -285,6 +289,14 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		if strings.HasPrefix(cleanMsg, "/") || strings.HasPrefix(cleanMsg, "!") {
 			return errors.New("refusing leading '/' or '!' TUI command escape in cross-pane message")
 		}
+	}
+	fromSeat := strings.TrimSpace(os.Getenv("TONGTOU_SEAT"))
+	if caller == callerLauncher {
+		fromSeat = "lead"
+	} else if !validTrioRole(fromSeat) {
+		return errors.New("ERR_CALLER_SEAT_UNKNOWN: TONGTOU_SEAT must identify a managed seat")
+	} else if fromSeat == toRole {
+		return errors.New("ERR_SELF_DISPATCH: cannot dispatch to own seat")
 	}
 	envSID := strings.TrimSpace(os.Getenv("TONGTOU_BUS_SESSION"))
 	sessionArg = strings.TrimSpace(sessionArg)
@@ -302,7 +314,14 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		return errors.New("invalid trio session ID")
 	}
 
-	unlock, lerr := acquireTrioSendLock(stateDirOverride, sid, toRole)
+	if stateDirOverride != "" {
+		abs, err := resolveStateDir(stateDirOverride)
+		if err != nil {
+			return err
+		}
+		stateDirOverride = abs
+	}
+	unlock, lerr := lockTrioSeats(stateDirOverride, sid, fromSeat, toRole)
 	if lerr != nil {
 		return lerr
 	}
@@ -312,29 +331,29 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 	if err != nil {
 		return err
 	}
+	if manifest.Session != sid {
+		return errors.New("trio manifest session mismatch")
+	}
 	if _, rerr := recoverPendingDispatches(stateDirOverride, sid, deps.appendBus); rerr != nil {
 		return fmt.Errorf("ERR_DISPATCH_RECOVERY_FAILED: %w", rerr)
 	}
-	var targetTmux, targetCLI string
-	for _, p := range manifest.Panes {
-		if p.Role == toRole {
-			targetTmux = p.TmuxSession
-			targetCLI = p.CLI
-			break
+	if caller == callerPeerSeat {
+		if err := guardTrioCaller(stateDirOverride, manifest, fromSeat, deps); err != nil {
+			return err
 		}
 	}
+	target := trioTargetPane(manifest, toRole)
+	targetTmux, targetCLI := target.TmuxSession, target.CLI
 	if targetTmux == "" {
-		return fmt.Errorf("ERR_SEAT_NOT_WRAPPED: seat %q in session %q has no bound tmux sub-session", toRole, sid)
+		return fmt.Errorf("ERR_SEAT_NOT_WRAPPED: seat %q in session %q has no bound tmux sub-session; bus send only queues asynchronous mail and cannot wake an unwrapped TUI", toRole, sid)
 	}
-	tmuxBin := manifest.TmuxPath
-	if tmuxBin != "" && (!filepath.IsAbs(tmuxBin) || filepath.Base(tmuxBin) != "tmux") {
-		tmuxBin = ""
-	}
-	if tmuxBin == "" {
-		tmuxBin, _ = exec.LookPath("tmux")
-	}
+	tmuxBin := trioLeaseTmux(manifest)
 	if tmuxBin == "" && runner == nil {
 		return errors.New("tmux binary not available")
+	}
+	state, err := guardTrioTarget(stateDirOverride, manifest, target, deps)
+	if err != nil {
+		return err
 	}
 	execFn := runner
 	if execFn == nil {
@@ -351,11 +370,16 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 	pinnedPane, pinnedPID := probe.PaneID, probe.PanePID
 	dispatchID := generateDispatchID()
 
-	fromSeat := strings.TrimSpace(os.Getenv("TONGTOU_SEAT"))
-	if fromSeat == "" {
-		fromSeat = "lead"
+	if err := verifyDispatchWorktree(manifest, probe); err != nil {
+		return err
 	}
-
+	if err := state.bindTarget(stateDirOverride, manifest, target, probe); err != nil {
+		return err
+	}
+	assembledMsg := cleanMsg
+	if !resetIdle && caller == callerPeerSeat {
+		assembledMsg = state.assemble(stateDirOverride, fromSeat, dispatchID, cleanMsg)
+	}
 	verifyBeforeEnter := func(expectedInput string, exactCmd bool) error {
 		reprobe := probeTmuxSeatWithDeps(tmuxBin, pinnedPane, sid, toRole, targetCLI, runner, lister)
 		if reprobe.PaneID != pinnedPane || reprobe.PanePID != pinnedPID {
@@ -363,6 +387,9 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		}
 		if reprobe.Status != seatStatusHasDraft && reprobe.Status != seatStatusReadyIdle {
 			return fmt.Errorf("ERR_PRE_ENTER_ABORT: pane %s transitioned to %s (%s) before Enter; aborted without Enter", pinnedPane, reprobe.Status, reprobe.Detail)
+		}
+		if err := verifyDispatchWorktree(manifest, reprobe); err != nil {
+			return err
 		}
 		if !screenMatchesStagedInput(reprobe.ScreenText, expectedInput, exactCmd) {
 			return fmt.Errorf("ERR_DRAFT_OWNERSHIP_MISMATCH: pane %s prompt does not match staged input (status=%s); aborted without Enter", pinnedPane, reprobe.Status)
@@ -400,6 +427,11 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
 			return fmt.Errorf("tmux Enter send failed: %s", out)
 		}
+		state.ResetEpoch++
+		state.RosterDelivered = false
+		if err := state.save(); err != nil {
+			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: reset submitted (dispatch_id=%s): %w", dispatchID, err)
+		}
 		if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "handoff", "reset", fromSeat, fmt.Sprintf("[%s] reset-idle: %s", dispatchID, resetCmd)); err != nil {
 			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
 		}
@@ -407,7 +439,7 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		return nil
 	}
 
-	if strings.Contains(cleanMsg, "\n") || len(cleanMsg) > 180 {
+	if strings.Contains(assembledMsg, "\n") || len(assembledMsg) > 180 {
 		tmp, terr := os.CreateTemp("", "tongtou-send-*")
 		if terr != nil {
 			return fmt.Errorf("create paste temp file: %w", terr)
@@ -415,7 +447,7 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		tmpPath := tmp.Name()
 		defer os.Remove(tmpPath)
 		_ = tmp.Chmod(0o600)
-		if _, werr := tmp.WriteString(cleanMsg); werr != nil {
+		if _, werr := tmp.WriteString(assembledMsg); werr != nil {
 			_ = tmp.Close()
 			return fmt.Errorf("write paste temp file: %w", werr)
 		}
@@ -432,16 +464,31 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 		}
 		time.Sleep(200 * time.Millisecond)
 	} else {
-		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", cleanMsg); err != nil {
+		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", assembledMsg); err != nil {
 			return fmt.Errorf("tmux literal send failed: %s", out)
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	if err := verifyBeforeEnter(cleanMsg, false); err != nil {
+	if err := verifyBeforeEnter(assembledMsg, false); err != nil {
 		return err
 	}
+	if caller == callerPeerSeat {
+		if receipt != nil && receipt.wait {
+			if err := receipt.pin(stateDirOverride, sid, fromSeat, toRole, dispatchID); err != nil {
+				return err
+			}
+		}
+		if err := state.reserve(probe, dispatchID, fromSeat); err != nil {
+			return err
+		}
+	}
 	if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
-		return fmt.Errorf("tmux Enter send failed: %s", out)
+		return fmt.Errorf("tmux Enter delivery uncertain (dispatch_id=%s): %s: %w", dispatchID, out, err)
+	}
+	if caller == callerPeerSeat {
+		if err := state.activate(stateDirOverride, receipt != nil); err != nil {
+			return err
+		}
 	}
 	if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "brief", "brief", fromSeat, fmt.Sprintf("[%s] %s", dispatchID, cleanMsg)); err != nil {
 		return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)

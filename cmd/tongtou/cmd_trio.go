@@ -29,6 +29,7 @@ var (
 )
 
 type trioPanePlan struct {
+	trioRosterInfo
 	Role           string `json:"role"`
 	CLI            string `json:"cli"`
 	Provider       string `json:"provider"`
@@ -39,6 +40,7 @@ type trioPanePlan struct {
 }
 
 type trioPlan struct {
+	rosterStateDir    string
 	Session           string         `json:"session"`
 	Title             string         `json:"title,omitempty"`
 	Backend           string         `json:"backend"` // "iterm2" | "tmux"
@@ -198,8 +200,9 @@ func runTrio(args []string) error {
 	winTitle := fs.String("title", "", "custom terminal tab/window project title")
 	session := fs.String("session", "", "session name")
 	verifySID := fs.String("verify", "", "verify live readiness & division-of-labor of an active trio session")
+	watchID := fs.String("watch-lease", "", "reconcile an inbound dispatch")
 	sendMode := fs.Bool("send", false, "guarded cross-pane dispatch with anti-cross-window watermark verification")
-	sendTo := fs.String("to", "", "target role for --send (deputy_a or deputy_b)")
+	sendTo := fs.String("to", "", "target role for --send (lead, deputy_a or deputy_b)")
 	sendMsg := fs.String("message", "", "prompt text for --send")
 	resetIdle := fs.Bool("reset-idle", false, "safely reset an idle seat (/new or /clear) with READY_IDLE gate")
 	stateDir := fs.String("state-dir", "", "optional state dir override")
@@ -216,6 +219,12 @@ func runTrio(args []string) error {
 	explicitFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 	initialPrompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if explicitFlags["watch-lease"] {
+		if *watchID == "" || *sendMode || *resetIdle || *verifySID != "" || initialPrompt != "" || *dryRun {
+			return errors.New(trioUsage)
+		}
+		return watchTrioLease(*stateDir, *session, *sendTo, *watchID)
+	}
 	if *sendMode {
 		if initialPrompt != "" {
 			return errors.New(trioUsage)
@@ -229,13 +238,17 @@ func runTrio(args []string) error {
 		if *dryRun {
 			return errors.New("--dry-run cannot be combined with --send")
 		}
-		return runTrioControlledSendWithOpts(*stateDir, *session, *sendTo, *sendMsg, *resetIdle, nil)
+		return runExternalTrioSend(*stateDir, *session, *sendTo, *sendMsg, *resetIdle)
 	}
 	if strings.TrimSpace(*verifySID) != "" {
 		if initialPrompt != "" {
 			return errors.New(trioUsage)
 		}
 		return runTrioVerifyLiveWithState(*stateDir, strings.TrimSpace(*verifySID), *asJSON)
+	}
+	// A managed seat must never re-enter the launcher's hop-zero path.
+	if !*dryRun && initialPrompt != "" && (os.Getenv("TONGTOU_SEAT") != "" || os.Getenv("TONGTOU_BUS_SESSION") != "") {
+		return errors.New("ERR_NESTED_DISPATCH_FORBIDDEN: use peer --to for a managed seat")
 	}
 	if *pick && interactiveTerminal(os.Stdin) && interactiveTerminal(os.Stdout) {
 		if l, a, b, perr := interactivePickTrioSeats(*lead, *depA, *depB); perr == nil {
@@ -304,6 +317,18 @@ func runTrio(args []string) error {
 			return fmt.Errorf("persist autonomous preference: %w", err)
 		}
 	}
+	if plan.Backend != "tmux" || !reusedLive {
+		defer plan.removeUnpublishedRosters(*stateDir)
+		if err := plan.prepareRosters(*stateDir, *rawMode, initialPrompt); err != nil {
+			return err
+		}
+	}
+	if *stateDir != "" && plan.rosterStateDir == "" {
+		plan.rosterStateDir, err = resolveStateDir(*stateDir)
+		if err != nil {
+			return err
+		}
+	}
 	if plan.Backend == "iterm2" {
 		return launchITerm2NativeTrio(plan, *stateDir, *rawMode, contMode, reusedLive, initialPrompt)
 	}
@@ -350,7 +375,10 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 		{"status-right", rightFmt},
 	}
 	for _, kv := range opts {
-		_ = exec.Command(tmuxPath, "set-option", "-t", subSession, kv[0], kv[1]).Run()
+		if out, err := exec.Command(tmuxPath, "set-option", "-t", tmuxExactPaneTarget(subSession), kv[0], kv[1]).CombinedOutput(); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
+			_ = exec.Command(tmuxPath, "kill-session", "-t", "="+subSession).Run()
+			return fmt.Errorf("tmux %s watermark %s: %w (%s)", pane.Role, kv[0], err, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
 }
@@ -369,42 +397,45 @@ func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, con
 		return err
 	}
 
-	var createdSubs []string
-	var deferredSeats []trioDeferredSeat
-	subMap := map[string]string{}
-	cleanupCreated := func() {
-		for _, ss := range createdSubs {
-			_ = exec.Command(plan.TmuxPath, "kill-session", "-t", "="+ss).Run()
-		}
-	}
-	prepDeputy := func(subSess string, pane trioPanePlan) (string, error) {
-		attachCmd, created, err := prepareITermTmuxSeat(plan.TmuxPath, plan.Session, subSess, plan.Worktree, pane, contMode, true, nil, nil)
-		if err != nil {
-			return "", err
-		}
-		if created {
-			createdSubs = append(createdSubs, subSess)
-			reportColdResume(plan, stateDirOverride, pane, contMode, "")
-			deferredSeats = append(deferredSeats, trioDeferredSeat{
-				ParentSession: plan.Session, Role: pane.Role, CLI: pane.CLI, Session: subSess, Command: pane.Command,
-			})
-		}
-		subMap[pane.Role] = subSess
-		return attachCmd, nil
-	}
-
-	sessA, sessB := plan.Session+"-a", plan.Session+"-b"
-	rightTopExec, err := prepDeputy(sessA, plan.Panes[1])
+	setup := newITermSetup(plan, stateDirOverride, contMode)
+	defer setup.rollback()
+	rightTopExec, err := setup.prepare(1)
 	if err != nil {
-		cleanupCreated()
 		return err
 	}
-	rightBotExec, err := prepDeputy(sessB, plan.Panes[2])
+	rightBotExec, err := setup.prepare(2)
 	if err != nil {
-		cleanupCreated()
 		return err
 	}
+	if _, err = setup.prepare(0); err != nil {
+		return err
+	}
+	if err = splitITermSeats(uuid, rightTopExec, rightBotExec); err != nil {
+		return err
+	}
+	if err = waitAndLaunchTmuxSeats(plan.TmuxPath, setup.deputies); err != nil {
+		return err
+	}
+	pending, err := setup.startLead(rawMode, initialPrompt)
+	if err != nil {
+		return err
+	}
+	if err = setup.publish(); err != nil {
+		return err
+	}
+	sessLead := setup.targets["lead"]
+	showITermTitle(plan)
+	if err := deliverTrioLead(plan, stateDirOverride, sessLead, pending); err != nil {
+		return err
+	}
+	checks, verifyErr := runTrioVerifyLiveReport(stateDirOverride, plan.Session, false)
+	if verifyErr != nil || (!contMode && !rawMode && strings.TrimSpace(initialPrompt) == "") {
+		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
+	}
+	return attachTmuxSession(plan.TmuxPath, sessLead)
+}
 
+func splitITermSeats(uuid, rightTopExec, rightBotExec string) error {
 	cmdRightTop := appleScriptEscape(rightTopExec)
 	cmdRightBot := appleScriptEscape(rightBotExec)
 
@@ -436,15 +467,16 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 
 	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
 	if err != nil {
-		cleanupCreated()
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "ALREADY_SPLIT") {
 			return errors.New("current iTerm2 tab already has multiple panes; press ⌘T to open a fresh empty tab and run 'tongtou trio' (or use --backend tmux)")
 		}
 		return fmt.Errorf("iTerm2 native split failed (%s); try 'tongtou trio --backend tmux'", msg)
 	}
-	launchErr := waitAndLaunchTmuxSeats(plan.TmuxPath, deferredSeats)
+	return nil
+}
 
+func showITermTitle(plan trioPlan) {
 	projTitle := plan.Title
 	if projTitle == "" {
 		projTitle = filepath.Base(plan.Worktree)
@@ -453,46 +485,4 @@ end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 		projTitle = strings.NewReplacer("\x1b", "", "\a", "", "\n", " ", "\r", " ").Replace(projTitle)
 		fmt.Fprintf(os.Stdout, "\033]1;%s · 三席\007\033]2;%s · Tongtou Trio\007", projTitle, projTitle)
 	}
-
-	leadPane := plan.Panes[0]
-	leadArgs, pending := prepareTrioLead(plan, subMap, rawMode, contMode, initialPrompt)
-	var sessLead string
-	if leadPane.CLI != "agy" {
-		sessLead = plan.Session + "-lead"
-		leadPane.Command = fmt.Sprintf("env TONGTOU_BUS_SESSION=%s TONGTOU_SEAT='lead' %s",
-			shellSingleQuote(plan.Session), formatShellArgs(leadPane.CLI, leadArgs))
-		_, created, lerr := prepareITermTmuxSeat(plan.TmuxPath, plan.Session, sessLead, plan.Worktree, leadPane, contMode, false, nil, nil)
-		if lerr != nil {
-			return lerr
-		}
-		if created {
-			pending = reportColdResume(plan, stateDirOverride, leadPane, contMode, pending)
-		}
-		subMap["lead"] = sessLead
-	}
-	if serr := saveTrioManifestWithState(stateDirOverride, plan, subMap); serr != nil {
-		return fmt.Errorf("failed to save trio session manifest: %w", serr)
-	}
-	if err := deliverTrioLead(plan, stateDirOverride, sessLead, pending); err != nil {
-		return err
-	}
-	checks, verifyErr := runTrioVerifyLiveReport(stateDirOverride, plan.Session, false)
-	if launchErr != nil || verifyErr != nil {
-		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, launchErr))
-		if launchErr != nil {
-			return launchErr
-		}
-	} else if !contMode && !rawMode && strings.TrimSpace(initialPrompt) == "" {
-		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
-	}
-	if sessLead != "" {
-		att := exec.Command(plan.TmuxPath, "attach-session", "-t", "="+sessLead)
-		att.Stdin, att.Stdout, att.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return att.Run()
-	}
-	cmd := exec.Command(leadPane.BinaryPath, leadArgs...)
-	cmd.Dir = plan.Worktree
-	cmd.Env = append(os.Environ(), "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%", "TONGTOU_BUS_SESSION="+plan.Session, "TONGTOU_SEAT=lead")
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
 }

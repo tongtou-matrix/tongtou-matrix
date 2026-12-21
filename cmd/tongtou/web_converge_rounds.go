@@ -78,22 +78,23 @@ func renegotiatePromptWithHistory(locale string, round, maxRounds int, prevSynth
 // until all seats unanimously sign ACCEPT (BLOCKERS: 0) on matching Caliber-A sha256_16 with zero evasions.
 func (a *webApp) runBoundedRenegotiation(
 	ctx context.Context,
+	ledger *convergenceLedger,
 	sse *sseWriter,
 	threadID, runID, instID, locale, workDir string,
 	draftSeats []threadSeatTurn,
 	byRoute map[string]studioModel,
 	st convergeRoundState,
 ) (convergeRoundState, bool, error) {
-	lead := draftSeats[0]
+	chair := draftSeats[0]
 	var priorRounds []string
 
 	for round := 1; round <= maxRenegotiateRounds; round++ {
-		if (st.votesOK && allVotesMatchDigest(st.votes, draftSeats, st.sha16, st.evasions)) || ctx.Err() != nil {
+		if !st.votesOK || ledger.saveErr != nil || allVotesMatchDigest(st.votes, draftSeats, st.sha16, st.evasions) || ctx.Err() != nil {
 			break
 		}
-		execID := fmt.Sprintf("%s:verdict-r%d:lead", instID, round)
+		execID := fmt.Sprintf("%s:verdict-r%d:%s", instID, round, chair.Role)
 		rCtx, cancelR := context.WithCancel(ctx)
-		a.studio.registerSeatCancel(execID, "lead", cancelR)
+		a.studio.registerSeatCancel(execID, chair.Role, cancelR)
 		sse.send("phase", map[string]any{
 			"phase":       "verdict",
 			"step":        3,
@@ -102,21 +103,21 @@ func (a *webApp) runBoundedRenegotiation(
 			"max_rounds":  maxRenegotiateRounds,
 		})
 		sse.send("seat_start", map[string]any{
-			"role":    "lead",
-			"route":   lead.Route,
-			"model":   lead.Model,
+			"role":    chair.Role,
+			"route":   chair.Route,
+			"model":   chair.Model,
 			"phase":   "verdict",
 			"round":   round,
 			"exec_id": execID,
 		})
 		rStarted := time.Now()
 		var revBuf strings.Builder
-		rErr := a.execSeatStream(rCtx, seatExecSpec{
+		rErr := ledger.exec(rCtx, a, seatExecSpec{
 			ThreadID:   threadID,
-			Role:       "lead",
-			Route:      lead.Route,
-			Model:      lead.Model,
-			Effort:     lead.Effort,
+			Role:       chair.Role,
+			Route:      chair.Route,
+			Model:      chair.Model,
+			Effort:     chair.Effort,
 			System:     "Resolve every contested blocker from root cause in one consolidated pass without punting choices and produce a zero-conflict Verdict.\n" + singlePassReviewRule(locale),
 			Prompt:     renegotiatePromptWithHistory(locale, round, maxRenegotiateRounds, st.synthesis, st.votes, st.evasions, priorRounds),
 			Permission: "read_only",
@@ -126,9 +127,9 @@ func (a *webApp) runBoundedRenegotiation(
 			if !reasoning && revBuf.Len() < 2<<20 {
 				revBuf.WriteString(chunk)
 			}
-			sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict", "exec_id": execID})
+			sse.send("delta", map[string]any{"role": chair.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "verdict", "exec_id": execID})
 		})
-		rStopped := !a.studio.clearSeatCancel(execID, "lead") || rCtx.Err() != nil || ctx.Err() != nil
+		rStopped := !a.studio.clearSeatCancel(execID, chair.Role) || rCtx.Err() != nil || ctx.Err() != nil
 		cancelR()
 
 		if rStopped || rErr != nil || strings.TrimSpace(revBuf.String()) == "" {
@@ -136,10 +137,10 @@ func (a *webApp) runBoundedRenegotiation(
 			if rStopped {
 				rStatus = "stopped"
 			} else if rErr != nil {
-				rMsg = redact.RedactCrashText(rErr.Error())
+				rMsg = a.studio.scrubText(rErr.Error())
 			}
 			sse.send("seat_done", map[string]any{
-				"role":       "lead",
+				"role":       chair.Role,
 				"status":     rStatus,
 				"elapsed_ms": time.Since(rStarted).Milliseconds(),
 				"error":      rMsg,
@@ -156,7 +157,7 @@ func (a *webApp) runBoundedRenegotiation(
 		st.synthesis = a.studio.scrubText(revBuf.String())
 		st.sha16, st.evasions = sealCaliberASynthesis(runID, st.synthesis)
 		sse.send("seat_done", map[string]any{
-			"role":       "lead",
+			"role":       chair.Role,
 			"status":     "done",
 			"elapsed_ms": time.Since(rStarted).Milliseconds(),
 			"phase":      "verdict",
@@ -169,11 +170,11 @@ func (a *webApp) runBoundedRenegotiation(
 			sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 			return st, true, serr
 		}
-		if vEnv, ok := mintBusEnvelope(runID, fmt.Sprintf("verdict-rev%d", round+1), "lead", "*", "verdict", "sha256_16="+st.sha16+" "+st.synthesis); ok {
-			a.studio.appendEnvelope(threadID, runID, vEnv)
+		if vEnv, ok := mintBusEnvelope(runID, fmt.Sprintf("verdict-rev%d", round+1), chair.Role, "*", "verdict", "sha256_16="+st.sha16+" "+st.synthesis); ok {
+			ledger.append(a.studio, threadID, runID, vEnv)
 			sse.send("envelope", vEnv)
 		}
-		st.votes, st.votesOK = a.pollSignOffVotes(ctx, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
+		st.votes, st.votesOK = a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
 	}
 	return st, false, nil
 }

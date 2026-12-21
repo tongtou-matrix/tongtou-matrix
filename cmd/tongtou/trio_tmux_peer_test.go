@@ -44,6 +44,7 @@ func TestLeadPeerPromptStaysPureSystemOnly(t *testing.T) {
 		if sess == nil {
 			t.Fatalf("expected peerBridgeSession for %s/%s", tc.locale, tc.route)
 		}
+		sess.callerOwnsWriteLock = true
 		origPrompt := "你现在使用的是什么模型？"
 		spec := seatExecSpec{
 			Role: "lead", Route: tc.route, Permission: "workspace",
@@ -58,11 +59,11 @@ func TestLeadPeerPromptStaysPureSystemOnly(t *testing.T) {
 		if strings.Contains(spec.Prompt, "[在席队友:") || strings.Contains(spec.Prompt, "[Active teammates:") {
 			t.Fatalf("%s/%s prepended forbidden banner onto spec.Prompt: %q", tc.locale, tc.route, spec.Prompt)
 		}
-		if !strings.Contains(spec.System, tc.wantIn) {
-			t.Fatalf("%s/%s missing %q in spec.System: %q", tc.locale, tc.route, tc.wantIn, spec.System)
+		if !strings.Contains(spec.MeshLine, tc.wantIn) || strings.Contains(spec.System, tc.wantIn) {
+			t.Fatalf("%s/%s invalid MeshLine %q: %q", tc.locale, tc.route, tc.wantIn, spec.MeshLine)
 		}
 
-		// Cold turns include system context; resumed turns retain only the permission marker and user text.
+		// Cold turns include system context; resumed turns retain only the permission marker, current capability line and user text.
 		cold := buildCLIFullPrompt(spec)
 		if !strings.Contains(cold, tc.wantIn) || !strings.Contains(cold, origPrompt) {
 			t.Fatalf("cold CLI prompt missing system or user text: %q", cold)
@@ -77,7 +78,7 @@ func TestLeadPeerPromptStaysPureSystemOnly(t *testing.T) {
 		} {
 			warmSpec.Permission = permission.mode
 			warm := buildCLIFullPrompt(warmSpec)
-			if want := permission.marker + origPrompt; warm != want {
+			if want := strings.TrimSpace(permission.marker) + "\n" + spec.MeshLine + "\n" + origPrompt; warm != want {
 				t.Fatalf("warm CLI resume must preserve permission without replaying system context: got %q, want %q", warm, want)
 			}
 		}
@@ -142,7 +143,7 @@ func TestRealTmuxSingleSession3PaneVerifyAndSend(t *testing.T) {
 		return "/bin/sh -c " + shellSingleQuote("printf '"+name+" ready\\n> '; exec "+shellSingleQuote(p))
 	}
 	// Create a real single-session 3-pane tmux layout mirroring launchTmuxTrio.
-	p0Raw, err := exec.Command(tmuxBin, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", sid, "-c", workDir, fakeCmd("agy")).CombinedOutput()
+	p0Raw, err := exec.Command(tmuxBin, "new-session", "-d", "-x", "400", "-y", "80", "-P", "-F", "#{pane_id}", "-s", sid, "-c", workDir, fakeCmd("agy")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("tmux new-session failed: %v (%s)", err, p0Raw)
 	}
@@ -162,7 +163,7 @@ func TestRealTmuxSingleSession3PaneVerifyAndSend(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-t", paneID).Output()
+			out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-J", "-t", paneID).Output()
 			if strings.Contains(string(out), marker) {
 				return
 			}
@@ -211,13 +212,13 @@ func TestRealTmuxSingleSession3PaneVerifyAndSend(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-t", paneID).Output()
+			out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-J", "-t", paneID).Output()
 			if strings.Contains(string(out), want) {
 				return
 			}
 			time.Sleep(30 * time.Millisecond)
 		}
-		out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-t", paneID).Output()
+		out, _ := exec.Command(tmuxBin, "capture-pane", "-p", "-J", "-t", paneID).Output()
 		t.Fatalf("pane %s did not receive %q; captured: %q", paneID, want, string(out))
 	}
 	waitCapture(p1, "audit-alpha-check")

@@ -81,8 +81,8 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	var servePayload []byte
 	var activeManifest releaseManifest
 	var mux http.ServeMux
-	srv := httptest.NewServer(&mux)
-	defer srv.Close()
+	meshHandlerTransport(t, &mux)
+	const baseURL = "http://127.0.0.1:0"
 
 	mux.HandleFunc("/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(activeManifest)
@@ -94,7 +94,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	baseManifest := releaseManifest{
 		Schema: "tongtou-release-v1", Version: "0.7.1", Channel: "stable", PublishedAt: "2026-12-15T00:00:00Z",
 		Artifacts: map[string]releaseArtifact{
-			plat: {URL: srv.URL + "/bin", CNURL: srv.URL + "/bin", SHA256: goodSHA, Size: int64(len(fakeNewBin))},
+			plat: {URL: baseURL + "/bin", CNURL: baseURL + "/bin", SHA256: goodSHA, Size: int64(len(fakeNewBin))},
 		},
 	}
 	if err := signReleaseManifest(&baseManifest, priv); err != nil {
@@ -113,7 +113,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	tamperedM.Version = "0.7.9"
 	activeManifest = tamperedM
 	servePayload = fakeNewBin
-	code, _, diag := captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin)
+	code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin)
 	if code == 0 || !strings.Contains(diag, "ERR_UPDATE_SIGNATURE_INVALID") {
 		t.Fatalf("expected Ed25519 tamper rejection, got code=%d diag=%q", code, diag)
 	}
@@ -123,7 +123,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 	corruptBin := append([]byte(nil), fakeNewBin...)
 	corruptBin[len(corruptBin)-2] = 'X'
 	servePayload = corruptBin
-	code, _, diag = captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin)
+	code, _, diag = captureRun(t, "update", "--manifest-url", baseURL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin)
 	if code == 0 || !strings.Contains(diag, "ERR_UPDATE_SHA256_MISMATCH") {
 		t.Fatalf("expected SHA-256 tamper rejection, got code=%d diag=%q", code, diag)
 	}
@@ -134,7 +134,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 
 	// 3. Valid Ed25519 signature + valid SHA-256 + --version smoke check -> atomic upgrade PASS!
 	servePayload = fakeNewBin
-	code, out, diag := captureRun(t, "update", "--manifest-url", srv.URL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin, "--json")
+	code, out, diag := captureRun(t, "update", "--manifest-url", baseURL+"/manifest.json", "--pubkey-hex", pubHex, "--target-bin", targetBin, "--json")
 	if code != 0 || !strings.Contains(out, `"installed_version":"0.7.1"`) {
 		t.Fatalf("expected clean verified upgrade, got code=%d out=%q diag=%q", code, out, diag)
 	}

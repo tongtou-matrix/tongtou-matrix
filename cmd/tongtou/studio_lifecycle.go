@@ -215,7 +215,7 @@ func clearRoleSessionsLocked(th *studioThread, rolePrefix string) []string {
 	var cleared []string
 	prefix := rolePrefix + "|"
 	for k, sid := range th.CLISessions {
-		if strings.HasPrefix(k, prefix) {
+		if strings.HasPrefix(k, prefix) || strings.HasPrefix(k, rolePrefix+"#peer|") {
 			if sid != "" {
 				cleared = append(cleared, sid)
 			}
@@ -462,7 +462,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 
 	var oldLeadSIDs []string
 	eventMsg := fmt.Sprintf("slice #%d closed (sha256_16=%s): deputy seat context reset (scrollback kept)", lc.SlicesClosed, sha16)
-	if lc.LeadPct >= leadAutoCompactThreshold || forceCompactLead {
+	if (lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID)) || forceCompactLead {
 		var digest strings.Builder
 		digest.WriteString(fmt.Sprintf("Slices completed: %d. Latest sealed synthesis (sha256_16=%s):\n%s", lc.SlicesClosed, lc.LatestHandoffSHA16, truncateUTF8(lc.LatestHandoffBrief, 1600)))
 		compText := digest.String()

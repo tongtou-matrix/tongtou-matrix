@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,18 +14,22 @@ import (
 )
 
 type peerBridgeReq struct {
-	To       string `json:"to"`
-	Task     string `json:"task"`
-	Converge bool   `json:"converge,omitempty"`
+	DelegateWrite bool   `json:"delegate_write,omitempty"`
+	To            string `json:"to"`
+	Task          string `json:"task"`
+	Converge      bool   `json:"converge,omitempty"`
 }
 
-func parsePeerCLIArgs(args []string) (string, string, bool, error) {
+func parsePeerCLIArgs(args []string, delegate ...*bool) (string, string, bool, error) {
 	fs := flag.NewFlagSet("peer", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	to := fs.String("to", "all", "all, lead, deputy_a, deputy_b, or blade")
 	task := fs.String("task", "", "message or neutral blind-review brief")
 	msgAlias := fs.String("message", "", "alias for --task")
 	converge := fs.Bool("converge", false, "escalate into full 5-step cross-exam convergence")
+	if len(delegate) > 0 {
+		fs.BoolVar(delegate[0], "delegate-write", false, "lend workspace access to one local CLI")
+	}
 	var promoted, rest []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -40,7 +45,7 @@ func parsePeerCLIArgs(args []string) (string, string, bool, error) {
 			}
 			continue
 		}
-		if a == "--converge" || a == "-converge" || strings.HasPrefix(a, "--converge=") || strings.HasPrefix(a, "-converge=") {
+		if a == "--delegate-write" || strings.HasPrefix(a, "--delegate-write=") || a == "--converge" || a == "-converge" || strings.HasPrefix(a, "--converge=") || strings.HasPrefix(a, "-converge=") {
 			promoted = append(promoted, a)
 			continue
 		}
@@ -256,10 +261,27 @@ func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	replies, code, derr := sess.dispatchPeers(r.Context(), in.To, in.Task, in.Converge)
+	replies, code, derr := sess.dispatchPeers(r.Context(), in.To, in.Task, in.Converge, in.DelegateWrite)
 	if derr != nil {
 		http.Error(w, derr.Error(), code)
 		return
 	}
 	jsonReply(w, map[string]any{"ok": true, "replies": replies})
+}
+
+type sseWriter struct {
+	mu    sync.Mutex
+	w     http.ResponseWriter
+	flush http.Flusher
+}
+
+func (s *sseWriter) send(event string, payload any) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, b)
+	s.flush.Flush()
 }

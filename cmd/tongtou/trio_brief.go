@@ -13,6 +13,7 @@ import (
 )
 
 type trioPaneManifest struct {
+	trioRosterInfo
 	Role        string `json:"role"`
 	PositionZH  string `json:"position_zh"`
 	CLI         string `json:"cli"`
@@ -98,24 +99,29 @@ func saveTrioManifestWithState(stateDirOverride string, plan trioPlan, subMap ma
 		_, badge := trioSeatDefaultArgs(p.CLI)
 		posZH, dutyZH := trioSeatDutySummary(p.Role, p.CLI, flagship)
 		m.Panes = append(m.Panes, trioPaneManifest{
-			Role:        p.Role,
-			PositionZH:  posZH,
-			CLI:         p.CLI,
-			Provider:    p.Provider,
-			ModeBadge:   badge,
-			TmuxSession: subMap[p.Role],
-			Command:     p.Command,
-			DutyZH:      dutyZH,
+			trioRosterInfo: p.trioRosterInfo,
+			Role:           p.Role,
+			PositionZH:     posZH,
+			CLI:            p.CLI,
+			Provider:       p.Provider,
+			ModeBadge:      badge,
+			TmuxSession:    subMap[p.Role],
+			Command:        p.Command,
+			DutyZH:         dutyZH,
 		})
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, plan.Session+".json"), raw, 0o600)
+	return writeAtomicFile(filepath.Join(dir, plan.Session+".json"), raw)
 }
 
 func readTrioManifestFile(p, session string) (trioSessionManifest, error) {
+	// Seat-state JSON lives beside manifests and must never win --continue.
+	if !validTrioSessionRe.MatchString(session) {
+		return trioSessionManifest{}, errors.New("invalid trio session ID")
+	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		return trioSessionManifest{}, fmt.Errorf("trio session %q not found", session)
@@ -123,6 +129,9 @@ func readTrioManifestFile(p, session string) (trioSessionManifest, error) {
 	var m trioSessionManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return trioSessionManifest{}, err
+	}
+	if m.Session != session {
+		return trioSessionManifest{}, errors.New("trio manifest session mismatch")
 	}
 	return m, nil
 }
@@ -373,18 +382,19 @@ func buildTrioLeadBrief(plan trioPlan, subMap map[string]string) string {
 }
 
 func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initialPrompt string) string {
-	selfBin := selfBinaryPath()
+	selfBin := shellSingleQuote(selfBinaryPath())
+	stateFlag := trioStateFlag(plan.rosterStateDir)
 	p0, p1, p2 := plan.Panes[0], plan.Panes[1], plan.Panes[2]
 	_, b0 := trioSeatDefaultArgs(p0.CLI)
 	_, b1 := trioSeatDefaultArgs(p1.CLI)
 	_, b2 := trioSeatDefaultArgs(p2.CLI)
 	sA := subMap["deputy_a"]
 	if sA == "" {
-		sA = plan.Session + "-a"
+		sA = plan.Session + "-deputy-a"
 	}
 	sB := subMap["deputy_b"]
 	if sB == "" {
-		sB = plan.Session + "-b"
+		sB = plan.Session + "-deputy-b"
 	}
 	topo := fmt.Sprintf(
 		"[Tongtou Trio session=%s | dir=%s]\n"+
@@ -395,8 +405,8 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 		p0.CLI, b0,
 		p1.CLI, b1, sA,
 		p2.CLI, b2, sB,
-		selfBin, plan.Session,
-		selfBin, plan.Session,
+		selfBin, plan.Session+stateFlag,
+		selfBin, plan.Session+stateFlag,
 		selfBin,
 		singlePassReviewRuleZH,
 	)
@@ -406,7 +416,7 @@ func buildTrioLeadBriefWithPrompt(plan trioPlan, subMap map[string]string, initi
 			"- 定位相关代码与文档，在结论中引用证据位置。\n" +
 			"- 按依赖拆分任务，记录验收标准与未决问题。\n" +
 			"- 三档自然发言边界：D1 独答（0 副席消耗）；D2 快商一轮（显式标注“未表决”）；D3 正式任务/定盘（五步收敛 + 口径 A sha256_16 无异议签批）。"
-		return topo + discipline + "\n任务：" + task
+		return topo + "\n" + buildTrioRoster(plan.rosterStateDir, "lead") + discipline + "\n任务：" + task
 	}
 	return topo + "\n不要调用工具，简短一句确认就绪即可等待用户提问。"
 }

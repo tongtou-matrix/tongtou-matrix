@@ -15,6 +15,9 @@ import (
 )
 
 type threadSeatTurn struct {
+	Phase           string `json:"phase,omitempty"`
+	ConvergeBatchID string `json:"converge_batch_id,omitempty"`
+	TopicSHA16      string `json:"topic_sha16,omitempty"`
 	Role            string `json:"role"`
 	Route           string `json:"route"`
 	Label           string `json:"label"`
@@ -34,6 +37,8 @@ type threadSeatTurn struct {
 }
 
 type threadTurn struct {
+	FormalStarted  bool                `json:"formal_started,omitempty"`
+	Quorum         *convergenceQuorum  `json:"quorum,omitempty"`
 	ID             string              `json:"turn_id"`
 	RunID          string              `json:"run_id"`
 	Worktree       string              `json:"worktree,omitempty"`
@@ -95,14 +100,6 @@ func truncateTitle(s string) string {
 		return "New Session"
 	}
 	return s
-}
-
-func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
-	st.Prompt = s.scrubLocalText(st.Prompt)
-	st.Output = s.scrubLocalText(st.Output)
-	st.Reasoning = s.scrubLocalText(st.Reasoning)
-	st.Error = s.scrubLocalText(st.Error)
-	return st
 }
 
 func (s *studioState) threadsPath() string {
@@ -426,7 +423,7 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 		}
 		delete(s.swapBriefs, threadID+"|"+role)
 		for k := range s.pendingSessions {
-			if strings.HasPrefix(k, threadID+"|"+role+"|") {
+			if pendingRoleSession(k, threadID, role) {
 				delete(s.pendingSessions, k)
 			}
 		}

@@ -51,7 +51,7 @@ func TestCodexR7B01LongDraftNo25LineTruncation(t *testing.T) {
 			if reset {
 				msg = ""
 			}
-			err := runTrioControlledSendWithDeps(sdir, "tongtou-r7-codex-longdraft", "deputy_b", msg, reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, "tongtou-r7-codex-longdraft", "deputy_b", msg, reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), "ERR_SEAT_HAS_DRAFT") || keys != 0 {
 				t.Fatalf("repeat=%d first-probe reset=%v: expected ERR_SEAT_HAS_DRAFT with 0 keys, got err=%v keys=%d", repeatN, reset, err, keys)
 			}
@@ -84,7 +84,7 @@ func TestCodexR7B01LongDraftNo25LineTruncation(t *testing.T) {
 				}
 				return "", nil
 			}
-			err := runTrioControlledSendWithDeps(sdir, "tongtou-r7-codex-longdraft", "deputy_b", tc.msg, tc.reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, "tongtou-r7-codex-longdraft", "deputy_b", tc.msg, tc.reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), "ERR_DRAFT_OWNERSHIP_MISMATCH") || enters != 0 {
 				t.Fatalf("repeat=%d second-probe %s: expected ERR_DRAFT_OWNERSHIP_MISMATCH with 0 Enter, got err=%v enters=%d", repeatN, tc.name, err, enters)
 			}
@@ -171,7 +171,7 @@ func TestCodexR7B01AmbiguousEqualWidthTopBorders(t *testing.T) {
 			if reset {
 				msg = ""
 			}
-			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, sid, "deputy_b", msg, reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), tc.wantFirstErr) || keys != 0 {
 				t.Fatalf("%s first-probe reset=%v: expected %s with 0 keys, got err=%v keys=%d", tc.name, reset, tc.wantFirstErr, err, keys)
 			}
@@ -202,7 +202,7 @@ func TestCodexR7B01AmbiguousEqualWidthTopBorders(t *testing.T) {
 				}
 				return "", nil
 			}
-			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", sc.msg, sc.reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, sid, "deputy_b", sc.msg, sc.reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), tc.wantSecondErr) || enters != 0 {
 				t.Fatalf("%s second-probe %s: expected %s with 0 Enter, got err=%v enters=%d", tc.name, sc.kind, tc.wantSecondErr, err, enters)
 			}
@@ -264,7 +264,7 @@ func TestCodexR7B01AmbiguousEqualWidthTopBorders(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, tc.reset, r, fgCodex); err != nil || enters != 1 {
+		if err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, tc.reset, r, fgCodex); err != nil || enters != 1 {
 			t.Fatalf("%s: expected pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
@@ -386,7 +386,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 			if reset {
 				msg = ""
 			}
-			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, sid, "deputy_b", msg, reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), "ERR_SEAT_HAS_DRAFT") || keys != 0 {
 				t.Fatalf("%s first-probe reset=%v: expected ERR_SEAT_HAS_DRAFT with 0 keys, got err=%v keys=%d", tc.name, reset, err, keys)
 			}
@@ -416,7 +416,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 				}
 				return "", nil
 			}
-			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", sc.msg, sc.reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, sid, "deputy_b", sc.msg, sc.reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), "ERR_DRAFT_OWNERSHIP_MISMATCH") || enters != 0 {
 				t.Fatalf("%s second-probe %s: expected ERR_DRAFT_OWNERSHIP_MISMATCH with 0 Enter, got err=%v enters=%d", tc.name, sc.kind, err, enters)
 			}
@@ -459,7 +459,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", "核对", false, r, fgCodex); err != nil || enters != 1 {
+		if err := replayTrioScreen(t, sdir, sid, "deputy_b", "核对", false, r, fgCodex); err != nil || enters != 1 {
 			t.Fatalf("positive footer %q: expected pass with 1 Enter, got err=%v enters=%d", ft, err, enters)
 		}
 	}

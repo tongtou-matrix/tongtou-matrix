@@ -21,7 +21,11 @@ func runPeerCLI(args []string) error {
 		fmt.Fprintln(os.Stdout, peerCLIUsage)
 		return nil
 	}
-	to, bodyText, converge, err := parsePeerCLIArgs(args)
+	if os.Getenv("TONGTOU_PEER_URL") == "" && os.Getenv("TONGTOU_PEER_CAP") == "" {
+		return runTerminalPeer(args)
+	}
+	var delegate bool
+	to, bodyText, converge, err := parsePeerCLIArgs(args, &delegate)
 	if err != nil {
 		return err
 	}
@@ -30,8 +34,8 @@ func runPeerCLI(args []string) error {
 	if baseURL == "" || len(tok) != 64 {
 		return errors.New("tongtou peer requires an active Web multi-pane session")
 	}
-	payload, _ := json.Marshal(peerBridgeReq{To: to, Task: bodyText, Converge: converge})
-	client := &http.Client{Timeout: peerDispatchTimeout + 30*time.Second}
+	payload, _ := json.Marshal(peerBridgeReq{To: to, Task: bodyText, Converge: converge, DelegateWrite: delegate})
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: peerDispatchTimeout + 30*time.Second}
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/peer/dispatch", bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -145,6 +149,7 @@ func (s *studioState) commitConvergenceOutcome(
 	seats []threadSeatTurn,
 	votes []seatVoteRecord,
 	execConfirmed bool,
+	activeRun ...context.Context,
 ) (bool, threadLifecycle, error) {
 	slim := make([]threadSeatTurn, len(seats))
 	for i, st := range seats {
@@ -172,6 +177,18 @@ func (s *studioState) commitConvergenceOutcome(
 			if thCopy.Turns[i].RunID == runID {
 				found = true
 				wasAlreadyConverged = thCopy.Turns[i].Converged
+				// A seat may have been cleared while its vote was in flight.
+				// Reconcile inside the same lock that publishes closure.
+				if len(activeRun) > 0 && !wasAlreadyConverged {
+					for _, st := range seats {
+						if st.ClearEpoch != thCopy.ClearSeq[st.Role] || activeRun[0].Err() != nil {
+							execConfirmed = false
+						}
+					}
+				}
+				if synthesis != thCopy.Turns[i].Synthesis || sha16 != thCopy.Turns[i].SynthesisSHA16 {
+					return false, *newDefaultLifecycle(), errors.New("convergence synthesis changed before commit")
+				}
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
@@ -381,6 +398,10 @@ func (s *studioState) deleteThread(id string) error {
 			if err := s.saveThreadsCandidateLocked(next); err != nil {
 				return err
 			}
+			for role := range validSeatRoleSet {
+				s.invalidateSessionCallbacks(id, role)
+			}
+			maps.DeleteFunc(s.pendingSessions, func(k, _ string) bool { return strings.HasPrefix(k, id+"|") })
 			delete(s.threadClearSeq, id)
 			return nil
 		}

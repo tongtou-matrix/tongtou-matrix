@@ -332,8 +332,9 @@ export function createStreamRunner(deps) {
       for (const e of execEntries.values()) clearInterval(e.timer);
     };
 
-    const peerSeats = (seats.length === 1 && state.mode !== 'solo')
-      ? activeRoles().filter(r => r !== seats[0].role && !state.paneUI[r]?.busy).map(r => ({
+    const configuredRoles = seats.length === 1 && state.mode !== 'solo' ? [...activeRoles()] : [];
+    const peerSeats = configuredRoles.length
+      ? configuredRoles.filter(r => r !== seats[0].role && !state.paneUI[r]?.busy).map(r => ({
           role: r, route: state.seatConfig[r].route, model: state.seatConfig[r].model || '', effort: state.seatConfig[r].effort || ''
         }))
       : [];
@@ -345,7 +346,7 @@ export function createStreamRunner(deps) {
       await apiStream('/stream', {
         thread_id: tid, worktree: ctx.workspace?.path || '', prompt: promptText,
         mode: state.mode, pipeline, permission: effectivePerm, redact: true, attach_diff: false,
-        files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats
+        files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats, configured_roles: configuredRoles
       }, {
         meta: info => {
           if (gen !== state.threadGeneration) return;

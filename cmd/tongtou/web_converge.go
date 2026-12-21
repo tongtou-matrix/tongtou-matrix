@@ -11,7 +11,7 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
-// runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (Lead sha256_16 synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
+// runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (chair sha256_16 synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
 func (a *webApp) runCrossExamAndVerdict(
 	ctx context.Context,
 	sse *sseWriter,
@@ -19,7 +19,12 @@ func (a *webApp) runCrossExamAndVerdict(
 	draftSeats []threadSeatTurn,
 	byRoute map[string]studioModel,
 	ownerOpt ...string,
-) (bool, error) {
+) (converged bool, resultErr error) {
+	defer func() {
+		if !converged {
+			sse.send("quorum_incomplete", map[string]any{"converged": false, "run_id": runID, "persisted": resultErr == nil})
+		}
+	}()
 	ownerID := ""
 	if len(ownerOpt) > 0 {
 		ownerID = ownerOpt[0]
@@ -27,7 +32,6 @@ func (a *webApp) runCrossExamAndVerdict(
 	if ownerID == "" {
 		ownerID = "cx-" + rand.Text()[:12]
 	}
-	draftSeats = ensureLeadFirstConsolidated(draftSeats)
 	if len(draftSeats) < 2 || ctx.Err() != nil {
 		return false, nil
 	}
@@ -41,35 +45,15 @@ func (a *webApp) runCrossExamAndVerdict(
 		}
 	}()
 	// Re-read thread AFTER acquiring seat locks so any prior close-step or /clear invalidates stale pre-lock drafts.
-	freshTh := a.studio.getThread(threadID)
-	if freshTh == nil || ctx.Err() != nil {
-		return false, nil
-	}
-	freshTarget, freshDrafts := collectThreadMultiSeatDrafts(freshTh, runID)
-	if freshTarget == nil || len(freshDrafts) < 2 {
-		return false, nil
-	}
-	if freshTarget.Converged || (freshTh.Lifecycle != nil && runID != "" && freshTh.Lifecycle.LastClosedRunID == runID) {
-		return false, nil
-	}
-	curSeq := a.studio.snapshotClearSeqs(threadID)
-	var unCleared []threadSeatTurn
-	for _, st := range freshDrafts {
-		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && st.ClearEpoch >= curSeq[st.Role] {
-			unCleared = append(unCleared, st)
-		}
-	}
-	draftSeats = ensureLeadFirstConsolidated(unCleared)
+	draftSeats, task := a.refreshConvergenceDrafts(threadID, runID, draftSeats, ownerOpt)
 	if len(draftSeats) < 2 || ctx.Err() != nil {
 		return false, nil
 	}
-	extraAcquired, extraOK := a.studio.acquireMissingSeatRuns(threadID, ownerID, draftSeats)
-	if !extraOK {
-		return false, nil
+	if ok, err := a.studio.claimFormalBatch(threadID, runID); err != nil || !ok {
+		return false, err
 	}
-	newlyAcquired = append(newlyAcquired, extraAcquired...)
+	ledger := newConvergenceLedger(len(draftSeats))
 	instID := runID + ":" + rand.Text()[:6]
-	task := a.findTurnPrompt(threadID, runID)
 
 	// Phase 2: ALL active seats (Lead + Deputy A + Deputy B + optional Blade) cross-examine peers in parallel!
 	sse.send("phase", map[string]any{"phase": "cross_exam", "step": 2})
@@ -91,7 +75,7 @@ func (a *webApp) runCrossExamAndVerdict(
 			started := time.Now()
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam", "exec_id": cxExecID})
 			var outBuf, reasonBuf strings.Builder
-			err := a.execSeatStream(cxCtx, seatExecSpec{
+			err := ledger.exec(cxCtx, a, seatExecSpec{
 				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,
@@ -111,7 +95,7 @@ func (a *webApp) runCrossExamAndVerdict(
 				} else if outBuf.Len() < maxSeatBytes {
 					outBuf.WriteString(chunk)
 				}
-				sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "cross_exam", "exec_id": cxExecID})
+				sse.send("delta", map[string]any{"role": seat.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "cross_exam", "exec_id": cxExecID})
 			})
 			cxStopped := !a.studio.clearSeatCancel(cxExecID, seat.Role) || cxCtx.Err() != nil || ctx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
@@ -119,16 +103,16 @@ func (a *webApp) runCrossExamAndVerdict(
 			if cxStopped {
 				status = "stopped"
 			} else if err != nil {
-				status, errMsg = "error", redact.RedactCrashText(err.Error())
+				status, errMsg = "error", a.studio.scrubText(err.Error())
 			}
 			critiques[i] = threadSeatTurn{
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: seat.Model, Effort: seat.Effort,
 				Provider: m.Provider, Status: status, Reasoning: reasonBuf.String(),
-				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
+				Output: a.studio.scrubLocalText(outBuf.String()), Error: errMsg, ElapsedMS: elapsed,
 			}
 			if status == "done" && outBuf.Len() > 0 {
-				if env, ok := mintBusEnvelope(runID, "cross_exam", seat.Role, "*", "critique", outBuf.String()); ok {
-					a.studio.appendEnvelope(threadID, runID, env)
+				if env, ok := mintBusEnvelope(runID, "cross_exam", seat.Role, "*", "critique", critiques[i].Output); ok {
+					ledger.append(a.studio, threadID, runID, env)
 					sse.send("envelope", env)
 				}
 			}
@@ -136,6 +120,9 @@ func (a *webApp) runCrossExamAndVerdict(
 		}()
 	}
 	wg.Wait()
+	if ledger.saveErr != nil {
+		return false, ledger.saveErr
+	}
 	if serr := a.studio.setCritiques(threadID, runID, critiques); serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 		return false, serr
@@ -149,22 +136,22 @@ func (a *webApp) runCrossExamAndVerdict(
 		return false, nil
 	}
 
-	// Phase 3: Lead seat produces converged synthesis + Caliber-A sha256_16
-	lead := draftSeats[0]
-	vExecID := instID + ":verdict:lead"
+	// Phase 3: The chair produces converged synthesis + Caliber-A sha256_16
+	chair := draftSeats[0]
+	vExecID := instID + ":verdict:" + chair.Role
 	vCtx, cancelV := context.WithCancel(ctx)
-	a.studio.registerSeatCancel(vExecID, "lead", cancelV)
+	a.studio.registerSeatCancel(vExecID, chair.Role, cancelV)
 	sse.send("phase", map[string]any{"phase": "verdict", "step": 3})
-	sse.send("seat_start", map[string]any{"role": "lead", "route": lead.Route, "model": lead.Model, "phase": "verdict", "exec_id": vExecID})
+	sse.send("seat_start", map[string]any{"role": chair.Role, "route": chair.Route, "model": chair.Model, "phase": "verdict", "exec_id": vExecID})
 	started := time.Now()
 	var synthBuf strings.Builder
-	err := a.execSeatStream(vCtx, seatExecSpec{
+	err := ledger.exec(vCtx, a, seatExecSpec{
 		ThreadID:   threadID,
-		Role:       "lead",
-		Route:      lead.Route,
-		Model:      lead.Model,
-		Effort:     lead.Effort,
-		System:     "You are the Lead chair producing the zero-conflict Consensus Verdict.\n" + singlePassReviewRule(locale),
+		Role:       chair.Role,
+		Route:      chair.Route,
+		Model:      chair.Model,
+		Effort:     chair.Effort,
+		System:     "You are the chair producing the zero-conflict Consensus Verdict.\n" + singlePassReviewRule(locale),
 		Prompt:     verdictPrompt(locale, task, draftSeats, critiques),
 		Permission: "read_only",
 		WorkDir:    workDir,
@@ -173,48 +160,51 @@ func (a *webApp) runCrossExamAndVerdict(
 		if !reasoning && synthBuf.Len() < 2<<20 {
 			synthBuf.WriteString(chunk)
 		}
-		sse.send("delta", map[string]any{"role": "lead", "chunk": chunk, "reasoning": reasoning, "phase": "verdict", "exec_id": vExecID})
+		sse.send("delta", map[string]any{"role": chair.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "verdict", "exec_id": vExecID})
 	})
-	vStopped := !a.studio.clearSeatCancel(vExecID, "lead") || vCtx.Err() != nil || ctx.Err() != nil
+	vStopped := !a.studio.clearSeatCancel(vExecID, chair.Role) || vCtx.Err() != nil || ctx.Err() != nil
 	cancelV()
 	elapsed := time.Since(started).Milliseconds()
 	status, errMsg := "done", ""
 	if vStopped {
 		status = "stopped"
 	} else if err != nil {
-		status, errMsg = "error", redact.RedactCrashText(err.Error())
+		status, errMsg = "error", a.studio.scrubText(err.Error())
 	}
 	synthesis := a.studio.scrubText(synthBuf.String())
 	if vStopped || err != nil || status != "done" || strings.TrimSpace(synthesis) == "" {
-		sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
+		sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
 		return false, nil
 	}
 	sha16, evasions := sealCaliberASynthesis(runID, synthesis)
-	sse.send("seat_done", map[string]any{"role": "lead", "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
+	sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
 	if serr := a.studio.setSynthesis(threadID, runID, synthesis); serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 		return false, serr
 	}
-	if vEnv, ok := mintBusEnvelope(runID, "verdict", "lead", "*", "verdict", "sha256_16="+sha16+" "+synthesis); ok {
-		a.studio.appendEnvelope(threadID, runID, vEnv)
+	if vEnv, ok := mintBusEnvelope(runID, "verdict", chair.Role, "*", "verdict", "sha256_16="+sha16+" "+synthesis); ok {
+		ledger.append(a.studio, threadID, runID, vEnv)
 		sse.send("envelope", vEnv)
 	}
 
-	votes, votesOK := a.pollSignOffVotes(ctx, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
-	st, aborted, renErr := a.runBoundedRenegotiation(ctx, sse, threadID, runID, instID, locale, workDir, draftSeats, byRoute, convergeRoundState{
+	votes, votesOK := a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
+	st, aborted, renErr := a.runBoundedRenegotiation(ctx, ledger, sse, threadID, runID, instID, locale, workDir, draftSeats, byRoute, convergeRoundState{
 		synthesis: synthesis,
 		sha16:     sha16,
 		evasions:  evasions,
 		votes:     votes,
 		votesOK:   votesOK,
 	})
+	if ledger.saveErr != nil {
+		return false, ledger.saveErr
+	}
 	if aborted {
 		return false, renErr
 	}
 	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.sha16, st.evasions, st.votes, st.votesOK
 	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, sha16, evasions) && ctx.Err() == nil
-	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed)
-	verdictLabel := convergenceVerdictLabelFromVotes(locale, converged && saveErr == nil, votes)
+	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed, ctx)
+	verdictLabel := chairVerdictLabel(locale, converged && saveErr == nil, votes)
 	sse.send("votes", map[string]any{
 		"sha256_16":     sha16,
 		"votes":         votes,
@@ -246,83 +236,6 @@ func formatConvergenceVerdictLabel(locale string, leadAdopted bool, deputyAOK bo
 	return "Incomplete Review"
 }
 
-func (a *webApp) pollSignOffVotes(
-	ctx context.Context,
-	sse *sseWriter,
-	threadID, runID, locale, workDir, sha16, synthesis string,
-	draftSeats []threadSeatTurn,
-	byRoute map[string]studioModel,
-) ([]seatVoteRecord, bool) {
-	const maxSignOffSynthesisBytes = 64 << 10
-	lead := draftSeats[0]
-	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": sha16})
-	votes := make([]seatVoteRecord, len(draftSeats))
-	if len(synthesis) > maxSignOffSynthesisBytes {
-		for i, st := range draftSeats {
-			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: "synthesis exceeds full-text sign-off review limit (64 KiB)"}
-		}
-		return votes, false
-	}
-	execFailed := make([]bool, len(draftSeats))
-	votes[0] = seatVoteRecord{Role: lead.Role, Label: lead.Label, Provider: lead.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, Note: "Lead synthesis sealed"}
-	if lVote, ok := mintBusEnvelope(runID, "vote", lead.Role, "lead", "vote", "ACCEPT blockers=0 sha256_16="+sha16); ok {
-		a.studio.appendEnvelope(threadID, runID, lVote)
-		sse.send("envelope", lVote)
-	}
-	var voteWG sync.WaitGroup
-	for i := 1; i < len(draftSeats); i++ {
-		i, rev := i, draftSeats[i]
-		m := byRoute[rev.Route]
-		voteWG.Add(1)
-		go func() {
-			defer voteWG.Done()
-			const maxVoteReplyBytes = 16384
-			var vBuf strings.Builder
-			voteOverflow := false
-			vErr := a.execSeatStream(ctx, seatExecSpec{
-				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
-				Effort: "low", System: "Cast an explicit sign-off vote on the full Caliber-A sealed synthesis.\n" + singlePassReviewRule(locale),
-				Prompt: votePrompt(locale, sha16, synthesis), Permission: "read_only",
-				WorkDir: workDir, Locale: locale,
-			}, func(chunk string, reasoning bool) {
-				if !reasoning {
-					if vBuf.Len()+len(chunk) > maxVoteReplyBytes {
-						voteOverflow = true
-					} else {
-						vBuf.WriteString(chunk)
-					}
-				}
-			})
-			if vErr != nil || ctx.Err() != nil || voteOverflow {
-				execFailed[i] = true
-				note := "vote reply exceeded maximum length"
-				if ctx.Err() != nil {
-					note = "vote canceled"
-				} else if vErr != nil {
-					note = redact.RedactCrashText(vErr.Error())
-				}
-				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
-				return
-			}
-			rec := parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, vBuf.String())
-			votes[i] = rec
-			if voteEnv, ok := mintBusEnvelope(runID, "vote", rev.Role, "lead", "vote", rec.Verdict+" sha256_16="+sha16+" "+rec.Note); ok {
-				a.studio.appendEnvelope(threadID, runID, voteEnv)
-				sse.send("envelope", voteEnv)
-			}
-		}()
-	}
-	voteWG.Wait()
-	allExecOK := true
-	for _, f := range execFailed {
-		if f {
-			allExecOK = false
-			break
-		}
-	}
-	return votes, allExecOK
-}
-
 // collectThreadMultiSeatDrafts supports converging BOTH simultaneous multi-seat turns
 // AND separate per-pane async chats / point-to-point handoffs within the same thread.
 func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, []threadSeatTurn) {
@@ -340,6 +253,21 @@ func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, 
 		return nil, nil
 	}
 	target := &th.Turns[targetIdx]
+	if target.Quorum != nil {
+		drafts := target.Quorum.drafts(target.Seats)
+		for _, st := range drafts {
+			if st.ClearEpoch < th.ClearSeq[st.Role] || targetIdx < th.ClearedTurnIdx[st.Role] {
+				return target, nil
+			}
+		}
+		return target, drafts
+	}
+	// A quick consult without a formal batch cannot become a draft by retry.
+	for _, st := range target.Seats {
+		if st.Phase != "" {
+			return target, nil
+		}
+	}
 	targetWT := target.Worktree
 	if targetWT == "" {
 		targetWT = th.Worktree
@@ -358,12 +286,18 @@ func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, 
 			validTarget = append(validTarget, st)
 		}
 	}
-	if cons := ensureLeadFirstConsolidated(validTarget); len(cons) >= 2 {
-		return target, cons
+	if len(target.Seats) > 1 || target.Pipeline == "converge" {
+		if len(validTarget) != len(target.Seats) {
+			return target, nil
+		}
+		return target, ensureLeadFirstConsolidated(validTarget)
 	}
 	latestByRole := map[string]threadSeatTurn{}
 	for idx := 0; idx <= targetIdx; idx++ {
 		turn := th.Turns[idx]
+		if turn.Quorum != nil || turn.Pipeline == "converge" {
+			continue
+		}
 		turnWT := turn.Worktree
 		if turnWT == "" {
 			turnWT = th.Worktree
@@ -372,6 +306,9 @@ func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, 
 			continue
 		}
 		for _, st := range turn.Seats {
+			if st.Phase != "" {
+				continue
+			}
 			clearCut := 0
 			if th.ClearedTurnIdx != nil {
 				clearCut = th.ClearedTurnIdx[st.Role]

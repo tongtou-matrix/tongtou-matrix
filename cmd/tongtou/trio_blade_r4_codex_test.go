@@ -61,7 +61,7 @@ func TestCodexR4B01StrictStatusChromeAndFailClosedProcEnum(t *testing.T) {
 		if reset {
 			msg = ""
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, fgCodex)
+		err := replayTrioScreen(t, sdir, sid, "deputy_b", msg, reset, r, fgCodex)
 		if err == nil || !strings.Contains(err.Error(), "ERR_SEAT_HAS_DRAFT") || keys != 0 {
 			t.Fatalf("Ctrl+S draft reset=%v: expected ERR_SEAT_HAS_DRAFT with 0 keys, got err=%v keys=%d", reset, err, keys)
 		}
@@ -99,7 +99,7 @@ func TestCodexR4B01StrictStatusChromeAndFailClosedProcEnum(t *testing.T) {
 		if reset {
 			msg = ""
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, errLister)
+		err := replayTrioScreen(t, sdir, sid, "deputy_b", msg, reset, r, errLister)
 		if err == nil || !strings.Contains(err.Error(), "ERR_SEAT_UNKNOWN") || keys != 0 {
 			t.Fatalf("ps error reset=%v: expected ERR_SEAT_UNKNOWN with 0 keys, got err=%v keys=%d", reset, err, keys)
 		}
@@ -152,7 +152,7 @@ func TestCodexR4B03HardNewlineAndIndentationPreservation(t *testing.T) {
 			}
 			return "", nil
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, false, r, fgCodex)
+		err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, false, r, fgCodex)
 		if err == nil || !strings.Contains(err.Error(), "ERR_DRAFT_OWNERSHIP_MISMATCH") || enters != 0 {
 			t.Fatalf("%s: expected ERR_DRAFT_OWNERSHIP_MISMATCH with 0 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
@@ -190,7 +190,7 @@ func TestCodexR4B03HardNewlineAndIndentationPreservation(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, false, r, fgCodex); err != nil || enters != 1 {
+		if err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, false, r, fgCodex); err != nil || enters != 1 {
 			t.Fatalf("%s: expected positive control pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}

@@ -217,11 +217,11 @@ func TestCodexReadOnlySkipsPeerShellPromptInjection(t *testing.T) {
 			t.Fatalf("%s read_only must skip shell peer injection: env=%v system=%q", r, roSpec.ExtraEnv, roSpec.System)
 		}
 	}
-
+	sess.callerOwnsWriteLock = true
 	wsSpec := seatExecSpec{Role: "lead", Route: "cli:codex", Permission: "workspace"}
 	sess.augmentLeadSpec("127.0.0.1:17788", &wsSpec)
-	if !hasPeerBridgeEnv(wsSpec.ExtraEnv) || !strings.Contains(wsSpec.System, "peer ") {
-		t.Fatalf("codex workspace mode must receive TONGTOU_PEER_CAP and peer prompt: env=%v system=%q", wsSpec.ExtraEnv, wsSpec.System)
+	if !hasPeerBridgeEnv(wsSpec.ExtraEnv) || !strings.Contains(wsSpec.MeshLine, "peer ") {
+		t.Fatalf("codex workspace mode must receive TONGTOU_PEER_CAP and peer prompt: env=%v system=%q", wsSpec.ExtraEnv, wsSpec.MeshLine)
 	}
 }
 

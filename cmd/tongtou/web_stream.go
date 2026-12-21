@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,35 +22,19 @@ type streamSeatReq struct {
 }
 
 type streamRequest struct {
-	ThreadID   string          `json:"thread_id,omitempty"`
-	Worktree   string          `json:"worktree,omitempty"`
-	Prompt     string          `json:"prompt"`
-	Mode       string          `json:"mode"`               // "solo" | "trio" | "quad"
-	Pipeline   string          `json:"pipeline,omitempty"` // "blind" | "converge"
-	Permission string          `json:"permission,omitempty"`
-	Redact     *bool           `json:"redact,omitempty"`
-	AttachDiff bool            `json:"attach_diff,omitempty"`
-	Files      []string        `json:"files,omitempty"`
-	Locale     string          `json:"locale,omitempty"`
-	Seats      []streamSeatReq `json:"seats"`
-	PeerSeats  []streamSeatReq `json:"peer_seats,omitempty"`
-}
-
-type sseWriter struct {
-	mu    sync.Mutex
-	w     http.ResponseWriter
-	flush http.Flusher
-}
-
-func (s *sseWriter) send(event string, payload any) {
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, b)
-	s.flush.Flush()
+	ConfiguredRoles []string        `json:"configured_roles,omitempty"`
+	ThreadID        string          `json:"thread_id,omitempty"`
+	Worktree        string          `json:"worktree,omitempty"`
+	Prompt          string          `json:"prompt"`
+	Mode            string          `json:"mode"`               // "solo" | "trio" | "quad"
+	Pipeline        string          `json:"pipeline,omitempty"` // "blind" | "converge"
+	Permission      string          `json:"permission,omitempty"`
+	Redact          *bool           `json:"redact,omitempty"`
+	AttachDiff      bool            `json:"attach_diff,omitempty"`
+	Files           []string        `json:"files,omitempty"`
+	Locale          string          `json:"locale,omitempty"`
+	Seats           []streamSeatReq `json:"seats"`
+	PeerSeats       []streamSeatReq `json:"peer_seats,omitempty"`
 }
 
 func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +49,10 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.Seats) == 0 || len(in.Seats) > 4 || len(in.PeerSeats) > 4 {
 		http.Error(w, "1 to 4 seats required", 400)
+		return
+	}
+	if err := in.validateRoster(); err != nil {
+		http.Error(w, err.Error(), 400)
 		return
 	}
 	if err := validateSeatReqs(in.Seats, true); err != nil {
@@ -202,7 +189,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					if uPrompt == "" {
 						uPrompt = turn.Prompt
 					}
-					priorByRole[st.Role] = append(priorByRole[st.Role],
+					key := historyRole(st)
+					priorByRole[key] = append(priorByRole[key],
 						chatMessage{Role: "user", Content: uPrompt},
 						chatMessage{Role: "assistant", Content: st.Output},
 					)
@@ -234,6 +222,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}()
 	reqPerm := in.Permission
 	permDowngraded := false
+	if reqPerm == "workspace" && len(in.Seats) == 1 && !strings.HasPrefix(in.Seats[0].Route, "cli:") {
+		reqPerm = "read_only"
+	}
 	if reqPerm == "workspace" && workDir != "" {
 		if a.studio.tryAcquireWorktreeWrite(workDir, runID) {
 			defer a.studio.releaseWorktreeWrite(workDir, runID)
@@ -247,7 +238,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	flagshipTrio := isDefaultFlagshipTrio(in.Seats)
 	mode := in.Mode
 	if mode == "" {
-		if len(in.Seats) == 1 {
+		if len(in.Seats) == 1 && len(in.PeerSeats) == 0 && len(in.ConfiguredRoles) < 2 {
 			mode = "solo"
 		} else if len(in.Seats) == 4 {
 			mode = "quad"
@@ -359,7 +350,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				Prompt: seatPrompt, History: priorByRole[seat.Role], Permission: effPerm, WorkDir: workDir, Locale: locale,
 			}
 			peerBridge.augmentLeadSpec(a.listenAddr, &execSpec)
-			err := a.execSeatStream(seatCtx, execSpec, func(chunk string, reasoning bool) {
+			err := a.execMeshStream(seatCtx, execSpec, peerBridge, func(chunk string, reasoning bool) {
 				if reasoning {
 					appendBoundedLocked(&bufMu, &reasonBuf, chunk, maxSeatBytes)
 				} else {
@@ -377,6 +368,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				status = "stopped"
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(err.Error())
+				if peerBridge != nil {
+					errMsg = peerBridge.scrubMeshText(errMsg)
+				}
 			}
 			bufMu.Lock()
 			finalReason, finalOut := reasonBuf.String(), outBuf.String()
@@ -436,7 +430,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		ID:        "turn-" + rand.Text()[:10],
 		RunID:     runID,
 		Worktree:  workDir,
-		Prompt:    cleanPrompt,
+		Prompt:    a.studio.scrubLocalText(cleanPrompt),
 		Files:     attachedFiles,
 		Redacted:  redactedChanged,
 		Mode:      mode,
@@ -446,6 +440,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Seats:     results,
 		Envelopes: initEnvelopes,
 	}
+	freezeStreamQuorum(peerBridge, in, &turn)
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)
 	allPersisted := saveErr == nil
 	lc := *newDefaultLifecycle()
@@ -464,11 +459,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			sse.send("error", map[string]string{"message": "lifecycle persistence failed: " + redact.RedactCrashText(lcErr.Error())})
 		}
 	}
-	if allPersisted && turn.Pipeline == "converge" && len(results) > 1 {
-		if !complete || r.Context().Err() != nil {
+	if allPersisted && turn.Pipeline == "converge" {
+		drafts := turn.Quorum.drafts(results)
+		if len(drafts) < 2 || r.Context().Err() != nil {
+			sse.send("error", map[string]string{"message": "quorum_incomplete"})
 			complete = false
 		} else {
-			convOK, convSaveErr := a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, results, byRoute, runID)
+			convOK, convSaveErr := a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, drafts, byRoute, runID, turn.Quorum.ChairRole, turn.Quorum.Topic)
 			if convSaveErr != nil {
 				allPersisted = false
 			}

@@ -316,9 +316,7 @@ func ensureLeadFirstConsolidated(seats []threadSeatTurn) []threadSeatTurn {
 			break
 		}
 	}
-	if leadIdx < 0 {
-		return nil
-	}
+
 	if leadIdx > 0 {
 		lead := cons[leadIdx]
 		out := make([]threadSeatTurn, 0, len(cons))
@@ -356,41 +354,48 @@ func (s *studioState) acquireMissingSeatRuns(threadID, ownerID string, seats []t
 }
 
 func allVotesMatchDigest(votes []seatVoteRecord, seats []threadSeatTurn, sha16 string, evasions []string) bool {
-	if sha16 == "" || len(evasions) > 0 || len(seats) < 2 || len(votes) < len(seats) {
+	if sha16 == "" || len(evasions) > 0 || len(seats) < 2 || len(votes) != len(seats) {
 		return false
 	}
-	acceptedByRole := make(map[string]bool, len(votes))
+	accepted := make(map[string]bool, len(votes))
 	for _, v := range votes {
-		if v.Verdict != "ACCEPT" || v.Blockers > 0 || v.SHA25616 != sha16 {
+		if accepted[v.Role] || !validSeatRoleSet[v.Role] || v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 != sha16 {
 			return false
 		}
-		acceptedByRole[v.Role] = true
+		accepted[v.Role] = true
 	}
 	for _, st := range seats {
-		if st.Status == "done" && strings.TrimSpace(st.Output) != "" && !acceptedByRole[st.Role] {
+		if st.Status != "done" || strings.TrimSpace(st.Output) == "" || !accepted[st.Role] {
 			return false
 		}
+		delete(accepted, st.Role)
 	}
 	return true
 }
 
 func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
-	synth := strings.TrimSpace(turn.Synthesis)
-	if synth == "" || turn.SynthesisSHA16 == "" {
+	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated {
 		return false
 	}
-	if _, evs := sealCaliberASynthesis("", synth); len(evs) > 0 {
+	sha, evs := sealCaliberASynthesis(turn.RunID, turn.Synthesis)
+	if sha != turn.SynthesisSHA16 {
 		return false
 	}
 	participants := turn.ConvergeSeats
-	if len(participants) == 0 {
+	if q := turn.Quorum; q != nil {
+		expected := q.drafts(turn.Seats)
+		if len(expected) < 2 || len(expected) != len(participants) {
+			return false
+		}
+		for i, st := range expected {
+			if participants[i].Role != st.Role || participants[i].ClearEpoch != st.ClearEpoch || participants[i].Output != slimConvergeSeat(st).Output {
+				return false
+			}
+		}
+	} else if len(participants) == 0 {
 		participants = turn.Seats
 	}
-	cons := ensureLeadFirstConsolidated(participants)
-	if len(cons) < 2 {
-		return false
-	}
-	return allVotesMatchDigest(turn.Votes, cons, turn.SynthesisSHA16, nil)
+	return allVotesMatchDigest(turn.Votes, participants, sha, evs)
 }
 
 func isTurnConverged(turn threadTurn) bool {

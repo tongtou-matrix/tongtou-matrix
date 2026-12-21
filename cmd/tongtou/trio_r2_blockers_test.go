@@ -127,7 +127,7 @@ func TestR2TrioProbeB01PanicUnknownDraftAndProse(t *testing.T) {
 			keystrokes := 0
 			r := func(_ string, args ...string) (string, error) {
 				if args[0] == "display-message" {
-					return "%9|909|grok|" + sid + "|deputy_a", nil
+					return "%9|909|grok|" + sid + "|deputy_a|" + sdir, nil
 				}
 				if args[0] == "capture-pane" {
 					return tc.screen, nil
@@ -249,7 +249,7 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 	abortRunner := func(_ string, args ...string) (string, error) {
 		switch args[0] {
 		case "display-message":
-			return "%42|420|grok|" + sid + "|deputy_a", nil
+			return "%42|420|grok|" + sid + "|deputy_a|" + sdir, nil
 		case "capture-pane":
 			capCount++
 			if capCount == 1 {
@@ -283,7 +283,7 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 	resetCaps := 0
 	resetRunner := func(_ string, args ...string) (string, error) {
 		if args[0] == "display-message" {
-			return "%55|550|codex|" + sid + "|deputy_b", nil
+			return "%55|550|codex|" + sid + "|deputy_b|" + sdir, nil
 		}
 		if args[0] == "capture-pane" {
 			resetCaps++

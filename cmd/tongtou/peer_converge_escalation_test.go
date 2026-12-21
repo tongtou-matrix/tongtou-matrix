@@ -18,9 +18,11 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(app.servePeerDispatch))
-	defer srv.Close()
-	app.listenAddr = strings.TrimPrefix(srv.URL, "http://")
+	meshHandlerTransport(t, http.HandlerFunc(app.servePeerDispatch))
+	app.listenAddr = "127.0.0.1:0"
+	if _, err := app.studio.setWorkspace(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Setenv("TONGTOU_PEER_URL", "")
 	t.Setenv("TONGTOU_PEER_CAP", "")
@@ -65,7 +67,7 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 		"permission":"workspace",
 		"locale":"zh-CN",
 		"seats":[{"role":"lead","route":"cli:agy","model":"gemini-4-neon"}],
-		"peer_seats":[
+		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
 			{"role":"deputy_a","route":"sim:offline","model":"offline"},
 			{"role":"deputy_b","route":"sim:offline","model":"offline"}
 		]
@@ -146,8 +148,8 @@ func TestNaturalLeadConvergeEscalationViaNativeToolEN(t *testing.T) {
 		"mode":"trio",
 		"pipeline":"blind",
 		"locale":"en",
-		"seats":[{"role":"lead","route":"sim:offline","model":"offline"}],
-		"peer_seats":[
+		"seats":[{"role":"lead","route":"api:deepseek"}],
+		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
 			{"role":"deputy_a","route":"sim:offline","model":"offline"},
 			{"role":"deputy_b","route":"sim:offline","model":"offline"}
 		]
@@ -195,8 +197,8 @@ func TestNaturalPeerConsultationWithoutConvergeStaysSingleRound(t *testing.T) {
 		"mode":"trio",
 		"pipeline":"blind",
 		"locale":"en",
-		"seats":[{"role":"lead","route":"sim:offline","model":"offline"}],
-		"peer_seats":[
+		"seats":[{"role":"lead","route":"api:deepseek"}],
+		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
 			{"role":"deputy_a","route":"sim:offline","model":"offline"},
 			{"role":"deputy_b","route":"sim:offline","model":"offline"}
 		]

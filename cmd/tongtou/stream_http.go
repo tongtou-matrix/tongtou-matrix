@@ -106,7 +106,7 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 	}
 
 	msgs := make([]map[string]any, 0, len(spec.History)+6)
-	if spec.System != "" {
+	if spec.System != "" || spec.MeshLine != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": scrubOut(spec.System)})
 	}
 	for _, h := range spec.History {
@@ -120,24 +120,30 @@ func (a *webApp) runStreamHTTP(ctx context.Context, name string, spec seatExecSp
 	}
 
 	for round := 0; round <= maxPeerCallsPerTurn; round++ {
+		withTools := allowTools && round < maxPeerCallsPerTurn
+		if msgs[0]["role"] == "system" {
+			system := stripNativeToolHint(spec.System)
+			if withTools {
+				system = spec.System
+				if spec.MeshLine != "" {
+					system += "\n[Peer Mesh]\n" + spec.MeshLine
+				}
+			}
+			msgs[0]["content"] = scrubOut(system)
+		}
 		roundCtx, cancelRound := context.WithTimeout(ctx, 3*time.Minute)
-		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, allowTools && round < maxPeerCallsPerTurn, trackEmit)
+		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, trackEmit)
 		cancelRound()
 		if err != nil {
 			if status == http.StatusBadRequest && allowTools && round == 0 && textOut == "" && reasonOut == "" && len(toolCalls) == 0 && looksLikeUnsupportedTools400(err) {
 				allowTools = false
-				if len(msgs) > 0 && msgs[0]["role"] == "system" {
-					if s, ok := msgs[0]["content"].(string); ok {
-						msgs[0]["content"] = stripNativeToolHint(s)
-					}
-				}
 				trackEmit("○ [Provider rejected native tools; retrying as plain completion]\n", true)
 				round--
 				continue
 			}
 			return err
 		}
-		if len(toolCalls) == 0 || spec.PeerTool == nil {
+		if len(toolCalls) == 0 || !withTools {
 			if strings.TrimSpace(textOut) == "" {
 				return errors.New("provider returned no final answer text")
 			}

@@ -88,7 +88,7 @@ func TestCodexR6B01UnifiedInputBoundaryQuoteAndInteriorRule(t *testing.T) {
 			if reset {
 				msg = ""
 			}
-			err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", msg, reset, r, fgCodex)
+			err := replayTrioScreen(t, sdir, sid, "deputy_b", msg, reset, r, fgCodex)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || keys != 0 {
 				t.Fatalf("%s reset=%v: expected %s with 0 keys, got err=%v keys=%d", tc.name, reset, tc.wantErr, err, keys)
 			}
@@ -162,7 +162,7 @@ func TestCodexR6B01UnifiedInputBoundaryQuoteAndInteriorRule(t *testing.T) {
 			}
 			return "", nil
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, tc.reset, r, fgCodex)
+		err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, tc.reset, r, fgCodex)
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) || enters != 0 {
 			t.Fatalf("%s: expected %s with 0 Enter, got err=%v enters=%d", tc.name, tc.wantErr, err, enters)
 		}
@@ -212,7 +212,7 @@ func TestCodexR6B01UnifiedInputBoundaryQuoteAndInteriorRule(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, false, r, fgCodex); err != nil || enters != 1 {
+		if err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, false, r, fgCodex); err != nil || enters != 1 {
 			t.Fatalf("%s: expected positive control pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
@@ -268,7 +268,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 			}
 			return "", nil
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, false, r, fgCodex)
+		err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, false, r, fgCodex)
 		if err == nil || !strings.Contains(err.Error(), "ERR_DRAFT_OWNERSHIP_MISMATCH") || enters != 0 {
 			t.Fatalf("%s: expected ERR_DRAFT_OWNERSHIP_MISMATCH with 0 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
@@ -303,7 +303,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 			}
 			return "", nil
 		}
-		if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, false, r, fgCodex); err != nil || enters != 1 {
+		if err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, false, r, fgCodex); err != nil || enters != 1 {
 			t.Fatalf("%s: expected pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
@@ -403,7 +403,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 			}
 			return "", nil
 		}
-		err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", tc.msg, false, r, fgCodex)
+		err := replayTrioScreen(t, sdir, sid, "deputy_b", tc.msg, false, r, fgCodex)
 		if tc.wantPass {
 			expectedAdded++
 			if err != nil || enters != 1 {

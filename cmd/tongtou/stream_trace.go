@@ -339,7 +339,7 @@ func filteredCLIEnv(cliName string) []string {
 
 func isHostTerminalSessionEnv(upperKey string) bool {
 	switch upperKey {
-	case "TERM_SESSION_ID", "TMUX", "TMUX_PANE":
+	case "TONGTOU_BUS_SESSION", "TONGTOU_SEAT", "TERM_SESSION_ID", "TMUX", "TMUX_PANE":
 		return true
 	}
 	return strings.HasPrefix(upperKey, "ITERM_") ||

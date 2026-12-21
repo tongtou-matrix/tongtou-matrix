@@ -95,7 +95,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 				return nil
 			}
 			tid := "th-r2p01stop-" + pipeline
-			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"sim:offline","model":"offline"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
+			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
 			app.serveStream(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream", bytes.NewBufferString(body)))
 			if !stopConfirmed.Load() {
 				t.Fatalf("expected serveStopSeat to confirm stopped=true (pipeline=%s)", pipeline)
@@ -171,7 +171,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 				return nil
 			}
 			tid := "th-r2p01win-" + pipeline
-			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"sim:offline","model":"offline"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
+			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
 			app.serveStream(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream", bytes.NewBufferString(body)))
 			if !stopCalled.Load() {
 				t.Fatalf("expected peer-reply hook to invoke serveStopSeat (pipeline=%s)", pipeline)

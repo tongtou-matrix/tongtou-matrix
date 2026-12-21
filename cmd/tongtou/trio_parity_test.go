@@ -125,7 +125,7 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	// 1. Bare zsh shell -> ERR_SEAT_SHELL_ONLY
 	zshRunner := func(_ string, args ...string) (string, error) {
 		if args[0] == "display-message" {
-			return "%1|999999|zsh|" + sid + "|deputy_a", nil
+			return "%1|999999|zsh|" + sid + "|deputy_a|" + sdir, nil
 		}
 		return "user@mac %", nil
 	}
@@ -137,7 +137,7 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	awaitCalls := 0
 	awaitRunner := func(_ string, args ...string) (string, error) {
 		if args[0] == "display-message" {
-			return "%1|1234|grok|" + sid + "|deputy_a", nil
+			return "%1|1234|grok|" + sid + "|deputy_a|" + sdir, nil
 		}
 		if args[0] == "capture-pane" {
 			return "Trust this folder? [y/N]", nil
@@ -160,7 +160,7 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 		pasteCalls = append(pasteCalls, args)
 		switch args[0] {
 		case "display-message":
-			return "%1|1234|grok|" + sid + "|deputy_a", nil
+			return "%1|1234|grok|" + sid + "|deputy_a|" + sdir, nil
 		case "capture-pane":
 			pasteCaps++
 			if pasteCaps == 1 {
@@ -177,7 +177,7 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	if err := runTrioControlledSendWithOpts(sdir, sid, "deputy_a", msg, false, multilineRunner); err != nil {
 		t.Fatalf("multiline send failed: %v", err)
 	}
-	if pastedContent != msg {
+	if !strings.HasSuffix(pastedContent, msg) || !strings.Contains(pastedContent, " · dispatch=") {
 		t.Fatalf("multiline structure not preserved: got %q, want %q", pastedContent, msg)
 	}
 	if len(pasteCalls) != 7 || pasteCalls[2][0] != "load-buffer" || pasteCalls[3][0] != "paste-buffer" || pasteCalls[3][1] != "-p" || pasteCalls[3][2] != "-d" || pasteCalls[3][6] != "%1" || pasteCalls[4][0] != "display-message" || pasteCalls[5][0] != "capture-pane" || pasteCalls[6][0] != "send-keys" || pasteCalls[6][2] != "%1" || pasteCalls[6][3] != "Enter" {
@@ -187,7 +187,7 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	// 4. --reset-idle rejected when BUSY -> ERR_SEAT_BUSY
 	busyRunner := func(_ string, args ...string) (string, error) {
 		if args[0] == "display-message" {
-			return "%2|2222|codex|" + sid + "|deputy_b", nil
+			return "%2|2222|codex|" + sid + "|deputy_b|" + sdir, nil
 		}
 		if args[0] == "capture-pane" {
 			return "Thinking...", nil
@@ -204,7 +204,7 @@ func TestControlledSendMultilinePasteGatesAndResetIdle(t *testing.T) {
 	readyCodexRunner := func(_ string, args ...string) (string, error) {
 		resetCalls = append(resetCalls, args)
 		if args[0] == "display-message" {
-			return "%2|2222|codex|" + sid + "|deputy_b", nil
+			return "%2|2222|codex|" + sid + "|deputy_b|" + sdir, nil
 		}
 		if args[0] == "capture-pane" {
 			resetCaps++

@@ -237,7 +237,17 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 				return nil
 			}
 		}
-	}, 8192)
+	}, 8192, spec.rootBridge)
+	if spec.rootBridge != nil {
+		spec.rootBridge.setRootPID(0)
+	}
+	if spec.writeLease != nil && cmd.Process != nil && !meshGroupExited(cmd.Process.Pid) {
+		b := spec.writeLease
+		b.mu.Lock()
+		b.writePoisoned = true
+		b.mu.Unlock()
+		return errors.New("delegated process group exit unconfirmed")
+	}
 	if waitErr != nil || readErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -296,7 +306,7 @@ func drainCommandPipesConcurrently(cmd *exec.Cmd, onStdout func(io.Reader) error
 	return drainCommandPipesConcurrentlyWithTouch(cmd, nil, onStdout, stderrMax)
 }
 
-func drainCommandPipesConcurrentlyWithTouch(cmd *exec.Cmd, touch func(), onStdout func(io.Reader) error, stderrMax int) (stderrText string, readErr error, waitErr error) {
+func drainCommandPipesConcurrentlyWithTouch(cmd *exec.Cmd, touch func(), onStdout func(io.Reader) error, stderrMax int, root ...*peerBridgeSession) (stderrText string, readErr error, waitErr error) {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err, nil
@@ -307,6 +317,9 @@ func drainCommandPipesConcurrentlyWithTouch(cmd *exec.Cmd, touch func(), onStdou
 	}
 	if err := cmd.Start(); err != nil {
 		return "", nil, fmt.Errorf("failed to start %s: %w", cmd.Path, err)
+	}
+	if len(root) > 0 && root[0] != nil {
+		root[0].setRootPID(cmd.Process.Pid)
 	}
 	var outReader io.Reader = stdout
 	var errReader io.Reader = stderrPipe

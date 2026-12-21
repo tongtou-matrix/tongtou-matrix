@@ -203,34 +203,6 @@ func (s *studioState) getCLISessionForWorkDir(threadID, workDir, role, route, pe
 	return s.pendingSessions[threadID+"|"+slot]
 }
 
-func (s *studioState) setCLISessionForWorkDir(threadID, workDir, role, route, permission, sid string) {
-	if threadID == "" || role == "" || route == "" || sid == "" {
-		return
-	}
-	slot := cliSessionSlotForWorkDir(workDir, role, route, permission)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, th := range s.threads {
-		if th.ID == threadID {
-			if th.CLISessions == nil {
-				th.CLISessions = make(map[string]string)
-			}
-			if th.CLISessions[slot] != sid {
-				th.CLISessions[slot] = sid
-				s.saveThreadsLocked()
-			}
-			return
-		}
-	}
-	if len(s.pendingSessions) >= 256 {
-		for k := range s.pendingSessions {
-			delete(s.pendingSessions, k)
-			break
-		}
-	}
-	s.pendingSessions[threadID+"|"+slot] = sid
-}
-
 func (s *studioState) getCLISession(threadID, role, route, permission string) string {
 	return s.getCLISessionForWorkDir(threadID, "", role, route, permission)
 }

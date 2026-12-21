@@ -33,6 +33,7 @@ type studioState struct {
 	vault            keyVaultBackend
 	threads          []*studioThread
 	pendingSessions  map[string]string
+	sessionEpoch     map[string]uint64
 	streamSem        chan struct{}
 	seatCancels      map[string]context.CancelFunc
 	activeThreadRuns map[string]int

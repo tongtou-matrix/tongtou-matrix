@@ -128,7 +128,7 @@ func dropPendingSwap(th *studioThread, role string) {
 
 func acknowledgeSwaps(th *studioThread, turn threadTurn) {
 	for _, seat := range turn.Seats {
-		if seat.ClearEpoch < th.ClearSeq[seat.Role] {
+		if seat.Prompt != "" || seat.ClearEpoch < th.ClearSeq[seat.Role] {
 			continue
 		}
 		if seat.Role == "lead" && seat.Route != "" {
@@ -186,22 +186,27 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 		if in.Role == "lead" {
 			th.PendingLead = &streamSeatReq{Role: "lead", Route: to.Route, Model: in.ToModel, Effort: validEffort(in.ToEffort)}
 		} else if result.kind == "same_vendor_tier" {
+			s.invalidateSessionCallbacks(th.ID, in.Role)
 			return result, nil
 		}
 		if result.kind == "cross_vendor_handoff" {
 			s.syncThreadClearSeqLocked(th)
 			result.stage(th, in, from, to)
+			clearRoleSessionsLocked(th, in.Role)
 		}
 		th.UpdatedAt = time.Now().UTC()
 		next := promoteThreadToFront(s.threads, i, th)
 		if err := s.saveThreadsCandidateLockedWithTarget(next, th.ID, ""); err != nil {
 			return result, err
 		}
+		s.invalidateSessionCallbacks(th.ID, in.Role)
+		if result.kind == "cross_vendor_handoff" {
+			maps.DeleteFunc(s.pendingSessions, func(k, _ string) bool { return pendingRoleSession(k, th.ID, in.Role) })
+		}
 		committed := s.findThreadLocked(th.ID)
 		result.lifecycle = cloneLifecycle(committed.Lifecycle)
 		if in.Role == "lead" && result.digest != "" {
 			s.publishClearSeqLocked(committed)
-			maps.DeleteFunc(s.pendingSessions, func(k, _ string) bool { return strings.HasPrefix(k, th.ID+"|lead|") })
 		}
 		return result, nil
 	}

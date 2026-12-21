@@ -107,6 +107,7 @@ type briefPreview struct {
 	destinations        []briefDestination
 	authorizedProviders []string
 	targetProviders     []string
+	sourceProvider      string
 	readonlySeats       []briefSeat
 	budgetCap           float64
 	sessionFP           [32]byte
@@ -119,6 +120,7 @@ type briefPreviewRequest struct {
 	Direction       string          `json:"direction"`
 	Text            *string         `json:"text"`
 	ProviderID      string          `json:"provider_id"`
+	SourceProvider  string          `json:"source_provider,omitempty"`
 	TargetProviders []string        `json:"target_providers"`
 	ReadonlySeats   []streamSeatReq `json:"readonly_seats"`
 	BudgetCap       *float64        `json:"budget_cap"`
@@ -128,6 +130,7 @@ type briefCommitRequest struct {
 	PreviewID       string          `json:"preview_id"`
 	Action          string          `json:"action"`
 	RequestID       string          `json:"request_id"`
+	SourceProvider  *string         `json:"source_provider,omitempty"`
 	TargetProviders []string        `json:"target_providers"`
 	BudgetCap       *float64        `json:"budget_cap"`
 	ReadonlySeats   []streamSeatReq `json:"readonly_seats"`
@@ -141,6 +144,11 @@ type briefMetadata struct {
 	Action              string    `json:"action"`
 	ModelCalls          int       `json:"model_calls"`
 	ReviewGrade         string    `json:"review_grade,omitempty"`
+	SourceProvider      string    `json:"source_provider,omitempty"`
+	SourceProvenance    string    `json:"source_provenance,omitempty"`
+	SameSourceWarning   bool      `json:"same_source_warning,omitempty"`
+	SameSourceNotice    string    `json:"same_source_notice,omitempty"`
+	SummaryTruncated    bool      `json:"summary_truncated,omitempty"`
 	StopReason          string    `json:"stop_reason,omitempty"`
 	NeedsReconciliation bool      `json:"needs_reconciliation,omitempty"`
 }
@@ -291,7 +299,7 @@ func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targets, ok := in.targets()
-	if !ok {
+	if !ok || !validBriefSourceProvider(in.SourceProvider) {
 		http.Error(w, "unknown or duplicate brief provider", 400)
 		return
 	}
@@ -299,7 +307,7 @@ func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
 	if in.BudgetCap != nil {
 		budget = *in.BudgetCap
 	}
-	if budget <= 0 || budget > maxBriefBudget {
+	if !(budget >= 0 && budget <= maxBriefBudget) {
 		http.Error(w, "invalid brief budget cap", 400)
 		return
 	}
@@ -318,7 +326,7 @@ func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
 		out["provider_url"] = provider.URL
 	}
 	if in.Direction == "inbound" {
-		id, status := a.cacheBriefPreview(r, in.ReadonlySeats, targets, budget, clean, out)
+		id, status := a.cacheBriefPreview(r, in.ReadonlySeats, targets, in.SourceProvider, budget, clean, out)
 		if status != 200 {
 			http.Error(w, "cannot bind brief preview", status)
 			return
@@ -328,7 +336,7 @@ func (a *webApp) serveBriefPreview(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, out)
 }
 
-func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, targets []string, budget float64, clean string, out map[string]any) (string, int) {
+func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, targets []string, sourceProvider string, budget float64, clean string, out map[string]any) (string, int) {
 	b := &a.briefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -369,7 +377,8 @@ func (a *webApp) cacheBriefPreview(r *http.Request, rawSeats []streamSeatReq, ta
 	}
 	out["readonly_seats"], out["target_providers"] = resolvedBriefSeats(destinations), targets
 	out["authorized_providers"], out["budget_cap"] = providers, budget
-	b.previews[id] = briefPreview{context: binding, targetProviders: targets, readonlySeats: seats, budgetCap: budget,
+	out["eligible_seat_count"], out["source_provider"], out["source_provenance"] = countEligibleDestinations(destinations), sourceProvider, briefSourceProvenance(sourceProvider)
+	b.previews[id] = briefPreview{context: binding, targetProviders: targets, sourceProvider: sourceProvider, readonlySeats: seats, budgetCap: budget,
 		destinations: destinations, authorizedProviders: providers,
 		sessionFP: sha256.Sum256([]byte(a.token)), expiresAt: time.Now().UTC().Add(briefPreviewTTL), generation: b.generation, text: clean}
 	return id, 200
@@ -392,7 +401,8 @@ func (a *webApp) serveBriefCommit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "brief review disabled", 503)
 		return
 	}
-	if (in.Action != "archive" && in.Action != "review") || !validBriefStoreID(in.RequestID) || !validBriefStoreID(in.PreviewID) {
+	if (in.Action != "archive" && in.Action != "review") || !validBriefStoreID(in.RequestID) || !validBriefStoreID(in.PreviewID) ||
+		(in.SourceProvider != nil && !validBriefSourceProvider(*in.SourceProvider)) {
 		http.Error(w, "valid action, preview_id and request_id required", 400)
 		return
 	}
@@ -416,7 +426,8 @@ func sameBriefSeats(frozen, current []briefSeat) bool {
 }
 
 func (p briefPreview) matches(in briefCommitRequest, current briefContext, seats []briefSeat, a *webApp) bool {
-	if in.BudgetCap != nil && *in.BudgetCap != p.budgetCap || in.TargetProviders != nil && !slices.Equal(in.TargetProviders, p.targetProviders) {
+	if in.BudgetCap != nil && *in.BudgetCap != p.budgetCap || in.TargetProviders != nil && !slices.Equal(in.TargetProviders, p.targetProviders) ||
+		in.SourceProvider != nil && *in.SourceProvider != p.sourceProvider {
 		return false
 	}
 	return p.generation == a.briefs.generation && p.sessionFP == sha256.Sum256([]byte(a.token)) &&
@@ -468,8 +479,11 @@ func (a *webApp) beginBriefCommit(r *http.Request, in briefCommitRequest, tx *br
 		seats = current.seats
 	}
 	receipt := briefReceipt{
-		briefMetadata: briefMetadata{ID: id, CreatedAt: time.Now().UTC(), SHA16: briefDigest(p.text)[:16], State: "stored", Action: "archive", ModelCalls: 0},
-		Text:          p.text, WorkspaceID: ws, FrozenRevision: current.revision, TargetProviders: p.targetProviders, ReadonlySeats: seats, BudgetCap: p.budgetCap,
+		briefMetadata: briefMetadata{
+			ID: id, CreatedAt: time.Now().UTC(), SHA16: briefDigest(p.text)[:16], State: "stored", Action: "archive", ModelCalls: 0,
+			SourceProvider: p.sourceProvider, SourceProvenance: briefSourceProvenance(p.sourceProvider),
+		},
+		Text: p.text, WorkspaceID: ws, FrozenRevision: current.revision, TargetProviders: p.targetProviders, ReadonlySeats: seats, BudgetCap: p.budgetCap,
 	}
 	if tx != nil {
 		receipt.ReadonlySeats = p.readonlySeats

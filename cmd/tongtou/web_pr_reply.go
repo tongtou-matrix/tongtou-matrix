@@ -19,6 +19,10 @@ const (
 	prStale       = "[TEST EVIDENCE STALE OR NOT RUN / 当前代码快照暂无匹配本地实测]"
 	prDraftPath   = "pr-reply.md"
 	prPass        = "Verified Local Test PASS"
+	prStaticPass  = "Verified Local Static Check PASS"
+	prEvidenceGap = "EVIDENCE_GAP (skipped, empty, cached or incomplete tests)"
+	prFail        = "Local Test FAIL"
+	prStaticFail  = "Local Static Check FAIL"
 )
 
 type prReplyRequest struct {
@@ -28,12 +32,14 @@ type prReplyRequest struct {
 }
 
 type prReplyDraft struct {
-	Markdown       string `json:"markdown"`
-	SHA16          string `json:"sha256_16"`
-	Converged      bool   `json:"converged"`
-	Grade          string `json:"independence_grade"`
-	SynthesisSHA16 string `json:"synthesis_sha256_16,omitempty"`
-	TestStatus     string `json:"test_status"`
+	Markdown           string `json:"markdown"`
+	SHA16              string `json:"sha256_16"`
+	Converged          bool   `json:"converged"`
+	Grade              string `json:"independence_grade"`
+	SynthesisSHA16     string `json:"synthesis_sha256_16,omitempty"`
+	TestStatus         string `json:"test_status"`
+	VerificationStatus string `json:"verification_status,omitempty"`
+	EvidenceKind       string `json:"evidence_kind,omitempty"`
 }
 
 func (a *webApp) servePRReplyDraft(w http.ResponseWriter, r *http.Request) {
@@ -60,8 +66,8 @@ func (a *webApp) servePRReplyDraft(w http.ResponseWriter, r *http.Request) {
 		worktreeError(w, 409, "worktree_mismatch")
 		return
 	}
-	cur, ev := a.prTestSnapshot(r.Context(), dir)
-	draft := buildPRReply(*turn, cur, ev)
+	cur, unitEv, staticEv := a.prTestSnapshot(r.Context(), dir)
+	draft := buildPRReply(*turn, cur, unitEv, staticEv)
 	wire, err := a.prReplyBytes(draft)
 	if err != nil {
 		worktreeError(w, 422, "draft_unavailable")
@@ -71,34 +77,45 @@ func (a *webApp) servePRReplyDraft(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(wire)
 }
 
-func (a *webApp) prTestSnapshot(ctx context.Context, dir string) (testTree, *localTestEvidence) {
+func (a *webApp) prTestSnapshot(ctx context.Context, dir string) (testTree, *localTestEvidence, *localTestEvidence) {
 	if resolved, err := a.studio.validateWorkspacePath(dir); err != nil || resolved == "" || resolved != dir {
-		return testTree{}, nil
+		return testTree{}, nil, nil
 	}
 	// A read-only draft must not invoke configured conversion commands via status/diff.
 	if prExternalDrivers(ctx, dir) {
-		return testTree{}, nil
+		return testTree{}, nil, nil
 	}
 	cur, err := snapshotTestTree(ctx, dir)
 	if err != nil {
-		return testTree{}, nil
+		return testTree{}, nil, nil
 	}
 	list, err := a.runner.readEvidence(a.autonomousStateDir(), dir)
 	if err != nil {
-		return cur, nil
+		return cur, nil, nil
 	}
-	// Newest first. Never mask a matching failed rerun with an older green result.
+	// Newest first per evidence kind. Stop at any run that mutated the worktree,
+	// and never mask a matching failed or skipped rerun with an older green result.
+	var latestUnit, latestStatic *localTestEvidence
 	for _, ev := range list {
 		if ev.HeadSHA != cur.head || ev.DiffSHA256 != cur.diff {
 			continue
 		}
-		if !ev.TreeUnchanged || !ev.Passed || ev.ExitCode != 0 || ev.State != "passed" ||
-			ev.PostHeadSHA != cur.head || ev.PostDiffSHA256 != cur.diff {
-			return cur, nil
+		if !ev.TreeUnchanged || ev.PostHeadSHA != cur.head || ev.PostDiffSHA256 != cur.diff {
+			break
 		}
-		return cur, &ev
+		item := ev
+		if item.effectiveKind() == "static_check" {
+			if latestStatic == nil {
+				latestStatic = &item
+			}
+		} else if latestUnit == nil {
+			latestUnit = &item
+		}
+		if latestUnit != nil && latestStatic != nil {
+			break
+		}
 	}
-	return cur, nil
+	return cur, latestUnit, latestStatic
 }
 
 // Ignore dormant drivers (for example a global LFS install). Check the
@@ -188,7 +205,7 @@ func prSourceGrade(turn threadTurn) string {
 	return "unknown"
 }
 
-func buildPRReply(turn threadTurn, cur testTree, ev *localTestEvidence) prReplyDraft {
+func buildPRReply(turn threadTurn, cur testTree, unitEv, staticEv *localTestEvidence) prReplyDraft {
 	d := prReplyDraft{Converged: prReviewConverged(turn), Grade: prSourceGrade(turn)}
 	var md strings.Builder
 	md.WriteString("## PR review reply ")
@@ -209,13 +226,20 @@ func buildPRReply(turn threadTurn, cur testTree, ev *localTestEvidence) prReplyD
 		md.WriteString("No synthesis recorded.\n\n")
 	}
 	writePRVotes(&md, turn.Votes, d.SynthesisSHA16)
-	d.TestStatus = writePRTests(&md, cur, ev)
+	d.TestStatus, d.VerificationStatus, d.EvidenceKind = writePRTests(&md, cur, unitEv, staticEv)
 	// Indent every line as literal code so model text cannot add Markdown headings or images.
 	if d.SynthesisSHA16 != "" {
 		body := strings.ReplaceAll(strings.ReplaceAll(turn.Synthesis, "\r\n", "\n"), "\r", "\n")
 		// Reserve the evidence markers for the server, even inside quoted prose.
-		body = strings.NewReplacer(prPass, "[model test claim omitted]", prStale, "[model test claim omitted]",
-			prUnconverged, "[model review claim omitted]").Replace(body)
+		body = strings.NewReplacer(
+			prPass, "[model test claim omitted]",
+			prStaticPass, "[model test claim omitted]",
+			prEvidenceGap, "[model test claim omitted]",
+			prFail, "[model test claim omitted]",
+			prStaticFail, "[model test claim omitted]",
+			prStale, "[model test claim omitted]",
+			prUnconverged, "[model review claim omitted]",
+		).Replace(body)
 		md.WriteString("\n### Review synthesis (redacted)\n\n    ")
 		md.WriteString(strings.ReplaceAll(body, "\n", "\n    "))
 		md.WriteByte('\n')
@@ -224,25 +248,49 @@ func buildPRReply(turn threadTurn, cur testTree, ev *localTestEvidence) prReplyD
 	return d
 }
 
-func writePRTests(md *strings.Builder, cur testTree, ev *localTestEvidence) string {
-	status := "STALE_TEST_EVIDENCE"
-	md.WriteString("\n### Local test evidence\n\n")
-	if ev == nil {
-		md.WriteString(prStale + "\n")
-	} else {
-		status = "PASS"
-		md.WriteString(prPass)
-		for _, p := range localPresets() {
-			if p.Preset == ev.Preset {
-				fmt.Fprintf(md, " (%s)", p.Preset)
-			}
+func prPresetLabel(preset string) string {
+	for _, p := range localPresets() {
+		if p.Preset == preset {
+			return " (" + p.Preset + ")"
 		}
-		md.WriteString("\n")
+	}
+	return ""
+}
+
+func writePRTests(md *strings.Builder, cur testTree, unitEv, staticEv *localTestEvidence) (string, string, string) {
+	testStatus, verifStatus, evKind := "STALE_TEST_EVIDENCE", "STALE", ""
+	md.WriteString("\n### Local test evidence\n\n")
+	switch {
+	case unitEv == nil && staticEv == nil:
+		md.WriteString(prStale + "\n")
+	case unitEv != nil && unitEv.effectiveStatus() == "FAIL":
+		testStatus, verifStatus, evKind = "FAIL", "FAIL", "unit_test"
+		md.WriteString(prFail + prPresetLabel(unitEv.Preset) + "\n")
+	case staticEv != nil && staticEv.effectiveStatus() == "FAIL":
+		testStatus, verifStatus, evKind = "FAIL", "FAIL", "static_check"
+		md.WriteString(prStaticFail + prPresetLabel(staticEv.Preset) + "\n")
+	case unitEv != nil && unitEv.effectiveStatus() == "STALE" || staticEv != nil && staticEv.effectiveStatus() == "STALE":
+		md.WriteString(prStale + "\n")
+	case staticEv != nil && staticEv.effectiveStatus() != "STATIC_PASS":
+		testStatus, verifStatus, evKind = "EVIDENCE_GAP", "EVIDENCE_GAP", "static_check"
+		md.WriteString(prEvidenceGap + prPresetLabel(staticEv.Preset) + "\n")
+	case unitEv != nil && (unitEv.effectiveStatus() != "PASS" || !unitEv.Passed):
+		testStatus, verifStatus, evKind = "EVIDENCE_GAP", "EVIDENCE_GAP", "unit_test"
+		md.WriteString(prEvidenceGap + prPresetLabel(unitEv.Preset) + "\n")
+	case unitEv == nil && staticEv != nil:
+		testStatus, verifStatus, evKind = "static_check_only", "STATIC_PASS", "static_check"
+		md.WriteString(prStaticPass + prPresetLabel(staticEv.Preset) + "\n")
+	default:
+		testStatus, verifStatus, evKind = "PASS", "PASS", "unit_test"
+		md.WriteString(prPass + prPresetLabel(unitEv.Preset) + "\n")
+		if staticEv != nil && staticEv.effectiveStatus() == "STATIC_PASS" {
+			md.WriteString(prStaticPass + prPresetLabel(staticEv.Preset) + "\n")
+		}
 	}
 	if cur.head != "" {
 		fmt.Fprintf(md, "\n- HEAD: %s\n- Diff SHA-256: %s\n", cur.head, cur.diff)
 	}
-	return status
+	return testStatus, verifStatus, evKind
 }
 
 func writePRVotes(md *strings.Builder, votes []seatVoteRecord, sha string) {

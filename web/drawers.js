@@ -181,14 +181,22 @@ function renderBusDrawer(container, envelopes) {
       `共记录 ${list.length} 条经 pkg/protocol (v1) 严格校验的多向通信信封（含广播 * 与席间点对点路由，均已通过 P3 禁出与控制字符门禁）：`,
       `${list.length} validated pkg/protocol (v1) multi-directional envelopes (broadcast & point-to-point):`
     ]),
-    el('div', 'stack-sm', ...list.map(env => el('div', 'drawer-card stack-xs',
-      el('div', 'row spread',
-        el('div', 'row-sm',
-          el('code', 'badge-pill good', env.kind),
-          el('strong', 'mono-sm', `${env.from_seat} → ${env.to_seat}`)),
-        el('code', 'muted xs', env.stage_id)),
-      el('p', 'small no-margin', env.summary.slice(0, 260) + (env.summary.length > 260 ? '…' : '')),
-      el('code', 'muted xs', `id=${env.envelope_id} · sha256=${(env.artifact_sha256 || '').slice(0, 16)}`))))
+    el('div', 'stack-sm', ...list.map(env => {
+      const summaryText = String(env.summary || '');
+      const summaryNode = summaryText.length > 260
+        ? el('details', 'tech-details',
+          el('summary', 'small', summaryText.slice(0, 260) + '…'),
+          el('pre', 'code-mini', summaryText))
+        : el('p', 'small no-margin', summaryText);
+      return el('div', 'drawer-card stack-xs',
+        el('div', 'row spread',
+          el('div', 'row-sm',
+            el('code', 'badge-pill good', env.kind),
+            el('strong', 'mono-sm', `${env.from_seat} → ${env.to_seat}`)),
+          el('code', 'muted xs', env.stage_id)),
+        summaryNode,
+        el('code', 'muted xs', `id=${env.envelope_id} · sha256=${(env.artifact_sha256 || '').slice(0, 16)}`));
+    }))
   );
 }
 

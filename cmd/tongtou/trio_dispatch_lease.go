@@ -297,7 +297,7 @@ func (c *trioReplyCursor) pin(dir, sid, from, to, id string) error {
 	if err != nil {
 		return err
 	}
-	_, seq, err := readBusRecords(path, "", 0)
+	_, seq, err := readBusLedger(path, "", 0)
 	if err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func (c *trioReplyCursor) await(timeout time.Duration) (string, error) {
 			e := r.Envelope
 			if e.TaskID == c.session && e.FromSeat == c.to && e.ToSeat == c.from && busReplyTo(r) == c.dispatchID && strings.TrimSpace(e.Summary) != "" {
 				c.consumed = true
-				return e.Summary, nil
+				return busRecordBody(r), nil
 			}
 		}
 		c.after = tail
@@ -384,4 +384,54 @@ func trioOutputHash(screen string) string {
 		}
 	}
 	return digestHex([]byte(body.String()))
+}
+
+func isExecutableFile(p string) bool {
+	p = strings.TrimSpace(p)
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+func resolveFallbackShell(goos, envShell string) string {
+	if sh := strings.TrimSpace(envShell); isExecutableFile(sh) {
+		return sh
+	}
+	if goos == "darwin" && isExecutableFile("/bin/zsh") {
+		return "/bin/zsh"
+	}
+	return "/bin/sh"
+}
+
+func missingTmuxErrorMessage(goos string) string {
+	if goos == "linux" {
+		return "tmux is required for --backend tmux (install via: sudo apt install tmux / sudo dnf install tmux / sudo pacman -S tmux, or use 'tongtou web --open')"
+	}
+	return "tmux is required for --backend tmux (install via: brew install tmux, or use 'tongtou web --open')"
+}
+
+func appendLosslessDispatchBusAudit(stateDirOverride, sid, kind, stage, fromSeat, toRole, dispatchID, body string) error {
+	busPath, err := resolveBusFile(stateDirOverride, sid)
+	if err != nil {
+		return fmt.Errorf("resolve bus ledger: %w", err)
+	}
+	if busHasDispatchID(busPath, dispatchID) {
+		return nil
+	}
+	env, ok := mintBusEnvelope(sid, stage, fromSeat, toRole, kind, body)
+	if !ok {
+		return fmt.Errorf("failed to mint valid protocol envelope (kind=%q, stage=%q)", kind, stage)
+	}
+	rec := busRecord{Envelope: env}
+	if len(body) > busSummaryInlineThreshold || env.Summary != body {
+		if err := rec.attachBody(busPath, body, busBlobWriteOpts{}); err != nil {
+			return err
+		}
+	}
+	if _, aerr := appendBusRecord(busPath, rec); aerr != nil {
+		return fmt.Errorf("append bus audit record: %w", aerr)
+	}
+	return nil
 }

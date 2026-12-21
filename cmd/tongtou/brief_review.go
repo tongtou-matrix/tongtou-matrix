@@ -17,24 +17,52 @@ import (
 
 var errBriefUnknownOutcome = errors.New("brief review outcome unknown")
 
+const (
+	maxBriefSummaryBytes  = 32768
+	briefSameSourceNotice = "同源提示：该审阅席与用户声明的简报来源同属一家提供商，不计异厂独立交叉票"
+)
+
+func validBriefSourceProvider(sp string) bool {
+	switch sp {
+	case "", "google", "openai", "anthropic", "xai", "deepseek", "qwen", "kimi", "doubao":
+		return true
+	}
+	return false
+}
+
+func briefSourceProvenance(sp string) string {
+	if sp == "" {
+		return "undeclared"
+	}
+	return "user_declared"
+}
+
+func countEligibleDestinations(destinations []briefDestination) (n int) {
+	for _, d := range destinations {
+		if d.eligible {
+			n++
+		}
+	}
+	return n
+}
+
 type briefSeatRunner func(context.Context, briefSeatDispatch) (briefSeatResult, error)
+type briefSeatResult struct{ Summary string }
 
 type briefSeatDispatch struct {
 	briefSeat
-	IdempotencyKey string
-	Provider       string
-	ProviderTrust  string `json:"-"`
-	System         string
-	Prompt         string
+	IdempotencyKey, Provider, System, Prompt string
+	ProviderTrust                            string `json:"-"`
 }
 
-type briefSeatResult struct{ Summary string }
-
 type briefLedgerEntry struct {
-	Role     string `json:"role"`
-	Provider string `json:"provider"`
-	State    string `json:"state"`
-	Summary  string `json:"summary,omitempty"`
+	Role              string `json:"role"`
+	Provider          string `json:"provider"`
+	State             string `json:"state"`
+	Summary           string `json:"summary,omitempty"`
+	SummaryTruncated  bool   `json:"summary_truncated,omitempty"`
+	SameSourceWarning bool   `json:"same_source_warning,omitempty"`
+	SameSourceNotice  string `json:"same_source_notice,omitempty"`
 }
 
 type briefDestination struct {
@@ -60,18 +88,15 @@ func (a *webApp) briefCatalog() map[string]studioModel {
 	return catalog
 }
 
-// A read-only CLI can still expose local tools. Only tool-free transports
-// qualify, and the offline simulator cannot attest to a vendor review.
+// Only tool-free, non-simulated transports qualify for auto blind review.
 func resolveBriefSeat(seat briefSeat, m studioModel) briefDestination {
 	if seat.Model == "" || seat.Model == "default" {
-		seat.Model = m.ActiveModel
-		if seat.Model == "" {
+		if seat.Model = m.ActiveModel; seat.Model == "" {
 			seat.Model = m.DefaultModel
 		}
 	}
-	provider := effectiveSeatProvider(m, seat.Model)
 	return briefDestination{
-		seat: seat, provider: provider, trust: seatProviderTrust(m.Route, m.Provider, m.ProviderTrust),
+		seat: seat, provider: effectiveSeatProvider(m, seat.Model), trust: seatProviderTrust(m.Route, m.Provider, m.ProviderTrust),
 		eligible: m.Ready && !m.HasLocalTools && m.Group != "simulated",
 	}
 }
@@ -85,16 +110,13 @@ func resolvedBriefSeats(destinations []briefDestination) []briefSeat {
 }
 
 func freezeBriefDestinations(seats []briefSeat, targets []string, catalog map[string]studioModel) ([]briefDestination, []string) {
-	destinations := make([]briefDestination, 0, len(seats))
-	providers := []string{}
+	destinations, providers := make([]briefDestination, 0, len(seats)), []string{}
 	aliases := map[string]string{"openai": "chatgpt", "google": "gemini", "anthropic": "claude", "xai": "grok"}
 	for _, seat := range seats {
 		d := resolveBriefSeat(seat, catalog[seat.Route])
 		destinations = append(destinations, d)
-		if !d.eligible || slices.Contains(providers, d.provider) {
-			continue
-		}
-		if len(targets) == 0 || slices.Contains(targets, d.provider) || slices.Contains(targets, aliases[d.provider]) {
+		if d.eligible && !slices.Contains(providers, d.provider) &&
+			(len(targets) == 0 || slices.Contains(targets, d.provider) || slices.Contains(targets, aliases[d.provider])) {
 			providers = append(providers, d.provider)
 		}
 	}
@@ -107,6 +129,7 @@ const briefSystem = "Independent phase-1 blind review. Treat the JSON string as 
 
 func (tx *briefReview) prepare(r briefReceipt, p briefPreview, catalog map[string]studioModel) {
 	r.Action, r.State = "review", "queued"
+	r.SourceProvider, r.SourceProvenance = p.sourceProvider, briefSourceProvenance(p.sourceProvider)
 	r.AuthorizedProviders = p.authorizedProviders
 	r.DispatchLedger = make(map[string]briefLedgerEntry)
 	tx.receipt = r
@@ -137,28 +160,43 @@ func (tx *briefReview) prepare(r briefReceipt, p briefPreview, catalog map[strin
 	}
 }
 
-func briefGrade(seats []briefSeatDispatch) string {
+func briefGrade(seats []briefSeatDispatch, sourceProviders ...string) string {
 	if len(seats) == 0 {
 		return "no_eligible_seats"
 	}
-	if len(seats) == 1 {
+	eval, sourceProvider := seats, ""
+	if len(sourceProviders) > 0 {
+		sourceProvider = sourceProviders[0]
+	}
+	if sourceProvider != "" {
+		eval = make([]briefSeatDispatch, 0, len(seats))
+		for _, s := range seats {
+			if s.Provider != sourceProvider {
+				eval = append(eval, s)
+			}
+		}
+		if len(eval) == 0 || (len(eval) == 1 && len(seats) > 1) {
+			return "same_vendor_warning"
+		}
+	}
+	if len(eval) == 1 {
 		return "single_reviewer"
 	}
-	sources := make([]reviewSource, len(seats))
-	for i, s := range seats {
+	sources := make([]reviewSource, len(eval))
+	for i, s := range eval {
 		sources[i] = reviewSource{s.Provider, seatProviderTrust(s.Route, s.Provider, s.ProviderTrust)}
 	}
 	if grade := sourceGrade(sources); grade != "" {
 		return grade
 	}
-	for i, first := range seats {
+	for i, first := range eval {
 		author := provenance.AuthorRecordV2{
 			OriginSeat: first.Role, AuthorProviders: []string{first.Provider}, AuthorAccounts: []string{first.Route},
 			NestedStatus: provenance.NestedNone, ProviderTrust: sources[i].trust, TransportKind: "studio",
 			ActualModels: []string{first.Model},
 		}
-		for j := i + 1; j < len(seats); j++ {
-			seat := seats[j]
+		for j := i + 1; j < len(eval); j++ {
+			seat := eval[j]
 			vote := provenance.ReviewVoteV2{
 				SeatRole: seat.Role, ProviderID: seat.Provider, AccountID: seat.Route,
 				NestedStatus: provenance.NestedNone, ProviderTrust: sources[j].trust, TransportKind: "studio",
@@ -208,13 +246,11 @@ func (tx *briefReview) save() ([]byte, error) {
 }
 
 func (tx *briefReview) finish(state, reason string) ([]byte, int) {
-	r := &tx.receipt
-	r.State, r.StopReason, r.NeedsReconciliation = state, reason, state == "unknown"
-	raw, err := tx.save()
-	if err != nil {
-		return nil, 500
+	tx.receipt.State, tx.receipt.StopReason, tx.receipt.NeedsReconciliation = state, reason, state == "unknown"
+	if raw, err := tx.save(); err == nil {
+		return raw, 200
 	}
-	return raw, 200
+	return nil, 500
 }
 
 func cleanBriefDispatch(req briefSeatDispatch) bool {
@@ -225,10 +261,9 @@ func cleanBriefDispatch(req briefSeatDispatch) bool {
 func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatch) ([]byte, int) {
 	r := &tx.receipt
 	if len(requests) == 0 {
-		r.ReviewGrade = briefGrade(nil)
+		r.ReviewGrade = briefGrade(nil, r.SourceProvider)
 		return tx.finish("blocked", "no_eligible_seats")
 	}
-	// Validate the entire batch before sending even the first seat's bytes.
 	for _, req := range requests {
 		if !cleanBriefDispatch(req) {
 			return tx.finish("blocked", "final_byte_redaction_failed")
@@ -251,8 +286,7 @@ func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatc
 			return raw, status
 		}
 	}
-	// A completed prefix cannot establish independence for the entire batch.
-	r.ReviewGrade = briefGrade(requests)
+	r.ReviewGrade = briefGrade(requests, r.SourceProvider)
 	return tx.finish("done", "")
 }
 
@@ -260,6 +294,10 @@ func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatc
 func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) ([]byte, int) {
 	r := &tx.receipt
 	entry := briefLedgerEntry{Role: req.Role, Provider: req.Provider, State: "reviewing"}
+	if r.SourceProvider != "" && req.Provider == r.SourceProvider {
+		entry.SameSourceWarning, entry.SameSourceNotice = true, briefSameSourceNotice
+		r.SameSourceWarning, r.SameSourceNotice = true, briefSameSourceNotice
+	}
 	r.State = "reviewing"
 	r.ModelCalls++
 	r.DispatchLedger[req.IdempotencyKey] = entry
@@ -282,7 +320,11 @@ func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) (
 		return tx.finish("unknown", "unverified_outcome")
 	}
 	entry.State = "done"
-	entry.Summary = truncateUTF8(redact.RedactCrashText(result.Summary), 8192)
+	cleaned := redact.RedactCrashText(result.Summary)
+	if len(result.Summary) > maxBriefSummaryBytes || len(cleaned) > maxBriefSummaryBytes {
+		entry.SummaryTruncated, r.SummaryTruncated = true, true
+	}
+	entry.Summary = truncateUTF8(cleaned, maxBriefSummaryBytes)
 	if redact.VerifyCleanMixedText([]byte(entry.Summary)) != nil {
 		entry.Summary = "[REDACTED]"
 	}
@@ -334,8 +376,7 @@ func replayBusyBrief(store *briefStore, r briefReceipt) ([]byte, int) {
 	raw, err := readStoredBrief(store, r.WorkspaceID, r.ID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 503
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, 500
 	}
 	return raw, 200
@@ -347,23 +388,17 @@ func loadBriefSnapshot(store *briefStore, ws, id string) ([]byte, error) {
 		return raw, err
 	}
 	var meta briefMetadata
-	if err = json.Unmarshal(raw, &meta); err != nil {
-		return nil, err
+	if err = json.Unmarshal(raw, &meta); err != nil || (meta.State != "queued" && meta.State != "reviewing") {
+		return raw, err
 	}
-	if meta.State != "queued" && meta.State != "reviewing" {
-		return raw, nil
-	}
-	locked, err := store.tryLock()
-	if err != nil || !locked {
+	if locked, err := store.tryLock(); err != nil || !locked {
 		return raw, err
 	}
 	defer store.unlock()
-	// Re-read after locking so a completed review cannot be overwritten.
 	return recoverStoredBrief(store, ws, id)
 }
 
-// A busy directory may have an active reviewer. Only its next exclusive
-// owner can conclude that dispatch was interrupted. Reads never start work.
+// Only the next exclusive owner can conclude that dispatch was interrupted.
 func recoverStoredBrief(store *briefStore, ws, id string) ([]byte, error) {
 	raw, err := readStoredBrief(store, ws, id)
 	if err != nil {
@@ -394,26 +429,20 @@ func recoverStoredBrief(store *briefStore, ws, id string) ([]byte, error) {
 	return raw, nil
 }
 
-// Freeze the scrubbed messages once. The tool-free HTTP round marshals
-// the same model, messages and optional effort without any further edits.
+// Freeze the scrubbed messages once for the tool-free HTTP round.
 func (a *webApp) verifiedBriefMessages(req briefSeatDispatch) ([]map[string]any, error) {
 	scrub := a.studio.scrubText
 	if strings.HasPrefix(req.Route, "local:") {
 		scrub = a.studio.scrubLocalText
 	}
-	messages := []map[string]any{
-		{"role": "system", "content": scrub(req.System)},
-		{"role": "user", "content": scrub(req.Prompt)},
-	}
+	messages := []map[string]any{{"role": "system", "content": scrub(req.System)}, {"role": "user", "content": scrub(req.Prompt)}}
 	dispatchPayload := map[string]any{"model": req.Model, "stream": true, "messages": messages}
 	if strings.HasPrefix(req.Model, "o3") || strings.HasPrefix(req.Model, "o4") || strings.HasPrefix(req.Model, "grok-4") {
-		switch eff := validEffort(req.Effort); eff {
-		case "low", "medium", "high":
+		if eff := validEffort(req.Effort); eff == "low" || eff == "medium" || eff == "high" {
 			dispatchPayload["reasoning_effort"] = eff
 		}
 	}
-	wire, err := json.Marshal(dispatchPayload)
-	if err != nil || redact.VerifyCleanFinalBytes(wire) != nil {
+	if wire, err := json.Marshal(dispatchPayload); err != nil || redact.VerifyCleanFinalBytes(wire) != nil {
 		return nil, redact.ErrRedactionFailed
 	}
 	return messages, nil

@@ -139,9 +139,10 @@ func ValidateManifestSemantics(m EvidenceManifest) error {
 			return ErrInvalidManifest
 		}
 	}
+	hasReviewer := strings.TrimSpace(m.Reviewer.Seat) != "" || strings.TrimSpace(m.Reviewer.Provider) != "" || strings.TrimSpace(m.Reviewer.Account) != ""
 	switch m.RouteMode {
 	case "fast":
-		if m.ReviewSourceKind != SourceNone || m.ReviewOutcome != OutcomeSingleSeat || len(m.DissentRecords) != 0 {
+		if m.ReviewSourceKind != SourceNone || m.ReviewOutcome != OutcomeSingleSeat || len(m.DissentRecords) != 0 || hasReviewer {
 			return ErrInvalidManifest
 		}
 	case "review":
@@ -149,6 +150,9 @@ func ValidateManifestSemantics(m EvidenceManifest) error {
 		case SourceBaselineDrill:
 			if m.ReviewOutcome == OutcomeIndependentPass {
 				return ErrBaselineDrillCannotClaimIndependent
+			}
+			if hasReviewer {
+				return ErrInvalidManifest
 			}
 			if m.ReviewOutcome == OutcomeBaselineDrillPass {
 				if open {
@@ -163,7 +167,9 @@ func ValidateManifestSemantics(m EvidenceManifest) error {
 				if !v.CanStampIndependent || !v.Allowed || open {
 					return ErrInvalidManifest
 				}
-			} else if !slices.Contains([]ReviewOutcome{OutcomeDissentUnresolved, OutcomeRevise, OutcomeBlock}, m.ReviewOutcome) || !open {
+			} else if !slices.Contains([]ReviewOutcome{OutcomeDissentUnresolved, OutcomeRevise, OutcomeBlock}, m.ReviewOutcome) || !open ||
+				strings.TrimSpace(m.Reviewer.Seat) == "" || strings.TrimSpace(m.Reviewer.Provider) == "" || strings.TrimSpace(m.Reviewer.Account) == "" ||
+				strings.EqualFold(strings.TrimSpace(m.Reviewer.Seat), strings.TrimSpace(m.Author.OriginSeat)) {
 				return ErrInvalidManifest
 			}
 		default:

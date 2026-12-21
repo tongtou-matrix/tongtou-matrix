@@ -393,11 +393,11 @@ func TestShellPromptReadyConciseBriefAndScopedQuotaLines(t *testing.T) {
 		t.Fatalf("expected claude 未知 for unmatched worktree, got %q", got)
 	}
 
-	// Grok >= 300k tokens (1,200,000+ bytes) must show amber 达300k建议清屏.
-	if got := formatGrokQuotaLine(305000, true, true); !strings.Contains(got, "达300k建议清屏") || !strings.Contains(got, "#f59e0b") {
-		t.Fatalf("expected amber 达300k建议清屏 warning at 305k, got %q", got)
+	// Under M02 neutrality, Grok status bar reports neutral usage without private 300k policy advice.
+	if got := formatGrokQuotaLine(305000, true, true); strings.Contains(got, "达300k建议清屏") || !strings.Contains(got, "/256k") {
+		t.Fatalf("expected neutral /256k display without private 300k advice at 305k, got %q", got)
 	}
-	if got := formatGrokQuotaLine(120000, true, false); strings.Contains(got, "达300k建议清屏") {
-		t.Fatalf("did not expect 300k warning at 120k, got %q", got)
+	if got := formatGrokQuotaLine(120000, true, false); strings.Contains(got, "达300k建议清屏") || !strings.Contains(got, "/256k") {
+		t.Fatalf("expected neutral /256k display at 120k, got %q", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 func shellSingleQuote(s string) string {
@@ -77,7 +78,8 @@ func tmuxTargetAlive(tmuxBin, target string) bool {
 // wrapTmuxShellFallback keeps a tmux pane open in an interactive login shell if the
 // launched CLI ever exits or errors on startup, so users see the real error instead of a vanishing pane.
 func wrapTmuxShellFallback(cmd string) string {
-	body := cmd + `; exec "${SHELL:-/bin/zsh}" -i`
+	fb := shellSingleQuote(resolveFallbackShell(runtime.GOOS, os.Getenv("SHELL")))
+	body := cmd + `; sh_bin="${SHELL:-}"; [ -n "$sh_bin" ] && [ -x "$sh_bin" ] || sh_bin=` + fb + `; [ -x "$sh_bin" ] || sh_bin="$(command -v zsh 2>/dev/null || printf /bin/sh)"; [ -x "$sh_bin" ] || sh_bin=/bin/sh; exec "$sh_bin" -i`
 	return "/bin/sh -lc " + shellSingleQuote(body)
 }
 
@@ -138,7 +140,7 @@ func attachTmuxSession(tmuxPath, session string) error {
 
 func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, reusedLive bool, initialPrompt string) error {
 	if !plan.TmuxInstalled {
-		return errors.New("tmux is required for --backend tmux (install via: brew install tmux, or use 'tongtou web --open')")
+		return errors.New(missingTmuxErrorMessage(runtime.GOOS))
 	}
 	if reusedLive {
 		return reattachTrioLead(plan, stateDirOverride, rawMode, initialPrompt)
@@ -257,10 +259,7 @@ func runTrioControlledSendWithOpts(stateDirOverride, sessionArg, toRole, message
 }
 
 func runTrioControlledSendWithDeps(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, runner tmuxExecFn, lister procListFn) error {
-	return runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, message, resetIdle, trioSendDeps{
-		runner: runner,
-		lister: lister,
-	})
+	return runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, message, resetIdle, trioSendDeps{runner: runner, lister: lister})
 }
 
 func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, deps trioSendDeps) error {
@@ -268,6 +267,9 @@ func runTrioControlledSendWithSendDeps(stateDirOverride, sessionArg, toRole, mes
 }
 
 func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, resetIdle bool, deps trioSendDeps, caller callerKind, receipt *trioReplyCursor) error {
+	if deps.appendBus == nil {
+		deps.appendBus = appendLosslessDispatchBusAudit
+	}
 	runner, lister := deps.runner, deps.lister
 	writeJournal := deps.writeJournal
 	if writeJournal == nil {
@@ -282,6 +284,9 @@ func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, rese
 	}
 	var cleanMsg string
 	if !resetIdle {
+		if !utf8.ValidString(message) || len(message) > maxLosslessTransportBytes {
+			return evidenceGapErr("dispatch message invalid UTF-8 or exceeds 256 KiB transport cap")
+		}
 		cleanMsg = sanitizeDispatchMessage(message)
 		if cleanMsg == "" {
 			return errors.New("--message cannot be empty")
@@ -403,13 +408,8 @@ func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, rese
 		summaryText = "reset-idle: " + trioSeatResetCommand(targetCLI)
 	}
 	pendingRec := dispatchJournalRecord{
-		DispatchID: dispatchID,
-		Session:    sid,
-		Role:       toRole,
-		Target:     pinnedPane,
-		Summary:    truncateUTF8(summaryText, 240),
-		Status:     dispatchStatusPending,
-		UpdatedAt:  time.Now().UTC(),
+		DispatchID: dispatchID, Session: sid, Role: toRole, Target: pinnedPane,
+		Summary: truncatePreviewWithMarker(summaryText, busSummaryInlineThreshold), Status: dispatchStatusPending, UpdatedAt: time.Now().UTC(),
 	}
 	if jerr := writeJournal(stateDirOverride, pendingRec); jerr != nil {
 		return fmt.Errorf("ERR_DISPATCH_PERSIST_FAILED: aborted with 0 keys sent (dispatch_id=%s): %w", dispatchID, jerr)

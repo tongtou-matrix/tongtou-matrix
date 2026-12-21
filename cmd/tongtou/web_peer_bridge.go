@@ -328,9 +328,10 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			}()
 
 			started := time.Now()
+			strength := streamEffort(seat.Route, mdl, eff)
 			sess.sse.send("seat_start", map[string]any{
 				"role": seat.Role, "route": seat.Route, "label": m.Label,
-				"model": mdl, "effort": eff, "phase": "peer",
+				"model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "phase": "peer",
 				"permission": perm, "prompt": displayBubble, "exec_id": execID,
 			})
 			var outBuf, reasonBuf strings.Builder
@@ -378,7 +379,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(sess.scrubMeshText(err.Error()))
 			}
-			turnRec := threadSeatTurn{
+			turnRec := threadSeatTurn{effortReceipt: strength,
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
 				Provider: m.Provider, Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
 				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,

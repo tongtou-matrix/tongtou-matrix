@@ -480,14 +480,14 @@ func TestR2MeteringExplicitZeroCachedDoesNotFallbackToTotal3x(t *testing.T) {
 		t.Fatalf("metering regression: explicit 0 cached fell back to total 3x advisory: %+v", lcZero)
 	}
 
-	// Non-cached route (HasCachedTokens=false) still uses total-token 3x advisory.
+	// Non-cached route (HasCachedTokens=false) stays neutral under M02 (no private 3x formula in public repo) while recording total tokens.
 	app.studio.recordTurnLifecycle(tid, "t3", "blind", []threadSeatTurn{
 		{Role: "deputy_a", Route: "cli:grok", Status: "done", Output: "ok", Tokens: 22000, HasCachedTokens: false},
 	})
 	lcTotal := app.studio.recordTurnLifecycle(tid, "t4", "blind", []threadSeatTurn{
 		{Role: "deputy_a", Route: "cli:grok", Status: "done", Output: "ok", Tokens: 66000, HasCachedTokens: false},
 	})
-	if !lcTotal.DeputyAClearDue3x {
-		t.Fatalf("expected total-token 3x advisory when HasCachedTokens=false, got %+v", lcTotal)
+	if lcTotal.DeputyAClearDue3x || lcTotal.DeputyATokens != 66000 {
+		t.Fatalf("expected neutral usage tracking (66000) without private 3x advisory, got %+v", lcTotal)
 	}
 }

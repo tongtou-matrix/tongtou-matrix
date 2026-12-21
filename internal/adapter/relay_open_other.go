@@ -2,6 +2,14 @@
 
 package adapter
 
+import (
+	"fmt"
+	"runtime"
+)
+
 func openRelayFileNoFollow(rootDir, classDir, relPath string) ([]byte, error) {
-	return nil, ErrRelayUnboundPayloadDenied
+	if runtime.GOOS == "windows" {
+		return nil, fmt.Errorf("%w: windows dirfd nofollow isolation unsupported", ErrUnsupportedPlatformIsolation)
+	}
+	return nil, fmt.Errorf("%w: %s", ErrUnsupportedPlatformIsolation, runtime.GOOS)
 }

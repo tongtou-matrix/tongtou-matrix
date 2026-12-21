@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -40,7 +41,7 @@ func sanitizeEnvelopeSummary(raw string) string {
 	if s == "" {
 		s = "(empty)"
 	}
-	return truncateUTF8(s, protocol.MaxSummaryBytes-64)
+	return truncateUTF8(s, busSummaryInlineThreshold)
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -74,7 +75,7 @@ func mintBusEnvelope(taskID, stageID, fromSeat, toSeat, kind, body string) (prot
 	}
 	env := protocol.Envelope{
 		SchemaVersion:  protocol.SchemaVersion,
-		EnvelopeID:     "env-" + rand.Text()[:14],
+		EnvelopeID:     "env-" + rand.Text(),
 		TaskID:         taskID,
 		StageID:        stageID,
 		FromSeat:       fromSeat,
@@ -251,6 +252,31 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid handoff parameters", 400)
 		return
 	}
+	if !utf8.ValidString(in.Content) || !utf8.ValidString(in.Note) {
+		http.Error(w, "ERR_EVIDENCE_GAP: handoff payload contains invalid UTF-8", http.StatusBadRequest)
+		return
+	}
+	if len(in.Content) > maxLosslessReviewItemBytes || len(in.Note) > maxLosslessReviewItemBytes {
+		http.Error(w, "ERR_EVIDENCE_GAP: handoff payload exceeds 128 KiB lossless transport cap", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if redact.HasCrashForbiddenP3Marker([]string{in.Content, in.Note}) || redact.HasCoreP3Marker([]byte(in.Content)) {
+		http.Error(w, "ERR_EVIDENCE_GAP: P3 secret material forbidden in cross-seat handoff", http.StatusUnprocessableEntity)
+		return
+	}
+	body := a.studio.scrubText(in.Content)
+	if !strings.HasPrefix(in.ToRoute, "cli:") {
+		cleaned, cerr := cleanWebLog(body)
+		if cerr != nil {
+			http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
+			return
+		}
+		body = cleaned
+	}
+	if verifyBytesWithRedactFinal([]byte(body)) != nil {
+		http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
+		return
+	}
 	var mLabel, mProv string
 	routeKnown := false
 	for _, m := range a.studio.models() {
@@ -264,7 +290,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown target model route", 400)
 		return
 	}
-	runID := "run-h-" + rand.Text()[:14]
+	runID := "run-h-" + rand.Text()
 	threadID := strings.TrimSpace(in.ThreadID)
 	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
 		threadID = "th-" + rand.Text()[:12]
@@ -305,7 +331,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
 	var envs []protocol.Envelope
-	if env, ok := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", in.Content); ok {
+	if env, ok := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", body); ok {
 		envs = append(envs, env)
 		sse.send("envelope", env)
 	}
@@ -318,10 +344,6 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(in.Note) != "" {
 		prompt.WriteString("附加追问：" + a.studio.scrubText(in.Note) + "\n\n")
-	}
-	body := a.studio.scrubText(in.Content)
-	if len(body) > 6000 {
-		body = truncateUTF8(body, 6000) + "\n…"
 	}
 	prompt.WriteString(body)
 

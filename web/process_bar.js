@@ -9,20 +9,38 @@ function binding(ctx) {
   return '?' + query.toString();
 }
 
+function evidenceLabel(ev) {
+  let status = ev.verification_status;
+  if ((status === 'PASS' || status === 'STATIC_PASS') && !ev.tree_unchanged) status = 'STALE';
+  if (status === 'PASS' && (ev.has_skips || ev.evidence_kind === 'static_check' || ev.passed === false)) status = 'EVIDENCE_GAP';
+  switch (status) {
+    case 'PASS': return el('strong', 'good', ['✓ 测试通过', '✓ Tests passed']);
+    case 'STATIC_PASS': return el('strong', 'test-static', ['静态检查通过', 'Static check passed']);
+    case 'STALE': return el('strong', 'test-warning', ['△ 证据已过期', '△ Stale evidence']);
+    case 'FAIL': return el('strong', 'bad', ['✕ 执行失败', '✕ Execution failed']);
+    default: return el('strong', 'test-warning', ['⚠ 证据缺口', '⚠ Evidence gap']);
+  }
+}
+
 function badge(ev) {
   if (!ev) return el('span', 'truncate', ['本地测试证据 · 待授权运行', 'Local tests · Awaiting authorization']);
-  const mark = !ev.passed ? '✕' : ev.tree_unchanged ? '✓' : '△';
-  const text = [mark + ' ' + ev.preset, ev.head_sha.slice(0, 7),
+  const text = [ev.preset, ev.head_sha.slice(0, 7),
     'diff:' + ev.diff_sha256.slice(0, 8), 'sha:' + ev.sealed_sha16.slice(0, 8)];
-  return el('span', 'test-ev-badge truncate', text.join(' · '));
+  return el('span', 'test-ev-badge truncate', evidenceLabel(ev), ' · ', text.join(' · '));
 }
 
 function evidenceCard(ev) {
   const card = el('section', 'drawer-card test-ev-card',
     el('div', 'row spread', el('strong', '', ['本地实测', 'Local execution']),
-      el('span', 'mono-sm', ev.preset + ' · ' + ev.state)),
+      el('span', 'mono-sm', ev.preset, ' · ', evidenceLabel(ev))),
     el('div', 'row-sm', ['退出码', 'Exit code'], ev.exit_code, ' · ', ev.duration_ms, ' ms'),
     el('code', '', 'Commit ' + ev.head_sha), el('code', '', 'Diff ' + ev.diff_sha256));
+  if (ev.go_test) {
+    const g = ev.go_test;
+    card.append(el('div', 'mono-sm', ['执行 / 通过 / 失败 / 跳过', 'Run / pass / fail / skip'],
+      ' · ', [g.run, g.pass, g.fail, g.skip].join(' / '),
+      [' · 无测试包 / 缓存包', ' · Empty / cached packages'], ' · ', g.empty_packages, ' / ', g.cached_packages));
+  }
   if (!ev.tree_unchanged) {
     card.append(el('strong', 'bad', ['工作树有变更或无法复核', 'Worktree changed or could not be verified']));
     if (ev.post_head_sha) card.append(el('code', '', '→ Commit ' + ev.post_head_sha));

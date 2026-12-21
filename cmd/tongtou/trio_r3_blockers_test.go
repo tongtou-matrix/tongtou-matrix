@@ -277,7 +277,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("aborted sends must write 0 bus records, got %d", len(recs))
 	}
 
@@ -308,7 +308,7 @@ func TestR3TrioPinPIDAndDraftOwnershipBeforeEnterB03(t *testing.T) {
 			t.Fatalf("positive control %d failed: err=%v enters=%d", i, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 2 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 2 {
 		t.Fatalf("expected 2 bus records for 2 positive controls, got %d", len(recs))
 	}
 }

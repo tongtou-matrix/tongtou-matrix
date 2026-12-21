@@ -38,8 +38,45 @@ function currentSeats() {
   });
 }
 
+function isEligibleReviewSeat(seat, models) {
+  const route = String(seat?.route || '');
+  const m = (models || []).find(item => item.route === route);
+  if (!m) return !route.startsWith('cli:') && !route.startsWith('sim:');
+  return Boolean(m.ready && !m.has_local_tools && m.group !== 'simulated');
+}
+
+function countEligibleReviewSeats(seats, models) {
+  return (seats || []).filter(seat => isEligibleReviewSeat(seat, models)).length;
+}
+
+function formatOutboundResearchPrompt(rawText) {
+  const framing = t(
+    '【外部独立调研请求】请基于公开一手文档与权威来源开展深度检索与交叉核验，明确区分已证实事实与推论，并列出关键依据、边界条件与风险：\n\n',
+    '[External Research Request] Synthesize primary documentation and authoritative public sources. Distinguish verified facts from inference, and list key citations, edge cases, and risks:\n\n'
+  );
+  return framing + rawText;
+}
+
+const declaredSourceChoices = [
+  ['', ['未声明（未知来源，不推定异厂）', 'Undeclared (unknown source, not presumed heterogeneous)']],
+  ['google', 'Google (Gemini)'],
+  ['openai', 'OpenAI (ChatGPT)'],
+  ['anthropic', 'Anthropic (Claude)'],
+  ['xai', 'xAI (Grok)'],
+  ['deepseek', 'DeepSeek'],
+  ['qwen', 'Qwen (通义千问)'],
+  ['kimi', 'Kimi (Moonshot)'],
+  ['doubao', 'Doubao (豆包)']
+];
+
 function outboundSection(request, signal) {
   const text = el('textarea', 'brief-text');
+  const wrapCheck = el('input');
+  wrapCheck.type = 'checkbox';
+  const wrapToggle = el('label', 'row-sm', wrapCheck, [
+    '附加外部深度调研引导前缀（仅作用于复制文本，不修改上方原文）',
+    'Prepend external research prompt framing (copied output only; leaves input untouched)'
+  ]);
   const picker = el('div', 'brief-controls');
   const output = el('div', 'stack-xs');
   output.setAttribute('aria-live', 'polite');
@@ -47,13 +84,18 @@ function outboundSection(request, signal) {
   const submit = action(['脱敏复制并打开官网', 'Redact, Copy & Open'], async () => {
     const provider = selected;
     const draft = text.value;
+    const usedWrap = wrapCheck.checked;
     checkText(draft, outboundLimit);
+    const outboundDraft = usedWrap ? formatOutboundResearchPrompt(draft) : draft;
+    checkText(outboundDraft, outboundLimit);
     output.replaceChildren();
 
-    const preview = request('/preview', { direction: 'outbound', text: draft, provider_id: provider.id })
+    const preview = request('/preview', { direction: 'outbound', text: outboundDraft, provider_id: provider.id })
       .then(result => {
         signal.throwIfAborted();
-        if (text.value !== draft || selected !== provider) throw Error(t('输入已变更，请重新提交。', 'The input changed. Submit it again.'));
+        if (text.value !== draft || wrapCheck.checked !== usedWrap || selected !== provider) {
+          throw Error(t('输入已变更，请重新提交。', 'The input changed. Submit it again.'));
+        }
         if (!provider.url.startsWith('https://') || result.provider_url !== provider.url) {
           throw Error(t('官网地址校验失败。', 'Provider homepage verification failed.'));
         }
@@ -93,14 +135,21 @@ function outboundSection(request, signal) {
       return;
     }
     signal.throwIfAborted();
-    if (text.value !== draft || selected !== provider) return;
-    output.replaceChildren(
+    if (text.value !== draft || wrapCheck.checked !== usedWrap || selected !== provider) return;
+    const nodes = [
       el('p', 'drawer-lead', [
-        '脱敏文本已复制 → 请确认已切至目标订阅账号，按 ⌘V 粘贴；如需深度调研，在网页输入框「工具 / 更多工具」中点开 Deep Research。',
-        'Redacted text copied → confirm your target subscription account, press ⌘V / Ctrl+V; for deep research, open Tools / More Tools -> Deep Research.'
-      ]),
-      link
-    );
+        '脱敏文本已复制 → 请确认浏览器已切至目标订阅账号，粘贴（⌘V / Ctrl+V）并复查后，按该官网页面开启深度研究或联网搜索手动提交（各站入口随平台与套餐而异；无研究入口亦可导入普通回答）。',
+        "Redacted text copied → Verify your target subscription account in the browser, paste (⌘V / Ctrl+V) and review, then enable Deep Research or web search per that site's UI and submit manually."
+      ])
+    ];
+    if (provider.id === 'gemini') {
+      nodes.push(el('p', 'drawer-lead', [
+        '可在 Gemini 页面选用 Deep Research 研究工具；若当前账号模型菜单可见 Neon / Pro 等档位可按需选用（第三方菜单时变，实际可用组合与检索规模由账号方案决定，本工具不作承诺）。',
+        'On Gemini, you may select the Deep Research tool and optional Neon / Pro model tiers if available on your plan (third-party menus vary by account; no coverage guarantee is made).'
+      ]));
+    }
+    nodes.push(link);
+    output.replaceChildren(...nodes);
     // The link remains available if transient activation expired or the browser
     // blocks a new tab. No text or session data is added to the URL.
     if (navigator.userActivation?.isActive !== false) {
@@ -141,9 +190,11 @@ function outboundSection(request, signal) {
     if (!signal.aborted) picker.replaceChildren(el('p', 'diff-action-error', error.translations || error.message));
   });
   text.oninput = () => output.replaceChildren();
+  wrapCheck.onchange = () => output.replaceChildren();
   return el('section', 'drawer-card',
     el('h3', '', ['导出简报', 'Outbound Brief']),
     field(['待脱敏文本（最多 64 KiB）', 'Text to redact (up to 64 KiB)'], text),
+    wrapToggle,
     picker, output
   );
 }
@@ -156,9 +207,14 @@ function reviewStatus(receipt) {
     same_vendor_warning: ['同厂商警告', 'Same vendor warning'],
     cross_vendor_blind: ['跨厂商盲审', 'Cross-vendor blind review']
   }[receipt.review_grade];
+  const provenanceBadge = receipt.source_provider
+    ? el('code', '', 'src:' + receipt.source_provider)
+    : receipt.source_provenance === 'undeclared' && el('span', 'muted', ['来源未声明', 'Source undeclared']);
   return el('span', 'brief-controls',
     el('code', 'badge-pill', receipt.state),
     grade || receipt.review_grade,
+    provenanceBadge,
+    receipt.same_source_warning && el('strong', 'diff-action-error', ['同源提示', 'Same-source warning']),
     el('span', 'muted', ['模型调用 ', 'Model calls '], receipt.model_calls),
     receipt.stop_reason && el('code', '', receipt.stop_reason),
     receipt.needs_reconciliation && el('strong', 'diff-action-error',
@@ -180,7 +236,10 @@ function loadBriefToWorkbench(receipt, ctx) {
     return;
   }
   ctx.drawer?.close?.();
-  notify(['已脱敏归档并载入主工作台，请确认后发给三席。', 'Archived and loaded into the workbench. Review before sending.']);
+  notify([
+    '已脱敏归档并填入左席输入框（尚未发送），请检查左席输入与当前阵容后再发送',
+    'Redacted, archived, and filled into the Lead input (not yet sent). Review the Lead input and active lineup before sending.'
+  ]);
 }
 
 function reviewDetails(receipt, ctx) {
@@ -189,6 +248,11 @@ function reviewDetails(receipt, ctx) {
   return el('div', 'stack-xs',
     ...seats.map(entry => el('div', 'stack-xs',
       el('strong', '', [entry.role, entry.provider, entry.state].filter(Boolean).join(' · ')),
+      entry.same_source_warning && el('p', 'diff-action-error', [
+        entry.same_source_notice || '同源提示：该审阅席与用户声明的简报来源同属一家提供商，不计异厂独立交叉票',
+        'Same-source notice: This review seat shares a provider with the declared brief source and does not count as an independent cross-vendor vote.'
+      ]),
+      entry.summary_truncated && el('span', 'muted', ['审阅摘要超过 32 KiB，已截断显示', 'Summary exceeded 32 KiB and was truncated']),
       entry.summary && el('pre', 'brief-result', entry.summary)
     )),
     el('div', 'brief-controls', el('strong', '', ['归档正文', 'Archived brief']), loadBtn),
@@ -243,27 +307,35 @@ function receiptList(request, signal, ctx) {
 function frozenReview(data) {
   const seats = (data.readonly_seats || []).map(seat =>
     [seat.role, seat.route, seat.model, seat.effort].filter(Boolean).join(' · '));
-  const eligible = (data.authorized_providers || []).length;
-  const notice = eligible > 0
+  const n = (data.authorized_providers || []).length;
+  const m = data.budget_cap ?? 0;
+  const notice = n > 0
     ? el('p', 'brief-callout', [
-      `已就绪 ${eligible} 个纯对话席位（${data.authorized_providers.join(', ')}）。点击「归档并自动盲审」将自动派发只读盲审，可能产生费用。`,
-      `${eligible} tool-free seat(s) ready (${data.authorized_providers.join(', ')}). Auto Blind Review dispatches read-only calls; charges may apply.`
+      `已授权 ${n} 家提供商，本次最多调用 ${m} 次，可能产生费用`,
+      `Authorized ${n} provider(s), up to ${m} model call(s) this run (may incur charges)`
     ])
     : el('p', 'brief-callout', [
-      '当前阵容均为本地 CLI（带本机工具权限）。为防网页外部文本注入越权调用工具，自动盲审仅派发给纯对话席位（API Key / 国内 Coding 订阅 / 本地 Ollama）。推荐点「归档并载入主工作台」由您确认后交三席处理。',
-      'Current seats are local CLIs (with local tools). To block prompt-injection tool execution, Auto Blind Review only dispatches to tool-free seats (API / Coding Plan / Ollama). Use "Archive & Load to Workbench" to send to your 3-pane CLIs.'
+      '当前没有符合条件的纯对话审阅席位（本地 CLI、未就绪或模拟席位不参与自动盲审）',
+      'No eligible tool-free review seats in the current lineup (local CLI, unready, or simulated seats are excluded from auto blind review).'
     ]);
   return el('div', 'stack-xs',
     el('strong', '', ['已锁定的只读席位', 'Frozen read-only seats']),
     el('pre', 'brief-result', seats.join('\n') || '—'),
-    el('p', 'drawer-lead', ['已授权的纯对话席位提供商 ', 'Authorized tool-free providers '], data.authorized_providers?.join(', ') || t('无（当前为本地 CLI）', 'None (local CLIs active)')),
-    el('strong', '', ['模型调用上限 ', 'Model call limit '], data.budget_cap),
+    el('p', 'drawer-lead', ['已授权的纯对话席位提供商 ', 'Authorized tool-free providers '],
+      n > 0 ? data.authorized_providers.join(', ') : t('无', 'None')),
+    el('strong', '', ['模型调用上限 ', 'Model call limit '], m),
     notice
   );
 }
 
 function inboundSection(request, refresh, signal, ctx) {
   const text = el('textarea', 'brief-text');
+  const sourceSelect = el('select', 'select-sm');
+  for (const [val, label] of declaredSourceChoices) {
+    const opt = el('option', '', label);
+    opt.value = val;
+    sourceSelect.append(opt);
+  }
   const output = el('div', 'stack-xs');
   output.setAttribute('aria-live', 'polite');
   const filePicker = el('input');
@@ -271,10 +343,12 @@ function inboundSection(request, refresh, signal, ctx) {
   filePicker.accept = '.md,.txt';
   filePicker.hidden = true;
   let version = 0;
-  text.oninput = () => {
+  const invalidate = () => {
     version++;
     output.replaceChildren();
   };
+  text.oninput = invalidate;
+  sourceSelect.onchange = invalidate;
 
   async function fill(read) {
     const ownVersion = ++version;
@@ -315,35 +389,41 @@ function inboundSection(request, refresh, signal, ctx) {
     checkText(text.value, inboundLimit);
     output.replaceChildren();
     const seats = currentSeats();
+    const declaredSource = sourceSelect.value;
+    const defaultBudget = countEligibleReviewSeats(seats, ctx?.models);
     const data = await request('/preview', {
-      direction: 'inbound', text: text.value, readonly_seats: seats, budget_cap: Math.max(1, seats.length)
+      direction: 'inbound',
+      text: text.value,
+      source_provider: declaredSource,
+      readonly_seats: seats,
+      budget_cap: defaultBudget
     });
     if (ownVersion !== version || signal.aborted) return;
     const requestId = crypto.randomUUID();
-    const eligible = (data.authorized_providers || []).length;
+    const n = (data.authorized_providers || []).length;
     const statusLine = el('p', 'drawer-lead');
     statusLine.hidden = true;
     const loadBtn = action(
       ['归档并载入主工作台', 'Archive & Load to Workbench'],
       () => commit('archive', true),
-      eligible > 0 ? 'btn-ghost' : 'btn-primary'
+      n > 0 ? 'btn-ghost' : 'btn-primary'
     );
     const archive = action(['仅归档（零 Token）', 'Archive Only (Zero-Token)'], () => commit('archive', false), 'btn-ghost');
     const review = action(
-      eligible > 0
+      n > 0
         ? ['归档并自动盲审', 'Archive & Auto Blind Review']
         : ['归档并自动盲审（需纯对话席位）', 'Auto Blind Review (Needs Tool-Free Seat)'],
       () => commit('review', false),
-      eligible > 0 ? 'btn-primary' : 'btn-ghost'
+      n > 0 ? 'btn-primary' : 'btn-ghost'
     );
-    if (eligible === 0) {
+    if (n === 0) {
       review.disabled = true;
       localize(review, 'title', [
-        '当前阵容均为本地 CLI；请切入 API / 订阅 / Ollama 席位，或点击「归档并载入主工作台」',
-        'Active seats are local CLIs; switch to an API / subscription / Ollama seat, or use Archive & Load to Workbench'
+        '当前没有符合条件的纯对话审阅席位（本地 CLI、未就绪或模拟席位不参与自动盲审）',
+        'No eligible tool-free review seats in the current lineup (local CLI, unready, or simulated seats are excluded)'
       ]);
     }
-    const buttons = eligible > 0
+    const buttons = n > 0
       ? el('div', 'brief-controls', review, loadBtn, archive)
       : el('div', 'brief-controls', loadBtn, archive, review);
     async function commit(kind, loadIntoWorkbench) {
@@ -356,7 +436,11 @@ function inboundSection(request, refresh, signal, ctx) {
       let receipt;
       try {
         receipt = await request('/commit', {
-          preview_id: data.preview_id, action: kind, request_id: requestId, readonly_seats: currentSeats()
+          preview_id: data.preview_id,
+          action: kind,
+          request_id: requestId,
+          source_provider: declaredSource,
+          readonly_seats: currentSeats()
         });
       } catch (error) {
         statusLine.hidden = true;
@@ -366,7 +450,7 @@ function inboundSection(request, refresh, signal, ctx) {
         throw error;
       } finally {
         loadBtn.disabled = archive.disabled = preview.disabled = false;
-        review.disabled = eligible === 0;
+        review.disabled = n === 0;
       }
       if (signal.aborted) return;
       if (ownVersion === version) {
@@ -410,6 +494,7 @@ function inboundSection(request, refresh, signal, ctx) {
       filePicker
     ),
     drop,
+    field(['声明简报来源提供商（可选，防同源回音）', 'Declared brief source provider (optional, anti-echo)'], sourceSelect),
     field(['待脱敏文本（最多 256 KiB）', 'Text to redact (up to 256 KiB)'], text),
     el('div', 'brief-controls', preview),
     output
@@ -432,8 +517,8 @@ export function renderBriefBridgeDrawer(body, ctx) {
   };
   const { section, refresh } = receiptList(request, signal, ctx);
   const banner = el('p', 'drawer-lead', [
-    'Deep Research / 长方案省额桥（零网页自动化、双向脱敏）',
-    'Deep Research Brief Bridge (zero website automation, bidirectional redaction)'
+    '外部调研与长方案省额简报桥（零网页自动化、双向脱敏）',
+    'External Research & Long-Brief Bridge (zero website automation, bidirectional redaction)'
   ]);
   body.replaceChildren(banner, outboundSection(request, signal), inboundSection(request, refresh, signal, ctx), section);
   window.addEventListener('tongtou:worktree-changed', () => {

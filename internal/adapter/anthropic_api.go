@@ -42,7 +42,7 @@ type AnthropicAPIConfig struct {
 
 // DefaultAnthropicAPIConfig returns the official Anthropic Messages API defaults.
 func DefaultAnthropicAPIConfig() AnthropicAPIConfig {
-	return AnthropicAPIConfig{BaseURL: "https://api.anthropic.com", Model: "claude-sonnet-4-5", APIKeyEnv: "TONGTOU_ANTHROPIC_API_KEY", APIVersion: "2023-06-01", MaxTokens: 4096, MaxRisk: protocol.RiskR0, Timeout: 30 * time.Second}
+	return AnthropicAPIConfig{BaseURL: "https://api.anthropic.com", Model: "claude-sonnet-5-5", APIKeyEnv: "TONGTOU_ANTHROPIC_API_KEY", APIVersion: "2023-06-01", MaxTokens: 4096, MaxRisk: protocol.RiskR0, Timeout: 30 * time.Second}
 }
 
 // AnthropicAPIAdapter implements SeatAdapter over the official Anthropic Messages API (separate from cli.go ClaudeAdapter).
@@ -98,7 +98,10 @@ func NewAnthropicAPIAdapter(cfg AnthropicAPIConfig) (*AnthropicAPIAdapter, error
 		!IsOfficialProviderHost(u.Hostname()) || !providerMatchesOfficialHost("anthropic", u.Hostname()) {
 		return nil, fmt.Errorf("official https anthropic base URL required")
 	}
-	if cfg.Model == "" || strings.ContainsAny(cfg.Model, "\r\n") || strings.ContainsAny(cfg.APIVersion, "\r\n") || cfg.APIKeyEnv == "" || !strings.HasPrefix(cfg.APIKeyEnv, "TONGTOU_") {
+	if cfg.Model == "" {
+		cfg.Model = "claude-sonnet-5-5"
+	}
+	if strings.ContainsAny(cfg.Model, "\r\n") || strings.ContainsAny(cfg.APIVersion, "\r\n") || cfg.APIKeyEnv == "" || !strings.HasPrefix(cfg.APIKeyEnv, "TONGTOU_") {
 		return nil, fmt.Errorf("invalid anthropic model, version, or scoped TONGTOU_ API key")
 	}
 	if cfg.Pricing != nil && (cfg.Pricing.PromptMicroUSDPer1M < 0 || cfg.Pricing.CompletionMicroUSDPer1M < 0) {
@@ -191,12 +194,16 @@ func decodeAnthropicBody(raw []byte) (anthropicMessagesResponse, string, error) 
 	if err := dec.Decode(&trailing); err != io.EOF {
 		return parsed, "", fmt.Errorf("invalid provider JSON trailing data")
 	}
+	var out strings.Builder
 	for _, b := range parsed.Content {
 		if b.Type == "text" && b.Text != "" {
-			return parsed, b.Text, nil
+			out.WriteString(b.Text)
 		}
 	}
-	return parsed, "", fmt.Errorf("empty provider response")
+	if out.Len() == 0 {
+		return parsed, "", fmt.Errorf("empty provider response")
+	}
+	return parsed, out.String(), nil
 }
 
 func (a *AnthropicAPIAdapter) Dispatch(ctx context.Context, env protocol.Envelope) (DispatchResult, error) {
@@ -267,7 +274,9 @@ func (a *AnthropicAPIAdapter) Dispatch(ctx context.Context, env protocol.Envelop
 	if err != nil {
 		return DispatchResult{}, err
 	}
-	receipt := Receipt{ExternalID: env.EnvelopeID, Phase: "receipt", Summary: truncateUTF8Bytes(text, protocol.MaxSummaryBytes), ActualMicroUSD: cost, CostKnown: known, At: time.Now().UTC()}
+	// The HTTP body is bounded above. Preserve the full response in the
+	// receipt so a later correction or contrary verdict cannot disappear.
+	receipt := Receipt{ExternalID: env.EnvelopeID, Phase: "receipt", Summary: text, ActualMicroUSD: cost, CostKnown: known, At: time.Now().UTC()}
 	a.mu.Lock()
 	a.hops++
 	if known && a.spentMicroUSD <= math.MaxInt64-cost {

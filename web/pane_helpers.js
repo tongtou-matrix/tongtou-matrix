@@ -90,8 +90,12 @@ function isUnverifiedRelay(m) {
 
 export function effectiveClientProvider(m, selectedModel = '') {
   if (isUnverifiedRelay(m)) return m.provider || 'unknown';
+  const r = (m?.route || '').toLowerCase();
+  if (r === 'cli:agy-claude' || r === 'cli:claude' || r === 'api:anthropic' || r === 'sub:claude') {
+    return 'anthropic';
+  }
   const mdl = (selectedModel || '').trim().toLowerCase();
-  if (mdl.startsWith('claude') || mdl === 'sonnet' || mdl === 'opus' || mdl === 'haiku') {
+  if (mdl.startsWith('claude') || mdl.startsWith('sonnet-') || mdl.startsWith('opus-') || mdl.startsWith('haiku-') || mdl === 'sonnet' || mdl === 'opus' || mdl === 'haiku') {
     return 'anthropic';
   }
   return m?.provider || 'unknown';
@@ -99,8 +103,12 @@ export function effectiveClientProvider(m, selectedModel = '') {
 
 export function effectiveClientVendor(m, selectedModel = '') {
   if (isUnverifiedRelay(m)) return m.vendor || m.provider || '';
-  const mdl = (selectedModel || '').toLowerCase();
-  if (m?.route === 'cli:agy' && mdl.startsWith('claude')) return 'Anthropic · AGY';
+  const r = (m?.route || '').toLowerCase();
+  const mdl = (selectedModel || '').trim().toLowerCase();
+  if (r === 'cli:agy-claude' || (r === 'cli:agy' && (mdl.startsWith('claude') || mdl.startsWith('sonnet') || mdl.startsWith('opus') || mdl.startsWith('haiku')))) {
+    return 'Anthropic · AGY';
+  }
+  if (r === 'cli:claude') return 'Anthropic · CLI';
   return m?.vendor || '';
 }
 
@@ -154,10 +162,10 @@ export function isClearCommandText(rawText) {
 export function populateSelect(models, selectEl, currentRoute, role = '') {
   selectEl.replaceChildren();
   const groups = [
-    ['cli', ['⚡ 本机官方 CLI（免配 Key · 直接复用登录订阅）', '⚡ Official Local CLIs (Zero API Key)']],
+    ['cli', ['⚡ 本机官方 CLI（8 项直连通道 · 免配 Key 复用订阅）', '⚡ Official Local CLIs (8 Direct Channels · Zero API Key)']],
     ['subscription', ['💎 国内官方包月编程订阅（5 家 Coding / M Plan）', '💎 Official Monthly Coding Subscriptions (5 Plans)']],
-    ['api', ['🌐 国内外按量付费 API（9 家标准按量接口）', '🌐 Pay-As-You-Go APIs (9 Providers)']],
-    ['local', ['💻 本地零 Key 推理', '💻 Local Zero-Key']],
+    ['api', ['🌐 国内外按量付费 API（9 家标准按量接口）', '🌐 Pay-As-You-Go APIs (9 Standard APIs)']],
+    ['local', ['💻 本地零 Key 推理（Ollama · 共 10 项标准预设）', '💻 Local Zero-Key (Ollama · 10 Presets Total)']],
     ['simulated', ['✨ 离线快速演示', '✨ Offline Demo']]
   ];
   for (const [gKey, gLabel] of groups) {
@@ -170,18 +178,23 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
       opt.value = m.route;
       const mark = m.ready ? '● ' : '○ ';
       const fit = roleFitBadge(m, role);
+      const chanVendor = effectiveClientVendor(m, m.active_model || m.default_model);
+      const chanTag = (m.route === 'cli:agy-claude' || m.route === 'cli:claude') && chanVendor
+        ? ` [${chanVendor}]`
+        : '';
       const note = m.ready
         ? ''
         : (m.group === 'cli'
           ? t(' (未安装)', ' (install)')
           : (m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)')));
-      opt.textContent = `${mark}${m.label}${fit}${note}`;
+      opt.textContent = `${mark}${m.label}${chanTag}${fit}${note}`;
+      opt.title = `${m.route} · provider=${effectiveClientProvider(m, m.active_model || m.default_model)} · channel=${chanVendor || m.group} · model=${m.active_model || m.default_model || 'default'}`;
       if (m.route === currentRoute) opt.selected = true;
       og.append(opt);
     }
     selectEl.append(og);
   }
-  selectEl.title = selectEl.selectedOptions[0]?.textContent || '';
+  selectEl.title = selectEl.selectedOptions[0]?.title || selectEl.selectedOptions[0]?.textContent || '';
 }
 
 export function populateVariantsAndEfforts(models, modelEl, effortEl, route, curModel, curEffort) {
@@ -414,6 +427,15 @@ export function replayThreadTurns(thread, state, hooks) {
     if (turn.pack_id && turn.run_id) state.sealedPacksByRun.set(turn.run_id, turn.pack_id);
     if (turn.prompt) pushHistoryEntry(state, turn.prompt);
     if (turn.envelopes?.length) state.currentEnvelopes.push(...turn.envelopes);
+    const appendTruncatedNotice = targetEl => {
+      if (!turn.truncated || !targetEl) return;
+      const shaHint = turn.synthesis_sha256_16 ? ` · sha256_16=${turn.synthesis_sha256_16}` : '';
+      targetEl.append(el('div', 'pane-truncated-notice muted xs', [
+        `[TRUNCATED] 本地持久化回放因存储容量上限已截断${shaHint}`,
+        `[TRUNCATED] Persisted turn preview truncated to fit local storage budget${shaHint}`
+      ]));
+    };
+    let renderedTruncatedNotice = false;
     for (const s of turn.seats || []) {
       if (!state.paneUI[s.role]) continue;
       appendUserBubble(state.paneUI, s.role, s.prompt || turn.prompt, s.prompt ? [] : (turn.files || []), turnNum);
@@ -424,6 +446,10 @@ export function replayThreadTurns(thread, state, hooks) {
         renderReasonTrace(blk, { hasAnswer: Boolean(s.output), isLive: false });
       }
       renderMarkdown(blk.mdBody, s.output || '');
+      if (turn.truncated) {
+        appendTruncatedNotice(blk.mdBody);
+        renderedTruncatedNotice = true;
+      }
       if (s.error) blk.mdBody.append(el('div', 'pane-error', s.error));
       state.paneUI[s.role].lastText = s.output || '';
       state.paneUI[s.role].lastCompletedRunId = turn.run_id || '';
@@ -440,6 +466,10 @@ export function replayThreadTurns(thread, state, hooks) {
       const cb = createAssistantBlock(state.paneUI, c.role, t('第二阶 · 全员多向交叉质询', 'Phase 2 · Multi-Seat Critique'), 'is-critique', turnNum);
       cb.mdBody.classList.remove('is-streaming');
       renderMarkdown(cb.mdBody, c.output || '');
+      if (turn.truncated) {
+        appendTruncatedNotice(cb.mdBody);
+        renderedTruncatedNotice = true;
+      }
       if (c.error) cb.mdBody.append(el('div', 'pane-error', c.error));
       state.paneUI[c.role].lastText = c.output || state.paneUI[c.role].lastText;
     }
@@ -448,7 +478,14 @@ export function replayThreadTurns(thread, state, hooks) {
       const sb = createAssistantBlock(state.paneUI, 'lead', synthTitle, 'is-synthesis', turnNum);
       sb.mdBody.classList.remove('is-streaming');
       renderMarkdown(sb.mdBody, turn.synthesis);
+      if (turn.truncated) {
+        appendTruncatedNotice(sb.mdBody);
+        renderedTruncatedNotice = true;
+      }
       state.paneUI.lead.lastText = turn.synthesis;
+    }
+    if (turn.truncated && !renderedTruncatedNotice && state.paneUI.lead?.stream) {
+      appendTruncatedNotice(state.paneUI.lead.stream);
     }
     if (turn.pipeline === 'converge' || turn.synthesis_sha256_16 || turn.votes?.length) {
       renderVoteStrip(state.paneUI, turn.synthesis_sha256_16, turn.votes || [], {

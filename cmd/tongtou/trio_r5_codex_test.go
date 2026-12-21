@@ -118,7 +118,7 @@ func TestCodexR5B01SeparatorBoundedInputRegion(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("R5 B01 rejected operations must write 0 bus records, got %d", len(recs))
 	}
 }
@@ -181,7 +181,7 @@ func TestCodexR5B03WidthVerifiedSoftWrapAndSingleIndentationRule(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("all R5 B03 negative counterexamples must write 0 bus records, got %d", len(recs))
 	}
 
@@ -231,7 +231,7 @@ func TestCodexR5B03WidthVerifiedSoftWrapAndSingleIndentationRule(t *testing.T) {
 			t.Fatalf("%s: expected positive control pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != len(posCases) {
+	if recs, _, err := readBusRecords(busPath, "deputy_b", 0); err != nil || len(recs) != len(posCases) {
 		t.Fatalf("expected %d bus records for R5 B03 positive controls, got %d", len(posCases), len(recs))
 	}
 }

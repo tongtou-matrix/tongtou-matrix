@@ -138,7 +138,11 @@ func (s *briefStore) openFile(name string, access, share, disposition uint32) (*
 		&windows.IO_STATUS_BLOCK{}, nil, 0, share, disposition,
 		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
 	if err != nil {
-		return nil, winBriefInfo{}, err.(windows.NTStatus).Errno()
+		var st windows.NTStatus
+		if errors.As(err, &st) {
+			return nil, winBriefInfo{}, st.Errno()
+		}
+		return nil, winBriefInfo{}, err
 	}
 	f := os.NewFile(uintptr(h), name)
 	info, err := winBriefFileInfo(f)
@@ -284,9 +288,14 @@ func (s *briefStore) publish(id string, data []byte, replace bool) (err error) {
 }
 
 func (s *briefStore) moveTemp(temp, name string, opened winBriefInfo, replace bool) error {
-	// s.path has passed UTF16PtrFromString and both leaves are ASCII.
-	from, _ := windows.UTF16PtrFromString(filepath.Join(s.path, temp))
-	to, _ := windows.UTF16PtrFromString(filepath.Join(s.path, name))
+	from, err := windows.UTF16PtrFromString(filepath.Join(s.path, temp))
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(filepath.Join(s.path, name))
+	if err != nil {
+		return err
+	}
 	flags := uint32(windows.MOVEFILE_WRITE_THROUGH)
 	if replace {
 		flags |= windows.MOVEFILE_REPLACE_EXISTING

@@ -246,76 +246,50 @@ func renderTerminalQuotaLine(seat string, tmuxStyled bool) string {
 }
 
 func formatCodexQuotaLine(ctxPct, cachedLow, cachedLatest int, q *routeQuotaInfo, tmuxStyled bool) string {
-	warn3x := cachedLow > 0 && cachedLatest > 0 && int64(cachedLatest) >= int64(cachedLow)*3
+	_, _ = cachedLow, cachedLatest
 	if !tmuxStyled {
-		base := fmt.Sprintf("● | ctx %d%% | Codex 就绪", ctxPct)
 		if q != nil {
-			base = fmt.Sprintf("● | ctx %d%% | Codex %s", ctxPct, q.BadgeZH)
+			return fmt.Sprintf("● | ctx %d%% | Codex %s", ctxPct, q.BadgeZH)
 		}
-		if warn3x {
-			base += " | 3×建议/new"
-		}
-		return base
+		return fmt.Sprintf("● | ctx %d%% | Codex 就绪", ctxPct)
 	}
 	ctxCol := tmuxPctColor(ctxPct)
-	var line string
 	if q != nil {
 		qCol := tmuxPctColor(q.UsedPctMax)
 		rem := max(0, 100-q.UsedPctMax)
-		line = fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex%s #[fg=#64748b](剩%d%%)",
+		return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex%s #[fg=#64748b](剩%d%%)",
 			ctxCol, ctxPct, "#[fg="+qCol+"] "+q.BadgeZH, rem)
-	} else {
-		line = fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex 额度就绪", ctxCol, ctxPct)
 	}
-	if warn3x {
-		line += " #[fg=#475569]│ #[fg=#f59e0b]3×建议/new"
-	}
-	return line
+	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#475569]│ #[fg=#38bdf8]Codex 额度就绪", ctxCol, ctxPct)
 }
 
 func formatClaudeQuotaLine(toks, cachedLow, cachedLatest int, tmuxStyled bool) string {
-	pct := min(100, int((int64(toks)*100)/200000))
-	kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
-	warn3x := cachedLatest > 0 && int64(cachedLatest) >= int64(max(cachedLow, claudeCachedBaselineFloor))*3
+	_, _ = cachedLow, cachedLatest
+	pct := min(100, int((int64(max(0, toks))*100)/200000))
+	kStr := fmt.Sprintf("%.1fk", float64(max(0, toks))/1000.0)
 	if !tmuxStyled {
-		line := fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
-		if warn3x {
-			line += " | 3×建议/clear"
-		}
-		return line
+		return fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
 	}
 	col := tmuxPctColor(pct)
-	line := fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩", col, pct, kStr)
-	if warn3x {
-		line += " #[fg=#475569]│ #[fg=#f59e0b]3×建议/clear"
-	}
-	return line
+	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩", col, pct, kStr)
 }
 
 func formatGrokQuotaLine(toks int, found, tmuxStyled bool) string {
 	if !found {
 		if !tmuxStyled {
-			return "● | ctx 未知 | 收口线 300k · /usage查总额"
+			return "● | ctx 未知 | Grok 就绪 · /usage查总额"
 		}
-		return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=#94a3b8]300k #[fg=#64748b](/usage)"
+		return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#c084fc]Grok 就绪 #[fg=#64748b]· /usage查总额"
 	}
-	pct := min(toks, deputyAbsoluteTokenLimit) * 100 / deputyAbsoluteTokenLimit
-	kStr := fmt.Sprintf("%.1fk", float64(toks)/1000.0)
-	warn300k := toks >= deputyAbsoluteTokenLimit
+	safeToks := max(0, toks)
+	pct := min(100, int((int64(safeToks)*100)/grokContextWindowTokens))
+	kStr := fmt.Sprintf("%.1fk", float64(safeToks)/1000.0)
 	if !tmuxStyled {
-		line := fmt.Sprintf("● | ctx %d%% (%s/300k) | 收口线 300k · /usage查总额", pct, kStr)
-		if warn300k {
-			line += " | 达300k建议清屏"
-		}
-		return line
+		return fmt.Sprintf("● | ctx %d%% (%s/256k) | Grok 就绪 · /usage查总额", pct, kStr)
 	}
 	col := tmuxPctColor(pct)
-	line := fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/300k) #[fg=#475569]│ #[fg=#c084fc]清屏线 #[fg=%s]300k #[fg=#64748b](/usage)",
-		col, pct, kStr, col)
-	if warn300k {
-		line += " #[fg=#475569]│ #[fg=#f59e0b]达300k建议清屏"
-	}
-	return line
+	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/256k) #[fg=#475569]│ #[fg=#c084fc]Grok 就绪 #[fg=#64748b]· /usage查总额",
+		col, pct, kStr)
 }
 
 func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxStyled bool) string {

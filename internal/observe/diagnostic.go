@@ -6,8 +6,33 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
+	"strings"
 	"time"
 )
+
+const (
+	KeyIsolationUnix0700          = "SINGLE_UID_UNIX_0700_ONLY"
+	KeyIsolationWindowsUnverified = "WINDOWS_KEY_ISOLATION_UNVERIFIED"
+	KeyIsolationUnverified        = "UNVERIFIED_KEY_ISOLATION"
+)
+
+// VerifyStateDirKeyIsolation reports only the local directory checks.
+func VerifyStateDirKeyIsolation(goos, stateDir string) string {
+	switch goos {
+	case "windows":
+		return KeyIsolationWindowsUnverified
+	case "darwin", "linux", "freebsd", "openbsd", "netbsd", "dragonfly":
+		if stateDir != "" && privateUnixState(stateDir) {
+			return KeyIsolationUnix0700
+		}
+	}
+	return KeyIsolationUnverified
+}
+
+func DetectStateDirKeyIsolation(stateDir string) string {
+	return VerifyStateDirKeyIsolation(runtime.GOOS, stateDir)
+}
 
 type DiagnosticError struct {
 	ReasonCode  string `json:"reason_code"`
@@ -121,7 +146,19 @@ func (c *Collector) Diagnose(ctx context.Context, version, locale, keyStatus str
 	add("leases", abnormal == 0, "LEASE_DENIED", fmt.Sprintf("%d abnormal", abnormal), "tongtou status --explain")
 	add("file_locks", locks == 0, "FILE_LOCK_CONFLICT", fmt.Sprintf("%d active", locks), "tongtou status --explain")
 	add("remote_reporting", !out.RemoteTelemetryEnabled, "REMOTE_REPORTING_DISABLED", "disabled", "")
-	if keyStatus != "SINGLE_UID_MAC_SANDBOX_KEY_ISOLATION_PARTIAL" {
+	if keyStatus == KeyIsolationUnix0700 || keyStatus == "PARTIAL" || strings.HasSuffix(keyStatus, "_PARTIAL") {
+		detail := "Partial isolation only. No OS sandbox verified."
+		if keyStatus == KeyIsolationUnix0700 {
+			detail = "Only single-UID 0700 directory permissions and ancestor chain checked. No OS sandbox verified."
+		}
+		if locale == "zh-CN" {
+			detail = "仅部分隔离，未核实完整 OS 沙箱"
+			if keyStatus == KeyIsolationUnix0700 {
+				detail = "仅验证单 UID 目录权限与祖先链，非完整 OS 沙箱"
+			}
+		}
+		out.Checks = append(out.Checks, DoctorCheck{Name: "key_isolation", Status: "INFO", ReasonCode: keyStatus, Detail: detail})
+	} else {
 		add("key_isolation", false, "UNVERIFIED_KEY_ISOLATION", keyStatus, "")
 	}
 	return out, nil

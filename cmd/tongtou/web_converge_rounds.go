@@ -5,11 +5,30 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 const maxRenegotiateRounds = 3
+
+func validateLosslessReviewItem(label, text string, maxBytes int) error {
+	if !utf8.ValidString(text) || strings.TrimSpace(text) == "" {
+		return evidenceGapErr(label + " is empty, missing, or invalid UTF-8")
+	}
+	if maxBytes > 0 && len(text) > maxBytes {
+		return evidenceGapErr(fmt.Sprintf("%s (%d bytes) exceeds %d byte lossless review limit", label, len(text), maxBytes))
+	}
+	return nil
+}
+
+func truncatePreviewWithMarker(text string, capBytes int) string {
+	if capBytes <= 0 || len(text) <= capBytes {
+		return text
+	}
+	cut := truncateUTF8(text, capBytes)
+	return fmt.Sprintf("%s\n[TRUNCATED bytes=%d/%d full_sha256_16=%s]", cut, len(cut), len(text), digestHex([]byte(text))[:16])
+}
 
 type convergeRoundState struct {
 	synthesis string
@@ -19,6 +38,60 @@ type convergeRoundState struct {
 	votesOK   bool
 }
 
+func validateConvergenceTurnPayloads(task string, seats, critiques []threadSeatTurn, synthesis string, votes []seatVoteRecord) error {
+	if !utf8.ValidString(task) || len(task) > maxLosslessReviewItemBytes {
+		return evidenceGapErr("convergence task prompt invalid UTF-8 or exceeds 128 KiB lossless review limit")
+	}
+	if len(seats) < 2 {
+		return evidenceGapErr("quorum requires at least 2 active seat proposals")
+	}
+	for _, s := range seats {
+		if err := validateLosslessReviewItem("round-1 proposal "+s.Role, s.Output, maxLosslessReviewItemBytes); err != nil {
+			return err
+		}
+		if strings.Contains(s.Output, "ERR_EVIDENCE_GAP") {
+			return evidenceGapErr("round-1 proposal " + s.Role + " flagged ERR_EVIDENCE_GAP")
+		}
+	}
+	for _, c := range critiques {
+		if err := validateLosslessReviewItem("round-2 critique "+c.Role, c.Output, maxLosslessReviewItemBytes); err != nil {
+			return err
+		}
+		if strings.Contains(c.Output, "ERR_EVIDENCE_GAP") {
+			return evidenceGapErr("round-2 critique " + c.Role + " flagged ERR_EVIDENCE_GAP")
+		}
+	}
+	if synthesis != "" {
+		if err := validateLosslessReviewItem("synthesis", synthesis, maxLosslessReviewItemBytes); err != nil {
+			return err
+		}
+		if strings.Contains(synthesis, "ERR_EVIDENCE_GAP") {
+			return evidenceGapErr("synthesis flagged ERR_EVIDENCE_GAP")
+		}
+	}
+	for _, v := range votes {
+		if !utf8.ValidString(v.Note) || len(v.Note) > maxLosslessReviewItemBytes {
+			return evidenceGapErr("vote blocker explanation for " + v.Role + " invalid UTF-8 or exceeds 128 KiB limit")
+		}
+		if strings.Contains(v.Note, "ERR_EVIDENCE_GAP") {
+			return evidenceGapErr("vote " + v.Role + " flagged ERR_EVIDENCE_GAP")
+		}
+	}
+	return nil
+}
+
+func markEvidenceGapVotes(draftSeats []threadSeatTurn, sha16 string, gapErr error) []seatVoteRecord {
+	out := make([]seatVoteRecord, len(draftSeats))
+	msg := gapErr.Error()
+	for i, st := range draftSeats {
+		out[i] = seatVoteRecord{
+			Role: st.Role, Label: st.Label, Provider: st.Provider,
+			Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: msg,
+		}
+	}
+	return out
+}
+
 func summarizeRoundBlockers(round int, votes []seatVoteRecord, evasions []string) string {
 	var parts []string
 	for _, v := range votes {
@@ -26,8 +99,10 @@ func summarizeRoundBlockers(round int, votes []seatVoteRecord, evasions []string
 			note := strings.TrimSpace(v.Note)
 			if note == "" {
 				note = "contested"
+			} else if !utf8.ValidString(note) || len(note) > maxLosslessReviewItemBytes {
+				note = "ERR_EVIDENCE_GAP: blocker explanation invalid UTF-8 or exceeds 128 KiB limit"
 			}
-			parts = append(parts, fmt.Sprintf("%s(%s, blockers=%d): %s", v.Role, v.Verdict, v.Blockers, truncateUTF8(note, 240)))
+			parts = append(parts, fmt.Sprintf("%s(%s, blockers=%d): %s", v.Role, v.Verdict, v.Blockers, note))
 		}
 	}
 	if len(evasions) > 0 {
@@ -64,13 +139,21 @@ func renegotiatePromptWithHistory(locale string, round, maxRounds int, prevSynth
 	}
 	for _, v := range votes {
 		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
-			b.WriteString("- " + v.Role + " (" + v.Verdict + "): " + v.Note + "\n")
+			if !utf8.ValidString(v.Note) || len(v.Note) > maxLosslessReviewItemBytes {
+				b.WriteString("- " + v.Role + " (" + v.Verdict + "): ERR_EVIDENCE_GAP: blocker note exceeds 128 KiB lossless review limit\n")
+			} else {
+				b.WriteString("- " + v.Role + " (" + v.Verdict + "): " + v.Note + "\n")
+			}
 		}
 	}
 	if len(evasions) > 0 {
 		b.WriteString("- Semantic evasion lint caught: " + strings.Join(evasions, ", ") + "\n")
 	}
-	b.WriteString("\n【上一版综合稿】\n" + truncateUTF8(prevSynth, 5000))
+	if err := validateLosslessReviewItem("prior synthesis", prevSynth, maxLosslessReviewItemBytes); err != nil {
+		b.WriteString("\n【上一版综合稿】\n" + err.Error())
+		return b.String()
+	}
+	b.WriteString("\n【上一版综合稿】\n" + prevSynth)
 	return b.String()
 }
 
@@ -85,6 +168,24 @@ func (a *webApp) runBoundedRenegotiation(
 	byRoute map[string]studioModel,
 	st convergeRoundState,
 ) (convergeRoundState, bool, error) {
+	var task string
+	var critiques []threadSeatTurn
+	if th := a.studio.getThread(threadID); th != nil {
+		for i := len(th.Turns) - 1; i >= 0; i-- {
+			if th.Turns[i].RunID == runID {
+				task = th.Turns[i].Prompt
+				critiques = th.Turns[i].Critiques
+				break
+			}
+		}
+	}
+	if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes); gapErr != nil {
+		st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
+		st.votesOK = false
+		sse.send("error", map[string]string{"message": gapErr.Error()})
+		return st, false, nil
+	}
+
 	chair := draftSeats[0]
 	var priorRounds []string
 
@@ -119,7 +220,7 @@ func (a *webApp) runBoundedRenegotiation(
 			Model:      chair.Model,
 			Effort:     chair.Effort,
 			System:     "Resolve every contested blocker from root cause in one consolidated pass without punting choices and produce a zero-conflict Verdict.\n" + singlePassReviewRule(locale),
-			Prompt:     renegotiatePromptWithHistory(locale, round, maxRenegotiateRounds, st.synthesis, st.votes, st.evasions, priorRounds),
+			Prompt:     renegotiatePromptWithHistory(locale, round, maxRoundsOrDefault(maxRenegotiateRounds), st.synthesis, st.votes, st.evasions, priorRounds),
 			Permission: "read_only",
 			WorkDir:    workDir,
 			Locale:     locale,
@@ -155,6 +256,12 @@ func (a *webApp) runBoundedRenegotiation(
 			priorRounds = append(priorRounds, summary)
 		}
 		st.synthesis = a.studio.scrubText(revBuf.String())
+		if gapErr := validateLosslessReviewItem("revised synthesis", st.synthesis, maxLosslessReviewItemBytes); gapErr != nil {
+			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
+			st.votesOK = false
+			sse.send("error", map[string]string{"message": gapErr.Error()})
+			return st, false, nil
+		}
 		st.sha16, st.evasions = sealCaliberASynthesis(runID, st.synthesis)
 		sse.send("seat_done", map[string]any{
 			"role":       chair.Role,
@@ -175,8 +282,26 @@ func (a *webApp) runBoundedRenegotiation(
 			sse.send("envelope", vEnv)
 		}
 		st.votes, st.votesOK = a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
+		if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes); gapErr != nil {
+			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
+			st.votesOK = false
+			sse.send("error", map[string]string{"message": gapErr.Error()})
+			return st, false, nil
+		}
 	}
 	return st, false, nil
+}
+
+func maxRoundsOrDefault(n int) int { return max(1, n) }
+
+func verdictPromptChecked(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) (string, error) {
+	if err := validateConvergenceTurnPayloads(task, seats, critiques, "", nil); err != nil {
+		return "", err
+	}
+	if len(critiques) < len(seats) {
+		return "", evidenceGapErr("incomplete round-2 critiques for verdict synthesis")
+	}
+	return verdictPrompt(locale, task, seats, critiques), nil
 }
 
 func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []threadSeatTurn) string {
@@ -192,26 +317,20 @@ func verdictPrompt(locale, task string, seats []threadSeatTurn, critiques []thre
 	}
 	b.WriteString(task + "\n\n")
 	for _, s := range seats {
-		if s.Output == "" {
+		b.WriteString("### [Round 1] " + s.Role + " (" + s.Label + ")\n")
+		if err := validateLosslessReviewItem("round-1 proposal "+s.Role, s.Output, maxLosslessReviewItemBytes); err != nil {
+			b.WriteString(err.Error() + "\n\n")
 			continue
 		}
-		b.WriteString("### [Round 1] " + s.Role + " (" + s.Label + ")\n")
-		out := s.Output
-		if len(out) > 2000 {
-			out = truncateUTF8(out, 2000) + "\n…"
-		}
-		b.WriteString(out + "\n\n")
+		b.WriteString(s.Output + "\n\n")
 	}
 	for _, c := range critiques {
-		if c.Output == "" {
+		b.WriteString("### [Round 2 Multi-Seat Critique] " + c.Role + " (" + c.Label + ")\n")
+		if err := validateLosslessReviewItem("round-2 critique "+c.Role, c.Output, maxLosslessReviewItemBytes); err != nil {
+			b.WriteString(err.Error() + "\n\n")
 			continue
 		}
-		b.WriteString("### [Round 2 Multi-Seat Critique] " + c.Role + " (" + c.Label + ")\n")
-		out := c.Output
-		if len(out) > 2000 {
-			out = truncateUTF8(out, 2000) + "\n…"
-		}
-		b.WriteString(out + "\n\n")
+		b.WriteString(c.Output + "\n\n")
 	}
 	return b.String()
 }

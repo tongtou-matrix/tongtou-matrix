@@ -94,6 +94,7 @@ func TestBusB06R4InterleavedRoundsNeverSkipped(t *testing.T) {
 }
 
 func TestBusB07R4RealThreeSeatManifestAndBladeReceiptCrossVendor(t *testing.T) {
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() { bladeStreamRunner, bladeLookPath = origRunner, origLook })
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
@@ -231,6 +232,7 @@ func TestBladeB11R4GitRepoRootConsistencyFromSubdir(t *testing.T) {
 }
 
 func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() { bladeStreamRunner, bladeLookPath = origRunner, origLook })
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }

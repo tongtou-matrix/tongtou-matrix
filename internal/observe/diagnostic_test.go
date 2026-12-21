@@ -3,18 +3,21 @@ package observe
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestV011DoctorAndExplainUseMeasuredStore(t *testing.T) {
 	st, _ := observeStore(t)
 	c := NewCollector(st)
-	r, err := c.Diagnose(context.Background(), "0.1.1-dev", "en", "SINGLE_UID_MAC_SANDBOX_KEY_ISOLATION_PARTIAL")
+	r, err := c.Diagnose(context.Background(), "0.1.1-dev", "en", KeyIsolationUnix0700)
 	if err != nil || !r.Healthy || r.RemoteTelemetryEnabled || len(r.Checks) == 0 {
 		t.Fatalf("doctor: %+v %v", r, err)
 	}
 	st.PutExternalAction(ExternalActionRecord{TaskID: "task", ActionID: "ext", Phase: "indeterminate"})
-	r, err = c.Diagnose(context.Background(), "0.1.1-dev", "en", "SINGLE_UID_MAC_SANDBOX_KEY_ISOLATION_PARTIAL")
+	r, err = c.Diagnose(context.Background(), "0.1.1-dev", "en", KeyIsolationUnix0700)
 	if err != nil || r.Healthy {
 		t.Fatalf("unknown cost hidden: %+v %v", r, err)
 	}
@@ -71,7 +74,7 @@ func TestV015DoctorConflictCodes(t *testing.T) {
 	st, root := observeStore(t)
 	st.PutFileLock(FileLock{RepoRoot: root, RelPath: "file", OwnerSeat: "codex", TaskID: "task", WorktreePath: root})
 	st.PutLease(LeaseRecord{PaneID: "%1", SessionName: "fixture", PanePID: 123, PIDStartUS: 1, LeaseEpoch: 1, Holder: "codex", UIState: "IDLE", UpdatedAt: 1})
-	report, err := NewCollector(st).Diagnose(context.Background(), "0.1.5-dev", "en", "SINGLE_UID_MAC_SANDBOX_KEY_ISOLATION_PARTIAL")
+	report, err := NewCollector(st).Diagnose(context.Background(), "0.1.5-dev", "en", KeyIsolationUnix0700)
 	if err != nil || report.Healthy {
 		t.Fatalf("%+v %v", report, err)
 	}
@@ -90,5 +93,74 @@ func TestV015DoctorConflictCodes(t *testing.T) {
 	}
 	if found != 2 {
 		t.Fatal(report)
+	}
+}
+
+func TestDoctorKeyIsolationUnix0700AndUnverifiedPlatforms(t *testing.T) {
+	st, _ := observeStore(t)
+	c := NewCollector(st)
+
+	if runtime.GOOS != "windows" {
+		privDir := filepath.Join(t.TempDir(), "state-0700")
+		if err := os.Mkdir(privDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linuxStatus := VerifyStateDirKeyIsolation("linux", privDir)
+		if linuxStatus != KeyIsolationUnix0700 {
+			t.Fatalf("linux 0700 status = %q, want %q", linuxStatus, KeyIsolationUnix0700)
+		}
+		r, err := c.Diagnose(context.Background(), "0.2.2", "en", linuxStatus)
+		if err != nil || !r.Healthy {
+			t.Fatalf("linux verified 0700 should be healthy: %+v %v", r, err)
+		}
+
+		openDir := filepath.Join(t.TempDir(), "state-0755")
+		if err := os.Mkdir(openDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(openDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := VerifyStateDirKeyIsolation("linux", openDir); got != KeyIsolationUnverified {
+			t.Fatalf("permissive 0755 dir status = %q, want unverified", got)
+		}
+
+		linkDir := filepath.Join(t.TempDir(), "state-link")
+		if err := os.Symlink(privDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		if got := VerifyStateDirKeyIsolation("linux", linkDir); got != KeyIsolationUnverified {
+			t.Fatalf("symlink dir status = %q, want unverified", got)
+		}
+	}
+
+	for _, healthyStatus := range []string{
+		"PARTIAL",
+		KeyIsolationUnix0700,
+	} {
+		r, err := c.Diagnose(context.Background(), "0.2.2", "en", healthyStatus)
+		if err != nil || !r.Healthy || r.Checks[len(r.Checks)-1].Status != "INFO" {
+			t.Fatalf("status %q marked unhealthy: %+v %v", healthyStatus, r, err)
+		}
+	}
+
+	winStatus := VerifyStateDirKeyIsolation("windows", `C:\Users\demo\.tongtou`)
+	if winStatus != KeyIsolationWindowsUnverified {
+		t.Fatalf("windows status = %q", winStatus)
+	}
+	for _, unverified := range []string{"", KeyIsolationUnverified, winStatus, "CUSTOM_UNVERIFIED", "UNIX_0700_KEY_ISOLATION_VERIFIED"} {
+		r, err := c.Diagnose(context.Background(), "0.2.2", "en", unverified)
+		if err != nil || r.Healthy {
+			t.Fatalf("unverified status %q must mark report unhealthy: %+v %v", unverified, r, err)
+		}
+		warned := false
+		for _, check := range r.Checks {
+			if check.Name == "key_isolation" && check.Status == "WARN" && check.ReasonCode == "UNVERIFIED_KEY_ISOLATION" {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Fatalf("missing key_isolation WARN check for %q: %+v", unverified, r.Checks)
+		}
 	}
 }

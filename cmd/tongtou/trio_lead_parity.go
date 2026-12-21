@@ -136,7 +136,7 @@ func reportColdResume(plan trioPlan, stateDir string, pane trioPanePlan, contMod
 	}
 	var summary strings.Builder
 	for _, r := range records[max(0, len(records)-3):] {
-		fmt.Fprintf(&summary, "#%d %q\n", r.Seq, truncateUTF8(sanitizeDispatchMessage(r.Envelope.Summary), 480))
+		fmt.Fprintf(&summary, "#%d %q\n", r.Seq, truncatePreviewWithMarker(sanitizeDispatchMessage(busRecordBody(r)), maxLosslessPreviewBytes))
 	}
 	fmt.Fprintf(os.Stderr, "%s已从本地总线纪要冷启续接。\n%s", prefix, summary.String())
 	if pending == "" {

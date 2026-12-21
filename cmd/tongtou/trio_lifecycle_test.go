@@ -28,7 +28,7 @@ func TestTrioDryRunAndHelp(t *testing.T) {
 		t.Fatalf("unexpected trio plan: %+v", plan)
 	}
 	if !strings.Contains(plan.Panes[0].Command, "AGY_CLI_AUTO_COMPACT_OVERRIDE=60%") ||
-		!strings.Contains(plan.Panes[0].Command, "gemini-4-neon-high --effort high") ||
+		!strings.Contains(plan.Panes[0].Command, "--model gemini-4-neon-high") || strings.Contains(plan.Panes[0].Command, "--effort high") ||
 		!strings.Contains(plan.Panes[1].Command, "grok-4.7 --effort medium") ||
 		!strings.Contains(plan.Panes[2].Command, "gpt-6.3-astra") ||
 		!strings.Contains(plan.Panes[2].Command, "--no-alt-screen") {
@@ -43,9 +43,9 @@ func TestTrioDryRunAndHelp(t *testing.T) {
 	if code, _, _ := captureRun(t, "trio", "--dry-run", "--lead", "unknowncli"); code != 1 {
 		t.Fatalf("expected invalid CLI seat to fail, got %d", code)
 	}
-	// Verify native Go multi-directional bus CLI (broadcast + point-to-point + wait + Caliber-A seal)
+	// Verify native Go multi-directional bus CLI (broadcast with explicit --redact derivative + point-to-point + wait)
 	sdir := testStateDir(t)
-	if code, _, diag := captureRun(t, "bus", "send", "--state-dir", sdir, "--session", "tongtou-bus-01", "--from", "lead", "--to", "*", "--kind", "brief", "--summary", "Design modular auth sk-demo-SYNTHETIC999888777"); code != 0 {
+	if code, _, diag := captureRun(t, "bus", "send", "--redact", "--state-dir", sdir, "--session", "tongtou-bus-01", "--from", "lead", "--to", "*", "--kind", "brief", "--summary", "Design modular auth sk-demo-SYNTHETIC999888777"); code != 0 {
 		t.Fatalf("bus send broadcast failed: %d %s", code, diag)
 	}
 	if code, _, diag := captureRun(t, "bus", "send", "--state-dir", sdir, "--session", "tongtou-bus-01", "--from", "deputy_a", "--to", "deputy_b", "--kind", "handoff", "--summary", "Check token revocation race"); code != 0 {

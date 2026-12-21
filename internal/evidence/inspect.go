@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +73,9 @@ type RollbackCheckResult struct {
 func cleanAbsoluteDir(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return fmt.Errorf("clean absolute directory required")
+	}
+	if runtime.GOOS == "windows" {
+		return ErrUnsupportedPlatformIsolation
 	}
 	current := filepath.VolumeName(path) + string(filepath.Separator)
 	for _, part := range strings.Split(strings.TrimPrefix(path, current), string(filepath.Separator)) {

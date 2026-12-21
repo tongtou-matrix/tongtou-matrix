@@ -22,24 +22,55 @@ import (
 )
 
 type localTestEvidence struct {
-	ID                        string    `json:"id"`
-	ProcessID                 string    `json:"process_id"`
-	WorktreeSHA256            string    `json:"worktree_sha256"`
-	EvidenceClass             string    `json:"evidence_class"`
-	SeparateFromModelOpinions bool      `json:"separate_from_model_opinions"`
-	Preset                    string    `json:"preset"`
-	State                     string    `json:"state"`
-	StartedAt                 time.Time `json:"started_at"`
-	DurationMS                int64     `json:"duration_ms"`
-	ExitCode                  int       `json:"exit_code"`
-	Passed                    bool      `json:"passed"`
-	HeadSHA                   string    `json:"head_sha"`
-	DiffSHA256                string    `json:"diff_sha256"`
-	PostHeadSHA               string    `json:"post_head_sha"`
-	PostDiffSHA256            string    `json:"post_diff_sha256"`
-	TreeUnchanged             bool      `json:"tree_unchanged"`
-	OutputTail                string    `json:"output_tail"`
-	SealedSHA16               string    `json:"sealed_sha16"`
+	ID                        string        `json:"id"`
+	ProcessID                 string        `json:"process_id"`
+	WorktreeSHA256            string        `json:"worktree_sha256"`
+	EvidenceClass             string        `json:"evidence_class"`
+	EvidenceKind              string        `json:"evidence_kind,omitempty"`
+	VerificationStatus        string        `json:"verification_status,omitempty"`
+	SeparateFromModelOpinions bool          `json:"separate_from_model_opinions"`
+	Preset                    string        `json:"preset"`
+	State                     string        `json:"state"`
+	StartedAt                 time.Time     `json:"started_at"`
+	DurationMS                int64         `json:"duration_ms"`
+	ExitCode                  int           `json:"exit_code"`
+	Passed                    bool          `json:"passed"`
+	HasSkips                  bool          `json:"has_skips"`
+	GoTest                    *goTestCounts `json:"go_test,omitempty"`
+	HeadSHA                   string        `json:"head_sha"`
+	DiffSHA256                string        `json:"diff_sha256"`
+	PostHeadSHA               string        `json:"post_head_sha"`
+	PostDiffSHA256            string        `json:"post_diff_sha256"`
+	TreeUnchanged             bool          `json:"tree_unchanged"`
+	OutputTail                string        `json:"output_tail"`
+	SealedSHA16               string        `json:"sealed_sha16"`
+}
+
+func presetEvidenceKind(preset string) string {
+	if preset == "go_vet" {
+		return "static_check"
+	}
+	return "unit_test"
+}
+
+func (ev localTestEvidence) effectiveKind() string {
+	if ev.EvidenceKind != "" {
+		return ev.EvidenceKind
+	}
+	return presetEvidenceKind(ev.Preset)
+}
+
+func (ev localTestEvidence) effectiveStatus() string {
+	if ev.State != "passed" || ev.ExitCode != 0 || ev.GoTest.failed() {
+		return "FAIL"
+	}
+	if !ev.TreeUnchanged {
+		return "STALE"
+	}
+	if ev.HasSkips || ev.GoTest.gap() {
+		return "EVIDENCE_GAP"
+	}
+	return ev.VerificationStatus
 }
 
 type localPreset struct {
@@ -55,8 +86,8 @@ func localPresets() []localPreset {
 		return localPreset{Preset: name, marker: marker, argv: argv, CommandSummary: strings.Join(argv, " ")}
 	}
 	return []localPreset{
-		preset("go_test", "go.mod", "go", "test", "./..."),
-		preset("go_test_race", "go.mod", "go", "test", "-race", "./..."),
+		preset("go_test", "go.mod", "go", "test", "-json", "-count=1", "./..."),
+		preset("go_test_race", "go.mod", "go", "test", "-race", "-json", "-count=1", "./..."),
 		preset("go_vet", "go.mod", "go", "vet", "./..."),
 		preset("npm_test", "package.json", "npm", "test"),
 		preset("pytest", "pyproject.toml", "pytest", "-q"),
@@ -219,6 +250,7 @@ type testOutput struct {
 	truncated bool
 	pem       bool
 	overlap   string
+	stream    goTestStream
 }
 
 func (out *testOutput) Write(b []byte) (int, error) {
@@ -230,6 +262,7 @@ func (out *testOutput) Write(b []byte) (int, error) {
 		out.pem = strings.Contains(scan, prefix)
 		out.overlap = strings.Clone(scan[max(0, len(scan)-len(prefix)+1):])
 	}
+	out.stream.write(b)
 	if excess := len(out.buf) + n - testTailLimit; excess > 0 {
 		out.truncated = true
 		if n >= testTailLimit {
@@ -283,7 +316,8 @@ func evidenceWire(ev localTestEvidence, path string) ([]byte, error) {
 	return raw, redact.VerifyCleanFinalBytes(raw)
 }
 
-func saveTestEvidence(state string, p managedProcess, pre, post testTree, tail string) (localTestEvidence, error) {
+func saveTestEvidenceFromStream(state string, p managedProcess, pre, post testTree, output *testOutput) (localTestEvidence, error) {
+	counts := output.stream.finish(p.Preset)
 	dir := filepath.Join(state, "test-evidence")
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 		return localTestEvidence{}, err
@@ -292,14 +326,30 @@ func saveTestEvidence(state string, p managedProcess, pre, post testTree, tail s
 		return localTestEvidence{}, errState
 	}
 	key := evidenceKey(p.Worktree)
+	passed := p.State == "passed" && p.ExitCode == 0
+	unchanged := pre == post
+	kind := presetEvidenceKind(p.Preset)
+	hasSkips := counts != nil && (counts.Skip != 0 || counts.Empty != 0)
+	verifStatus := "PASS"
+	switch {
+	case !passed || counts.failed():
+		verifStatus = "FAIL"
+	case !unchanged:
+		verifStatus = "STALE"
+	case kind == "static_check":
+		verifStatus = "STATIC_PASS"
+	case counts.gap():
+		verifStatus = "EVIDENCE_GAP"
+	}
 	ev := localTestEvidence{
 		ID:        fmt.Sprintf("%s-%019d-%s", key, p.EndedAt.UnixNano(), p.ID),
 		ProcessID: p.ID, WorktreeSHA256: key,
-		EvidenceClass: "local_test_execution", SeparateFromModelOpinions: true,
-		Preset: p.Preset, State: p.State, StartedAt: p.StartedAt, DurationMS: p.EndedAt.Sub(p.StartedAt).Milliseconds(),
-		ExitCode: p.ExitCode, Passed: p.State == "passed" && p.ExitCode == 0,
+		EvidenceClass: "local_test_execution", EvidenceKind: kind, VerificationStatus: verifStatus,
+		SeparateFromModelOpinions: true,
+		Preset:                    p.Preset, State: p.State, StartedAt: p.StartedAt, DurationMS: p.EndedAt.Sub(p.StartedAt).Milliseconds(),
+		ExitCode: p.ExitCode, Passed: verifStatus == "PASS", HasSkips: hasSkips, GoTest: counts,
 		HeadSHA: pre.head, DiffSHA256: pre.diff, PostHeadSHA: post.head, PostDiffSHA256: post.diff,
-		TreeUnchanged: pre == post, OutputTail: tail,
+		TreeUnchanged: unchanged, OutputTail: output.clean(),
 	}
 	path := filepath.Join(dir, ev.ID+".json")
 	raw, err := evidenceWire(ev, path)

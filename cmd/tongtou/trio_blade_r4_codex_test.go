@@ -105,7 +105,7 @@ func TestCodexR4B01StrictStatusChromeAndFailClosedProcEnum(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("B01 rejected sends/resets must write 0 bus records, got %d", len(recs))
 	}
 }
@@ -158,7 +158,7 @@ func TestCodexR4B03HardNewlineAndIndentationPreservation(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("all 4 B03 counterexamples must write 0 bus records, got %d", len(recs))
 	}
 
@@ -194,12 +194,13 @@ func TestCodexR4B03HardNewlineAndIndentationPreservation(t *testing.T) {
 			t.Fatalf("%s: expected positive control pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != len(posCases) {
+	if recs, _, err := readBusRecords(busPath, "deputy_b", 0); err != nil || len(recs) != len(posCases) {
 		t.Fatalf("expected %d bus records for positive controls, got %d", len(posCases), len(recs))
 	}
 }
 
 func TestCodexR4B07BladeReceiptIsolationFromTeamBladeManifest(t *testing.T) {
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() { bladeStreamRunner, bladeLookPath = origRunner, origLook })
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
@@ -284,6 +285,7 @@ func TestCodexR4B07BladeReceiptIsolationFromTeamBladeManifest(t *testing.T) {
 }
 
 func TestCodexR4B12PromptFileExactIndentationAndVisibleSHA16(t *testing.T) {
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() { bladeStreamRunner, bladeLookPath = origRunner, origLook })
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }

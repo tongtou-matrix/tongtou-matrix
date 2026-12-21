@@ -217,8 +217,11 @@ func TestCanonicalACKRejectsCrossTargetSeatOrParamTamper(t *testing.T) {
 	if a == b {
 		t.Fatal("seat tamper preserved digest")
 	}
-	c, _ := CanonicalQuotaOverrideDigest("task", "agy", "route", 100, 3600, 30, 300000)
-	d, _ := CanonicalQuotaOverrideDigest("task", "agy", "route", 101, 3600, 30, 300000)
+	if got := DefaultQuotaPolicy(); got.MaxEstimatedTokens != 250000 || got.MaxCalls != 30 || got.Window != 60*time.Minute {
+		t.Fatalf("unexpected DefaultQuotaPolicy: %+v", got)
+	}
+	c, _ := CanonicalQuotaOverrideDigest("task", "agy", "route", 100, 3600, 30, 250000)
+	d, _ := CanonicalQuotaOverrideDigest("task", "agy", "route", 101, 3600, 30, 250000)
 	if c == d {
 		t.Fatal("quota tamper preserved digest")
 	}
@@ -387,7 +390,7 @@ func TestQuotaUnknownRollingWindowPausesOnlyRoute(t *testing.T) {
 	a := &quotaTestAdapter{cap: cap}
 	other := &quotaTestAdapter{cap: cap}
 	d.OnLeadHalt = func() error { return nil }
-	d.QuotaPolicy = QuotaPolicy{Window: time.Hour, MaxCalls: 1, MaxEstimatedTokens: 300000}
+	d.QuotaPolicy = QuotaPolicy{Window: time.Hour, MaxCalls: 1, MaxEstimatedTokens: 250000}
 	if err := d.BindSeat("agy", a, cap); err != nil {
 		t.Fatal(err)
 	}

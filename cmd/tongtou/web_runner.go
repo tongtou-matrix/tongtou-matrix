@@ -358,7 +358,7 @@ func (a *webApp) waitTest(run *localTestRun) {
 	}
 	var ev localTestEvidence
 	if result.EvidenceError == "" {
-		ev, err = saveTestEvidence(a.autonomousStateDir(), result, run.pre, post, run.output.clean())
+		ev, err = saveTestEvidenceFromStream(a.autonomousStateDir(), result, run.pre, post, &run.output)
 		if err != nil {
 			result.EvidenceError = "evidence_save_failed"
 		} else {

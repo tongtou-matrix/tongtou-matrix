@@ -281,6 +281,7 @@ func TestBusB07B08StrictVotingCorruptLedgerAndAtomicSeal(t *testing.T) {
 }
 
 func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() { bladeStreamRunner, bladeLookPath = origRunner, origLook })
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }

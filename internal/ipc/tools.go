@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
@@ -277,12 +278,35 @@ func makeToolErrorResult(code, rawMsg string) mcpToolResult {
 func sanitizeErrorMessage(msg string) string {
 	clean := strings.TrimSpace(stripHostHomePaths(redact.RedactCrashText(msg)))
 	if len(clean) > 512 {
-		clean = clean[:512]
+		clean = truncateIPCUTF8Bytes(clean, 512)
 	}
 	if verified, err := redact.RedactPlainText(clean); err == nil {
 		return verified
 	}
 	return "operation failed"
+}
+
+func truncateIPCUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes && utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && width == 1 {
+			i++
+			continue
+		}
+		if b.Len()+width > maxBytes {
+			break
+		}
+		b.WriteRune(r)
+		i += width
+	}
+	return b.String()
 }
 
 func decodeStrictObject(raw []byte, dst any) error {

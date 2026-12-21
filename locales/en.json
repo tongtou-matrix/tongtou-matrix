@@ -83,7 +83,7 @@
   "diag.relay_disabled": "Relay disabled",
   "diag.remote_reporting_disabled": "Remote reporting disabled",
   "diag.unverified_key_isolation": "Key isolation unverified",
-  "diag.single_uid_mac_sandbox_key_isolation_partial": "Single-user sandbox key isolation is partial",
+  "diag.single_uid_unix_0700_only": "Only single-UID directory permissions and ancestors checked. No OS sandbox verified.",
   "diag.diagnose_failed": "Local diagnosis failed",
   "diag.dry_run_failed": "Dry run failed",
   "diag.plan_invalid": "Approval plan invalid",

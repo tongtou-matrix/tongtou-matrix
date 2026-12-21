@@ -5,7 +5,7 @@ export function isClaudeSeatConfig(cfg) {
   const r = (cfg.route || '').toLowerCase();
   if (r === 'cli:claude' || r === 'cli:agy-claude' || r === 'api:anthropic' || r === 'sub:claude') return true;
   const m = (cfg.model || '').toLowerCase();
-  return m.startsWith('claude') || m === 'sonnet' || m === 'opus' || m === 'haiku';
+  return m.startsWith('claude') || m.startsWith('sonnet-') || m.startsWith('opus-') || m.startsWith('haiku-') || m === 'sonnet' || m === 'opus' || m === 'haiku';
 }
 
 export function renderPaneCacheChip({ role, state }) {
@@ -44,43 +44,58 @@ export function renderPaneCacheChip({ role, state }) {
 export function renderPaneQuotaForRole({ role, state }) {
   const ui = state.paneUI[role];
   if (!ui?.paneQuota) return;
+  const lc = state.lifecycle;
   if (ui.paneClearBadge) {
-    const lc = state.lifecycle;
-    const due = Boolean(
+    const externalAdvisory = Boolean(
       (role === 'deputy_a' && lc?.deputy_a_clear_due_3x) ||
       (role === 'deputy_b' && lc?.deputy_b_clear_due_3x) ||
       (role === 'blade' && lc?.blade_clear_due_3x)
     );
-    ui.paneClearBadge.hidden = !due;
-    if (due) {
-      ui.paneClearBadge.textContent = t('3× 建议收口清屏', '3× Reset Advised');
-      ui.paneClearBadge.title = t('缓存上下文已达基线 3×，建议本步收口或输入 /clear 重置上下文', 'Cached context reached 3× baseline; close step or type /clear to reset');
+    ui.paneClearBadge.hidden = !externalAdvisory;
+    if (externalAdvisory) {
+      ui.paneClearBadge.textContent = t('建议空闲收口重置', 'Idle Reset Advised');
+      ui.paneClearBadge.title = t(
+        '外部提示：建议本步收口或空闲时输入 /clear 单席软清屏（保留滚屏；Web /new 为新建整条会话，终端 Codex /new 为重置终端单席会话）',
+        'External advisory: close slice when idle or type /clear for single-seat soft-clear (scrollback kept; Web /new resets full thread, Terminal Codex /new resets CLI session)'
+      );
     }
   }
   renderPaneCacheChip({ role, state });
   const cfg = state.seatConfig[role];
   let lookupRoute = cfg.route;
-  if (cfg.route === 'cli:agy' && (cfg.model || '').startsWith('claude')) {
+  if (cfg.route === 'cli:agy' && isClaudeSeatConfig({ route: '', model: cfg.model })) {
     lookupRoute = state.quotaMap['cli:agy-claude'] ? 'cli:agy-claude' : 'cli:agy';
   }
   const q = state.quotaMap[lookupRoute];
+  const leadSrc = lc?.lead_usage_source || (lc?.lead_tokens > 0 || state.leadCtxPct > 0 ? 'estimated' : 'unknown');
+  const leadKnown = leadSrc !== 'unknown' && (state.leadCtxPct > 0 || lc?.lead_tokens > 0);
+  const leadCompactionTip = t(
+    '主写席当前会话上下文用量（于分步收口时压缩，或由宿主客户端自动压缩）',
+    'Lead session context usage (compacts on slice close, or via host client auto-compact)'
+  );
   if (!q) {
-    if (role === 'lead' && state.leadCtxPct > 0) {
+    if (role === 'lead' && leadKnown) {
+      const srcHint = leadSrc === 'measured' ? t('实测', 'measured') : t('估算', 'est.');
       ui.paneQuota.className = 'pane-quota-pill' + (state.leadCtxPct >= 55 ? ' is-warn' : '');
-      ui.paneQuota.textContent = `│ ctx ${state.leadCtxPct}%`;
-      ui.paneQuota.title = t('主写席当前上下文水位（满 60% 自动收口压缩）', 'Lead context watermark (auto-compacts at 60%)');
+      ui.paneQuota.textContent = `│ ctx ${state.leadCtxPct}% (${srcHint})`;
+      ui.paneQuota.title = leadCompactionTip;
       return;
     }
     ui.paneQuota.className = 'pane-quota-pill';
     ui.paneQuota.textContent = t('│ 用量未知 │ 席位就绪', '│ Usage unknown │ Ready');
+    ui.paneQuota.title = t(
+      '尚未采集到实测用量；Web /clear 为单席软清屏（保留滚屏），Web /new 为新建整条会话',
+      'Usage not yet observed; Web /clear soft-clears this seat (scrollback kept), Web /new resets the full thread'
+    );
     return;
   }
   const pct = q.used_pct_max || 0;
   const tone = pct >= 85 ? ' is-bad' : (pct >= 60 ? ' is-warn' : ' is-good');
   ui.paneQuota.className = 'pane-quota-pill' + tone;
-  const prefix = role === 'lead' ? `│ ctx ${state.leadCtxPct > 0 || state.lifecycle?.lead_tokens > 0 ? `${state.leadCtxPct}%` : t('未知', 'unknown')} │ ` : '│ ';
+  const prefix = role === 'lead' ? `│ ctx ${leadKnown ? `${state.leadCtxPct}%` : t('未知', 'unknown')} │ ` : '│ ';
   ui.paneQuota.textContent = prefix + t(q.badge_zh, q.badge_en);
-  ui.paneQuota.title = t(q.detail_zh || q.badge_zh, q.detail_en || q.badge_en);
+  const baseDetail = t(q.detail_zh || q.badge_zh, q.detail_en || q.badge_en);
+  ui.paneQuota.title = role === 'lead' ? `${baseDetail} · ${leadCompactionTip}` : baseDetail;
 }
 
 export function ensureStreamContainer(paneUI, role) {

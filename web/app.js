@@ -185,13 +185,8 @@ async function start() {
   drawerCtrl = ctx.drawer;
 
   function updateRailBadges() {
-    const cliBins = new Set(
-      ctx.models
-        .filter(m => m.group === 'cli' && m.ready)
-        .map(m => (m.name === 'agy-claude' ? 'agy' : m.name))
-    );
-    const cliReady = cliBins.size;
-    const total = ctx.models.filter(m => m.group !== 'simulated' && m.name !== 'agy-claude').length;
+    const cliReady = ctx.models.filter(m => m.group === 'cli' && m.ready).length;
+    const total = ctx.models.filter(m => m.group !== 'simulated').length;
     find('open-models').replaceChildren(
       icon('sliders'),
       el('span', 'rail-link-text', ['模型与密钥', 'Models & Keys']),

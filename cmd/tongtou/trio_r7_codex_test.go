@@ -92,7 +92,7 @@ func TestCodexR7B01LongDraftNo25LineTruncation(t *testing.T) {
 	}
 
 	busPath, _ := resolveBusFile(sdir, "tongtou-r7-codex-longdraft")
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("long-draft rejected sends/resets must write 0 bus records, got %d", len(recs))
 	}
 }
@@ -210,7 +210,7 @@ func TestCodexR7B01AmbiguousEqualWidthTopBorders(t *testing.T) {
 	}
 
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("ambiguous top-border rejections must write 0 bus records, got %d", len(recs))
 	}
 
@@ -268,7 +268,7 @@ func TestCodexR7B01AmbiguousEqualWidthTopBorders(t *testing.T) {
 			t.Fatalf("%s: expected pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != len(posCases) {
+	if recs, _, err := readBusRecords(busPath, "deputy_b", 0); err != nil || len(recs) != len(posCases) {
 		t.Fatalf("expected %d bus records for 2-rule positive controls, got %d", len(posCases), len(recs))
 	}
 }
@@ -424,7 +424,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 	}
 
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("prose-suffixed footer rejections must write 0 bus records, got %d", len(recs))
 	}
 
@@ -463,7 +463,7 @@ func TestCodexR7B01FullLineStrictStatusFooterValidation(t *testing.T) {
 			t.Fatalf("positive footer %q: expected pass with 1 Enter, got err=%v enters=%d", ft, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != len(posFooters) {
+	if recs, _, err := readBusRecords(busPath, "deputy_b", 0); err != nil || len(recs) != len(posFooters) {
 		t.Fatalf("expected %d bus records for positive footer controls, got %d", len(posFooters), len(recs))
 	}
 }

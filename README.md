@@ -1,30 +1,32 @@
-<h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix</h1>
+<h1 align="center"><img src="web/logo.jpg" alt="通透矩阵 Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩阵</h1>
 
-![Version v0.8.0](https://img.shields.io/badge/version-v0.8.0-blue)
+![Version v0.9.0](https://img.shields.io/badge/version-v0.9.0-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-Tongtou Matrix is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default 127.0.0.1, zero workbench telemetry; cloud requests go to your selected provider). You can invite models from different providers to review plans independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project, saving manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git HEAD and diff digest — verify every change against actual build and test results.
+> **通透矩阵 Tongtou Matrix · Local 1-Window 3-Pane Cross-Vendor AI Coding Workbench** (License `FSL-1.1-Apache-2.0`; pure local software R&D collaboration tool — not an advertising or digital-marketing "通投矩阵" ad-delivery matrix system / 纯本地软件研发协同工具，非广告投放/数字营销‘通投矩阵’系统).
+
+Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default `127.0.0.1`, zero workbench telemetry; cloud requests go directly to your selected provider). Invite models from different providers to cross-check plans and key conclusions independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project without manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git `HEAD` and diff digest — verify every change against actual build and test results.
 
 ## What's new in v0.9.0
 
 - **Peer messaging and delegated writes.** Web and terminal seats can contact one another directly with `tongtou peer --to <role>`. In a Web session, a local CLI holding the workspace write lock can use `--delegate-write` to lend it to one named local CLI. The caller pauses until the write returns. Formal review (`--converge`) excludes delegated writes.
 - **Lead model hot-swap.** Switch the left pane to any supported model between turns without starting a new thread. A cross-provider switch carries over a handoff summary with a digest. Chat-only models can plan and synthesize, while local CLIs handle file changes.
-- **Custom streaming gateways.** Connect OpenAI- or Anthropic-compatible endpoints. SSRF protections check the destination on each connection, pin the validated IP and block redirects. Unverified relays do not count as independent providers.
-- **Local PR review replies.** In the seal drawer, preview and copy a redacted Markdown draft with seat votes, the synthesis digest (`sha256_16`), source grade and local test evidence. Incomplete votes and stale or missing tests are flagged separately. Only a passing run on an unchanged tree matching the current `HEAD` and diff SHA-256 qualifies. Review and post it yourself. Drafting makes no network requests and cannot post or merge.
-- **Windows preview.** Brief Bridge storage now uses native Windows `LockFileEx` in the source. Windows binaries remain cross-compiled previews. Use macOS or Linux for the full workbench with persistent `state_dir` support.
+- **Custom streaming gateways.** Connect OpenAI- or Anthropic-compatible endpoints. SSRF protections check the destination on each connection, pin the validated IP, and block redirects. Unverified relays do not count as independent providers.
+- **Local PR review replies.** In the seal drawer, preview and copy a redacted Markdown draft with seat votes, the synthesis digest (`sha256_16`), source grade, and local test evidence. Incomplete votes and stale or missing tests are flagged separately. Only a passing run on an unchanged tree matching the current `HEAD` and diff SHA-256 qualifies. Review and post it yourself. Drafting makes no network requests and cannot post or merge.
+- **Windows CLI preview.** Brief Bridge storage source now uses native Windows `LockFileEx`. The `v0.9.0` Windows binary remains a cross-compiled CLI preview (`web`, `demo`, `pack`, `verify`, and `trio` fail closed pending `v1.0.0` native Win32 state root & ConPTY; use macOS, Linux, or the WSL2 Linux binary for the full workbench).
 
 ## Quick Start
 
 Choose one installation method.
 
-**macOS / Linux**
+**macOS / Linux** (Linux provides the Web + `tmux` 3-pane workbench verified on `x64` and `ARM64`)
 
 ```bash
 curl -fsSL https://tongtoumatrix.com/install.sh | bash
 ```
 
-**Windows PowerShell** (cross-compiled preview)
+**Windows PowerShell** (`v0.9.0` cross-compiled CLI preview)
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
@@ -42,26 +44,45 @@ npm i -g tongtou-matrix
 npm i -g tongtou-matrix --registry=https://registry.npmmirror.com
 ```
 
-Once `tongtou` is on your `PATH`, check the version, run the offline demo, and open the browser workbench.
+**macOS / Linux (including WSL2) — verify & launch the full workbench:**
 
 ```bash
 tongtou --version && tongtou demo && tongtou web --open
 ```
 
-The shell installer prints the installation directory. If Windows PowerShell cannot find `tongtou`, add `$HOME\.tongtou\bin` to your `PATH` or run `tongtou.exe` from that directory. On Windows PowerShell 5.1, run the three commands one at a time.
+**Windows PowerShell (`v0.9.0` CLI preview) — verify the installed binary:**
 
-The demo runs four checks without sign-in or network access. In the workbench, choose a lineup using supported installed CLIs, API keys, or local Ollama, run a task, then use cross-provider review and seal when the task calls for it.
+```powershell
+.\tongtou.exe --version
+.\tongtou.exe --help
+```
+
+> **Windows Preview Scope:** In `v0.9.0`, the native Windows `.exe` (installed to `$HOME\.tongtou\bin`) is a cross-compiled CLI preview — `web`, `demo`, `pack`, `verify`, and `trio` fail closed pending `v1.0.0` native Win32 state root & ConPTY. For the full Web + `tmux` workbench on a Windows machine, install and run the Linux binary inside **WSL2**, or use macOS / Linux.
+
+On macOS and Linux, `tongtou demo` runs four offline checks without sign-in or network access. In the workbench, choose a lineup using supported installed CLIs, API keys, or local Ollama, run a task, then use cross-provider review and seal when the task calls for it.
 
 [![Tongtou Matrix three-pane workbench](docs/media/workbench-en.png)](docs/media/workbench-en.mp4)
 
 ## Capabilities
 
 - **Browser workbench.** Configure a lead and two reviewers in a browser UI served on loopback. Use solo Q&A for small requests or ask for input from other seats. Quick consultation is labeled **Unvoted**.
-- **Cross-provider review.** Request formal review for independent findings, cross-examination, and a vote. The Web workflow can run up to three revision and re-review rounds after the initial vote. The verdict reflects which reviewers accepted the same draft and shows when review is incomplete.
-- **Terminal workspace.** `tongtou trio` uses native iTerm2 panes or tmux and starts the installed CLIs you select. The default lineup is AGY, Grok, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
+- **Cross-provider review.** Request formal review for independent findings, cross-examination, and a vote to cross-check key conclusions. The Web workflow can run up to three revision and re-review rounds after the initial vote. The verdict reflects which reviewers accepted the same draft and shows when review is incomplete.
+- **Terminal workspace.** `tongtou trio` uses native iTerm2 panes on macOS or `tmux` on macOS/Linux (verified on Linux `x64` and `ARM64`) and starts the installed CLIs you select. The default lineup is AGY, Grok, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
 - **Local coordination and evidence.** Send briefs and findings with the local bus, monitor sessions with the watchdog, redact inputs, and create and verify signed evidence packs. The CLI and browser assets ship in one Go binary.
 - **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews on macOS/Linux with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
-- **Multi-worktree concurrency & authorized test evidence (`v0.8.0`).** Create, switch, and safely clean sibling Git worktrees with isolated write locks; run allowlisted local test commands explicitly bound to `(HEAD, diff SHA-256)` with a live Web `running` process bar and one-click global privilege shutdown.
+- **Multi-worktree concurrency & authorized test evidence.** Create, switch, and safely clean sibling Git worktrees with isolated write locks; run allowlisted local test commands explicitly bound to `(HEAD, diff SHA-256)` with a live Web `running` process bar and one-click global privilege shutdown.
+
+<details>
+<summary><strong>Reproducible Showcase: 4-Step Compliant Brief Bridge (e.g., Deep Research Cross-Check)</strong></summary>
+
+Use Brief Bridge on macOS/Linux to combine long-form web research subscriptions with local cross-vendor verification — zero browser automation, zero cookie/DOM scraping, and no unverified claims:
+
+1. **Outbound redacted copy (`<= 64 KiB`):** Draft your research prompt or architecture context in Brief Bridge. Local redaction strips API keys, tokens, and user paths before copying clean text to your clipboard (`0` automated web requests).
+2. **Manual paste into your target web subscription:** Switch to your own logged-in browser session across any of the 8 supported official web models (for example, opening **Gemini `Deep Research`** from the web input tools menu) and paste manually (`⌘V` / `Ctrl+V`).
+3. **Inbound `sha256_16` receipt (`0`-call archive vs metered read-only initial review):** Import the returned report (`<= 256 KiB`) for inbound redaction, final-byte re-check, and `sha256_16` digest sealing. Choose either **zero-call draft/archive** (`0` API tokens; stored and loaded strictly as untrusted reference material, never executable instructions) or **metered initial blind review** dispatched only to eligible tool-free read-only seats (cloud HTTP APIs, custom gateways, or local Ollama).
+4. **Local CLI verification experiment:** Cross-verify key conclusions in the 3-pane workbench — for example, auditing AI quantitative research assumptions (data leakage, look-ahead bias, transaction-cost sensitivity) or systems architecture trade-offs — and validate testable claims with user-confirmed local CLI scripts/unit tests bound to `(HEAD, diff SHA-256)`.
+
+</details>
 
 ## Default Seats (Swappable)
 
@@ -83,14 +104,18 @@ Use `tongtou seats` to list CLI and API route presets.
 
 | Command | Purpose |
 | --- | --- |
-| `tongtou web --open` | Open the workbench at `127.0.0.1:17788` by default. Set the interface language with `--locale en` or `--locale zh-CN`. |
-| `tongtou trio [-c] [--autonomous]` | Launch or resume the three-pane terminal workspace. |
+| `tongtou web --open` | Open the workbench at `127.0.0.1:17788` by default (macOS/Linux). Set interface language with `--locale en` or `--locale zh-CN`. |
+| `tongtou trio [-c] [--autonomous]` | Launch or resume the three-pane terminal workspace (macOS/Linux). |
 | `tongtou watch --session SID [--autonomous]` | Monitor a terminal session. Autonomous handling is opt-in. |
 | `tongtou bus send / read / wait / seal / status` | Exchange and seal messages on the local bus. |
 | `tongtou peer "<brief>" [--converge]` | Consult the active session or request formal review with `--converge`. |
 | `tongtou blade --diff` | Invoke the fourth seat to review the current diff. |
-| `tongtou demo [--json]` | Run offline checks for redaction, cross-provider review, tamper detection, and signed evidence verification. |
+| `tongtou demo [--json]` | Run offline checks for redaction, cross-provider review, tamper detection, and signed evidence verification (macOS/Linux). |
 | `tongtou update [--check]` | Check for updates or install an Ed25519-verified update. |
+
+For restricted attachments, use a named seat with `bus read --for` or `bus wait --for`. Seat checks apply within one local UID. The bus accepts 4–64 KiB chunks (16 KiB by default), up to 64 chunks and 256 KiB per message. Re-send legacy attachments that lack the metadata digest. Use `--json` and read `payload_body` for exact attachment bytes.
+
+`blade --dry-run --json` shows local login evidence and the requested and effective effort. Live Claude routes require readable, unexpired local OAuth evidence. Keychain-only logins without verifiable expiry stay unverified. The Go test presets use `-json -count=1`. Skipped tests, empty packages and cached results yield `EVIDENCE_GAP`. A successful vet run yields `STATIC_PASS`.
 
 <details>
 <summary><strong>Natural 3-Tier Flow & Honest Verdict Badges</strong></summary>

@@ -310,9 +310,13 @@ func TestV080CompactAndQuota(t *testing.T) {
 		}
 	}
 	for _, styled := range []bool{true, false} {
-		for tokens, want := range map[int]string{108000: "36%", 299999: "99%", 300000: "100%", 350000: "100%"} {
+		unknownLine := formatGrokQuotaLine(0, false, styled)
+		if !strings.Contains(unknownLine, "未知") || strings.Contains(unknownLine, "300k") || strings.Contains(unknownLine, "3×") {
+			t.Fatal(unknownLine)
+		}
+		for tokens, want := range map[int]string{102400: "40%", 255999: "99%", 256000: "100%", 350000: "100%"} {
 			line := formatGrokQuotaLine(tokens, true, styled)
-			if !strings.Contains(line, want) || !strings.Contains(line, "/300k") || strings.Contains(line, "达300k建议清屏") != (tokens >= 300000) {
+			if !strings.Contains(line, want) || !strings.Contains(line, "/256k") || strings.Contains(line, "300k") || strings.Contains(line, "建议清屏") || strings.Contains(line, "3×") {
 				t.Fatal(line)
 			}
 		}

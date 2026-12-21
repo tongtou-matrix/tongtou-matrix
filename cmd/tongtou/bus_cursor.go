@@ -176,7 +176,7 @@ func resolveWaitStartState(busPath, cursorPath string, after int, afterSet, from
 	if afterSet || !fromTail {
 		return busCursorState{}, floorAfter, 0, nil
 	}
-	_, curMax, rerr := readBusRecords(busPath, "", 0)
+	_, curMax, rerr := readBusLedger(busPath, "", 0)
 	if rerr != nil {
 		return busCursorState{}, 0, 0, rerr
 	}
@@ -288,15 +288,21 @@ func resolveBusSessionID(session string) string {
 
 func printBusMessages(recs []busRecord) error {
 	for _, r := range recs {
-		if _, err := fmt.Fprintf(os.Stdout, "[#%d %s] %s -> %s: %s\n", r.Seq, r.Envelope.Kind, r.Envelope.FromSeat, r.Envelope.ToSeat, r.Envelope.Summary); err != nil {
+		if _, err := fmt.Fprintf(os.Stdout, "[#%d %s] %s -> %s: %s\n", r.Seq, r.Envelope.Kind, r.Envelope.FromSeat, r.Envelope.ToSeat, busRecordBody(r)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func emitWaitOutput(msgs []busRecord, payload any, asJSON bool) error {
+func emitWaitOutput(busPath, viewer string, msgs []busRecord, payload any, asJSON bool) error {
+	if err := hydrateBusRecords(busPath, msgs, viewer); err != nil {
+		return err
+	}
 	if asJSON {
+		if obj, ok := payload.(map[string]any); ok {
+			obj["messages"] = msgs
+		}
 		return json.NewEncoder(os.Stdout).Encode(payload)
 	}
 	return printBusMessages(msgs)
@@ -305,6 +311,7 @@ func emitWaitOutput(msgs []busRecord, payload any, asJSON bool) error {
 // claimAndEmitWait serializes same-cursor consumption under one exclusive cursor flock:
 // re-reading on-disk cursor state, filtering to unconsumed records, writing output, and recording only delivered seqs atomically.
 func claimAndEmitWait(
+	busPath, viewer string,
 	cursorPath string,
 	initTailBase int64,
 	asJSON bool,
@@ -315,7 +322,7 @@ func claimAndEmitWait(
 		if !ready {
 			return false, busCursorState{}, nil
 		}
-		if err := emitWaitOutput(msgs, payload, asJSON); err != nil {
+		if err := emitWaitOutput(busPath, viewer, msgs, payload, asJSON); err != nil {
 			return false, busCursorState{}, err
 		}
 		return true, busCursorState{}, nil
@@ -340,7 +347,7 @@ func claimAndEmitWait(
 	if !ready {
 		return false, st, nil
 	}
-	if err := emitWaitOutput(msgs, payload, asJSON); err != nil {
+	if err := emitWaitOutput(busPath, viewer, msgs, payload, asJSON); err != nil {
 		return false, st, err
 	}
 	if len(msgs) > 0 {

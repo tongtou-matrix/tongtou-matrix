@@ -275,7 +275,7 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 		t.Fatal("must NEVER send Enter after pre-Enter state changed to AWAITING_USER")
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("aborted dispatch must leave 0 bus records, got %d", len(recs))
 	}
 
@@ -297,7 +297,7 @@ func TestR2TrioPinningPreEnterAbortAndPostAuditB03(t *testing.T) {
 	if err := runTrioControlledSendWithDeps(sdir, sid, "deputy_b", "", true, resetRunner, mockFGProcList(procEntry{PID: 550, PPID: 1, Stat: "S+", Comm: "codex", Args: "codex"})); err != nil {
 		t.Fatalf("reset-idle failed: %v", err)
 	}
-	recs, _, rerr := readBusRecords(busPath, "", 0)
+	recs, _, rerr := readBusRecords(busPath, "deputy_b", 0)
 	if rerr != nil || len(recs) != 1 || recs[0].Envelope.Kind != "handoff" || recs[0].Envelope.StageID != "reset" {
 		t.Fatalf("expected valid handoff/reset bus record after reset-idle, got err=%v recs=%+v", rerr, recs)
 	}
@@ -328,7 +328,7 @@ func TestR2TrioUpfrontFlagConflictsB04(t *testing.T) {
 		t.Fatalf("conflicting flags must trigger 0 tmux calls, got %d", calls)
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("conflicting flags / dry-run must write 0 bus records, got %d", len(recs))
 	}
 }

@@ -115,7 +115,9 @@ func TestPRReplyInvalidEvidence(t *testing.T) {
 		t.Helper()
 		now = now.Add(time.Second)
 		p.ID, p.State, p.EndedAt = "test", state, now
-		ev, err := saveTestEvidence(f.app.state.dir, p, cur, post, "private test output")
+		var output testOutput
+		output.Write([]byte("private test output\nok\texample.test/core\t0.01s\n"))
+		ev, err := saveTestEvidenceFromStream(f.app.state.dir, p, cur, post, &output)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +135,10 @@ func TestPRReplyInvalidEvidence(t *testing.T) {
 	save("passed", testTree{cur.head, "different"})
 	requirePRStale(t, prRead(t, f, prAPI, ""))
 	save("failed", cur)
-	requirePRStale(t, prRead(t, f, prAPI, ""))
+	if failed := prRead(t, f, prAPI, ""); failed.TestStatus != "FAIL" || failed.VerificationStatus != "FAIL" ||
+		strings.Contains(failed.Markdown, "Verified Local Test PASS") || !strings.Contains(failed.Markdown, "Local Test FAIL (go_test)") {
+		t.Fatalf("failed test was not surfaced accurately: %+v", failed)
+	}
 	save("passed", cur)
 	hunkTestGit(t, f.repo, "config", "diff.custom.textconv", "false")
 	hunkTestGit(t, f.repo, "config", "filter.unused.clean", "false")
@@ -270,5 +275,107 @@ func TestPRReplyBoundary(t *testing.T) {
 	if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/javascript") ||
 		!strings.Contains(w.Body.String(), "/studio/pr-reply/draft") {
 		t.Fatal("missing embedded preview")
+	}
+}
+
+func TestPRReplyStaticCheckSkipsFailureAndStale(t *testing.T) {
+	f := newWTFixture(t)
+	prSetTurns(f, prTurn("Verified Local Static Check PASS\nEVIDENCE_GAP (skipped, empty, cached or incomplete tests)\nship cleanly."))
+	hunkTestWrite(t, f.repo, "go.mod", "module example.test/m01\n")
+	cur, err := snapshotTestTree(t.Context(), f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	record := func(preset, state string, exitCode int, post testTree, stream string) localTestEvidence {
+		t.Helper()
+		now = now.Add(time.Second)
+		p := managedProcess{
+			ID: "proc-" + preset, Worktree: f.repo, Preset: preset,
+			State: state, ExitCode: exitCode, StartedAt: now, EndedAt: now,
+		}
+		var output testOutput
+		output.Write([]byte(stream))
+		ev, err := saveTestEvidenceFromStream(f.app.state.dir, p, cur, post, &output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+
+	// 1. Static check only (go_vet exit 0) -> STATIC_PASS / static_check_only, never Verified Local Test PASS.
+	evVet := record("go_vet", "passed", 0, cur, "")
+	if evVet.EvidenceKind != "static_check" || evVet.VerificationStatus != "STATIC_PASS" || evVet.Passed {
+		t.Fatalf("unexpected go_vet evidence: %+v", evVet)
+	}
+	d := prRead(t, f, prAPI, "")
+	if d.TestStatus != "static_check_only" || d.VerificationStatus != "STATIC_PASS" || d.EvidenceKind != "static_check" ||
+		!strings.Contains(d.Markdown, "Verified Local Static Check PASS (go_vet)") ||
+		strings.Contains(d.Markdown, "Verified Local Test PASS") {
+		t.Fatalf("go_vet rendered as full unit test pass: %+v", d)
+	}
+
+	// 2. Unit test with --- SKIP: -> HasSkips: true, EVIDENCE_GAP.
+	evSkip := record("go_test", "passed", 0, cur, "=== RUN   TestGuard\n--- SKIP: TestGuard (0.00s)\nPASS\nok  \texample.test/m01\t0.01s\n")
+	if evSkip.Passed || evSkip.EvidenceKind != "unit_test" || !evSkip.HasSkips || evSkip.VerificationStatus != "EVIDENCE_GAP" {
+		t.Fatalf("skipped test not marked EVIDENCE_GAP: %+v", evSkip)
+	}
+	d = prRead(t, f, prAPI, "")
+	if d.TestStatus != "EVIDENCE_GAP" || d.VerificationStatus != "EVIDENCE_GAP" ||
+		!strings.Contains(d.Markdown, "EVIDENCE_GAP (skipped, empty, cached or incomplete tests) (go_test)") ||
+		strings.Contains(d.Markdown, "Verified Local Test PASS") {
+		t.Fatalf("skipped test rendered as full PASS: %+v", d)
+	}
+
+	// 3. Unit test with [no test files] and zero ok package lines -> EVIDENCE_GAP.
+	evEmpty := record("go_test_race", "passed", 0, cur, "?   \texample.test/m01\t[no test files]\n")
+	if !evEmpty.HasSkips || evEmpty.VerificationStatus != "EVIDENCE_GAP" {
+		t.Fatalf("empty test suite not marked EVIDENCE_GAP: %+v", evEmpty)
+	}
+	if d = prRead(t, f, prAPI, ""); d.TestStatus != "EVIDENCE_GAP" || !strings.Contains(d.Markdown, "EVIDENCE_GAP (skipped, empty, cached or incomplete tests) (go_test_race)") {
+		t.Fatalf("empty suite not flagged in PR reply: %+v", d)
+	}
+
+	// 4. Streamed skip scrolled out of the tail.
+	evStreamSkip := record("go_test", "passed", 0, cur, "--- SKIP: TestEarly (0.00s)\n"+strings.Repeat("log line\n", 3000)+"ok  \texample.test/m01\t0.02s\n")
+	if !evStreamSkip.HasSkips || evStreamSkip.Passed || evStreamSkip.VerificationStatus != "EVIDENCE_GAP" || strings.Contains(evStreamSkip.OutputTail, "TestEarly") {
+		t.Fatal("streamed skip lost")
+	}
+
+	// 5. A good package cannot cancel an empty or cached one.
+	for _, prefix := range []string{"?\tweb\t[no test files]\n", "ok\tweb\t(cached)\n"} {
+		ev := record("go_test", "passed", 0, cur, prefix+"ok\tcore\t0.02s\n")
+		if ev.Passed || ev.VerificationStatus != "EVIDENCE_GAP" || prRead(t, f, prAPI, "").TestStatus != "EVIDENCE_GAP" {
+			t.Fatal(ev)
+		}
+	}
+	evPass := record("go_test", "passed", 0, cur, "ok\tcore\t0.02s\n")
+	if evPass.HasSkips || evPass.VerificationStatus != "PASS" || evPass.EvidenceKind != "unit_test" {
+		t.Fatalf("real test pass misclassified: %+v", evPass)
+	}
+	d = prRead(t, f, prAPI, "")
+	if d.TestStatus != "PASS" || d.VerificationStatus != "PASS" || !strings.Contains(d.Markdown, "Verified Local Test PASS (go_test)") {
+		t.Fatalf("real test pass missing: %+v", d)
+	}
+
+	// 6. Failed unit test cannot be masked by a subsequent go_vet STATIC_PASS on the same snapshot.
+	evFail := record("go_test", "failed", 1, cur, "FAIL\texample.test/m01/core\t0.01s\n")
+	if evFail.VerificationStatus != "FAIL" || evFail.Passed {
+		t.Fatalf("failed run misclassified: %+v", evFail)
+	}
+	record("go_vet", "passed", 0, cur, "")
+	d = prRead(t, f, prAPI, "")
+	if d.TestStatus != "FAIL" || d.VerificationStatus != "FAIL" || strings.Contains(d.Markdown, "Verified Local Test PASS") {
+		t.Fatalf("go_vet masked failing unit test: %+v", d)
+	}
+
+	// 7. Mutated working tree snapshot becomes STALE.
+	evDirty := record("go_test", "passed", 0, testTree{cur.head, "mutated-during-run"}, "ok  \texample.test/m01\t0.01s\n")
+	if evDirty.VerificationStatus != "STALE" || evDirty.TreeUnchanged {
+		t.Fatalf("mutated run not marked STALE: %+v", evDirty)
+	}
+	hunkTestWrite(t, f.repo, "notes.txt", "new uncommitted edit\n")
+	if d = prRead(t, f, prAPI, ""); d.TestStatus != "STALE_TEST_EVIDENCE" || d.VerificationStatus != "STALE" {
+		t.Fatalf("stale working tree not detected: %+v", d)
 	}
 }

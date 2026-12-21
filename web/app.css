@@ -2301,6 +2301,8 @@ html, body {
 }
 .proc-pill, .test-ev-badge { font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
 .test-ev-badge { display: block; }
+.test-warning { color: var(--warn); }
+.test-static { color: var(--text-soft); }
 .proc-pill {
   display: flex;
   flex: none;

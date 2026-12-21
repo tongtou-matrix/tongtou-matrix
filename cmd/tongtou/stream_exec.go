@@ -70,6 +70,45 @@ type seatExecSpec struct {
 	PeerTool   func(ctx context.Context, to, task string, converge bool) (string, error)
 }
 
+type effortReceipt struct {
+	RequestedEffort string `json:"requested_effort,omitempty"`
+	EffectiveEffort string `json:"effective_effort,omitempty"`
+	EffortNote      string `json:"effort_note,omitempty"`
+}
+
+// Resolve the same model suffix/flag that buildCLIInvocationArgs will send.
+func streamEffort(route, model, requested string) effortReceipt {
+	r := effortReceipt{RequestedEffort: requested, EffectiveEffort: validEffort(requested)}
+	switch route {
+	case "cli:agy", "cli:agy-claude":
+		if route == "cli:agy-claude" && (model == "" || model == "default") {
+			model = "claude-sonnet-5-5"
+		}
+		if isClaudeModelSlug(model) && r.EffectiveEffort == "" {
+			r.EffectiveEffort = "medium"
+		}
+		slug := resolveAGYModelSlug(model, r.EffectiveEffort)
+		if agySlugHasEffort(slug) {
+			r.EffectiveEffort = slug[strings.LastIndexByte(slug, '-')+1:]
+		}
+	case "cli:claude":
+		// Native Claude receives its own --effort flag unchanged.
+	case "cli:grok", "cli:codex":
+		if route == "cli:grok" && requested == "" {
+			r.EffectiveEffort = "medium"
+		}
+		if r.EffectiveEffort == "max" {
+			r.EffectiveEffort = ""
+		}
+	default:
+		return effortReceipt{}
+	}
+	if r.EffectiveEffort != requested {
+		r.EffortNote = "CLI effort adjusted from " + requested + " to " + r.EffectiveEffort
+	}
+	return r
+}
+
 func validEffort(e string) string {
 	switch strings.ToLower(strings.TrimSpace(e)) {
 	case "low", "medium", "high", "xhigh", "max":
@@ -80,6 +119,15 @@ func validEffort(e string) string {
 }
 
 type deltaFunc func(chunk string, reasoning bool)
+
+const maxCLIHistoryTurnBytes = 16384
+
+func formatCLIHistoryTurnContent(content string) string {
+	if len(content) <= maxCLIHistoryTurnBytes {
+		return content
+	}
+	return truncateUTF8(content, maxCLIHistoryTurnBytes) + " [TRUNCATED]"
+}
 
 func stripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
@@ -157,7 +205,7 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 		b.WriteString("[Recent Context]\n")
 		start := max(0, len(spec.History)-4)
 		for _, h := range spec.History[start:] {
-			txt := truncateUTF8(h.Content, 900)
+			txt := formatCLIHistoryTurnContent(h.Content)
 			b.WriteString(h.Role)
 			b.WriteString(": ")
 			b.WriteString(txt)
@@ -198,6 +246,13 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			if spec.Model == "" || spec.Model == "default" {
 				spec.Model = "claude-sonnet-5-5"
 			}
+			if strings.TrimSpace(spec.Effort) == "" || strings.EqualFold(strings.TrimSpace(spec.Effort), "default") {
+				spec.Effort = "medium"
+			}
+		} else if cliBin == "agy" && isClaudeModelSlug(spec.Model) {
+			if strings.TrimSpace(spec.Effort) == "" || strings.EqualFold(strings.TrimSpace(spec.Effort), "default") {
+				spec.Effort = "medium"
+			}
 		} else if cliBin == "grok" {
 			if spec.Model == "" || spec.Model == "default" {
 				spec.Model = "grok-4.7"
@@ -205,6 +260,9 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			if spec.Effort == "" {
 				spec.Effort = "medium"
 			}
+		}
+		if strength := streamEffort(spec.Route, spec.Model, spec.Effort); strength.EffectiveEffort != "" {
+			spec.Effort = strength.EffectiveEffort
 		}
 		return runStreamCLI(ctx, cliBin, spec, emit)
 	case strings.HasPrefix(spec.Route, "custom:"):

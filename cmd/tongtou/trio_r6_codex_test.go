@@ -168,7 +168,7 @@ func TestCodexR6B01UnifiedInputBoundaryQuoteAndInteriorRule(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("R6 B01 rejected operations must write 0 bus records, got %d", len(recs))
 	}
 
@@ -216,7 +216,7 @@ func TestCodexR6B01UnifiedInputBoundaryQuoteAndInteriorRule(t *testing.T) {
 			t.Fatalf("%s: expected positive control pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != len(posCases) {
+	if recs, _, err := readBusRecords(busPath, "deputy_b", 0); err != nil || len(recs) != len(posCases) {
 		t.Fatalf("expected %d bus records for B01 positive controls, got %d", len(posCases), len(recs))
 	}
 }
@@ -274,7 +274,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 		}
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("R6 B03 explicit-newline cases must write 0 bus records, got %d", len(recs))
 	}
 
@@ -307,7 +307,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 			t.Fatalf("%s: expected pass with 1 Enter, got err=%v enters=%d", tc.name, err, enters)
 		}
 	}
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != len(posCases) {
+	if recs, _, err := readBusRecords(busPath, "deputy_b", 0); err != nil || len(recs) != len(posCases) {
 		t.Fatalf("expected %d bus records for deterministic positive controls, got %d", len(posCases), len(recs))
 	}
 
@@ -381,7 +381,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 		},
 	}
 
-	beforeRecs, _, _ := readBusRecords(busPath, "", 0)
+	beforeRecs, _, _ := readBusRecords(busPath, "deputy_b", 0)
 	expectedAdded := 0
 	for i, tc := range realCases {
 		realCap := captureRealPane(strings.ReplaceAll(tc.name, "_", "-")[:min(20, len(tc.name))]+string(rune('a'+i)), tc.ttyPayload)
@@ -415,7 +415,7 @@ func TestCodexR6B03TrustTmuxJoinFlagPairedBoundaryAndRealTmux(t *testing.T) {
 			}
 		}
 	}
-	afterRecs, _, _ := readBusRecords(busPath, "", 0)
+	afterRecs, _, _ := readBusRecords(busPath, "deputy_b", 0)
 	if len(afterRecs)-len(beforeRecs) != expectedAdded {
 		t.Fatalf("real tmux replay bus delta: got %d, want %d", len(afterRecs)-len(beforeRecs), expectedAdded)
 	}

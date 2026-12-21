@@ -383,12 +383,12 @@ func TestMeteringMalformedJSONOverflowZeroResetRaw3xAndPerSeatClaudeTTL(t *testi
 	if lc296.DeputyBClearDue3x {
 		t.Fatalf("raw 3x regression: 59200/20000 (2.96) falsely triggered DeputyBClearDue3x: %+v", lc296)
 	}
-	// Explicit 0 cached tokens clears stale cached latest; 60000 triggers true 3x.
+	// Under M02 public neutrality, DeputyBClearDue3x stays false (no private 3x formula in public repo) while measured cached tokens are recorded accurately.
 	lc300 := app.studio.recordTurnLifecycle(tid, "t3", "blind", []threadSeatTurn{
 		{Role: "deputy_b", Route: "cli:codex", Status: "done", Output: "ok", Tokens: 61000, CachedTokens: 60000, HasCachedTokens: true},
 	})
-	if !lc300.DeputyBClearDue3x {
-		t.Fatalf("expected 60000/20000 to trigger DeputyBClearDue3x: %+v", lc300)
+	if lc300.DeputyBClearDue3x || lc300.DeputyBCached != 60000 {
+		t.Fatalf("expected neutral cached reading (60000) without private 3x trigger: %+v", lc300)
 	}
 	lcZero := app.studio.recordTurnLifecycle(tid, "t4", "blind", []threadSeatTurn{
 		{Role: "deputy_b", Route: "cli:codex", Status: "done", Output: "ok", Tokens: 12000, CachedTokens: 0, HasCachedTokens: true},

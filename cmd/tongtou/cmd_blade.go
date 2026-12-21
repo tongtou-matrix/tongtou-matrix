@@ -20,20 +20,25 @@ import (
 const (
 	bladeMaxDiffBytes          = 18000
 	bladeMaxUntrackedFileBytes = 6144
-	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort medium|high]
+	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
                      [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-file FILE] [--target-sha16 HEX16] [--task-id ID]
                      [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]`
 )
 
 var (
-	bladeStreamRunner = runStreamCLI
-	bladeLookPath     = exec.LookPath
+	bladeStreamRunner   = runStreamCLI
+	bladeLookPath       = exec.LookPath
+	bladeAGYSubProbe    = probeAGYSubscription
+	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
 )
 
 type bladePlan struct {
+	effortReceipt
 	Mode               string   `json:"mode"`
+	Route              string   `json:"route,omitempty"`
 	ViaCLI             string   `json:"via_cli"`
 	Channel            string   `json:"channel"`
+	SubscriptionStatus string   `json:"subscription_status,omitempty"`
 	Model              string   `json:"model"`
 	Effort             string   `json:"effort"`
 	Worktree           string   `json:"worktree"`
@@ -59,7 +64,14 @@ func normalizeBladeMode(raw string) (string, error) {
 	return "", errors.New("--mode must be audit or plan")
 }
 
-func resolveBladeRoute(mode, via, tier, effort string) (cliName, channel, modelSlug, eff string, installed bool, err error) {
+func bladeRouteForChannel(channel, cliName string) string {
+	if channel == "agy_builtin_claude" {
+		return "cli:agy-claude"
+	}
+	return "cli:" + cliName
+}
+
+func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName, channel, modelSlug, eff, subStatus string, installed bool, err error) {
 	if mode, err = normalizeBladeMode(mode); err != nil {
 		return
 	}
@@ -67,34 +79,47 @@ func resolveBladeRoute(mode, via, tier, effort string) (cliName, channel, modelS
 		tier = map[string]string{"plan": "opus", "audit": "sonnet"}[mode]
 	}
 	if tier != "sonnet" && tier != "opus" {
-		return "", "", "", "", false, errors.New("--tier must be sonnet or opus")
+		return "", "", "", "", "", false, errors.New("--tier must be sonnet or opus")
 	}
 	if eff = strings.ToLower(strings.TrimSpace(effort)); eff == "" {
 		eff = "medium"
 	}
 	if validEffort(eff) == "" {
-		return "", "", "", "", false, errors.New("--effort must be low, medium, high, xhigh, or max")
+		return "", "", "", "", "", false, errors.New("--effort must be low, medium, high, xhigh, or max")
 	}
 	if via = strings.ToLower(strings.TrimSpace(via)); via == "" {
 		via = "auto"
 	}
 	_, agyErr := bladeLookPath("agy")
 	_, claudeErr := bladeLookPath("claude")
-	switch via {
-	case "auto":
+	root := ""
+	if len(roots) > 0 {
+		root = roots[0]
+	}
+	if via == "auto" {
+		via = "agy"
 		if agyErr == nil {
-			cliName, installed = "agy", true
-		} else if claudeErr == nil {
-			cliName, installed = "claude", true
-		} else {
-			cliName = "agy"
+			subStatus = agyStatus()
 		}
+		if subStatus != "agy_builtin" && claudeErr == nil {
+			via = "claude"
+		}
+	}
+	switch via {
 	case "agy":
 		cliName, installed = "agy", agyErr == nil
+		if !installed {
+			subStatus = "unverified"
+		} else if subStatus == "" {
+			subStatus = agyStatus()
+		}
 	case "claude":
-		cliName, installed = "claude", claudeErr == nil
+		cliName, installed, subStatus = "claude", claudeErr == nil, "unverified"
+		if installed {
+			subStatus = standaloneStatus(root)
+		}
 	default:
-		return "", "", "", "", false, errors.New("--via must be auto, agy, or claude")
+		return "", "", "", "", "", false, errors.New("--via must be auto, agy, or claude")
 	}
 	channel, modelSlug = "standalone_claude_cli", tier
 	if cliName == "agy" {
@@ -132,47 +157,6 @@ func writeCanonicalBladeOut(outPath, finalText string) (absOut, sha16 string, er
 		return "", "", fmt.Errorf("post-write double verification failed for --out file: %w", verr)
 	}
 	return absOut, res.SHA256_16, nil
-}
-
-func publishBladeToBus(stateDir, busSID, taskID, mode, cliName, channel, modelSlug, targetSHA16, artifactSHA16, verdict string, blockers int, hasBlockers, coverageFull, targetBound, targetRedactedAltered bool, evasions []string, finalText string) (string, error) {
-	busPath, err := resolveBusFile(stateDir, busSID)
-	if err != nil {
-		return "", fmt.Errorf("cannot publish blade result to bus: %w", err)
-	}
-	bRec := busRecord{TaskID: taskID, SHA16: artifactSHA16, Provider: "anthropic"}
-	prefix, kind := "artifact_sha256_16="+artifactSHA16+" ", "critique"
-	if mode == "plan" {
-		kind = "proposal"
-	} else if targetBound && targetSHA16 != "" && coverageFull && verdict == "ACCEPT" && hasBlockers && blockers == 0 && len(evasions) == 0 {
-		zero := 0
-		kind, bRec.Verdict, bRec.Blockers, bRec.SHA16 = "vote", "ACCEPT", &zero, targetSHA16
-		prefix = fmt.Sprintf("sha256_16=%s artifact_sha256_16=%s ", targetSHA16, artifactSHA16)
-	} else if targetBound && targetSHA16 != "" && verdict == "CONTEST" {
-		kind, bRec.Verdict, bRec.SHA16 = "vote", "CONTEST", targetSHA16
-		if hasBlockers {
-			b := blockers
-			bRec.Blockers = &b
-		}
-		prefix = fmt.Sprintf("sha256_16=%s artifact_sha256_16=%s ", targetSHA16, artifactSHA16)
-	}
-	if targetRedactedAltered {
-		prefix = "target content changed under redaction; downgraded to advisory critique. " + prefix
-	}
-	env, ok := mintBusEnvelope(busSID, "review", "blade", "*", kind, prefix+finalText)
-	if !ok {
-		return "", errors.New("cannot publish blade result to bus: envelope rejected by pkg/protocol validation")
-	}
-	if serr := saveBladeSeatReceipt(stateDir, bladeSeatReceipt{
-		Session: busSID, Role: "blade", CLI: cliName, Provider: "anthropic",
-		Via: channel, Model: modelSlug, TaskID: taskID,
-	}); serr != nil {
-		return "", fmt.Errorf("cannot publish blade result to bus: %w", serr)
-	}
-	bRec.Envelope = env
-	if _, err := appendBusRecord(busPath, bRec); err != nil {
-		return "", fmt.Errorf("cannot publish blade result to bus: %w", err)
-	}
-	return kind, nil
 }
 
 func bladeSystemPrompt(mode, locale string) string {
@@ -219,10 +203,11 @@ func runBlade(args []string) error {
 	if err != nil {
 		return err
 	}
-	cliName, channel, modelSlug, eff, installed, err := resolveBladeRoute(normMode, *via, *tier, *effort)
+	cliName, channel, modelSlug, eff, subStatus, installed, err := resolveBladeRoute(normMode, *via, *tier, *effort, strings.TrimSpace(*worktree))
 	if err != nil {
 		return err
 	}
+	execRoute := bladeRouteForChannel(channel, cliName)
 	root := strings.TrimSpace(*worktree)
 	if root == "" {
 		root, _ = os.Getwd()
@@ -286,22 +271,29 @@ func runBlade(args []string) error {
 		includedFiles = append(includedFiles, mat.IncludedFiles...)
 	}
 
+	strength := streamEffort(execRoute, modelSlug, eff)
+	eff = strength.EffectiveEffort
 	plan := bladePlan{
-		Mode: normMode, ViaCLI: cliName, Channel: channel, Model: modelSlug, Effort: eff,
-		Worktree: root, Installed: installed, BusSession: busSID, TargetFile: strings.TrimSpace(*targetFileFlag),
-		TargetSHA16: targetSHA16, TargetVisibleSHA16: targetVisibleSHA16, TargetBound: targetBound, TargetRedacted: targetRedactedAltered,
-		Coverage: coverage, IncludedFiles: includedFiles, OmittedFiles: omittedFiles, DiffTruncated: diffTruncated,
+		effortReceipt: strength,
+		Mode:          normMode, Route: execRoute, ViaCLI: cliName, Channel: channel, SubscriptionStatus: subStatus,
+		Model: modelSlug, Effort: eff, Worktree: root, Installed: installed, BusSession: busSID,
+		TargetFile: strings.TrimSpace(*targetFileFlag), TargetSHA16: targetSHA16, TargetVisibleSHA16: targetVisibleSHA16,
+		TargetBound: targetBound, TargetRedacted: targetRedactedAltered, Coverage: coverage,
+		IncludedFiles: includedFiles, OmittedFiles: omittedFiles, DiffTruncated: diffTruncated,
 	}
 	if *dryRun {
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(plan)
 		}
-		fmt.Fprintf(os.Stdout, "Tongtou 4th Blade Plan: mode=%s via=%s (%s) model=%s effort=%s installed=%t coverage=%s diff_truncated=%t included=%d omitted=%d worktree=%s\n",
-			plan.Mode, plan.ViaCLI, plan.Channel, plan.Model, plan.Effort, plan.Installed, plan.Coverage, plan.DiffTruncated, len(plan.IncludedFiles), len(plan.OmittedFiles), plan.Worktree)
+		fmt.Fprintf(os.Stdout, "Tongtou 4th Blade Plan: mode=%s route=%s via=%s (%s, sub=%s) model=%s requested_effort=%s effective_effort=%s installed=%t coverage=%s diff_truncated=%t included=%d omitted=%d worktree=%s\n",
+			plan.Mode, plan.Route, plan.ViaCLI, plan.Channel, plan.SubscriptionStatus, plan.Model, plan.RequestedEffort, plan.Effort, plan.Installed, plan.Coverage, plan.DiffTruncated, len(plan.IncludedFiles), len(plan.OmittedFiles), plan.Worktree)
 		return nil
 	}
 	if !installed {
-		return fmt.Errorf("neither 'agy' nor 'claude' CLI is installed for --via=%s", *via)
+		return evidenceGapErr(cliName + " CLI not installed")
+	}
+	if err := requireSubscription(cliName, subStatus); err != nil {
+		return err
 	}
 	cleanBrief := visiblePromptInput
 	if !hasPromptInput && (*attachDiff || targetBound || targetRedactedAltered) {
@@ -343,7 +335,7 @@ func runBlade(args []string) error {
 	defer cancel()
 	var outBuf strings.Builder
 	if err = bladeStreamRunner(ctx, cliName, seatExecSpec{
-		Role: "blade", Route: "cli:" + cliName, Model: modelSlug, Effort: eff,
+		Role: "blade", Route: execRoute, Model: modelSlug, Effort: eff,
 		System: sysPrompt, Prompt: cleanBrief, Permission: "read_only", WorkDir: root, Locale: "zh-CN",
 	}, func(chunk string, reasoning bool) {
 		if !reasoning {
@@ -355,14 +347,14 @@ func runBlade(args []string) error {
 	}); err != nil {
 		return err
 	}
-	finalText := strings.TrimSpace(outBuf.String())
+	finalText := outBuf.String()
 	artifactSHA16, evasions := sealCaliberASynthesis("blade", finalText)
 	if evasions == nil {
 		evasions = []string{}
 	}
 	verdict, blockers, hasBlockers := parseBladeVerdict(finalText)
 	coverageFull := coverage == "full" && !diffTruncated && len(omittedFiles) == 0
-	sealed := finalText != "" && len(evasions) == 0 && coverageFull && !targetRedactedAltered &&
+	sealed := strings.TrimSpace(finalText) != "" && len(evasions) == 0 && coverageFull && !targetRedactedAltered &&
 		((plan.Mode == "audit" && verdict == "ACCEPT" && hasBlockers && blockers == 0) ||
 			(plan.Mode == "plan" && verdict != "CONTEST" && verdict != "CONFLICTING"))
 	declaredPath := "/tongtou/verdict/blade.md"
@@ -373,7 +365,7 @@ func runBlade(args []string) error {
 	}
 	publishedKind := ""
 	if busSID != "" {
-		if publishedKind, err = publishBladeToBus(*stateDir, busSID, strings.TrimSpace(*taskIDFlag), plan.Mode, cliName, channel, modelSlug, targetSHA16, artifactSHA16, verdict, blockers, hasBlockers, coverageFull, targetBound, targetRedactedAltered, evasions, finalText); err != nil {
+		if publishedKind, err = publishBladeToBus(*stateDir, busSID, strings.TrimSpace(*taskIDFlag), plan.Mode, cliName, channel, modelSlug, targetSHA16, artifactSHA16, verdict, blockers, hasBlockers, coverageFull, targetBound, targetRedactedAltered, evasions, finalText, plan.effortReceipt); err != nil {
 			return err
 		}
 	}
@@ -384,7 +376,8 @@ func runBlade(args []string) error {
 			advisoryNote = "target content changed under redaction; downgraded to advisory critique"
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"exec_ok": true, "ok": sealed, "sealed": sealed, "mode": plan.Mode, "channel": channel, "model": modelSlug, "effort": eff,
+			"exec_ok": true, "ok": sealed, "sealed": sealed, "mode": plan.Mode, "route": execRoute, "channel": channel, "subscription_status": subStatus, "model": modelSlug, "effort": eff,
+			"requested_effort": strength.RequestedEffort, "effective_effort": eff, "effort_note": strength.EffortNote,
 			"verdict": verdict, "blockers": blockers, "has_blockers": hasBlockers, "evasions": evasions, "evasions_count": len(evasions),
 			"coverage": coverage, "included_files": includedFiles, "omitted_files": omittedFiles, "diff_truncated": diffTruncated,
 			"sha256_16": artifactSHA16, "artifact_sha256_16": artifactSHA16, "target_sha16": targetSHA16, "target_visible_sha16": targetVisibleSHA16,
@@ -396,7 +389,7 @@ func runBlade(args []string) error {
 	if !coverageFull {
 		covNote = fmt.Sprintf(" · coverage=%s diff_truncated=%t omitted=%d", coverage, diffTruncated, len(omittedFiles))
 	}
-	fmt.Fprintf(os.Stdout, "\n\n── %s (%s · %s · %s) · verdict=%s blockers=%d evasions=%d%s · sha256_16: %s ──\n",
-		banner, channel, modelSlug, eff, verdict, blockers, len(evasions), covNote, artifactSHA16)
+	fmt.Fprintf(os.Stdout, "\n\n── %s (%s · %s · requested_effort=%s effective_effort=%s) · verdict=%s blockers=%d evasions=%d%s · sha256_16: %s ──\n",
+		banner, channel, modelSlug, strength.RequestedEffort, eff, verdict, blockers, len(evasions), covNote, artifactSHA16)
 	return nil
 }

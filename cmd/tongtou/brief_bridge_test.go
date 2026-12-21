@@ -83,15 +83,12 @@ func briefObject(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 }
 
 func briefPreviewReq(app *webApp, direction, input string) *http.Request {
-	return briefRequest(app, http.MethodPost, "/preview", map[string]string{
-		"direction": direction, "text": input,
-	})
+	return briefRequest(app, http.MethodPost, "/preview", map[string]string{"direction": direction, "text": input})
 }
 
 func briefPreviewID(t *testing.T, app *webApp, input string) string {
 	t.Helper()
-	data := briefObject(t, recordBrief(app, briefPreviewReq(app, "inbound", input)))
-	id, _ := data["preview_id"].(string)
+	id, _ := briefObject(t, recordBrief(app, briefPreviewReq(app, "inbound", input)))["preview_id"].(string)
 	if id == "" {
 		t.Fatal("inbound preview lacks an ID")
 	}
@@ -99,9 +96,7 @@ func briefPreviewID(t *testing.T, app *webApp, input string) string {
 }
 
 func briefCommitReq(app *webApp, previewID, action, requestID string) *http.Request {
-	return briefRequest(app, http.MethodPost, "/commit", map[string]string{
-		"preview_id": previewID, "action": action, "request_id": requestID,
-	})
+	return briefRequest(app, http.MethodPost, "/commit", map[string]string{"preview_id": previewID, "action": action, "request_id": requestID})
 }
 
 func TestBriefAllowlist(t *testing.T) {
@@ -190,22 +185,18 @@ func TestBriefLimits(t *testing.T) {
 	for _, tc := range []struct {
 		direction string
 		max       int
-	}{
-		{"outbound", 64 << 10},
-		{"inbound", 256 << 10},
-	} {
+	}{{"outbound", 64 << 10}, {"inbound", 256 << 10}} {
 		t.Run(tc.direction, func(t *testing.T) {
 			text := strings.Repeat("界", tc.max/3) + strings.Repeat("x", tc.max%3)
 			briefStatus(t, recordBrief(app, briefPreviewReq(app, tc.direction, text)), 200)
-			w := recordBrief(app, briefPreviewReq(app, tc.direction, text+"x"))
-			if w.Code != 413 && w.Code != 400 {
+			if w := recordBrief(app, briefPreviewReq(app, tc.direction, text+"x")); w.Code != 413 && w.Code != 400 {
 				t.Fatalf("oversize payload status %d", w.Code)
 			}
 		})
 	}
 	briefStatus(t, recordBrief(app, briefPreviewReq(app, "inbound", strings.Repeat("x", 321<<10))), 413)
 	limited := false
-	for i := 0; i < 31; i++ {
+	for range 31 {
 		w := recordBrief(app, briefPreviewReq(app, "outbound", "small"))
 		if w.Code == 429 {
 			limited = true
@@ -294,10 +285,7 @@ func TestBriefPreviewDrift(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		code int
-	}{
-		{"expiry", 410}, {"workspace", 409}, {"lineup", 409},
-		{"revision", 409}, {"capability", 409}, {"final wire", 422},
-	} {
+	}{{"expiry", 410}, {"workspace", 409}, {"lineup", 409}, {"revision", 409}, {"capability", 409}, {"final wire", 422}} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := makeBriefTestApp(t)
 			briefTestRequireStore(t, app.state.dir)
@@ -316,12 +304,7 @@ func TestBriefPreviewDrift(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "lineup":
-				app.studio.threads = []*studioThread{{
-					Worktree: app.studio.workspace,
-					Turns: []threadTurn{{Seats: []threadSeatTurn{{
-						Role: "lead", Route: "cli:grok", Model: "grok-4.7",
-					}}}},
-				}}
+				app.studio.threads = []*studioThread{{Worktree: app.studio.workspace, Turns: []threadTurn{{Seats: []threadSeatTurn{{Role: "lead", Route: "cli:grok", Model: "grok-4.7"}}}}}}
 			case "revision":
 				briefAdvanceHead(t, app.studio.workspace)
 			case "capability":
@@ -341,8 +324,7 @@ func briefTestRequireStore(t *testing.T, base string) {
 	store, err := openBriefStore(filepath.Join(base, "store-probe"), strings.Repeat("a", 64), true)
 	if errors.Is(err, errBriefStoreUnsupportedPlatform) {
 		t.Skip("brief store unavailable on this platform")
-	}
-	if err != nil {
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	store.close()
@@ -370,9 +352,7 @@ func TestBriefStoreTree(t *testing.T) {
 			t.Fatalf("wrote invalid receipt ID %q", invalid)
 		}
 	}
-	outside := briefTestDir(t)
-	linkedRoot := filepath.Join(base, "outer")
-	linkedWS := strings.Repeat("c", 64)
+	outside, linkedRoot, linkedWS := briefTestDir(t), filepath.Join(base, "outer"), strings.Repeat("c", 64)
 	for _, path := range []string{linkedRoot, filepath.Join(root, linkedWS)} {
 		if err := os.Symlink(outside, path); err != nil {
 			t.Fatal(err)
@@ -384,9 +364,7 @@ func TestBriefStoreTree(t *testing.T) {
 			t.Fatalf("followed symlink for %s / %s", pair[0], pair[1])
 		}
 	}
-
-	dir := filepath.Join(root, ws)
-	outsideFile := filepath.Join(outside, "untouched.json")
+	dir, outsideFile := filepath.Join(root, ws), filepath.Join(outside, "untouched.json")
 	if err := os.WriteFile(outsideFile, []byte("outside"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -407,25 +385,15 @@ func TestBriefStoreTree(t *testing.T) {
 			if _, err := store.read(receipt); err == nil {
 				t.Fatal("read a non-regular or multiply linked receipt")
 			}
-			if err := store.write(receipt, []byte("{}")); err == nil {
+			if store.write(receipt, []byte("{}")) == nil {
 				t.Fatal("replaced an unsafe receipt target")
 			}
 		})
 	}
-
-	// Swap the checked workspace path after opening it. Reads must stay on the held directory.
 	original, replacement := []byte(`{"value":"held"}`), []byte(`{"value":"replacement"}`)
-	if err := store.write(receipt, original); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(outside, receipt+".json"), replacement, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(dir, filepath.Join(root, "retired")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, dir); err != nil {
-		t.Fatal(err)
+	if store.write(receipt, original) != nil || os.WriteFile(filepath.Join(outside, receipt+".json"), replacement, 0600) != nil ||
+		os.Rename(dir, filepath.Join(root, "retired")) != nil || os.Symlink(outside, dir) != nil {
+		t.Fatal("setup dirfd swap failed")
 	}
 	if got, err := store.read(receipt); err != nil || !bytes.Equal(got, original) {
 		t.Fatalf("dirfd read = %q, %v", got, err)
@@ -442,21 +410,11 @@ func TestBriefStoreCrashRecoveryAndConcurrentPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer one.close()
-	dir := filepath.Join(root, ws)
-	original := filepath.Join(dir, ".tmp-deadbeef")
-	if err := os.WriteFile(original, []byte("half"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(base, "keep")
-	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	hard, soft := filepath.Join(dir, ".tmp-1111"), filepath.Join(dir, ".tmp-2222")
-	if err := os.Link(outside, hard); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, soft); err != nil {
-		t.Fatal(err)
+	dir, outside := filepath.Join(root, ws), filepath.Join(base, "keep")
+	original, hard, soft := filepath.Join(dir, ".tmp-deadbeef"), filepath.Join(dir, ".tmp-1111"), filepath.Join(dir, ".tmp-2222")
+	if os.WriteFile(original, []byte("half"), 0600) != nil || os.WriteFile(outside, []byte("keep"), 0600) != nil ||
+		os.Link(outside, hard) != nil || os.Symlink(outside, soft) != nil {
+		t.Fatal("fixture setup failed")
 	}
 	two, err := openBriefStore(root, ws, true)
 	if err != nil {
@@ -466,11 +424,7 @@ func TestBriefStoreCrashRecoveryAndConcurrentPublish(t *testing.T) {
 	results := make(chan error, 2)
 	var writers sync.WaitGroup
 	for _, store := range []*briefStore{one, two} {
-		writers.Add(1)
-		go func() {
-			defer writers.Done()
-			results <- store.write(id, []byte("{}"))
-		}()
+		writers.Go(func() { results <- store.write(id, []byte("{}")) })
 	}
 	writers.Wait()
 	close(results)
@@ -485,8 +439,7 @@ func TestBriefStoreCrashRecoveryAndConcurrentPublish(t *testing.T) {
 	if successes != 1 {
 		t.Fatalf("successful writes = %d, want 1", successes)
 	}
-	ids, err := one.list()
-	if err != nil || len(ids) != 1 || ids[0] != id {
+	if ids, err := one.list(); err != nil || len(ids) != 1 || ids[0] != id {
 		t.Fatalf("archive list = %v, %v", ids, err)
 	}
 	if _, err := os.Lstat(original); !errors.Is(err, os.ErrNotExist) {
@@ -497,4 +450,49 @@ func TestBriefStoreCrashRecoveryAndConcurrentPublish(t *testing.T) {
 			t.Errorf("recovery touched %s: %v", filepath.Base(keep), err)
 		}
 	}
+}
+
+func TestBriefDraftFillGuidanceAndZeroEligiblePreview(t *testing.T) {
+	app := makeBriefTestApp(t)
+	briefTestRequireStore(t, app.state.dir)
+	js := webRequest(app, "/brief_bridge.js", "", app.listenAddr, "").Body.String()
+	for _, want := range []string{
+		"已脱敏归档并填入左席输入框（尚未发送），请检查左席输入与当前阵容后再发送",
+		"脱敏文本已复制 → 请确认浏览器已切至目标订阅账号，粘贴（⌘V / Ctrl+V）并复查后，按该官网页面开启深度研究或联网搜索手动提交（各站入口随平台与套餐而异；无研究入口亦可导入普通回答）。",
+		"可在 Gemini 页面选用 Deep Research 研究工具；若当前账号模型菜单可见 Neon / Pro 等档位可按需选用（第三方菜单时变，实际可用组合与检索规模由账号方案决定，本工具不作承诺）。",
+		"当前没有符合条件的纯对话审阅席位（本地 CLI、未就绪或模拟席位不参与自动盲审）",
+		"已授权 ${n} 家提供商，本次最多调用 ${m} 次，可能产生费用",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("brief_bridge.js missing required copy: %s", want)
+		}
+	}
+	for _, removed := range []string{"工具 / 更多工具", "Tools / More Tools", "发给三席", "Deep Research / 长方案省额桥"} {
+		if strings.Contains(js, removed) {
+			t.Fatalf("brief_bridge.js retained hardcoded copy: %s", removed)
+		}
+	}
+	cliSeats := []streamSeatReq{{Role: "lead", Route: "cli:agy", Model: "gemini-4-neon"}, {Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7"}}
+	p := briefObject(t, recordBrief(app, briefRequest(app, http.MethodPost, "/preview", map[string]any{
+		"direction": "inbound", "text": "draft fill note", "readonly_seats": cliSeats, "budget_cap": 0,
+	})))
+	if len(p["authorized_providers"].([]any)) != 0 || p["eligible_seat_count"] != float64(0) || p["budget_cap"] != float64(0) || p["source_provenance"] != "undeclared" {
+		t.Fatalf("unexpected zero-eligible preview: %v", p)
+	}
+	swapped := []streamSeatReq{{Role: "lead", Route: "cli:agy", Model: "gemini-4-neon"}, {Role: "deputy_a", Route: "cli:codex", Model: "gpt-5.4"}}
+	briefStatus(t, recordBrief(app, briefRequest(app, http.MethodPost, "/commit", map[string]any{
+		"preview_id": p["preview_id"], "action": "archive", "request_id": "fill-drift", "readonly_seats": swapped,
+	})), 409)
+	p2 := briefObject(t, recordBrief(app, briefRequest(app, http.MethodPost, "/preview", map[string]any{
+		"direction": "inbound", "text": "draft fill clean", "readonly_seats": cliSeats, "budget_cap": 0, "source_provider": "google",
+	})))
+	archived := briefObject(t, recordBrief(app, briefRequest(app, http.MethodPost, "/commit", map[string]any{
+		"preview_id": p2["preview_id"], "action": "archive", "request_id": "fill-ok", "readonly_seats": cliSeats, "source_provider": "google",
+	})))
+	if archived["model_calls"] != float64(0) || archived["source_provider"] != "google" || archived["source_provenance"] != "user_declared" {
+		t.Fatalf("unexpected draft-fill archive receipt: %v", archived)
+	}
+	briefStatus(t, recordBrief(app, briefRequest(app, http.MethodPost, "/preview", map[string]any{
+		"direction": "inbound", "text": "bad source", "source_provider": "invalid",
+	})), 400)
 }

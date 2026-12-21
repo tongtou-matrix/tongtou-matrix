@@ -105,7 +105,7 @@ func (a *webApp) runCrossExamAndVerdict(
 			} else if err != nil {
 				status, errMsg = "error", a.studio.scrubText(err.Error())
 			}
-			critiques[i] = threadSeatTurn{
+			critiques[i] = threadSeatTurn{effortReceipt: streamEffort(seat.Route, seat.Model, seat.Effort),
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: seat.Model, Effort: seat.Effort,
 				Provider: m.Provider, Status: status, Reasoning: reasonBuf.String(),
 				Output: a.studio.scrubLocalText(outBuf.String()), Error: errMsg, ElapsedMS: elapsed,

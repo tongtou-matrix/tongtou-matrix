@@ -281,6 +281,7 @@ func TestBladeB11RawGitPathsLeadingSpaceBinaryAndNumstatError(t *testing.T) {
 }
 
 func TestBladeB12StrictVerdictGrammarAndTargetSynthesisBinding(t *testing.T) {
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() { bladeStreamRunner, bladeLookPath = origRunner, origLook })
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }

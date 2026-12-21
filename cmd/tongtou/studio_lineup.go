@@ -172,10 +172,14 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 	pickDistinct := func(prefs []string, fallback string) lineupPresetSeat {
 		for _, r := range prefs {
 			m, ok := byRoute[r]
-			if ok && m.Ready && !usedProv[m.Provider] {
-				usedProv[m.Provider] = true
-				return lineupPresetSeat{Role: "", Route: m.Route, Model: m.DefaultModel, Effort: m.DefaultEffort}
+			if !ok || !m.Ready || m.ProviderTrust == "unverified_relay" || usedProv[m.Provider] {
+				continue
 			}
+			if r == "cli:claude" && bladeClaudeSubProbe() != "verified" && byRoute["cli:agy-claude"].Ready {
+				continue
+			}
+			usedProv[m.Provider] = true
+			return lineupPresetSeat{Role: "", Route: m.Route, Model: m.DefaultModel, Effort: m.DefaultEffort}
 		}
 		m := byRoute[fallback]
 		return lineupPresetSeat{Route: fallback, Model: m.DefaultModel, Effort: m.DefaultEffort}
@@ -186,11 +190,13 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 	sDepA.Role = "deputy_a"
 	sDepB := pickDistinct(depBPrefs, "cli:codex")
 	sDepB.Role = "deputy_b"
-	bladeRoute := "cli:claude"
-	if byRoute["cli:agy-claude"].Ready && sLead.Route == "cli:agy" {
-		bladeRoute = "cli:agy-claude"
+	bladePrefs := []string{"cli:agy-claude", "cli:claude", "api:deepseek", "cli:gemini", "api:gemini"}
+	bladeFallback := "cli:agy-claude"
+	if !byRoute[bladeFallback].Ready && byRoute["cli:claude"].Ready && byRoute["cli:claude"].ProviderTrust != "unverified_relay" {
+		bladeFallback = "cli:claude"
 	}
-	bm := byRoute[bladeRoute]
+	sBlade := pickDistinct(bladePrefs, bladeFallback)
+	sBlade.Role = "blade"
 	autoLocal := lineupPreset{
 		ID:      "auto_ready",
 		BadgeZH: "⚡ 本机已装就绪三厂最优组",
@@ -199,8 +205,7 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 		DescEN:  "Automatically pairs your ready CLIs/keys across 3 distinct vendors into Lead + Arch Critic + Code/Sec.",
 		Ready:   byRoute[sLead.Route].Ready && byRoute[sDepA.Route].Ready && byRoute[sDepB.Route].Ready,
 		Seats: []lineupPresetSeat{
-			sLead, sDepA, sDepB,
-			{Role: "blade", Route: bladeRoute, Model: bm.DefaultModel, Effort: bm.DefaultEffort},
+			sLead, sDepA, sDepB, sBlade,
 		},
 	}
 

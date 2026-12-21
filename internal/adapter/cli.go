@@ -6,13 +6,55 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
+
+var ErrUnsupportedPlatformIsolation = errors.New("platform isolation unsupported")
+
+func safeCommandPath(executable, resolvedPath string) string {
+	var dirs []string
+	seen := make(map[string]bool)
+	add := func(dir string, checkPerm bool) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir ||
+			strings.ContainsAny(dir, "\x00\r\n"+string(os.PathListSeparator)) || seen[dir] {
+			return
+		}
+		if checkPerm {
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0002 != 0) {
+				return
+			}
+		}
+		seen[dir] = true
+		dirs = append(dirs, dir)
+	}
+	for _, candidate := range []string{resolvedPath, executable} {
+		if candidate != "" && filepath.IsAbs(candidate) {
+			add(filepath.Dir(candidate), true)
+		}
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		add(dir, true)
+	}
+	if runtime.GOOS != "windows" {
+		for _, sysDir := range []string{"/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/run/current-system/sw/bin"} {
+			add(sysDir, true)
+		}
+		for _, fallback := range []string{"/usr/local/bin", "/usr/bin", "/bin"} {
+			add(fallback, false)
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
 
 // runCommand invokes an explicitly configured CLI without a shell.
 func runCommand(ctx context.Context, executable string, args []string, input []byte) ([]byte, error) {
@@ -21,7 +63,13 @@ func runCommand(ctx context.Context, executable string, args []string, input []b
 	}
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	env := []string{"PATH=" + safeCommandPath(executable, cmd.Path), "LANG=C"}
+	if runtime.GOOS == "windows" {
+		if sysRoot, ok := os.LookupEnv("SystemRoot"); ok && !strings.ContainsAny(sysRoot, "\x00\r\n") {
+			env = append(env, "SystemRoot="+sysRoot)
+		}
+	}
+	cmd.Env = env
 	return cmd.CombinedOutput()
 }
 

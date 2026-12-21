@@ -63,50 +63,41 @@ func TestLifecycleCachedMultiplierAdvisoryNoAutoDropAndClaudeTTL(t *testing.T) {
 	app.studio.setCLISession(tid, "deputy_b", "cli:codex", "read_only", "codex-warm-01")
 	app.studio.setCLISession(tid, "blade", "cli:claude", "read_only", "claude-warm-01")
 
-	// Turn 1 sets Codex low-water cached baseline=20000 and Claude cached=50000 (floored at 74000)
+	// Turn 1 records neutral measured usage without private cache-multiplier thresholds.
 	lc1 := app.studio.recordTurnLifecycle(tid, "turn 1", "blind", []threadSeatTurn{
 		{Role: "deputy_b", Route: "cli:codex", Status: "done", Output: "ok", Tokens: 24000, CachedTokens: 20000},
 		{Role: "blade", Route: "cli:claude", Model: "claude-sonnet-5-5", Status: "done", Output: "ok", Tokens: 55000, CachedTokens: 50000},
 	})
-	if lc1.DeputyBCachedBase != 20000 || lc1.DeputyBMult != 1.0 || lc1.DeputyBClearDue3x {
-		t.Fatalf("unexpected turn-1 codex lifecycle: %+v", lc1)
+	if lc1.DeputyBCachedBase != 20000 || lc1.DeputyBUsageSource != "measured" || lc1.BladeUsageSource != "measured" || lc1.DeputyBClearDue3x || lc1.BladeClearDue3x {
+		t.Fatalf("unexpected turn-1 neutral lifecycle: %+v", lc1)
 	}
 	if lc1.ClaudeLastActiveUnix <= 0 || lc1.ClaudeCacheTTLSec != 300 || lc1.ClaudeCacheWarnSec != 200 {
 		t.Fatalf("expected claude TTL telemetry, got %+v", lc1)
 	}
 
-	// Turn 2: Codex reaches 65000 (>=3x of 20000); Claude reaches 180000 (< 3x of 74000 floor = 222000)
+	// Turn 2 & Turn 3: High cached/total token watermarks stay neutral (no false 3x badge, sessions kept warm).
 	lc2 := app.studio.recordTurnLifecycle(tid, "turn 2", "blind", []threadSeatTurn{
 		{Role: "deputy_b", Route: "cli:codex", Status: "done", Output: "ok2", Tokens: 70000, CachedTokens: 65000},
-		{Role: "blade", Route: "cli:claude", Model: "claude-sonnet-5-5", Status: "done", Output: "ok2", Tokens: 185000, CachedTokens: 180000},
+		{Role: "blade", Route: "cli:claude", Model: "claude-sonnet-5-5", Status: "done", Output: "ok2", Tokens: 235000, CachedTokens: 230000},
 	})
-	if !lc2.DeputyBClearDue3x || lc2.DeputyBMult < 3.0 {
-		t.Fatalf("expected deputy_b 3x advisory flag, got %+v", lc2)
+	if lc2.DeputyBClearDue3x || lc2.BladeClearDue3x {
+		t.Fatalf("high token watermarks must not trigger private 3x advisory flags: %+v", lc2)
 	}
-	if lc2.BladeClearDue3x {
-		t.Fatalf("claude blade at 180k must stay below 3x of 74k floor, got %+v", lc2)
-	}
-	// CRITICAL: sessions must NEVER be silently auto-deleted mid-conversation!
 	if got := app.studio.getCLISession(tid, "deputy_b", "cli:codex", "read_only"); got != "codex-warm-01" {
 		t.Fatalf("deputy_b session was unexpectedly dropped mid-conversation: %q", got)
-	}
-
-	// Turn 3: Claude reaches 230000 (>= 3x of 74000 floor) -> advisory flag turns true, session still kept
-	lc3 := app.studio.recordTurnLifecycle(tid, "turn 3", "blind", []threadSeatTurn{
-		{Role: "blade", Route: "cli:claude", Model: "claude-sonnet-5-5", Status: "done", Output: "ok3", Tokens: 235000, CachedTokens: 230000},
-	})
-	if !lc3.BladeClearDue3x || lc3.BladeMult < 3.0 {
-		t.Fatalf("expected blade 3x advisory flag at 230k, got %+v", lc3)
 	}
 	if got := app.studio.getCLISession(tid, "blade", "cli:claude", "read_only"); got != "claude-warm-01" {
 		t.Fatalf("blade session was unexpectedly dropped mid-conversation: %q", got)
 	}
 
-	// Explicit slice close resets deputy/blade sessions, clears advisory flags, records ClearedTurnIdx,
+	// Explicit slice close resets deputy/blade sessions, resets usage source to "unknown", records ClearedTurnIdx,
 	// AND preserves sealed handoff delivery for next turn until manual /clear.
 	closed := app.studio.closeSliceGovernance(tid, "Sealed Slice Verdict", "1122334455667788", false)
 	if closed.DeputyBClearDue3x || closed.BladeClearDue3x || closed.DeputyBCachedBase != 0 || closed.BladeCachedBase != 0 {
-		t.Fatalf("expected advisory flags & cached baselines reset on close-step, got %+v", closed)
+		t.Fatalf("expected baselines reset on close-step, got %+v", closed)
+	}
+	if closed.DeputyBUsageSource != "unknown" || closed.BladeUsageSource != "unknown" {
+		t.Fatalf("expected deputy/blade usage source reset to unknown on close-step, got %+v", closed)
 	}
 	if app.studio.getCLISession(tid, "deputy_b", "cli:codex", "read_only") != "" ||
 		app.studio.getCLISession(tid, "blade", "cli:claude", "read_only") != "" {
@@ -135,34 +126,28 @@ func TestTerminalQuotaLineCached3xIndicators(t *testing.T) {
 	if pct <= 0 || toks != 52000 || low != 15000 || latest != 48000 {
 		t.Fatalf("unexpected codex metrics: pct=%d toks=%d low=%d latest=%d", pct, toks, low, latest)
 	}
-	if line := formatCodexQuotaLine(pct, low, latest, nil, true); !strings.Contains(line, "3×建议/new") {
-		t.Fatalf("expected 3×建议/new in tmux codex bar, got %q", line)
-	}
-	if line := formatCodexQuotaLine(pct, 20000, 40000, nil, false); strings.Contains(line, "3×建议/new") {
-		t.Fatalf("did not expect 3×建议/new below 3x, got %q", line)
+	for _, styled := range []bool{false, true} {
+		line := formatCodexQuotaLine(pct, low, latest, nil, styled)
+		if strings.Contains(line, "3×") || !strings.Contains(line, "Codex") {
+			t.Fatalf("expected neutral Codex quota line without 3x advisory, got %q", line)
+		}
 	}
 
 	claudePath := filepath.Join(dir, "claude.jsonl")
-	claudeUnder := `{"message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":2000}}}` + "\n" +
-		`{"message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":180000,"cache_creation_input_tokens":1000}}}` + "\n"
-	if err := os.WriteFile(claudePath, []byte(claudeUnder), 0o600); err != nil {
+	claudeData := `{"message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":2000}}}` + "\n" +
+		`{"message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":230000,"cache_creation_input_tokens":500}}}` + "\n"
+	if err := os.WriteFile(claudePath, []byte(claudeData), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cToks, cLow, cLatest := parseClaudeSessionMetrics(claudePath, int64(len(claudeUnder)))
-	if cToks != 182000 || cLow != 50000 || cLatest != 180000 {
-		t.Fatalf("unexpected claude metrics under floor: %d %d %d", cToks, cLow, cLatest)
+	cToks, cLow, cLatest := parseClaudeSessionMetrics(claudePath, int64(len(claudeData)))
+	if cToks != 231500 || cLow != 50000 || cLatest != 230000 {
+		t.Fatalf("unexpected claude metrics: %d %d %d", cToks, cLow, cLatest)
 	}
-	if line := formatClaudeQuotaLine(cToks, cLow, cLatest, true); strings.Contains(line, "3×建议/clear") {
-		t.Fatalf("did not expect 3×建议/clear below 74k*3 floor, got %q", line)
-	}
-
-	claudeOver := claudeUnder + `{"message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":230000,"cache_creation_input_tokens":500}}}` + "\n"
-	if err := os.WriteFile(claudePath, []byte(claudeOver), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cToks, cLow, cLatest = parseClaudeSessionMetrics(claudePath, int64(len(claudeOver)))
-	if line := formatClaudeQuotaLine(cToks, cLow, cLatest, true); !strings.Contains(line, "3×建议/clear") {
-		t.Fatalf("expected 3×建议/clear at 230k cached, got %q", line)
+	for _, styled := range []bool{false, true} {
+		line := formatClaudeQuotaLine(cToks, cLow, cLatest, styled)
+		if strings.Contains(line, "3×") || !strings.Contains(line, "/200k") {
+			t.Fatalf("expected neutral Claude quota line without 3x advisory, got %q", line)
+		}
 	}
 }
 

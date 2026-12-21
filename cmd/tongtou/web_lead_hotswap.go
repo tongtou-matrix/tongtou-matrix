@@ -353,12 +353,12 @@ func reviewerSwapBrief(th *studioThread, role, from, to string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Mid-Task Seat Swap Handoff Brief · role=%s | %s -> %s]\n", role, from, to)
 	if last.Synthesis != "" {
-		fmt.Fprintf(&b, "Latest Converged Synthesis (sha256_16=%s):\n%s\n", last.SynthesisSHA16, truncateUTF8(last.Synthesis, 1400))
+		fmt.Fprintf(&b, "Latest Converged Synthesis (sha256_16=%s):\n%s\n", last.SynthesisSHA16, truncatePreviewWithMarker(last.Synthesis, maxLosslessPreviewBytes))
 	} else {
-		fmt.Fprintf(&b, "Latest Task Prompt: %s\n", truncateUTF8(last.Prompt, 360))
+		fmt.Fprintf(&b, "Latest Task Prompt: %s\n", truncatePreviewWithMarker(last.Prompt, maxLosslessPreviewBytes))
 		for _, st := range last.Seats {
 			if st.Output != "" {
-				fmt.Fprintf(&b, "- %s (%s): %s\n", st.Role, st.Label, truncateUTF8(st.Output, 420))
+				fmt.Fprintf(&b, "- %s (%s): %s\n", st.Role, st.Label, truncatePreviewWithMarker(st.Output, maxLosslessPreviewBytes))
 			}
 		}
 	}

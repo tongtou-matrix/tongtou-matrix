@@ -17,7 +17,7 @@ import (
 )
 
 const busUsage = `usage: tongtou bus <send|read|wait|seal|status|quota-line> [options]
-  tongtou bus send   [--session SID] [--from SEAT] [--to *|all|SEAT] [--kind proposal|critique|verdict|vote|handoff] [--task-id ID] [--verdict ACCEPT|CONTEST] [--blockers N] [--sha16 HEX16] [--provider NAME] [--reply-to ID] (--summary TEXT | --body TEXT)
+  tongtou bus send   [--session SID] [--from SEAT] [--to *|all|SEAT] [--kind proposal|critique|verdict|vote|handoff] [--task-id ID] [--verdict ACCEPT|CONTEST] [--blockers N] [--sha16 HEX16] [--provider NAME] [--reply-to ID] [--chunk-size 4096..65536] (--summary TEXT | --body TEXT)
   tongtou bus read   [--session SID] [--for SEAT] [--after SEQ] [--task-id ID] [--json]
   tongtou bus wait   [--session SID] [--for SEAT[,SEAT...]] [--require-from SEAT,...] [--kind KIND,...] [--task-id ID] [--after SEQ | --cursor NAME] [--from-tail] [--timeout 120s] [--json]
   tongtou bus seal   [--session SID] [--from lead] --file PATH [--task-id ID] [--require-votes SEAT,...] [--require-cross-vendor] [--broadcast] [--json]
@@ -127,7 +127,7 @@ func readBusRecordsStrict(busPath, forSeat string, afterSeq int) ([]busRecord, i
 	return out, prevSeq, nil
 }
 
-func readBusRecords(busPath, forSeat string, afterSeq int) ([]busRecord, int, error) {
+func readBusLedger(busPath, forSeat string, afterSeq int) ([]busRecord, int, error) {
 	if _, err := os.Lstat(busPath); os.IsNotExist(err) {
 		return nil, 0, nil
 	}
@@ -137,6 +137,17 @@ func readBusRecords(busPath, forSeat string, afterSeq int) ([]busRecord, int, er
 	}
 	defer unlock()
 	return readBusRecordsStrict(busPath, forSeat, afterSeq)
+}
+
+func readBusRecords(busPath, forSeat string, afterSeq int) ([]busRecord, int, error) {
+	recs, prevSeq, err := readBusLedger(busPath, forSeat, afterSeq)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := hydrateBusRecords(busPath, recs, forSeat); err != nil {
+		return nil, 0, err
+	}
+	return recs, prevSeq, nil
 }
 
 func acquireBusLock(busPath string) (func(), error) {
@@ -178,7 +189,7 @@ func appendBusRecordLocked(busPath string, maxSeq int, rec busRecord) (busRecord
 		return busRecord{}, err
 	}
 	rec.Seq = maxSeq + 1
-	raw, err := json.Marshal(rec)
+	raw, err := marshalBusRecordDisk(rec)
 	if err != nil {
 		return busRecord{}, err
 	}
@@ -230,7 +241,7 @@ func runBus(args []string) error {
 		return nil
 	}
 	switch sub {
-	case "send":
+	case "send", "post":
 		return runBusSend(rest)
 	case "read":
 		return runBusRead(rest)
@@ -268,7 +279,8 @@ func runBusRead(rest []string) error {
 	if err != nil {
 		return err
 	}
-	recs, maxSeq, err := readBusRecords(busPath, strings.TrimSpace(*forSeat), *after)
+	viewer := strings.TrimSpace(*forSeat)
+	recs, maxSeq, err := readBusLedger(busPath, viewer, *after)
 	if err != nil {
 		return err
 	}
@@ -280,6 +292,9 @@ func runBusRead(rest []string) error {
 			}
 		}
 		recs = filtered
+	}
+	if err := hydrateBusRecords(busPath, recs, viewer); err != nil {
+		return err
 	}
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"latest_seq": maxSeq, "messages": recs})
@@ -333,13 +348,13 @@ func runBusWait(rest []string) error {
 	deadline := time.Now().Add(min(60*time.Minute, max(100*time.Millisecond, *timeout)))
 	for {
 		if multiMode {
-			recs, maxSeq, rerr := readBusRecords(busPath, "", cursorReadFloor(curState, floorAfter))
+			recs, maxSeq, rerr := readBusLedger(busPath, "", cursorReadFloor(curState, floorAfter))
 			if rerr != nil {
 				return rerr
 			}
 			_, received, missing := evalMultiSeatWait(filterUnconsumedRecords(recs, curState, floorAfter), requiredSenders, recipientFilter, tid, allowedKinds)
 			if len(missing) == 0 {
-				claimed, nextState, cerr := claimAndEmitWait(cursorPath, initTailBase, *asJSON, func(st busCursorState) ([]busRecord, any, bool) {
+				claimed, nextState, cerr := claimAndEmitWait(busPath, recipientFilter, cursorPath, initTailBase, *asJSON, func(st busCursorState) ([]busRecord, any, bool) {
 					m, recv, miss := evalMultiSeatWait(filterUnconsumedRecords(recs, st, floorAfter), requiredSenders, recipientFilter, tid, allowedKinds)
 					if len(miss) > 0 {
 						return nil, nil, false
@@ -359,12 +374,12 @@ func runBusWait(rest []string) error {
 				return fmt.Errorf("WAIT_TIMEOUT: received=%v missing=%v", received, missing)
 			}
 		} else {
-			recs, maxSeq, rerr := readBusRecords(busPath, singleTarget, cursorReadFloor(curState, floorAfter))
+			recs, maxSeq, rerr := readBusLedger(busPath, singleTarget, cursorReadFloor(curState, floorAfter))
 			if rerr != nil {
 				return rerr
 			}
 			if len(filterSingleSeatWait(filterUnconsumedRecords(recs, curState, floorAfter), singleTarget, tid, allowedKinds)) > 0 {
-				claimed, nextState, cerr := claimAndEmitWait(cursorPath, initTailBase, *asJSON, func(st busCursorState) ([]busRecord, any, bool) {
+				claimed, nextState, cerr := claimAndEmitWait(busPath, singleTarget, cursorPath, initTailBase, *asJSON, func(st busCursorState) ([]busRecord, any, bool) {
 					inc := filterSingleSeatWait(filterUnconsumedRecords(recs, st, floorAfter), singleTarget, tid, allowedKinds)
 					if len(inc) == 0 {
 						return nil, nil, false

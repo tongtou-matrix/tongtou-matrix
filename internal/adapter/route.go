@@ -222,7 +222,7 @@ type QuotaPolicy struct {
 	MaxEstimatedTokens int64
 }
 
-func DefaultQuotaPolicy() QuotaPolicy { return QuotaPolicy{60 * time.Minute, 30, 300000} }
+func DefaultQuotaPolicy() QuotaPolicy { return QuotaPolicy{60 * time.Minute, 30, 250000} }
 
 type OwnerACKVerifier func(context.Context, string, string, string) error
 type OfficialCLISandboxGate func(context.Context, string) error

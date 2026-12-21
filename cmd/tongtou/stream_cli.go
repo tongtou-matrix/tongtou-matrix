@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -154,6 +155,32 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 	return args, jsonMode
 }
 
+func validateClaudeExecEnv(label, workDir string, execEnv, extraEnv []string) error {
+	for _, entry := range execEnv {
+		key, value, _ := strings.Cut(entry, "=")
+		if unsafeClaudeOverride(key, value) || (strings.EqualFold(key, "CLAUDE_CONFIG_DIR") && strings.TrimSpace(value) != "") {
+			return evidenceGapErr(label + " execution environment override")
+		}
+	}
+	for _, entry := range extraEnv {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, "HOME") || strings.EqualFold(key, "CLAUDE_CONFIG_DIR") {
+			return evidenceGapErr(label + " environment override")
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return evidenceGapErr(label + " user home unresolvable")
+	}
+	if status := claudeSettingsStatus(home); status == "unapproved_relay" || status == "unverified" {
+		return evidenceGapErr(label + " user settings override")
+	}
+	if status := claudeSettingsStatus(workDir); status == "unapproved_relay" || status == "unverified" {
+		return evidenceGapErr(label + " worktree settings override")
+	}
+	return nil
+}
+
 func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true, "qwen": true, "kimi": true}
 	if !allowed[name] {
@@ -164,6 +191,23 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	}
 	if spec.Permission != "workspace" && noReadOnlyCLI(name) {
 		return readOnlyCLIRefusal(name)
+	}
+	execEnv := append(filteredCLIEnv(name), spec.ExtraEnv...)
+	if name == "claude" {
+		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
+			return err
+		}
+		if err := requireSubscription(name, standaloneStatus(spec.WorkDir)); err != nil {
+			return err
+		}
+	}
+	if name == "agy" && (spec.Route == "cli:agy-claude" || isClaudeModelSlug(spec.Model) || isClaudeModelSlug(resolveAGYModelSlug(spec.Model, spec.Effort))) {
+		if err := validateClaudeExecEnv("agy-claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
+			return err
+		}
+		if err := requireSubscription(name, agyStatus()); err != nil {
+			return err
+		}
 	}
 	binPath, err := exec.LookPath(name)
 	if err != nil {
@@ -197,7 +241,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.WorkDir != "" {
 		cmd.Dir = spec.WorkDir
 	}
-	cmd.Env = append(filteredCLIEnv(name), spec.ExtraEnv...)
+	cmd.Env = execEnv
 	cmd.Stdin = strings.NewReader("")
 	emittedText := false
 	emittedAny := false

@@ -71,6 +71,7 @@ func TestWebRunnerHelper(t *testing.T) {
 	}
 	switch os.Getenv("TONGTOU_TEST_RUNNER") {
 	case "print":
+		fmt.Fprint(os.Stdout, passTestEvents)
 		fmt.Fprintln(os.Stdout, "discard-prefix", strings.Repeat("row\n", 5000))
 		fmt.Fprintln(os.Stdout, "argv", os.Getenv("TONGTOU_TEST_ARGV"))
 		fmt.Fprintln(os.Stderr, "stderr password=runner-fixture-value")
@@ -163,7 +164,7 @@ func TestWebRunnerEvidence(t *testing.T) {
 		t.Fatalf("invalid evidence for %s at %s", p.ID, head)
 	}
 	if len(ev.OutputTail) > 16<<10 || strings.Contains(ev.OutputTail, "discard-prefix") ||
-		!strings.Contains(ev.OutputTail, "argv go test ./...") || !strings.Contains(ev.OutputTail, "stderr") ||
+		!strings.Contains(ev.OutputTail, "argv go test -json -count=1 ./...") || !strings.Contains(ev.OutputTail, "stderr") ||
 		strings.Contains(ev.OutputTail, "runner-fixture-value") || redact.VerifyCleanFinalBytes([]byte(ev.OutputTail)) != nil {
 		t.Fatal("missing, excessive or unsanitized tail")
 	}
@@ -210,7 +211,7 @@ func TestWebRunnerPresetDetection(t *testing.T) {
 	f := newRunnerFixture(t, "print")
 	hunkTestWrite(t, f.repo, "go.mod", "module example.test/runner\n")
 	want := map[string]string{
-		"go_test": "go test ./...", "go_test_race": "go test -race ./...", "go_vet": "go vet ./...",
+		"go_test": "go test -json -count=1 ./...", "go_test_race": "go test -race -json -count=1 ./...", "go_vet": "go vet ./...",
 		"npm_test": "npm test", "pytest": "pytest -q", "cargo_test": "cargo test",
 	}
 	for _, item := range f.callRunner(t, runnerEvidence, nil, 200).Presets {
@@ -322,7 +323,7 @@ func TestWebRunnerConcurrentStartAndKill(t *testing.T) {
 	}
 	p := list.Processes[0]
 	if p.Kind != "test_evidence" || p.State != "running" || p.PID <= 0 || p.Worktree != f.repo ||
-		p.CommandSummary != "go test -race ./..." || p.StartedAt.IsZero() {
+		p.CommandSummary != "go test -race -json -count=1 ./..." || p.StartedAt.IsZero() {
 		t.Fatalf("invalid process: %+v", p)
 	}
 	foreign := newRunnerFixture(t, "fail")

@@ -150,6 +150,31 @@ func effectiveProviders(declared, actualModels []string) []string {
 	return out
 }
 
+func seatEffectiveProviders(seat string, declared, actualModels, reachable []string) []string {
+	out := effectiveProviders(declared, actualModels)
+	nonEmptyModels := cleanNonEmpty(actualModels)
+	verifiedConcrete := len(nonEmptyModels) > 0
+	for _, m := range nonEmptyModels {
+		if modelProvider(m) == "unknown" {
+			verifiedConcrete = false
+			break
+		}
+	}
+	if !verifiedConcrete {
+		for _, p := range DefaultReachableProviders(seat) {
+			if np := normID(p); np != "" && !slices.Contains(out, np) {
+				out = append(out, np)
+			}
+		}
+		for _, p := range cleanNonEmpty(reachable) {
+			if np := normID(p); np != "" && !slices.Contains(out, np) {
+				out = append(out, np)
+			}
+		}
+	}
+	return out
+}
+
 // EligibleReviewer enforces all 6 layer-1 anti-self-review conditions symmetrically.
 func EligibleReviewer(rec AuthorRecordV2, rev ReviewVoteV2) bool {
 	if !IdentityObservable(rec) || !IdentityObservable(rev) ||
@@ -160,8 +185,12 @@ func EligibleReviewer(rec AuthorRecordV2, rev ReviewVoteV2) bool {
 	if origin == "" || revSeat == "" || revSeat == origin {
 		return false
 	}
-	authorProvs := effectiveProviders(rec.AuthorProviders, rec.ActualModels)
-	for _, rp := range effectiveProviders([]string{rev.ProviderID}, rev.ActualModels) {
+	authorProvs := seatEffectiveProviders(origin, rec.AuthorProviders, rec.ActualModels, rec.ReachableProviders)
+	revDeclared := []string{rev.ProviderID}
+	if p := modelProvider(rev.ModelID); p != "unknown" {
+		revDeclared = append(revDeclared, p)
+	}
+	for _, rp := range seatEffectiveProviders(revSeat, revDeclared, rev.ActualModels, nil) {
 		if slices.Contains(authorProvs, rp) {
 			return false
 		}
@@ -233,9 +262,23 @@ func AuthorizedVoter(policySnap PolicySnapshotV2, rev ReviewVoteV2, pack PackCon
 	_, exists := policySnap.FrozenSeatBindings[seat]
 	return slices.Contains(g1, seat) && exists
 }
+func voteActualModelsValid(rev ReviewVoteV2) bool {
+	wantProv := normID(rev.ProviderID)
+	if NestedModelStatus(normID(string(rev.NestedStatus))) == NestedObserved && len(rev.ActualModels) == 0 {
+		return false
+	}
+	for _, m := range rev.ActualModels {
+		if strings.TrimSpace(m) == "" || modelProvider(m) != wantProv {
+			return false
+		}
+	}
+	return true
+}
+
 func VoteBindingValid(pack PackContextV2, policySnap PolicySnapshotV2, rev ReviewVoteV2) bool {
 	if normID(pack.ArtifactHash) == "" || normID(pack.Revision) == "" || normID(pack.EffectiveConfigDigest) == "" ||
 		normID(rev.ModelID) == "" || modelProvider(rev.ModelID) != normID(rev.ProviderID) ||
+		!voteActualModelsValid(rev) ||
 		normID(pack.CriteriaVersion) == "" || normID(pack.InputAndDependencyDigest) == "" ||
 		normID(rev.TargetArtifactHash) != normID(pack.ArtifactHash) || normID(rev.TargetRevision) != normID(pack.Revision) ||
 		normID(rev.TargetEffectiveConfigDigest) != normID(pack.EffectiveConfigDigest) ||
@@ -340,7 +383,11 @@ func EvaluateQuorum(policySnap PolicySnapshotV2, pack PackContextV2, rec AuthorR
 				strictHeterogeneous = false
 			}
 			acceptAccounts[account] = struct{}{}
-			for _, provider := range effectiveProviders([]string{vr.ProviderID}, vr.ActualModels) {
+			revDeclared := []string{vr.ProviderID}
+			if p := modelProvider(vr.ModelID); p != "unknown" {
+				revDeclared = append(revDeclared, p)
+			}
+			for _, provider := range seatEffectiveProviders(normID(vr.SeatRole), revDeclared, vr.ActualModels, nil) {
 				if _, exists := acceptEffectiveProviders[provider]; exists {
 					strictHeterogeneous = false
 				}
@@ -351,7 +398,7 @@ func EvaluateQuorum(policySnap PolicySnapshotV2, pack PackContextV2, rec AuthorR
 			res.DegradedSeats = append(res.DegradedSeats, DegradedSeat{SeatRole: r, Status: SeatStatusIneligible, Reason: ineligibleReason(pack, rec, vr)})
 		}
 	}
-	if len(res.AcceptSeats) >= 1 {
+	if len(acceptProviders) >= 2 && strictHeterogeneous {
 		res.SeatHeterogeneity = HeterogeneityVerified
 	} else if len(res.IneligibleSeats) > 0 {
 		res.SeatHeterogeneity = HeterogeneityUnverified

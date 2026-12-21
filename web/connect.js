@@ -261,19 +261,23 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
     const badge = m.installed
       ? el('span', 'status-pill is-ready', el('span', 'dot'), ['已安装 · 直接可用', 'Installed · Ready'])
       : el('span', 'status-pill', el('span', 'dot'), ['未安装 · 可一键装', 'Not installed']);
+    const chanLabel = m.name === 'agy-claude'
+      ? 'Anthropic · AGY'
+      : (m.name === 'claude' ? 'Anthropic · CLI' : m.vendor);
     const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''),
       el('div', 'row spread',
-        el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', m.vendor)),
-        badge));
+        el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', chanLabel)),
+        badge),
+      el('span', 'mono-xs muted', `${m.route} · provider=${m.provider} · model=${m.active_model || m.default_model || 'default'} · ${m.subscription_channel || 'official_cli_subscription'}`));
     if (m.name === 'agy-claude') {
       card.append(el('p', 'muted xs no-margin', [
-        '第 4 屏默认推荐：直接复用已安装的 AGY 自带内置 Claude 额度（Sonnet 5.5 / Opus 5.5），无需单独购买 Anthropic 订阅。',
-        'Default 4th Blade route: uses built-in Claude quota bundled inside your AGY CLI without a separate Claude subscription.'
+        '渠道：Anthropic · AGY（cli:agy-claude）— 直接复用 AGY 内置订阅额度（Sonnet 5.5 / Opus 5.5），防自审同厂校验仍归属 anthropic。',
+        'Channel: Anthropic · AGY (cli:agy-claude) — uses built-in AGY Claude subscription quota; anti-self-review still classifies provider as anthropic.'
       ]));
     } else if (m.name === 'claude') {
       card.append(el('p', 'muted xs no-margin', [
-        '官方独立通道：调用用户自己单独订阅并登录的 Anthropic 官方 claude CLI（与 AGY 内置 Claude 额度完全独立）。',
-        'Standalone official channel: uses your own Anthropic Claude Code CLI subscription.'
+        '渠道：Anthropic · CLI（cli:claude）— 调用独立订阅并官方登录的 Anthropic Claude Code CLI（与 AGY 内置额度分账，防自审同归属 anthropic）。',
+        'Channel: Anthropic · CLI (cli:claude) — uses your standalone Anthropic Claude Code CLI subscription (billed separately from AGY; provider=anthropic).'
       ]));
     }
     if (!m.installed && m.install_command) {
@@ -310,10 +314,14 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   subSection.append(subGrid);
 
-  // 3. Pay-As-You-Go APIs + Local Zero-Key Ollama
+  // 3. Pay-As-You-Go APIs (9) + Local Zero-Key Ollama (1) = 10 Standard Presets
+  const paygCount = apis.filter(a => a.group === 'api').length;
   const apiSection = el('div', 'drawer-section',
     el('div', 'row spread',
-      el('h3', '', ['③ 国内外按量付费 API 与本地 Ollama（10 家标准接口）', '③ Pay-As-You-Go APIs + Local Ollama (10 Standard Endpoints)']),
+      el('h3', '', [
+        `③ 国内外按量付费 API 与本地 Ollama（${paygCount} 家按量接口 + 本地 Ollama，共 ${apis.length} 项标准预设）`,
+        `③ Pay-As-You-Go APIs + Local Ollama (${paygCount} Standard APIs + Local Ollama · ${apis.length} Presets)`
+      ]),
       el('span', 'badge-pill', `${apis.filter(a => a.ready).length}/${apis.length}`)),
     el('p', 'muted small no-margin', [
       '未勾选系统钥匙串时，密钥仅驻留当前本地服务内存中（进程关闭即清空），也可通过终端环境变量预先配置。',

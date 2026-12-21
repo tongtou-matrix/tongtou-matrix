@@ -17,13 +17,14 @@ import (
 )
 
 type routeQuotaInfo struct {
-	Route      string `json:"route"`
-	BadgeZH    string `json:"badge_zh"`
-	BadgeEN    string `json:"badge_en"`
-	DetailZH   string `json:"detail_zh,omitempty"`
-	DetailEN   string `json:"detail_en,omitempty"`
-	UsedPctMax int    `json:"used_pct_max"` // highest bucket used% for green/warn/danger coloring
-	Source     string `json:"source"`       // "local_snapshot" | "balance_api" | "ratelimit_header" | "session_meter"
+	Route       string `json:"route"`
+	BadgeZH     string `json:"badge_zh"`
+	BadgeEN     string `json:"badge_en"`
+	DetailZH    string `json:"detail_zh,omitempty"`
+	DetailEN    string `json:"detail_en,omitempty"`
+	UsedPctMax  int    `json:"used_pct_max"` // highest bucket used% for green/warn/danger coloring
+	Source      string `json:"source"`       // "local_snapshot" | "balance_api" | "ratelimit_header" | "session_meter"
+	UsageSource string `json:"usage_source,omitempty"`
 }
 
 type providerRuntimeUsage struct {
@@ -384,28 +385,8 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 		quotas["cli:codex"] = *codexQ
 	}
 
-	// Grok CLI 300k session context meter
-	grokToks := 0
-	if lc != nil {
-		grokToks = lc.DeputyATokens
-	}
-	grokPct := min(100, (grokToks*100)/deputyAbsoluteTokenLimit)
-	if grokToks > 0 && grokPct == 0 {
-		grokPct = 1
-	}
-	grokK := fmt.Sprintf("%dk", grokToks/1000)
-	if grokToks > 0 && grokToks < 10000 {
-		grokK = fmt.Sprintf("%.1fk", float64(grokToks)/1000.0)
-	}
-	quotas["cli:grok"] = routeQuotaInfo{
-		Route:      "cli:grok",
-		BadgeZH:    fmt.Sprintf("会话 %s/300k (%d%%)", grokK, grokPct),
-		BadgeEN:    fmt.Sprintf("Ctx %s/300k (%d%%)", grokK, grokPct),
-		DetailZH:   "Grok CLI 本会话上下文水位（达 300k 建议收口清屏，每步定盘收口自动重置）",
-		DetailEN:   "Grok CLI session context watermark (reset advised at 300k; auto-resets on slice close)",
-		UsedPctMax: grokPct,
-		Source:     "session_meter",
-	}
+	// Grok CLI neutral session context meter ("measured" | "estimated" | "unknown")
+	quotas["cli:grok"] = buildGrokNeutralQuotaInfo(lc)
 
 	// Local zero-key Ollama
 	quotas["local:ollama"] = routeQuotaInfo{

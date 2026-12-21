@@ -15,6 +15,7 @@ import (
 )
 
 type threadSeatTurn struct {
+	effortReceipt
 	Phase           string `json:"phase,omitempty"`
 	ConvergeBatchID string `json:"converge_batch_id,omitempty"`
 	TopicSHA16      string `json:"topic_sha16,omitempty"`
@@ -31,6 +32,7 @@ type threadSeatTurn struct {
 	Error           string `json:"error,omitempty"`
 	ElapsedMS       int64  `json:"elapsed_ms"`
 	Tokens          int    `json:"tokens,omitempty"`
+	UsageSource     string `json:"usage_source,omitempty"`
 	CachedTokens    int    `json:"cached_tokens,omitempty"`
 	HasCachedTokens bool   `json:"has_cached_tokens,omitempty"`
 	ClearEpoch      uint64 `json:"clear_epoch,omitempty"`
@@ -470,7 +472,8 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 		case "deputy_a", "deputy_b", "blade":
 			resetRoleOnCloseLocked(&thCopy, thCopy.Lifecycle, role)
 		}
-		thCopy.Lifecycle.LastEvent = role + " manual clear (/clear)"
+		setLifecycleSeatUsageSource(thCopy.Lifecycle, role, usageSourceUnknown)
+		thCopy.Lifecycle.LastEvent = role + " single-seat soft-clear (/clear; scrollback kept, distinct from Web full-thread /new and Terminal Codex /new)"
 		next := append([]*studioThread(nil), s.threads...)
 		next[idx] = &thCopy
 		if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {

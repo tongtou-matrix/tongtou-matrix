@@ -134,7 +134,7 @@ func TestAnthropicAPI_DispatchSuccessHeadersAndCost(t *testing.T) {
 	if gotPath != "https://api.anthropic.com/v1/messages" || gotKey != "sk-ant-valid-key" || gotVer != "2023-06-01" || gotCT != "application/json" {
 		t.Fatalf("headers/path mismatch: path=%q key=%q ver=%q ct=%q", gotPath, gotKey, gotVer, gotCT)
 	}
-	if gotPayload["model"] != "claude-sonnet-4-5" || gotPayload["max_tokens"] != float64(4096) {
+	if gotPayload["model"] != "claude-sonnet-5-5" || gotPayload["max_tokens"] != float64(4096) {
 		t.Fatalf("unexpected payload: %+v", gotPayload)
 	}
 	if res.Receipt.Summary != "verified reply" || !res.Receipt.CostKnown || res.Receipt.ActualMicroUSD != 10500 {
@@ -280,4 +280,35 @@ func TestAnthropicAPI_RedirectBreaker401429AndMalformedBodies(t *testing.T) {
 			t.Fatalf("interrupt failed: err=%v calls=%d", err, doer.calls.Load())
 		}
 	})
+}
+
+func TestAnthropicVerbatimBlocksAndLongReceipt(t *testing.T) {
+	first := "中文\r\n  VERDICT: ACCEP"
+	tail := "T\r\n" + strings.Repeat("验证", protocol.MaxSummaryBytes) + "\r\nVERDICT: CONTEST  \t"
+	blocks := []map[string]string{}
+	for _, s := range []string{"中", "文\r", "\n  VERDICT: ACCEP", "T", tail[1:]} {
+		blocks = append(blocks, map[string]string{"type": "text", "text": s})
+	}
+	data, err := json.Marshal(map[string]any{"content": blocks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultAnthropicAPIConfig()
+	cfg.EnvLookup = func(k string) (string, bool) { return "fixture", k == cfg.APIKeyEnv }
+	cfg.testDoer = &mockAnthropicDoer{fn: func(*http.Request) (*http.Response, error) {
+		return mockHTTPResponse(200, string(data), nil), nil
+	}}
+	a, err := NewAnthropicAPIAdapter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := authorizedContext(context.Background())
+	res, err := a.Dispatch(ctx, testEnvelope("long-blocks"))
+	if err != nil || res.Receipt.Summary != first+tail {
+		t.Fatalf("dispatch lost verdict: %v", err)
+	}
+	r, err := a.PollReceipt(ctx, res.ExternalID)
+	if err != nil || r.Summary != first+tail {
+		t.Fatalf("poll lost verdict: %v", err)
+	}
 }

@@ -26,30 +26,32 @@ type studioModelVariant struct {
 }
 
 type studioModel struct {
-	Route            string               `json:"route"`
-	Name             string               `json:"name"`
-	Label            string               `json:"label"`
-	Group            string               `json:"group"` // "cli" | "api" | "local" | "simulated"
-	Provider         string               `json:"provider"`
-	ProviderTrust    string               `json:"provider_trust,omitempty"`
-	Vendor           string               `json:"vendor"`
-	DefaultModel     string               `json:"default_model"`
-	ActiveModel      string               `json:"active_model"`
-	DefaultEffort    string               `json:"default_effort,omitempty"`
-	ModelChoices     []string             `json:"model_choices,omitempty"`
-	Variants         []studioModelVariant `json:"variants,omitempty"`
-	Host             string               `json:"host,omitempty"`
-	APIKeyEnv        string               `json:"api_key_env,omitempty"`
-	Installed        bool                 `json:"installed"`
-	KeyConfigured    bool                 `json:"key_configured"`
-	KeySource        string               `json:"key_source,omitempty"`
-	Ready            bool                 `json:"ready"`
-	HasLocalTools    bool                 `json:"has_local_tools"`
-	RecommendedRoles []string             `json:"recommended_roles,omitempty"`
-	RoleTagZH        string               `json:"role_tag_zh,omitempty"`
-	RoleTagEN        string               `json:"role_tag_en,omitempty"`
-	InstallCommand   string               `json:"install_command,omitempty"`
-	InstallURL       string               `json:"install_url,omitempty"`
+	Route               string               `json:"route"`
+	Name                string               `json:"name"`
+	Label               string               `json:"label"`
+	Group               string               `json:"group"` // "cli" | "api" | "local" | "simulated"
+	Provider            string               `json:"provider"`
+	ProviderTrust       string               `json:"provider_trust,omitempty"`
+	Vendor              string               `json:"vendor"`
+	SubscriptionChannel string               `json:"subscription_channel,omitempty"`
+	BillingMode         string               `json:"billing_mode,omitempty"`
+	DefaultModel        string               `json:"default_model"`
+	ActiveModel         string               `json:"active_model"`
+	DefaultEffort       string               `json:"default_effort,omitempty"`
+	ModelChoices        []string             `json:"model_choices,omitempty"`
+	Variants            []studioModelVariant `json:"variants,omitempty"`
+	Host                string               `json:"host,omitempty"`
+	APIKeyEnv           string               `json:"api_key_env,omitempty"`
+	Installed           bool                 `json:"installed"`
+	KeyConfigured       bool                 `json:"key_configured"`
+	KeySource           string               `json:"key_source,omitempty"`
+	Ready               bool                 `json:"ready"`
+	HasLocalTools       bool                 `json:"has_local_tools"`
+	RecommendedRoles    []string             `json:"recommended_roles,omitempty"`
+	RoleTagZH           string               `json:"role_tag_zh,omitempty"`
+	RoleTagEN           string               `json:"role_tag_en,omitempty"`
+	InstallCommand      string               `json:"install_command,omitempty"`
+	InstallURL          string               `json:"install_url,omitempty"`
 }
 
 func makeEfforts(def string, ids ...string) []studioEffortOpt {
@@ -132,7 +134,7 @@ var cliCatalog = map[string]struct {
 	},
 	"claude": {
 		label:  "Claude Code (官方独立订阅)",
-		vendor: "Anthropic",
+		vendor: "Anthropic · CLI",
 		variants: []studioModelVariant{
 			{ID: "sonnet", Label: "Claude Sonnet 5.5 (官方)", Default: true, DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh", "max")},
 			{ID: "opus", Label: "Claude Opus 5.5 (官方)", DefaultEffort: "high", Efforts: makeEfforts("high", "low", "medium", "high", "xhigh", "max")},
@@ -367,10 +369,7 @@ func (s *studioState) models() []studioModel {
 			continue
 		}
 		c := cliCatalog[name]
-		src := ""
-		if st.Installed {
-			src = "cli"
-		}
+		src := map[bool]string{true: "cli"}[st.Installed]
 		prov := st.Provider
 		if provOverride != "" {
 			prov = provOverride
@@ -380,13 +379,28 @@ func (s *studioState) models() []studioModel {
 			defModel = c.variants[0].ID
 			defEffort = c.variants[0].DefaultEffort
 		}
+		ready := st.Installed
+		subChan := "official_cli_subscription"
+		provTrust := ""
+		if name == "agy-claude" {
+			subChan = "agy_builtin_claude"
+			ready = ready && agyStatus() == "agy_builtin"
+		} else if name == "claude" {
+			subChan = "standalone_claude_cli"
+			status := standaloneStatus("")
+			ready = ready && status == "verified"
+			if status == "unapproved_relay" {
+				provTrust = provenance.ProviderTrustUnverifiedRelay
+			}
+		}
 		out = append(out, studioModel{
 			Route: "cli:" + name, Name: name, Label: c.label, Group: "cli",
-			Provider: prov, Vendor: c.vendor, DefaultModel: defModel,
-			ActiveModel: defModel, DefaultEffort: defEffort,
+			Provider: prov, ProviderTrust: provTrust, Vendor: c.vendor,
+			SubscriptionChannel: subChan, BillingMode: "subscription_quota",
+			DefaultModel: defModel, ActiveModel: defModel, DefaultEffort: defEffort,
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
-			Installed: st.Installed, KeyConfigured: st.Installed, KeySource: src,
-			Ready: st.Installed, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
+			Installed: st.Installed, KeyConfigured: ready, KeySource: src,
+			Ready: ready, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
 		})
 	}
 	for _, dc := range domesticCLISpecs {
@@ -404,8 +418,9 @@ func (s *studioState) models() []studioModel {
 		defModel := c.variants[0].ID
 		out = append(out, studioModel{
 			Route: "cli:" + dc.name, Name: dc.name, Label: c.label, Group: "cli",
-			Provider: dc.provider, Vendor: c.vendor, DefaultModel: defModel,
-			ActiveModel: defModel, DefaultEffort: c.variants[0].DefaultEffort,
+			Provider: dc.provider, Vendor: c.vendor,
+			SubscriptionChannel: "official_cli_subscription", BillingMode: "subscription_quota",
+			DefaultModel: defModel, ActiveModel: defModel, DefaultEffort: c.variants[0].DefaultEffort,
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
 			Installed: installed, KeyConfigured: installed, KeySource: src,
 			Ready: installed, InstallCommand: dc.command, InstallURL: dc.url,
@@ -420,8 +435,9 @@ func (s *studioState) models() []studioModel {
 		}
 		out = append(out, studioModel{
 			Route: "sub:" + sp.preset.Name, Name: sp.preset.Name, Label: sp.label, Group: "subscription",
-			Provider: sp.preset.Provider, Vendor: sp.vendor, DefaultModel: defModel,
-			ActiveModel: active, ModelChoices: variantIDs(sp.variants), Variants: sp.variants,
+			Provider: sp.preset.Provider, Vendor: sp.vendor,
+			SubscriptionChannel: "monthly_coding_plan", BillingMode: "subscription_quota",
+			DefaultModel: defModel, ActiveModel: active, ModelChoices: variantIDs(sp.variants), Variants: sp.variants,
 			Host: u.Host, APIKeyEnv: sp.preset.APIKeyEnv, InstallURL: sp.planURL,
 			KeyConfigured: key != "", KeySource: src, Ready: key != "",
 		})
@@ -442,7 +458,7 @@ func (s *studioState) models() []studioModel {
 		if p.LocalLoopback {
 			out = append(out, studioModel{
 				Route: "local:" + p.Name, Name: p.Name, Label: label, Group: "local",
-				Provider: p.Provider, Vendor: vendor, DefaultModel: defModel,
+				Provider: p.Provider, Vendor: vendor, BillingMode: "zero_local", DefaultModel: defModel,
 				ActiveModel: active, DefaultEffort: defEffort,
 				ModelChoices: variantIDs(variants), Variants: variants, Host: u.Host,
 				Installed: true, KeyConfigured: true, KeySource: "local", Ready: true,
@@ -451,7 +467,7 @@ func (s *studioState) models() []studioModel {
 		}
 		out = append(out, studioModel{
 			Route: "api:" + p.Name, Name: p.Name, Label: label, Group: "api",
-			Provider: p.Provider, Vendor: vendor, DefaultModel: defModel,
+			Provider: p.Provider, Vendor: vendor, BillingMode: "api_micro_usd", DefaultModel: defModel,
 			ActiveModel: active, DefaultEffort: defEffort,
 			ModelChoices: variantIDs(variants), Variants: variants, Host: u.Host, APIKeyEnv: p.APIKeyEnv,
 			KeyConfigured: key != "", KeySource: src, Ready: key != "",

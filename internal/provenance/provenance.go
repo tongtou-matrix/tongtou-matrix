@@ -62,12 +62,16 @@ type Record struct {
 
 // Reviewer identifies a seat casting an independent review vote.
 type Reviewer struct {
-	Seat          string
-	Provider      string
-	Account       string
-	TransportKind string
-	AuthBinding   string
-	ProviderTrust string
+	Seat               string
+	Provider           string
+	Account            string
+	TransportKind      string
+	AuthBinding        string
+	ProviderTrust      string
+	ActualModels       []string          `json:"ActualModels,omitempty"`
+	NestedStatus       NestedModelStatus `json:"NestedStatus,omitempty"`
+	ReachableProviders []string          `json:"ReachableProviders,omitempty"`
+	SupervisorDirect   bool              `json:"SupervisorDirect,omitempty"`
 }
 
 // Verdict represents the kernel anti-self-review decision.
@@ -80,15 +84,17 @@ type Verdict struct {
 
 // DefaultReachableProviders returns the conservative provider upper bound for seats with built-in nested channels.
 func DefaultReachableProviders(originSeat string) []string {
-	switch strings.ToLower(strings.TrimSpace(originSeat)) {
+	s := strings.ToLower(strings.TrimSpace(originSeat))
+	s = strings.TrimPrefix(s, "cli:")
+	switch s {
 	case "agy":
 		return []string{"google", "anthropic"}
+	case "agy-claude", "claude":
+		return []string{"anthropic"}
 	case "grok":
 		return []string{"xai"}
 	case "codex":
 		return []string{"openai"}
-	case "claude":
-		return []string{"anthropic"}
 	default:
 		return nil
 	}
@@ -156,6 +162,30 @@ func EvaluateReviewer(rec Record, rev Reviewer) Verdict {
 		if len(rec.ActualModels) == 0 {
 			return Verdict{Reason: "REJECT_UNOBSERVED_ACTUAL_MODELS"}
 		}
+	} else {
+		for _, model := range rec.ActualModels {
+			if strings.TrimSpace(model) == "" || modelProvider(model) == "unknown" {
+				return Verdict{Reason: "REJECT_UNKNOWN_ACTUAL_MODEL"}
+			}
+		}
+	}
+
+	revNested := rev.NestedStatus
+	if strings.EqualFold(strings.TrimSpace(rev.TransportKind), "supervisor_direct") && !rev.SupervisorDirect {
+		revNested = NestedUnknown
+	}
+	switch revNested {
+	case "", NestedObserved, NestedNone, NestedUnknown:
+	default:
+		return Verdict{Allowed: false, CanStampIndependent: false, Reason: "REJECT_INVALID_REVIEWER_NESTED_STATUS"}
+	}
+	if revNested == NestedObserved && len(rev.ActualModels) == 0 {
+		return Verdict{Reason: "REJECT_UNOBSERVED_REVIEWER_ACTUAL_MODELS"}
+	}
+	for _, model := range rev.ActualModels {
+		if strings.TrimSpace(model) == "" || modelProvider(model) == "unknown" {
+			return Verdict{Reason: "REJECT_UNKNOWN_REVIEWER_ACTUAL_MODEL"}
+		}
 	}
 
 	eff := append([]string(nil), authors...)
@@ -167,9 +197,9 @@ func EvaluateReviewer(rec Record, rev Reviewer) Verdict {
 	}
 
 	knownOrigin := true
-	if nestedStatus == NestedUnknown {
+	if nestedStatus == NestedUnknown || len(rec.ActualModels) == 0 {
 		defaults := DefaultReachableProviders(origin)
-		if len(defaults) == 0 {
+		if nestedStatus == NestedUnknown && len(defaults) == 0 {
 			knownOrigin = false
 		}
 		for _, p := range defaults {
@@ -179,21 +209,40 @@ func EvaluateReviewer(rec Record, rev Reviewer) Verdict {
 			addUnique(p)
 		}
 	}
-	if nestedStatus == NestedObserved {
-		for _, model := range rec.ActualModels {
-			addUnique(modelProvider(model))
+	for _, model := range rec.ActualModels {
+		addUnique(modelProvider(model))
+	}
+
+	revEff := []string{revProv}
+	addRevUnique := func(s string) {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if norm != "" && !slices.Contains(revEff, norm) {
+			revEff = append(revEff, norm)
 		}
+	}
+	if revNested == NestedUnknown || len(rev.ActualModels) == 0 {
+		for _, p := range DefaultReachableProviders(revSeat) {
+			addRevUnique(p)
+		}
+		for _, p := range rev.ReachableProviders {
+			addRevUnique(p)
+		}
+	}
+	for _, model := range rev.ActualModels {
+		addRevUnique(modelProvider(model))
 	}
 
 	if strings.EqualFold(revSeat, origin) {
 		return Verdict{Allowed: false, CanStampIndependent: false, Reason: "REJECT_SAME_ORIGIN_SEAT", EffectiveProviders: eff}
 	}
-	if slices.Contains(eff, revProv) {
-		return Verdict{
-			Allowed:             false,
-			CanStampIndependent: false,
-			Reason:              fmt.Sprintf("REJECT_PROVIDER_COLLISION:%s", revProv),
-			EffectiveProviders:  eff,
+	for _, rp := range revEff {
+		if slices.Contains(eff, rp) {
+			return Verdict{
+				Allowed:             false,
+				CanStampIndependent: false,
+				Reason:              fmt.Sprintf("REJECT_PROVIDER_COLLISION:%s", rp),
+				EffectiveProviders:  eff,
+			}
 		}
 	}
 	for _, a := range accounts {
@@ -202,9 +251,9 @@ func EvaluateReviewer(rec Record, rev Reviewer) Verdict {
 		}
 	}
 
-	if nestedStatus == NestedUnknown {
+	if nestedStatus == NestedUnknown || revNested == NestedUnknown {
 		reason := "ALLOW_CONSERVATIVE_BUT_NESTED_MODEL_UNKNOWN_NO_INDEPENDENT_STAMP"
-		if !knownOrigin {
+		if nestedStatus == NestedUnknown && !knownOrigin {
 			reason = "ALLOW_UNKNOWN_ORIGIN_NO_INDEPENDENT_STAMP"
 		}
 		return Verdict{
@@ -230,7 +279,7 @@ func ModelProvider(model string) string {
 func modelProvider(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch {
-	case strings.Contains(m, "claude"):
+	case strings.Contains(m, "claude"), hasAnthropicTierAlias(m):
 		return "anthropic"
 	case strings.Contains(m, "gemini"):
 		return "google"
@@ -253,6 +302,11 @@ func modelProvider(model string) string {
 	default:
 		return "unknown"
 	}
+}
+
+func hasAnthropicTierAlias(model string) bool {
+	return model == "sonnet" || model == "opus" || model == "haiku" ||
+		strings.HasPrefix(model, "sonnet-") || strings.HasPrefix(model, "opus-") || strings.HasPrefix(model, "haiku-")
 }
 
 func hasOpenAIReasoningToken(model string) bool {

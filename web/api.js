@@ -43,6 +43,15 @@ const fallbackErrors = {
   500: ['本地服务内部错误，请查看状态。', 'Local server error.']
 };
 
+const maxErrorDetailChars = 2048;
+
+function formatErrorDetail(detail) {
+  const clean = String(detail || '').trim();
+  return clean.length > maxErrorDetailChars
+    ? `${clean.slice(0, maxErrorDetailChars)} [TRUNCATED]`
+    : clean;
+}
+
 function makeError(status, detail) {
   const pair = fallbackErrors[status] || ['操作失败', 'Operation failed'];
   const clean = (detail || '').trim();
@@ -82,7 +91,7 @@ export async function api(path, body, opts = {}) {
     if (data.audit?.valid === false) return data;
   }
   const detail = await reply.text().catch(() => '');
-  throw makeError(reply.status, detail.slice(0, 220));
+  throw makeError(reply.status, formatErrorDetail(detail));
 }
 
 export async function apiStream(path, body, handlers, signal) {

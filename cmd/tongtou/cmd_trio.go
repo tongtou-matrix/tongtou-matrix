@@ -18,9 +18,9 @@ const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tm
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
-      Left pane (52%):         Lead Coordinator (default: agy Gemini 4 Neon · high — decomposition, frontend UI/UX single-writer, bus orchestration, sha256_16 synthesis, 60% compact)
-      Right-Top pane (48%):    Architecture Reviewer A (default: grok 4.7 · medium — independent blind review, architecture/protocol edge-case scrutiny, cross-exam & voting, 300k watermark)
-      Right-Bottom pane (48%): Backend & Security Reviewer B (default: codex GPT-6.3-Astra · high — backend core/race single-writer handoff, independent security & race audit, 3x cache & /new reset)
+      Left pane (52%):         Lead Coordinator (default: agy Gemini 4 Neon · high — decomposition, frontend UI/UX single-writer, bus orchestration, sha256_16 synthesis, host auto-compact)
+      Right-Top pane (48%):    Architecture Reviewer A (default: grok 4.7 · medium — independent blind review, architecture/protocol edge-case scrutiny, cross-exam & voting, session usage meter)
+      Right-Bottom pane (48%): Backend & Security Reviewer B (default: codex GPT-6.3-Astra · high — backend core/race single-writer handoff, independent security & race audit, idle /new session reset)
   - Built-in 0-token startup readiness check & single-pass full-element review discipline: supports optional [initial prompt...], 'tongtou trio --verify <session>', and guarded '--send --reset-idle'.`
 
 var (
@@ -53,10 +53,21 @@ type trioPlan struct {
 	Panes             []trioPanePlan `json:"panes"`
 }
 
+func agyTrioModelArgs(model, effort string) []string {
+	resolved := resolveAGYModelSlug(model, effort)
+	if resolved == "" {
+		return nil
+	}
+	if effort != "" && !agySlugHasEffort(resolved) {
+		return []string{"--model", resolved, "--effort", effort}
+	}
+	return []string{"--model", resolved}
+}
+
 func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	switch cliName {
 	case "agy":
-		return []string{"--model", "gemini-4-neon-high", "--effort", "high"}, "Gemini 4 Neon · high"
+		return agyTrioModelArgs("gemini-4-neon", "high"), "Gemini 4 Neon · high"
 	case "grok":
 		return []string{"-m", "grok-4.7", "--effort", "medium"}, "Grok 4.7 · medium"
 	case "codex":

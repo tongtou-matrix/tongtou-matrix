@@ -34,6 +34,7 @@ var (
 )
 
 type busRecord struct {
+	payload           busPayloadMeta
 	Seq               int               `json:"seq"`
 	Envelope          protocol.Envelope `json:"envelope"`
 	TaskID            string            `json:"task_id,omitempty"`
@@ -372,7 +373,7 @@ func runBusSeal(rest []string) error {
 			"evasions": evasions, "evasions_count": len(evasions), "clean": len(evasions) == 0,
 			"votes_checked": eval.VotesChecked, "consensus_verified": eval.ConsensusVerified,
 			"cross_vendor_verified": eval.CrossVendorVerified,
-			"missing_voters": eval.MissingVoters, "contesting_voters": eval.ContestingVoters,
+			"missing_voters":        eval.MissingVoters, "contesting_voters": eval.ContestingVoters,
 			"stale_voters": eval.StaleVoters, "voters": eval.Voters, "vote_seqs": eval.VoteSeqs, "providers": eval.Providers,
 		})
 	}
@@ -446,7 +447,7 @@ func runBusStatus(rest []string) error {
 	if err != nil {
 		return err
 	}
-	recs, maxSeq, err := readBusRecords(busPath, "", 0)
+	recs, maxSeq, err := readBusLedger(busPath, "", 0)
 	if err != nil {
 		return err
 	}

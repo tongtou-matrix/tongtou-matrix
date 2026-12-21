@@ -82,20 +82,20 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	redactedChanged := false
 	secretCount, pathCount := 0, 0
 	if doRedact {
-		var scrubbed string
-		if localOnly {
-			scrubbed = a.studio.scrubLocalText(rawPrompt)
-		} else {
-			scrubbed = a.studio.scrubText(rawPrompt)
+		if !localOnly && (redact.HasCrashForbiddenP3Marker([]string{rawPrompt}) || redact.HasCoreP3Marker([]byte(rawPrompt))) {
+			http.Error(w, "ERR_EVIDENCE_GAP: P3 secret material forbidden in outbound prompt", http.StatusUnprocessableEntity)
+			return
 		}
-		if !localOnly {
-			if cleaned, err := cleanWebLog(scrubbed); err == nil {
-				cleanPrompt = cleaned
-			} else {
-				cleanPrompt = scrubbed
-			}
+		if localOnly {
+			cleanPrompt = a.studio.scrubLocalText(rawPrompt)
 		} else {
-			cleanPrompt = scrubbed
+			scrubbed := a.studio.scrubText(rawPrompt)
+			cleaned, err := cleanWebLog(scrubbed)
+			if err != nil || verifyBytesWithRedactFinal([]byte(cleaned)) != nil {
+				http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
+				return
+			}
+			cleanPrompt = cleaned
 		}
 		redactedChanged = cleanPrompt != rawPrompt
 		secretCount = max(0, strings.Count(cleanPrompt, "[REDACTED]")-strings.Count(rawPrompt, "[REDACTED]"))
@@ -128,7 +128,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	if in.AttachDiff && workDir != "" {
 		gitInfo := inspectWorkspaceGit(r.Context(), workDir)
 		if diff, _ := gitInfo["diff"].(string); strings.TrimSpace(diff) != "" {
-			diff = truncateUTF8(diff, 12000)
+			diff = truncatePreviewWithMarker(diff, maxLosslessPreviewBytes)
 			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + diff + "\n```"
 		}
 	}
@@ -267,8 +267,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		m := byRoute[st.Route]
 		mdl := normalizeModelChoice(st.Model, m.ActiveModel)
 		eff := normalizeModelChoice(st.Effort, m.DefaultEffort)
+		strength := streamEffort(st.Route, mdl, eff)
 		metaSeats[i] = map[string]string{
-			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff,
+			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 		}
 	}
 	sse.send("meta", map[string]any{
@@ -333,7 +334,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				lcTh = nil
 			}
 			seatPrompt := a.studio.consumeSwapBrief(threadID, seat.Role) + prependLifecycleContext(lcTh, seat.Role, outboundPrompt)
-			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "permission": effPerm, "exec_id": execID})
+			strength := streamEffort(seat.Route, mdl, eff)
+			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
 			var bufMu sync.Mutex
 			const maxSeatBytes = 2 << 20
@@ -375,7 +377,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			bufMu.Lock()
 			finalReason, finalOut := reasonBuf.String(), outBuf.String()
 			bufMu.Unlock()
-			results[i] = threadSeatTurn{
+			results[i] = threadSeatTurn{effortReceipt: strength,
 				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
 				Status: status, Reasoning: finalReason, Output: finalOut, Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[seat.Role],
@@ -387,7 +389,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					sse.send("envelope", pEnv)
 				}
 			}
-			sse.send("seat_done", map[string]any{
+			sse.send("seat_done", map[string]any{"requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 				"role":       seat.Role,
 				"status":     status,
 				"elapsed_ms": elapsed,

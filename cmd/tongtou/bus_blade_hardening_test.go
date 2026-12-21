@@ -212,7 +212,7 @@ func TestBusSealFailClosedEvasionsAndQuorum(t *testing.T) {
 		t.Fatalf("expected fail-closed evasion rejection, got code=%d out=%q diag=%q", code, out, diag)
 	}
 	busPath, _ := resolveBusFile(sdir, sid)
-	if recs, _, _ := readBusRecords(busPath, "", 0); len(recs) != 0 {
+	if recs, _, err := readBusLedger(busPath, "", 0); err != nil || len(recs) != 0 {
 		t.Fatalf("evasion synthesis must NEVER broadcast, found %d records", len(recs))
 	}
 
@@ -338,6 +338,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	}
 
 	// 2. Stub CLI lookup and stream runner cleanly
+	mockAGYLogin(t)
 	origRunner, origLook := bladeStreamRunner, bladeLookPath
 	t.Cleanup(func() {
 		bladeStreamRunner = origRunner

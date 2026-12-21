@@ -37,7 +37,7 @@ func TestAuditSnapshotAdvancesAndDetectsTamper(t *testing.T) {
 	if err == nil || bad.AuditChainValid {
 		t.Fatalf("tamper missed: %+v %v", bad, err)
 	}
-	doctor, err := NewCollector(st).Diagnose(context.Background(), "0.2.1", "en", "SINGLE_UID_MAC_SANDBOX_KEY_ISOLATION_PARTIAL")
+	doctor, err := NewCollector(st).Diagnose(context.Background(), "0.2.1", "en", KeyIsolationUnix0700)
 	if err != nil || doctor.Healthy {
 		t.Fatalf("doctor missed tamper: %+v %v", doctor, err)
 	}

@@ -16,6 +16,7 @@ import (
 const bladeSeatReceiptType = "blade_seat_receipt"
 
 type bladeSeatReceipt struct {
+	effortReceipt
 	Type       string    `json:"type"`
 	Session    string    `json:"session"`
 	Role       string    `json:"role"`

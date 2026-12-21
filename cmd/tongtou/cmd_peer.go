@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
@@ -27,6 +28,9 @@ func runPeerCLI(args []string) error {
 	var delegate bool
 	to, bodyText, converge, err := parsePeerCLIArgs(args, &delegate)
 	if err != nil {
+		return err
+	}
+	if err := validateLosslessReviewItem("peer dispatch task", bodyText, maxLosslessReviewItemBytes); err != nil {
 		return err
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("TONGTOU_PEER_URL")), "/")
@@ -192,6 +196,9 @@ func (s *studioState) commitConvergenceOutcome(
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
+				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy) != nil {
+					execConfirmed = false
+				}
 				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i]) {
 					thCopy.Turns[i].Converged = true
 					converged = true
@@ -292,6 +299,16 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no active un-cleared seat outputs available to synthesize", http.StatusConflict)
 		return
 	}
+	if !utf8.ValidString(target.Prompt) || len(target.Prompt) > maxLosslessReviewItemBytes {
+		http.Error(w, "ERR_EVIDENCE_GAP: prompt invalid UTF-8 or exceeds 128 KiB lossless synthesis limit", http.StatusRequestEntityTooLarge)
+		return
+	}
+	for _, s := range synthSeats {
+		if err := validateLosslessReviewItem("seat "+s.Role, s.Output, maxLosslessReviewItemBytes); err != nil {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
 	route := in.Route
 	if route == "" && len(synthSeats) > 0 {
 		route = synthSeats[0].Route
@@ -309,12 +326,7 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	b.WriteString(target.Prompt)
 	b.WriteString("\n\n")
 	for _, s := range synthSeats {
-		if s.Output == "" {
-			continue
-		}
-		b.WriteString("### " + s.Role + " (" + s.Label + ")\n")
-		out := truncateUTF8(s.Output, 4000)
-		b.WriteString(out + "\n\n")
+		b.WriteString("### " + s.Role + " (" + s.Label + ")\n" + s.Output + "\n\n")
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -366,22 +378,7 @@ func (a *webApp) serveStopSeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasions []string) string {
-	var b strings.Builder
-	if locale == "zh-CN" {
-		b.WriteString("进入【同轮续商归零修正】。上一版综合稿未获全席 0 异议通过，请逐条集中从根因修平以下阻塞异议与禁止模糊词（严禁写“求同存异/各有利弊/交用户选择”），输出修正后的最终无异议综合定盘稿：\n" + singlePassReviewRuleZH + "\n\n【待消解阻塞项】\n")
-	} else {
-		b.WriteString("Enter [Same-Turn Zero-Blocker Re-Negotiation]. Fix every contested blocker from root cause in one consolidated pass and clear banned evasion phrases without punting choices, then output the revised Consensus Verdict:\n" + singlePassReviewRuleEN + "\n\n[Open Blockers]\n")
-	}
-	for _, v := range votes {
-		if v.Verdict != "ACCEPT" || v.Blockers > 0 {
-			b.WriteString("- " + v.Role + " (" + v.Verdict + "): " + v.Note + "\n")
-		}
-	}
-	if len(evasions) > 0 {
-		b.WriteString("- Semantic evasion lint caught: " + strings.Join(evasions, ", ") + "\n")
-	}
-	b.WriteString("\n【上一版综合稿】\n" + truncateUTF8(prevSynth, 5000))
-	return b.String()
+	return renegotiatePromptWithHistory(locale, 1, 1, prevSynth, votes, evasions, nil)
 }
 
 func (s *studioState) deleteThread(id string) error {
@@ -453,19 +450,23 @@ func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole strin
 	}
 	b.WriteString(task + "\n\n")
 	for _, s := range seats {
-		if s.Output == "" {
-			continue
-		}
 		tag := s.Role + " (" + s.Label + ")"
 		if s.Role == selfRole {
 			tag += " [Your Round-1 Proposal]"
 		}
 		b.WriteString("### " + tag + "\n")
-		out := s.Output
-		if len(out) > 2400 {
-			out = truncateUTF8(out, 2400) + "\n…"
+		if err := validateLosslessReviewItem("round-1 proposal "+s.Role, s.Output, maxLosslessReviewItemBytes); err != nil {
+			b.WriteString(err.Error() + "\n\n")
+			continue
 		}
-		b.WriteString(out + "\n\n")
+		b.WriteString(s.Output + "\n\n")
 	}
 	return b.String()
+}
+
+func crossExamPromptChecked(locale, task string, seats []threadSeatTurn, selfRole string) (string, error) {
+	if err := validateConvergenceTurnPayloads(task, seats, nil, "", nil); err != nil {
+		return "", err
+	}
+	return crossExamPrompt(locale, task, seats, selfRole), nil
 }

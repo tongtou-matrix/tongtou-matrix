@@ -1,6 +1,6 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩陣</h1>
 
-![版本 v0.7.2](https://img.shields.io/badge/version-v0.7.2-blue)
+![版本 v0.8.0](https://img.shields.io/badge/version-v0.8.0-blue)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文
 
@@ -52,7 +52,8 @@ tongtou --version && tongtou demo && tongtou web --open
 - **跨供應商審查。** 正式審查包含獨立審視、交叉提問與表決。網頁版在首次表決後最多進行三輪修訂與複審。結論會反映實際接受同一份草稿的審查者，審查未齊時會明確標示。
 - **終端機工作區。** `tongtou trio` 透過 iTerm2 原生窗格或 tmux 啟動所選的已安裝 CLI。預設陣容為 AGY、Grok 和 Codex。三席皆可替換，也可視需要呼叫第四席 Claude。
 - **本機協作與證據。** 透過本機匯流排交換任務和審查意見，使用監控程序觀察工作階段，遮蔽輸入中的敏感資料，並建立和驗證簽署過的證據套件。CLI 與網頁資源隨單一 Go 執行檔發行。
-- **合規簡報橋與專案章程。** 支援面向 8 家官方網頁模型的雙向脫敏簡報橋（零網頁自動化、macOS/Linux 支援零 Token 歸檔與唯讀盲審派發 + 終位元組複核），並支援失敗關閉的純展示 `.tongtou/charter.toml` 自訂。
+- **合規簡報橋與專案章程。** 支援面向 8 家官方網頁模型的雙向脫敏簡報橋（零網頁自動化、macOS/Linux 支援零 Token 歸檔與純對話席位盲審派發 + 終位元組複核），並支援失敗關閉的純展示 `.tongtou/charter.toml` 自訂。
+- **多 Worktree 並行與受控本機測試證據（`v0.8.0`）。** 支援本機兄弟目錄多 Worktree 建立、獨立分頁並行切換與受保護清理；支援明確授權執行白名單本機測試，結果與 `(HEAD, Diff SHA-256)` 強綁定並獨立封印，搭配 Web 底部 `running` 程序列與一鍵關閉全部特權。
 
 ## 預設三席陣容（可替換）
 
@@ -94,7 +95,7 @@ tongtou --version && tongtou demo && tongtou web --open
 <summary><strong>受控自主模式</strong></summary>
 
 - **預設關閉**。終端機監控程序會觀察程序異常終止、確認提示、上下文壓縮與停滯。
-- **手動開啟（`--autonomous` 或工具列中的自主開關）**。偏好按工作目錄儲存。監控程序可以對 Claude 或 Codex 支援的唯讀或本機測試提示進行單次確認。破壞性指令、Git 寫入、信任目錄、登入與付費提示會等待使用者處理。CLI 結束並退回 Shell 後，每席最多自動重新啟動兩次。
+- **受控自主模式（`--autonomous` 或工具列中的自主開關）**。偏好按工作目錄儲存。自 `v0.8.0` 起，螢幕文字**絕不**自動核准任何寫入、指令、測試或連線動作（所有 CLI 確認提示均須手動確認，升級後舊版自動核准偏好將自動降級關閉並顯示一次性遷移提示）。明確啟用僅允許自有空殼程序每席最多重新啟動兩次，並可隨時一鍵關閉全部特權或以 `TONGTOU_DISABLE_PRIVILEGED=1` 立即停用。
 
 </details>
 

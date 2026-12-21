@@ -1,6 +1,6 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix</h1>
 
-![Version v0.7.2](https://img.shields.io/badge/version-v0.7.2-blue)
+![Version v0.8.0](https://img.shields.io/badge/version-v0.8.0-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
@@ -53,6 +53,7 @@ The demo runs four checks without sign-in or network access. In the workbench, c
 - **Terminal workspace.** `tongtou trio` uses native iTerm2 panes or tmux and starts the installed CLIs you select. The default lineup is AGY, Grok, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
 - **Local coordination and evidence.** Send briefs and findings with the local bus, monitor sessions with the watchdog, redact inputs, and create and verify signed evidence packs. The CLI and browser assets ship in one Go binary.
 - **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews on macOS/Linux with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
+- **Multi-worktree concurrency & authorized test evidence (`v0.8.0`).** Create, switch, and safely clean sibling Git worktrees with isolated write locks; run allowlisted local test commands explicitly bound to `(HEAD, diff SHA-256)` with a live Web `running` process bar and one-click global privilege shutdown.
 
 ## Default Seats (Swappable)
 
@@ -96,7 +97,7 @@ Use `tongtou seats` to list CLI and API route presets.
 <summary><strong>Guardrailed Autonomous Mode & Cost Controls</strong></summary>
 
 - **Default Safe Mode (`Auto: Off`):** Watchdog is strictly read-only — observes crashes, user prompts, compacting, and stalls without sending keys.
-- **Opt-In Autonomous Mode (`--autonomous` / toolbar `Auto: On`):** Preference is stored per canonical working directory (never global). Watchdog sends safe read-only/local-test single approvals per CLI (Codex `y+Enter` or Claude `1`). When a prompt hits `rm -rf`, `sudo`, `chmod`, `chown`, `curl | sh`, `git push`, `git reset`, `git clean`, `git rebase`, `git commit`, `git add`, `tmux kill-session`, folder-trust, login, or billing, the watchdog sends zero keys and waits for you. Bare-shell crash restarts are capped at 2 per seat.
+- **Opt-In Bounded Autonomous Mode (`--autonomous` / toolbar `Auto: On`):** Preference is stored per canonical working directory (never global). Since `v0.8.0`, screen text **never** authorizes approvals, writes, test runs, or outbound network actions — all CLI confirmation prompts require manual approval (legacy v1 opt-ins are automatically downgraded off on upgrade with a one-time notice). Opt-in only permits up to 2 bounded restarts of an owned bare shell, and can be halted instantly via the one-click global privilege shutdown (`POST /api/v1/autonomous/kill-all`) or `TONGTOU_DISABLE_PRIVILEGED=1`.
 
 </details>
 

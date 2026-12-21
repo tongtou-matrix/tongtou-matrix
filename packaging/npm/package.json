@@ -1,6 +1,6 @@
 {
   "name": "tongtou-matrix",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI (single zero-dependency Go binary, auto-mirrored to npmmirror.com for Mainland China)",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://tongtoumatrix.com",
@@ -31,12 +31,12 @@
     "arm64"
   ],
   "optionalDependencies": {
-    "tongtou-matrix-darwin-arm64": "0.7.2",
-    "tongtou-matrix-darwin-x64": "0.7.2",
-    "tongtou-matrix-linux-x64": "0.7.2",
-    "tongtou-matrix-linux-arm64": "0.7.2",
-    "tongtou-matrix-win32-x64": "0.7.2",
-    "tongtou-matrix-win32-arm64": "0.7.2"
+    "tongtou-matrix-darwin-arm64": "0.8.0",
+    "tongtou-matrix-darwin-x64": "0.8.0",
+    "tongtou-matrix-linux-x64": "0.8.0",
+    "tongtou-matrix-linux-arm64": "0.8.0",
+    "tongtou-matrix-win32-x64": "0.8.0",
+    "tongtou-matrix-win32-arm64": "0.8.0"
   },
   "preferUnplugged": true
 }

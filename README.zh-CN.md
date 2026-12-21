@@ -1,6 +1,6 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩阵</h1>
 
-![版本 v0.7.2](https://img.shields.io/badge/version-v0.7.2-blue)
+![版本 v0.8.0](https://img.shields.io/badge/version-v0.8.0-blue)
 
 [English](README.md) · 简体中文 · [繁體中文](README.zh-TW.md)
 
@@ -52,7 +52,8 @@ tongtou --version && tongtou demo && tongtou web --open
 - **跨厂商复核。** 正式复核包括独立审查、交叉质询和表决。Web 端初次表决后最多追加三轮修订复核。结论反映实际接受同一稿件的审席，复核不齐时会明确标示。
 - **终端工作区。** `tongtou trio` 通过 iTerm2 原生分屏或 tmux 启动所选的已安装 CLI。默认阵容是 AGY、Grok 和 Codex。三席都可替换，也可按需唤起第四席 Claude。
 - **本地协作与证据。** 通过本地总线交换任务和审查意见，使用看门狗监控会话，对输入脱敏，并生成和验证签名证据包。CLI 和网页资源随 Go 单文件二进制分发。
-- **合规简报桥与项目章程。** 支持面向 8 家官方网页模型的双向脱敏简报桥（零网页自动化、macOS/Linux 支持零 Token 归档与只读盲审派发 + 终字节复核），并支持失败关闭的纯展示 `.tongtou/charter.toml` 定制。
+- **合规简报桥与项目章程。** 支持面向 8 家官方网页模型的双向脱敏简报桥（零网页自动化、macOS/Linux 支持零 Token 归档与纯对话席位盲审派发 + 终字节复核），并支持失败关闭的纯展示 `.tongtou/charter.toml` 定制。
+- **多 Worktree 并行与受控本地测试证据（`v0.8.0`）。** 支持本机兄弟目录多 Worktree 创建、独立标签并行切换与受保护清理；支持显式授权运行白名单本地测试，结果与 `(HEAD, Diff SHA-256)` 强绑定并独立封印，配套 Web 底部 `running` 进程条与一键关闭全部特权。
 
 ## 默认三席阵容（可自由替换）
 
@@ -96,7 +97,7 @@ tongtou --version && tongtou demo && tongtou web --open
 <summary><strong>受控自主模式与省额度纪律</strong></summary>
 
 - **默认安全档（`自主: 关`）**：看门狗严格只读观察，发现崩溃、等待确认、压缩或卡死只记事件告警，绝不代按键。
-- **可选自主档（`--autonomous` / 顶栏 `自主: 开`）**：按规范化工作目录分别记忆偏好（绝非全局生效）。仅对本地只读与单测单次确认框按各 CLI 快捷键放行（Codex `y+Enter` 或 Claude `1`）。屏幕命中 `rm -rf`、`sudo`、`chmod`、`chown`、`curl | sh`、`git push`、`git reset`、`git clean`、`git rebase`、`git commit`、`git add`、`tmux kill-session`、信任陌生目录、登录付费时看门狗 0 发键等人。裸壳崩溃自愈每席最多重启 2 次。
+- **受控自主档（`--autonomous` / 顶栏 `自主: 开`）**：按规范化工作目录分别记忆偏好（绝非全局生效）。自 `v0.8.0` 起，屏幕文本**绝不**自动批准任何写盘、命令、测试或出网动作（所有 CLI 确认提示均需人工确认，升级后旧版自动批准偏好自动降级关闭并给出一次性迁移提示）。显式开启仅允许自有空壳进程最多重启 2 次，且可随时通过 Web 底部/顶栏「一键关闭全部特权」或 `TONGTOU_DISABLE_PRIVILEGED=1` 立即硬停。
 
 </details>
 

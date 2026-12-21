@@ -318,8 +318,12 @@ func TestMidTurnClearEpochOversizedTurnStorageAndHandoffLock(t *testing.T) {
 		ID: "turn-1", RunID: "run-1", Prompt: "inflight",
 		Seats: []threadSeatTurn{{Role: "deputy_a", Route: "sim:offline", Status: "done", Output: "stale-peer"}},
 	}, snap)
-	if th.Turns[len(th.Turns)-1].Seats[0].ClearEpoch != 0 || app.studio.seatClearSeq(tid, "deputy_a") != 1 {
-		t.Fatalf("expected late-archived turn to retain pre-clear ClearEpoch=0 while current seq=1, got %+v", th.Turns[len(th.Turns)-1].Seats)
+	wantPreClearEpoch := snap["deputy_a"]
+	if wantPreClearEpoch != 1 {
+		t.Fatalf("expected closeSliceGovernance to bump deputy_a ClearSeq to 1, got %+v", snap)
+	}
+	if th.Turns[len(th.Turns)-1].Seats[0].ClearEpoch != wantPreClearEpoch || app.studio.seatClearSeq(tid, "deputy_a") != wantPreClearEpoch+1 {
+		t.Fatalf("expected late-archived turn to retain pre-clear ClearEpoch=%d while current seq=%d, got %+v (cur=%d)", wantPreClearEpoch, wantPreClearEpoch+1, th.Turns[len(th.Turns)-1].Seats, app.studio.seatClearSeq(tid, "deputy_a"))
 	}
 	if got := prependLifecycleContext(app.studio.getThread(tid), "deputy_a", "fresh"); strings.Contains(got, "sealed slice summary") {
 		t.Fatalf("expected manual /clear to suppress prior LatestHandoffBrief for deputy_a, got %q", got)

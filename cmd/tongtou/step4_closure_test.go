@@ -77,8 +77,8 @@ func TestStep4ClosureS403DynamicRevokeAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res1.Autonomous || len(sentKeys) != 1 {
-		t.Fatalf("expected autonomous=true & 1 approval before revoke, got auto=%v keys=%v", res1.Autonomous, sentKeys)
+	if !res1.Autonomous || len(sentKeys) != 0 {
+		t.Fatalf("expected autonomous=true & 0 screen-text approval keys before revoke (v0.8.0), got auto=%v keys=%v", res1.Autonomous, sentKeys)
 	}
 
 	// Revoke via real Web POST /api/autonomous handler.
@@ -101,8 +101,8 @@ func TestStep4ClosureS403DynamicRevokeAndLock(t *testing.T) {
 	if res2.Autonomous {
 		t.Fatalf("expected dynamic revoke autonomous=false on next Tick, got true")
 	}
-	if len(sentKeys) != 1 {
-		t.Fatalf("expected 0 new keys after dynamic revoke, got keys=%v", sentKeys)
+	if len(sentKeys) != 0 {
+		t.Fatalf("expected 0 keys after dynamic revoke, got keys=%v", sentKeys)
 	}
 }
 
@@ -241,25 +241,39 @@ func TestStep4ClosureS402AndS401FailClosedAndPersistentDedup(t *testing.T) {
 		t.Fatalf("empty probed worktree must fail-closed, got probe=%s keys=%v", res.Seats[0].Probe, sentKeys)
 	}
 
-	// 2. S4-01: Persistent PID-bound approval dedup across watchdog restart + PID change.
+	// 2. S4-01 + v0.8.0: Screen-text approvals send 0 keys and dedup blocked-audit across watchdog restart + PID change.
 	probedWT = worktree
 	if _, err := wd1.Tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(sentKeys) != 1 {
-		t.Fatalf("expected 1 approval key in wd1, got %v", sentKeys)
+	if len(sentKeys) != 0 {
+		t.Fatalf("expected 0 screen-text approval keys in wd1 (v0.8.0), got %v", sentKeys)
 	}
 	auditRaw, err := os.ReadFile(filepath.Join(stateDir, "watch-audit.jsonl"))
-	if err != nil || !strings.Contains(string(auditRaw), fmt.Sprintf("%s|%%2|%d|", sid, fgPID)) {
-		t.Fatalf("expected PID-bound dedup_key in watch-audit.jsonl, err=%v raw=%s", err, string(auditRaw))
+	if err != nil || !strings.Contains(string(auditRaw), fmt.Sprintf("%s|%%2|%d|", sid, fgPID)) || !strings.Contains(string(auditRaw), `"screen_text_approval_blocked"`) {
+		t.Fatalf("expected PID-bound screen_text_approval_blocked audit in watch-audit.jsonl, err=%v raw=%s", err, string(auditRaw))
+	}
+	auditLinesBefore := len(strings.Split(strings.TrimSpace(string(auditRaw)), "\n"))
+	wdRestartSamePID := makeWD()
+	if _, err := wdRestartSamePID.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	auditRawSame, _ := os.ReadFile(filepath.Join(stateDir, "watch-audit.jsonl"))
+	if len(sentKeys) != 0 || len(strings.Split(strings.TrimSpace(string(auditRawSame)), "\n")) != auditLinesBefore {
+		t.Fatalf("expected 0 keys and 0 duplicate blocked-audits on watchdog restart with same PID, got keys=%v", sentKeys)
 	}
 	fgPID = 5353
 	wd2 := makeWD()
 	if _, err := wd2.Tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(sentKeys) != 1 {
-		t.Fatalf("expected 0 duplicate approval keys after watchdog restart/PID change, got %v", sentKeys)
+	if _, err := wd2.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	auditRaw2, _ := os.ReadFile(filepath.Join(stateDir, "watch-audit.jsonl"))
+	auditLinesAfter := len(strings.Split(strings.TrimSpace(string(auditRaw2)), "\n"))
+	if len(sentKeys) != 0 || auditLinesAfter != auditLinesBefore+1 {
+		t.Fatalf("expected 0 keys and 1 new PID-bound blocked-audit for new PID %d, got keys=%v lines=%d->%d", fgPID, sentKeys, auditLinesBefore, auditLinesAfter)
 	}
 
 	// 3. S4-02: Corrupt restart counter file -> fail-closed (0 keys + alert).

@@ -152,6 +152,7 @@ function reviewStatus(receipt) {
   const grade = {
     no_eligible_seats: ['无可用席位', 'No eligible seats'],
     single_reviewer: ['单席审阅', 'Single reviewer'],
+    assisted_review: ['多席辅助', 'Assisted Multi-Seat'],
     same_vendor_warning: ['同厂商警告', 'Same vendor warning'],
     cross_vendor_blind: ['跨厂商盲审', 'Cross-vendor blind review']
   }[receipt.review_grade];

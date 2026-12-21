@@ -183,6 +183,8 @@ func (a *webApp) handler() http.Handler {
 	a.registerWorktrees(mux)
 	a.registerAutonomous(mux)
 	a.registerRunner(mux)
+	mux.HandleFunc("POST /api/v1/studio/pr-reply/draft", a.servePRReplyDraft)
+	mux.HandleFunc("POST /api/studio/pr-reply/draft", a.servePRReplyDraft)
 	a.registerEvidence(mux)
 	a.registerHistory(mux)
 	a.registerBriefBridge(mux)
@@ -307,7 +309,7 @@ func staticWorkbench() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg", "/hero-light.jpg", "/hero-morandi.jpg":
-		case "/process_bar.js", "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/worktrees.js", "/palette.js", "/brief_bridge.js":
+		case "/process_bar.js", "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/pr_reply.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/worktrees.js", "/palette.js", "/brief_bridge.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)

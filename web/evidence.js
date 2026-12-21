@@ -1,4 +1,5 @@
 import { action, api, el, icon, notify, receipt } from './api.js';
+import { prReplyCard } from './pr_reply.js';
 
 function verifyBadge(report) {
   const ok = report.status === 'LOCAL_PASS';
@@ -96,6 +97,7 @@ export function renderSealDrawer(container, ctx) {
       el('div', 'row wrap', sealBtn, verifyBtn, tamperBtn),
       sealInput, verifyInput),
     resultBox,
+    prReplyCard(ctx),
     el('div', 'drawer-section',
       el('h3', '', ['本机已封存列表', 'Saved Local Seals']),
       packsList)

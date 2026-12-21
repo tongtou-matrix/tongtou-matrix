@@ -1,6 +1,6 @@
 {
   "name": "tongtou-matrix-linux-arm64",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Tongtou Matrix native CLI for Linux ARM64",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://tongtoumatrix.com",

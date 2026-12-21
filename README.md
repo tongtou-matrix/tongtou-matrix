@@ -1,10 +1,20 @@
 <h1 align="center"><img src="web/logo.jpg" alt="Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix</h1>
 
-![Version v0.8.0](https://img.shields.io/badge/version-v0.8.0-blue)
+![Version v0.9.0](https://img.shields.io/badge/version-v0.9.0-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-Tongtou Matrix is a local three-pane workbench for coordinating AI tools from different providers. Use it to assign work, collect independent reviews, and seal and verify evidence with the `tongtou` CLI.
+Tongtou Matrix is a lightweight three-pane workbench. The CLI and web interface ship as one pure Go executable. The web server listens only on loopback, and the workbench sends no telemetry.
+
+For your project, reviewers from different providers first assess the plan independently and resolve disagreements. Once you approve workspace access, a local CLI can write complete, buildable source files directly in your working tree. Local test results identify the exact Git commit and diff you tested, so you can verify the delivery without stitching together patches or following a manual checklist. This helps cut rework.
+
+## What's new in v0.9.0
+
+- **Peer messaging and delegated writes.** Web and terminal seats can contact one another directly with `tongtou peer --to <role>`. In a Web session, a local CLI holding the workspace write lock can use `--delegate-write` to lend it to one named local CLI. The caller pauses until the write returns. Formal review (`--converge`) excludes delegated writes.
+- **Lead model hot-swap.** Switch the left pane to any supported model between turns without starting a new thread. A cross-provider switch carries over a handoff summary with a digest. Chat-only models can plan and synthesize, while local CLIs handle file changes.
+- **Custom streaming gateways.** Connect OpenAI- or Anthropic-compatible endpoints. SSRF protections check the destination on each connection, pin the validated IP and block redirects. Unverified relays do not count as independent providers.
+- **Local PR review replies.** In the seal drawer, preview and copy a redacted Markdown draft with seat votes, the synthesis digest (`sha256_16`), source grade and local test evidence. Incomplete votes and stale or missing tests are flagged separately. Only a passing run on an unchanged tree matching the current `HEAD` and diff SHA-256 qualifies. Review and post it yourself. Drafting makes no network requests and cannot post or merge.
+- **Windows preview.** Brief Bridge storage now uses native Windows `LockFileEx` in the source. Windows binaries remain cross-compiled previews. Use macOS or Linux for the full workbench with persistent `state_dir` support.
 
 ## Quick Start
 

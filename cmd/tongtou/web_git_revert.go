@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -63,17 +62,11 @@ func revertSingleGitFile(ctx context.Context, workDir, stateDir, rawRel string) 
 	}
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	gitEnv := append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
-
-	stCmd := exec.CommandContext(tctx, "git", "--literal-pathspecs", "status", "--porcelain=v1", "--", cleanRel)
-	stCmd.Dir = workDir
-	stCmd.Env = gitEnv
-	var stOut bytes.Buffer
-	stCmd.Stdout = &stOut
-	if err := stCmd.Run(); err != nil {
+	stOut, err := worktreeGit(tctx, workDir, "status", "--porcelain=v1", "--", cleanRel)
+	if err != nil {
 		return "", errors.New("workspace is not an active Git repository")
 	}
-	trimmedOut := strings.TrimRight(stOut.String(), "\r\n")
+	trimmedOut := strings.TrimRight(stOut, "\r\n")
 	if strings.TrimSpace(trimmedOut) == "" {
 		return "", errors.New("file has no uncommitted changes")
 	}
@@ -96,18 +89,12 @@ func revertSingleGitFile(ctx context.Context, workDir, stateDir, rawRel string) 
 		return cleanRel, nil
 	}
 	if strings.HasPrefix(code, "A") {
-		rmCmd := exec.CommandContext(tctx, "git", "--literal-pathspecs", "rm", "-f", "--", cleanRel)
-		rmCmd.Dir = workDir
-		rmCmd.Env = gitEnv
-		if err := rmCmd.Run(); err != nil {
+		if _, err := worktreeGit(tctx, workDir, "rm", "-f", "--", cleanRel); err != nil {
 			return "", errors.New("failed to unstage newly added file")
 		}
 		return cleanRel, nil
 	}
-	coCmd := exec.CommandContext(tctx, "git", "--literal-pathspecs", "checkout", "HEAD", "--", cleanRel)
-	coCmd.Dir = workDir
-	coCmd.Env = gitEnv
-	if err := coCmd.Run(); err != nil {
+	if _, err := worktreeGit(tctx, workDir, "checkout", "HEAD", "--", cleanRel); err != nil {
 		return "", errors.New("git checkout HEAD restore failed")
 	}
 	return cleanRel, nil
@@ -121,10 +108,6 @@ func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if a.studio.hasActiveRun("") {
-		http.Error(w, "任务正在运行中，为防止并发写入冲突请先等待当前回合完成或点击停止后再撤销文件修改 / Active run in progress; stop seats before reverting files", http.StatusConflict)
-		return
-	}
 	var workDir string
 	if strings.TrimSpace(in.Worktree) != "" {
 		dir, verr := a.studio.validateWorkspacePath(in.Worktree)
@@ -136,6 +119,16 @@ func (a *webApp) serveWorkspaceRevert(w http.ResponseWriter, r *http.Request) {
 	} else {
 		workDir = a.studio.resolveSafeWorktree("")
 	}
+	if workDir == "" {
+		http.Error(w, "no workspace directory bound", http.StatusBadRequest)
+		return
+	}
+	owner := "file-revert-" + rand.Text()
+	if !a.studio.tryAcquireWorktreeWrite(workDir, owner) {
+		http.Error(w, "当前工作区有写入任务 / Worktree already has an active writer", http.StatusConflict)
+		return
+	}
+	defer a.studio.releaseWorktreeWrite(workDir, owner)
 	cleanRel, err := revertSingleGitFile(r.Context(), workDir, a.state.dir, in.Path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

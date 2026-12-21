@@ -4,6 +4,7 @@ import { renderSealDrawer } from './evidence.js';
 import { renderMCPDrawer } from './history.js';
 import { renderBriefBridgeDrawer } from './brief_bridge.js';
 import { renderGuideDrawer } from './palette.js';
+import { renderWorktrees } from './worktrees.js';
 
 function renderDiffView(diffText, hunkOnly = false) {
   if (!diffText || !diffText.trim()) {
@@ -388,6 +389,8 @@ export function renderWorkspaceDrawer(container, ctx, expandedFile = '') {
   }
 
   container.replaceChildren(
+    ...(!lockedPath && ws.path && ws.is_git
+      ? [renderWorktrees(ctx, () => renderWorkspaceDrawer(container, ctx))] : []),
     el('div', 'drawer-card stack-sm',
       el('strong', '', ['本窗专属标题（多窗并行独立命名）', 'This Window’s Custom Title (Per-Tab Isolated)']),
       el('div', 'key-form', titleInput, saveTitleBtn)),

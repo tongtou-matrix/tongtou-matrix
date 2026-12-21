@@ -1505,6 +1505,25 @@ html, body {
 }
 .badge-pill.good { background: var(--good-bg); color: var(--good); }
 
+.worktrees { flex-shrink: 0; }
+.worktree-list {
+  max-height: min(36vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.worktree-row { padding: 9px 8px; border-radius: var(--radius-sm); }
+.worktree-row + .worktree-row { border-top: 1px solid var(--border); }
+.worktree-row.is-current { background: var(--bg-active); }
+.worktree-path { min-width: 0; flex: 1 1 132px; color: var(--text-soft); font-size: 12px; }
+.worktree-path code { font: 11px var(--font-mono); }
+.worktree-dot { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.worktree-dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.worktree-dot.busy::before { background: var(--accent-bright); }
+.worktree-create .input-sm { min-width: 0; }
+.worktree-create button { height: 30px; }
+.worktree-notice { color: var(--text-soft); }
+.worktrees button:disabled, .worktrees input:disabled { opacity: .5; cursor: not-allowed; }
+
 .key-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .input-sm, .select-sm {
   height: 30px;

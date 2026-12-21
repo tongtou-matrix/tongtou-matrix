@@ -219,6 +219,9 @@ func (a *webApp) serveKillAll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
+	if a.runner != nil {
+		a.runner.KillAll("kill_all_privileged")
+	}
 	if err != nil {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "save_failed"})
 		return

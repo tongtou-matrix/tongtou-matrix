@@ -2256,3 +2256,82 @@ html, body {
 .pane-activity-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-activity-elapsed { flex-shrink: 0; opacity: 0.78; }
 @keyframes activityPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* Managed processes occupy their own row below the pane inputs. */
+.process-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 34px;
+  gap: 6px;
+  padding: 0 10px;
+  color: var(--text-soft);
+  background: var(--bg-rail);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.process-bar > .pill-btn { flex: none; white-space: nowrap; }
+.proc-live, .proc-idle { flex: 1; min-width: 0; }
+.proc-live {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.proc-pill, .test-ev-badge { font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
+.test-ev-badge { display: block; }
+.proc-pill {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.proc-time { color: var(--good); }
+.proc-pill::before, .process-bar > .proc-stop::before {
+  content: "";
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good);
+}
+.process-bar > .proc-stop::before { background: var(--bad); }
+.process-bar .proc-stop { color: color-mix(in srgb, var(--bad) 85%, var(--text)); }
+.process-bar .proc-stop:hover { background: var(--bad-bg); }
+body:has(.process-bar:not([hidden])) #toast { bottom: 42px; pointer-events: none; }
+.proc-panel {
+  position: absolute;
+  z-index: 36;
+  bottom: calc(100% + 6px);
+  right: 8px;
+  width: min(430px, 100vw - 16px);
+  max-height: calc(100dvh - 54px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.proc-panel > * { flex-shrink: 0; }
+.proc-panel .select-sm { min-width: 0; flex: 1; }
+.proc-panel input { accent-color: var(--accent); margin: 0; }
+.proc-panel code, .proc-status { color: var(--text-soft); }
+.test-ev-card code { font: 11px/1.5 var(--font-mono); }
+.test-ev-card pre { max-height: 22vh; overflow: auto; }
+.process-bar :disabled { cursor: not-allowed; opacity: .55; }
+@container (max-width: 550px) {
+  .process-bar > .pill-btn { padding: 0 3px; font-size: 11px; }
+  .process-bar > .pill-btn .icon, .proc-pill::before { display: none; }
+  .proc-pill { gap: 3px; }
+}
+@container (max-width: 420px) {
+  .proc-time { display: none; }
+  .proc-pill { min-width: 70px; }
+}

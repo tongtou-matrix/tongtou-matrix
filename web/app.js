@@ -1,6 +1,7 @@
 import { api, el, icon, isExplicitNewTab, localize, notify, setLanguage, t } from './api.js';
 import { createDrawerController } from './drawers.js';
 import { createCommandPalette } from './palette.js';
+import { initProcessBar } from './process_bar.js';
 import { createWorkbench } from './workbench.js';
 import { heroSrcForTheme } from './welcome.js';
 
@@ -104,7 +105,7 @@ async function start() {
       : { path: '', is_git: false, files: [] }),
     api('/threads').catch(() => ({ threads: [] })),
     api('/history').catch(() => ({ packs: [], audit: { count: 0, valid: true } })),
-    api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.7.2' }))
+    api('/snapshot').catch(() => ({ locale: 'zh-CN', version: '0.8.0' }))
   ]);
 
   let activeThreadId = '';
@@ -140,6 +141,7 @@ async function start() {
     isCurrentWsSeq: s => s === wsReqSeq,
     getActiveThreadId: () => wb?.getCurrentThreadId?.() || activeThreadId,
     getLockedWorktree: () => wb?.getLockedWorktree?.() || '',
+    isWorkspaceSwitching: () => wb?.isWorkspaceSwitching?.(),
     markWorkspaceUnavailable: badPath => wb?.markWorkspaceUnavailable?.(badPath),
     invalidateNav: () => {
       navSeq++;
@@ -162,8 +164,8 @@ async function start() {
         if (next?.path) sessionStorage.setItem(TAB_WORKTREE_KEY, next.path);
         else sessionStorage.removeItem(TAB_WORKTREE_KEY);
       } catch {}
-      window.dispatchEvent(new CustomEvent('tongtou:worktree-changed', { detail: { worktree: next?.path || '' } }));
       wb?.onWorkspaceChanged?.(prevPath, next?.path || '', Boolean(opts.explicitRebind));
+      window.dispatchEvent(new CustomEvent('tongtou:worktree-changed', { detail: { worktree: next?.path || '' } }));
       wb?.syncProjectTitle?.();
     },
     refreshHistory: async () => {
@@ -210,7 +212,7 @@ async function start() {
   find('open-guide').onclick = () => ctx.drawer.open('guide');
   updateRailBadges();
 
-  find('version').textContent = snapResp.version || '0.7.2';
+  find('version').textContent = snapResp.version || '0.8.0';
 
   wb = createWorkbench(ctx);
   if (ctx.workspace?.unavailable) {
@@ -295,6 +297,7 @@ async function start() {
   const browserLocale = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
   setLanguage(savedLocale || snapResp.locale || browserLocale);
   wb.refreshModels();
+  initProcessBar(ctx);
 
   if (!isExplicitNewTab && initialThreads.length > 0) {
     let savedId = null;

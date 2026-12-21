@@ -52,8 +52,52 @@ async function exercise(page) {
     }, { meta: info => { run = info.run_id; }, done: frame => { done = frame; } });
     if (!run || !done) throw Error('stream');
     const stop = await api('/stream/stop', { run_id: run, role: 'lead' });
-    if (!stop.ok || stop.stopped) throw Error('completed stream stop');
+    if (!stop.ok || stop.stopped || !stop.reap_confirmed || stop.progress_state !== 'cancelled') throw Error('completed stream stop');
   });
+}
+
+async function processBar(page) {
+  const input = page.locator('.pane-direct-input:visible').nth(2);
+  await input.fill('Synthetic progress check');
+  await input.press('Enter');
+  const states = [];
+  const initial = page.locator('.proc-pill[data-state="active_progress"]').filter({ hasText: 'deputy_b' });
+  await initial.waitFor({ state: 'visible' });
+  const id = await initial.getAttribute('data-id');
+  assert.match(id, /^[A-Za-z0-9_-]+$/);
+  const selector = '.proc-pill[data-id="' + id + '"]';
+  for (const state of ['active_progress', 'heartbeat_only', 'stalled_unknown', 'cancelling', 'cancelled']) {
+    phase = state;
+    const pill = page.locator(selector + '[data-state="' + state + '"]');
+    await pill.waitFor({ state: 'visible', timeout: 25000 });
+    assert.equal(await pill.getAttribute('data-id'), id, 'execution changed');
+    assert.ok(await pill.locator('.proc-state').innerText(), 'missing state label');
+    await page.waitForFunction(sel => {
+      const clock = document.querySelector(sel + ' .proc-time');
+      return clock && getComputedStyle(clock).fontVariantNumeric.includes('tabular-nums');
+    }, selector, { timeout: 2000 });
+    states.push(state);
+    if (state === 'stalled_unknown') {
+      const accepted = page.waitForResponse(r => r.url().endsWith('/stream/stop'));
+      await pill.locator('.proc-stop').click();
+      const reply = await accepted;
+      assert.equal(reply.status(), 202);
+      const body = await reply.json();
+      assert.equal(body.progress_state, 'cancelling');
+      assert.equal(body.reap_confirmed, false);
+    }
+  }
+  const result = await page.evaluate(async id => {
+    const { api } = await import('/api.js');
+    const p = (await api('/processes')).processes.find(item => item.id === id);
+    if (!p?.reap_confirmed || p.progress_state !== 'cancelled' || !p.last_progress_at) return false;
+    const ack = await api('/stream/stop', { run_id: p.run_id, role: p.role, exec_id: p.exec_id });
+    return ack.reap_confirmed && ack.progress_state === 'cancelled';
+  }, id);
+  assert.ok(result);
+  await inspect(page);
+  await page.screenshot({ path: path.join(output, theme + '-cancelled.png') });
+  console.log(JSON.stringify({ theme, states, reapConfirmed: true, cookieEmpty: true, hashEmpty: true }));
 }
 
 function watch(ctx) {
@@ -136,6 +180,7 @@ async function run() {
     await parallel.close();
     phase = 'authenticated operations';
     await exercise(child);
+    await processBar(child);
     phase = 'logout';
     await child.click('#logout');
     for (const tab of [page, child]) {

@@ -236,42 +236,48 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	runCtx, touchActivity, idleTimedOut, cancel := newActivityIdleContext(ctx, idleDur)
 	defer cancel()
 	startUnix := time.Now().Unix() - 2
-	cmd := exec.CommandContext(runCtx, binPath, args...)
-	configureSubprocessGroup(cmd)
+	cmd := exec.Command(binPath, args...)
 	if spec.WorkDir != "" {
 		cmd.Dir = spec.WorkDir
 	}
 	cmd.Env = execEnv
-	cmd.Stdin = strings.NewReader("")
+	progress := tracker(runCtx)
 	emittedText := false
 	emittedAny := false
 	emittedThought := false
 	wrapEmit := func(chunk string, reasoning bool) {
-		if chunk == "" {
+		if chunk == "" || runCtx.Err() != nil {
 			return
 		}
 		touchActivity()
 		emittedAny = true
 		if !reasoning && strings.TrimSpace(chunk) != "" {
+			if jsonMode {
+				progress.text(time.Now(), chunk)
+			}
 			emittedText = true
 		}
 		emit(chunk, reasoning)
 	}
-	stderrText, readErr, waitErr := drainCommandPipesConcurrentlyWithTouch(cmd, touchActivity, func(stdout io.Reader) error {
+	stderrText, readErr, waitErr := drainOwned(runCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
 		if jsonMode {
 			return readBoundedNDJSONLines(stdout, func(line string) {
 				if line[0] != '{' {
 					return
 				}
+				progress.toolFrame(line)
 				parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
 			}, func() {
 				wrapEmit("○ [Skipped oversized CLI JSON frame >4 MiB]\n", true)
 			})
 		}
+		lines := progressLines{p: progress}
+		defer func() { lines.flush(time.Now()) }()
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := stdout.Read(buf)
 			if n > 0 {
+				lines.Write(buf[:n])
 				wrapEmit(stripANSI(string(buf[:n])), false)
 			}
 			if rerr != nil {
@@ -281,16 +287,19 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 				return nil
 			}
 		}
-	}, 8192, spec.rootBridge)
-	if spec.rootBridge != nil {
-		spec.rootBridge.setRootPID(0)
-	}
-	if spec.writeLease != nil && cmd.Process != nil && !meshGroupExited(cmd.Process.Pid) {
-		b := spec.writeLease
-		b.mu.Lock()
-		b.writePoisoned = true
-		b.mu.Unlock()
-		return errors.New("delegated process group exit unconfirmed")
+	})
+	if errors.Is(waitErr, errGroupUnconfirmed) {
+		if e := currentExecution(ctx); e != nil {
+			e.hub.mu.Lock()
+			e.failed = true
+			e.hub.mu.Unlock()
+		}
+		if b := spec.writeLease; b != nil {
+			b.mu.Lock()
+			b.writePoisoned = true
+			b.mu.Unlock()
+		}
+		return errGroupUnconfirmed
 	}
 	if waitErr != nil || readErr != nil {
 		if ctx.Err() != nil {

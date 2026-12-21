@@ -282,6 +282,9 @@ func (s *sseWriter) send(event string, payload any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	controller := http.NewResponseController(s.w)
+	_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	defer controller.SetWriteDeadline(time.Time{})
 	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, b)
 	s.flush.Flush()
 }

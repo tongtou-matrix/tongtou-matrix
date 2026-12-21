@@ -2,7 +2,7 @@ import { action, api, el, localize, notify } from './api.js';
 
 function binding(ctx) {
   const worktree = ctx.workspace?.path_id;
-  if (!worktree || ctx.workspace.unavailable || ctx.getLockedWorktree() || ctx.isWorkspaceSwitching()) return '';
+  if (!worktree || ctx.isThreadPending() || ctx.workspace.unavailable || ctx.getLockedWorktree() || ctx.isWorkspaceSwitching()) return '';
   const query = new URLSearchParams({ worktree });
   const thread = ctx.getActiveThreadId();
   if (thread) query.set('thread_id', thread);
@@ -51,26 +51,87 @@ function evidenceCard(ev) {
   return card;
 }
 
-function runningPill(proc, here, refresh) {
-  const start = new Date(proc.started_at);
-  const label = (here ? '' : proc.worktree.split(/[\\/]/).pop() + ' · ') +
-    '[' + start.toTimeString().slice(0, 8) + '] ' + proc.command_summary;
+const labels = {
+  active_progress: ['有进展', 'Progress'],
+  heartbeat_only: ['仅心跳', 'Heartbeat only'],
+  stalled_unknown: ['等待信号', 'No signal'],
+  cancelling: ['取消中', 'Cancelling'],
+  cancelled: ['已取消', 'Cancelled']
+};
+
+function publish(proc) {
+  window.dispatchEvent(new CustomEvent('tongtou:process', { detail: proc }));
+}
+
+export async function cancelProcess(proc) {
+  const request = proc.exec_id
+    ? api('/stream/stop', { run_id: proc.run_id, role: proc.role, exec_id: proc.exec_id })
+    : api('/processes/kill', { id: proc.id });
+  try {
+    const result = await request;
+    publish({ ...proc, ...result });
+  } finally {
+    window.dispatchEvent(new Event('tongtou:process-refresh'));
+  }
+}
+
+function runningPill(initial) {
+  const label = el('span', 'truncate', initial.command_summary);
+  const status = el('span', 'proc-state');
+  status.setAttribute('role', 'status');
   const clock = el('span', 'proc-time');
-  const kill = action('Kill', async () => {
-    try {
-      await api('/processes/kill', { id: proc.id });
-    } finally {
-      refresh();
+  const kill = el('button', 'pill-btn proc-stop', ['取消', 'Cancel']);
+  kill.type = 'button';
+  localize(kill, 'aria-label', ['取消 ', 'Cancel '].map(s => s + initial.command_summary));
+  const pill = el('div', 'proc-pill', label, status, clock, kill);
+  pill.dataset.id = initial.id;
+  let current, requested = false, uncertain = false, received = 0;
+
+  function tick() {
+    const age = current.progress_age_ms;
+    clock.textContent = age == null ? '—' : Math.floor((age + (current.reap_confirmed ? 0 : performance.now() - received)) / 1000) + 's';
+  }
+
+  function draw() {
+    const state = current.progress_state;
+    pill.dataset.state = state;
+    const unconfirmed = uncertain || current.cleanup_state === 'cleanup_unconfirmed';
+    const remote = current.kind === 'http' && state === 'cancelled';
+    localize(status, '', unconfirmed ? ['取消未确认', 'Stop unconfirmed']
+      : remote ? ['本地已取消 · 远端未知', 'Cancelled locally · Remote unknown'] : labels[state]);
+    kill.hidden = state === 'cancelled' || (state === 'cancelling' && !uncertain);
+    kill.disabled = requested && !uncertain;
+    localize(clock, 'title', ['距上次有效进展', 'Since last progress']);
+    tick();
+  }
+
+  function update(proc) {
+    if (!labels[proc.progress_state] || current?.reap_confirmed || proc.revision < current?.revision) return;
+    if (proc.progress_state === 'cancelled' && !proc.reap_confirmed) return;
+    if (requested && !uncertain && !['cancelling', 'cancelled'].includes(proc.progress_state)) return;
+    received = performance.now();
+    current = proc;
+    requested = proc.progress_state === 'cancelling';
+    uncertain = false;
+    draw();
+  }
+
+  function lost() {
+    if (requested && !current.reap_confirmed) {
+      uncertain = true;
+      draw();
     }
-  }, 'pill-btn proc-stop');
-  kill.setAttribute('aria-label', 'Kill ' + proc.command_summary + ' · ' + proc.worktree);
-  const pill = el('div', 'proc-pill', el('span', 'truncate', label), clock, kill);
-  pill.title = proc.worktree + ' · ' + proc.command_summary;
-  const tick = () => {
-    const seconds = Math.max(0, Math.floor((Date.now() - start.getTime()) / 1000));
-    clock.textContent = 'running (' + seconds + 's)';
+  }
+
+  kill.onclick = async () => {
+    if (kill.disabled || current.reap_confirmed) return;
+    update({ ...current, progress_state: 'cancelling' });
+    publish(current);
+    try { await cancelProcess(current); }
+    catch { lost(); }
   };
-  return { pill, tick };
+  update(initial);
+  return { pill, update, tick, lost };
 }
 
 class ProcessBar {
@@ -83,7 +144,7 @@ class ProcessBar {
   run = el('button', 'btn-primary btn-sm', ['运行', 'Run']);
   status = el('span', 'proc-status');
   results = el('div', 'stack-sm');
-  pills = [];
+  pills = new Map();
   disabled = true;
   unavailable = true;
   busy = false;
@@ -113,6 +174,13 @@ class ProcessBar {
   }
 
   mount() {
+    window.addEventListener('tongtou:process-refresh', () => this.refresh());
+    window.addEventListener('tongtou:process', ({ detail }) => {
+      if (!detail.id) return;
+      const item = this.pills.get(detail.id);
+      item?.update(detail);
+    });
+    setInterval(() => this.pills.forEach(p => p.tick()), 1000);
     this.run.onclick = () => this.submit();
     this.confirm.onchange = () => this.syncControls();
     this.preset.onchange = () => {
@@ -196,18 +264,29 @@ class ProcessBar {
   }
 
   renderProcesses(processes) {
-    const active = processes.filter(p => p.state === 'running');
-    const here = p => p.worktree === this.ctx.workspace?.path_id;
-    this.busy = processes.some(p => here(p) && (p.state === 'running' || p.evidence_pending));
-    const key = active.map(p => p.id).sort().join(',');
-    if (this.lastRunning !== key) {
-      active.sort((a, b) => Number(here(b)) - Number(here(a)));
-      this.pills = active.map(p => runningPill(p, here(p), () => this.refresh()));
-      this.live.replaceChildren(...this.pills.map(p => p.pill));
-      this.lastRunning = key;
+    const here = p => p.kind === 'test_evidence' && p.worktree === this.ctx.workspace?.path_id;
+    this.busy = processes.some(p => here(p) && (p.state === 'running' || p.evidence_pending || p.cleanup_state));
+    const shown = new Set();
+    for (const proc of processes) {
+      if (proc.exec_id && (proc.progress_state === 'cancelled' || proc.progress_state === 'cancelling')) publish(proc);
+      if (!labels[proc.progress_state]) continue;
+      if (proc.reap_confirmed && Date.now() - Date.parse(proc.ended_at) > 10000) continue;
+      shown.add(proc.id);
+      const existing = this.pills.get(proc.id);
+      if (existing) existing.update(proc);
+      else {
+        const item = runningPill(proc);
+        this.pills.set(proc.id, item);
+        this.live.append(item.pill);
+      }
     }
-    this.pills.forEach(p => p.tick());
-    this.live.hidden = !active.length;
+    for (const [id, item] of this.pills) {
+      if (!shown.has(id)) {
+        item.pill.remove();
+        this.pills.delete(id);
+      }
+    }
+    this.live.hidden = !this.pills.size;
     this.idle.hidden = !this.live.hidden;
     return processes.filter(here);
   }
@@ -233,7 +312,7 @@ class ProcessBar {
 
   rebind(next, keepOpen = false) {
     this.scope = next;
-    this.latest = this.lastResult = this.lastRunning = undefined;
+    this.latest = this.lastResult = undefined;
     this.unavailable = true;
     if (!keepOpen) this.show(false);
     this.results.replaceChildren();
@@ -275,11 +354,12 @@ class ProcessBar {
     } catch {
       if (signal.aborted) return;
       this.unavailable = true;
+      this.pills.forEach(p => p.lost());
       this.idle.replaceChildren(el('span', '', ['测试状态不可用', 'Test status unavailable']));
     } finally {
       if (!signal.aborted) {
         this.syncControls();
-        const delay = this.scope !== binding(this.ctx) ? 0 : this.pills.length ? 1000 : 4000;
+        const delay = this.scope !== binding(this.ctx) ? 0 : 1000;
         this.timer = setTimeout(() => this.refresh(), delay);
       }
     }

@@ -161,6 +161,7 @@ func (a *webApp) runAnthropic(ctx context.Context, g customGateway, key string, 
 		return err
 	}
 	defer resp.Body.Close()
+	observeResponse(ctx, resp)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("Anthropic gateway HTTP %d", resp.StatusCode)
 	}

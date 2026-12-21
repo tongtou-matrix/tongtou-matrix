@@ -25,7 +25,7 @@ const maxPeerCallsPerTurn = 4
 type peerBridgeSession struct {
 	configuredRoles                                    []string
 	callerOwnsWriteLock, writeDelegated, writePoisoned bool
-	rootPID                                            int
+	rootGroup                                          *ownedGroup
 	peerDispatches, consecutiveBusy                    int
 	quorum                                             *convergenceQuorum
 	app                                                *webApp
@@ -316,8 +316,11 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			defer a.studio.releaseSeatRun(sess.threadID, seat.Role, execID)
 
 			peerCtx, cancelPeer := context.WithTimeout(baseCtx, peerDispatchTimeout)
-			stopForward := context.AfterFunc(reqCtx, cancelPeer)
-			a.studio.registerSeatCancel(execID, seat.Role, cancelPeer)
+			peerCtx, disconnect := context.WithCancelCause(peerCtx)
+			defer disconnect(nil)
+			stopForward := context.AfterFunc(reqCtx, func() { disconnect(context.DeadlineExceeded) })
+			peerCtx, closeControl := a.beginSeat(peerCtx, sess.runID, execID, seat.Role, seat.Route)
+			defer closeControl()
 			cancelCleared := false
 			defer func() {
 				stopForward()
@@ -363,9 +366,9 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				sess.sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "peer", "exec_id": execID})
 			})
 			cancelCleared = true
-			userStoppedSeat := !a.studio.clearSeatCancel(execID, seat.Role)
+			userStoppedSeat := !a.endSeat(peerCtx, err)
 			parentUserStopped := errors.Is(baseCtx.Err(), context.Canceled)
-			timedOut := errors.Is(err, context.DeadlineExceeded) ||
+			timedOut := errors.Is(context.Cause(peerCtx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
 				errors.Is(peerCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(reqCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(baseCtx.Err(), context.DeadlineExceeded)

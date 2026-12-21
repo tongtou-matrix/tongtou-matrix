@@ -224,7 +224,26 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 	return b.String()
 }
 
-func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {
+func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit deltaFunc) (err error) {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if currentExecution(ctx) == nil {
+		var stop context.CancelFunc
+		ctx, stop = a.directSeat(ctx, spec)
+		defer stop()
+		defer func() {
+			if !a.endSeat(ctx, err) {
+				err = context.Canceled
+			}
+		}()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if a.execSeatHook != nil || !strings.HasPrefix(spec.Route, "cli:") {
+		emit = progressEmit(ctx, emit)
+	}
 	if spec.PeerChild {
 		spec.PeerTool = nil
 		spec.ExtraEnv = nil
@@ -267,7 +286,15 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		if strength := streamEffort(spec.Route, spec.Model, spec.Effort); strength.EffectiveEffort != "" {
 			spec.Effort = strength.EffectiveEffort
 		}
-		return runStreamCLI(ctx, cliBin, spec, emit)
+		err = runStreamCLI(ctx, cliBin, spec, emit)
+		if errors.Is(err, errGroupUnconfirmed) && spec.Permission == "workspace" && spec.WorkDir != "" {
+			s := a.studio
+			key := normalizeWorktreeLockKey(spec.WorkDir)
+			s.runMu.Lock()
+			s.busyWorktrees[key] = "cleanup_unconfirmed"
+			s.runMu.Unlock()
+		}
+		return err
 	case strings.HasPrefix(spec.Route, "custom:"):
 		return a.runStreamHTTP(ctx, spec.Route, spec, emit)
 	case strings.HasPrefix(spec.Route, "sub:"), strings.HasPrefix(spec.Route, "api:"), strings.HasPrefix(spec.Route, "local:"):

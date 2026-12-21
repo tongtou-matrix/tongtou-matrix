@@ -194,8 +194,7 @@ func (a *webApp) runBoundedRenegotiation(
 			break
 		}
 		execID := fmt.Sprintf("%s:verdict-r%d:%s", instID, round, chair.Role)
-		rCtx, cancelR := context.WithCancel(ctx)
-		a.studio.registerSeatCancel(execID, chair.Role, cancelR)
+		rCtx, cancelR := a.beginSeat(ctx, runID, execID, chair.Role, chair.Route)
 		sse.send("phase", map[string]any{
 			"phase":       "verdict",
 			"step":        3,
@@ -230,7 +229,7 @@ func (a *webApp) runBoundedRenegotiation(
 			}
 			sse.send("delta", map[string]any{"role": chair.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "verdict", "exec_id": execID})
 		})
-		rStopped := !a.studio.clearSeatCancel(execID, chair.Role) || rCtx.Err() != nil || ctx.Err() != nil
+		rStopped := !a.endSeat(rCtx, rErr) || rCtx.Err() != nil || ctx.Err() != nil
 		cancelR()
 
 		if rStopped || rErr != nil || strings.TrimSpace(revBuf.String()) == "" {

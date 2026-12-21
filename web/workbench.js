@@ -629,6 +629,7 @@ export function createWorkbench(ctx) {
     markWorkspaceUnavailable,
     getLockedWorktree,
     isWorkspaceSwitching: () => Boolean(state.workspaceSwitching),
+    isThreadPending: () => Boolean(state.currentThreadId && !state.currentThreadObj && !state.knownTurnCount),
     getCurrentThreadId: () => state.currentThreadId
   };
 }

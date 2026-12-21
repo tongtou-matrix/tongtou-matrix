@@ -115,6 +115,23 @@ func (f runnerFixture) callRunner(t *testing.T, route string, body any, code int
 			t.Fatalf("%s: %v: %s", route, err, w.Body.String())
 		}
 	}
+	if code == 202 || route == runnerList {
+		m := f.app.runner
+		m.mu.Lock()
+		restorePID := func(p *managedProcess) {
+			if internal := m.active[p.ID]; internal != nil {
+				if p.Worktree != wtDisplayID(internal.Worktree) {
+					t.Error("expected opaque worktree identifier")
+				}
+				p.PID, p.PGID, p.Worktree = internal.PID, internal.PGID, internal.Worktree
+			}
+		}
+		restorePID(&reply.Process)
+		for i := range reply.Processes {
+			restorePID(&reply.Processes[i])
+		}
+		m.mu.Unlock()
+	}
 	return reply
 }
 
@@ -331,11 +348,11 @@ func TestWebRunnerConcurrentStartAndKill(t *testing.T) {
 	foreign.callRunner(t, runnerKill, byID, 404)
 	f.callRunner(t, runnerKill, map[string]string{"id": strconv.Itoa(p.PID)}, 404)
 	f.expectReject(t, runPreset("go_vet"), 409, "test_already_running")
-	f.callRunner(t, "/api/processes/kill", byID, 200)
+	f.callRunner(t, "/api/processes/kill", byID, 202)
 	f.assertStopped(t, p, "user_kill")
-	f.callRunner(t, runnerKill, byID, 404)
+	f.callRunner(t, runnerKill, byID, 200)
 	next := f.callRunner(t, runnerRun, runPreset("npm_test"), 202).Process
-	f.callRunner(t, runnerKill, map[string]bool{"all": true}, 200)
+	f.callRunner(t, runnerKill, map[string]bool{"all": true}, 202)
 	f.assertStopped(t, next, "user_kill_all")
 	if list := f.callRunner(t, runnerList, nil, 200); list.Running != 0 || list.Disabled {
 		t.Fatal("process-only stop should leave privileges enabled")

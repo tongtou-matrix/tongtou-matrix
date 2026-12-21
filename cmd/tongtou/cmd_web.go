@@ -22,6 +22,7 @@ import (
 )
 
 type webApp struct {
+	controls     controlHub
 	ollama       ollamaChallenges
 	runnerOnce   sync.Once
 	runner       *managedProcessRegistry

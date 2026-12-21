@@ -279,6 +279,8 @@ func (w *sessionStream) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+func (w *sessionStream) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *sessionStream) Flush() {
 	if w.ctx.Err() == nil && w.life.Err() == nil {
 		w.flusher.Flush()

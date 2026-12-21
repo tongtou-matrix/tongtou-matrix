@@ -7,23 +7,22 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
 // Suspend the entire managed caller group, including any parallel shell
 // commands, until the synchronous write request has been fully reaped.
 func (b *peerBridgeSession) pauseRoot() bool {
-	if b.rootPID <= 0 {
+	if b.rootGroup == nil {
 		return b.app.execSeatHook != nil
 	}
-	if syscall.Kill(-b.rootPID, syscall.SIGSTOP) != nil {
+	if !b.rootGroup.suspend(true) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(b.callerCtx, 2*time.Second)
 	defer cancel()
 	for ctx.Err() == nil {
-		if meshGroupStopped(ctx, b.rootPID) {
+		if meshGroupStopped(ctx, b.rootGroup.pid) {
 			return true
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -32,16 +31,16 @@ func (b *peerBridgeSession) pauseRoot() bool {
 	return false
 }
 func (b *peerBridgeSession) resumeRoot() {
-	if b.rootPID <= 0 {
+	if b.rootGroup == nil {
 		return
 	}
 	if b.callerCtx.Err() == nil && !b.writePoisoned {
-		if err := syscall.Kill(-b.rootPID, syscall.SIGCONT); err == nil || err == syscall.ESRCH {
+		if b.rootGroup.suspend(false) {
 			return
 		}
 		b.writePoisoned = true
 	}
-	_ = syscall.Kill(-b.rootPID, syscall.SIGKILL)
+	b.rootGroup.abort()
 }
 
 // A successful signal queues the stop. Observe the stopped group before
@@ -64,18 +63,4 @@ func meshGroupStopped(ctx context.Context, pid int) bool {
 		found = found || f[0] == id
 	}
 	return found
-}
-
-func meshGroupExited(pid int) bool {
-	if syscall.Kill(-pid, 0) == syscall.ESRCH {
-		return true
-	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	for range 100 {
-		if syscall.Kill(-pid, 0) == syscall.ESRCH {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return false
 }

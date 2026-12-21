@@ -138,6 +138,9 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, emit, spec.confirmOllama)
 		cancelRound()
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if status == http.StatusBadRequest && allowTools && round == 0 && textOut == "" && reasonOut == "" && len(toolCalls) == 0 && looksLikeUnsupportedTools400(err) {
 				allowTools = false
 				emit("○ [Provider rejected native tools; retrying as plain completion]\n", true)
@@ -162,10 +165,12 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 			if tc.ID == "" {
 				tc.ID = fmt.Sprintf("call_%d_%d", round+1, i)
 			}
+			tracker(ctx).phase(time.Now(), tc.ID, true)
 			result, err := spec.httpPeerReply(ctx, tc, scrubOut, emit)
 			if err != nil {
 				return err
 			}
+			tracker(ctx).phase(time.Now(), tc.ID, false)
 			msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": tc.ID, "content": result})
 		}
 	}
@@ -270,6 +275,7 @@ func (a *webApp) doOneOpenAIRound(
 		return "", "", nil, 0, fmt.Errorf("request to %s failed: %v", preset.Name, err)
 	}
 	defer resp.Body.Close()
+	observeResponse(ctx, resp)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		if strings.HasPrefix(preset.Name, "custom:") {

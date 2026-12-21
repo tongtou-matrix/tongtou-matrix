@@ -14,13 +14,17 @@ import (
 )
 
 type managedProcess struct {
+	progressView
+	RunID           string    `json:"run_id,omitempty"`
+	ExecID          string    `json:"exec_id,omitempty"`
+	Role            string    `json:"role,omitempty"`
 	ID              string    `json:"id"`
 	Kind            string    `json:"kind"`
 	Worktree        string    `json:"worktree"`
 	Preset          string    `json:"preset"`
 	CommandSummary  string    `json:"command_summary"`
-	PID             int       `json:"pid"`
-	PGID            int       `json:"pgid"`
+	PID             int       `json:"-"`
+	PGID            int       `json:"-"`
 	State           string    `json:"state"`
 	ExitCode        int       `json:"exit_code"`
 	StartedAt       time.Time `json:"started_at"`
@@ -29,17 +33,13 @@ type managedProcess struct {
 	EvidenceID      string    `json:"evidence_id,omitempty"`
 	EvidenceError   string    `json:"evidence_error,omitempty"`
 	EvidencePending bool      `json:"evidence_pending,omitempty"`
-	cancel          context.CancelFunc
-	exited          chan struct{}
 }
 
 type managedProcessRegistry struct {
 	mu       sync.Mutex
-	closed   bool
+	controls *controlHub
 	tabs     []runnerTab
-	jobs     sync.WaitGroup
 	active   map[string]*managedProcess
-	finished []managedProcess
 	recent   []localTestEvidence
 	command  func(context.Context, string, ...string) *exec.Cmd
 }
@@ -49,6 +49,7 @@ func (a *webApp) registerRunner(mux webRoutes) {
 		if a.runner == nil {
 			a.runner = &managedProcessRegistry{active: make(map[string]*managedProcess)}
 		}
+		a.runner.controls = &a.controls
 	})
 	for _, prefix := range []string{"/api/v1/", "/api/"} {
 		mux.HandleFunc("GET "+prefix+"processes", a.serveProcesses)
@@ -58,106 +59,12 @@ func (a *webApp) registerRunner(mux webRoutes) {
 	}
 }
 
-func (m *managedProcessRegistry) snapshot() ([]managedProcess, int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	list := make([]managedProcess, 0, len(m.active)+len(m.finished))
-	running := 0
-	for _, p := range m.active {
-		if p.State == "running" {
-			running++
-		}
-		list = append(list, *p)
-	}
-	return append(list, m.finished...), running
-}
-
-func (a *webApp) serveProcesses(w http.ResponseWriter, r *http.Request) {
-	list, n := a.runner.snapshot()
-	if r.URL.Query().Get("path_ids") == "1" {
-		for i := range list {
-			list[i].Worktree = wtDisplayID(list[i].Worktree)
-		}
-	}
-	jsonReply(w, map[string]any{
-		"processes": list, "running_count": n,
-		"privileged_disabled": a.worktreesDisabled(), "privileged_disabled_env": isPrivilegedDisabledEnv(),
-	})
-}
-
-func (a *webApp) serveProcessKill(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ID  string `json:"id"`
-		All bool   `json:"all"`
-	}
-	if !a.allowAutonomousWrite(w, r) || !readJSON(w, r, &in) {
-		return
-	}
-	if in.All == (in.ID != "") {
-		worktreeError(w, 400, "specify_id_or_all")
-		return
-	}
-	var ids []string
-	if in.All {
-		ids = a.runner.KillAll("user_kill_all")
-	} else if a.runner.Kill(in.ID, "user_kill") {
-		ids = []string{in.ID}
-	} else {
-		worktreeError(w, 404, "process_not_running")
-		return
-	}
-	jsonReply(w, map[string]any{"killed": ids})
-}
-
-// Only the command's own context reaches exec.Cmd.Cancel. On Unix the
-// configured callback targets its private process group, never a caller PID.
-func (m *managedProcessRegistry) stopLocked(id, reason string) chan struct{} {
-	p := m.active[id]
-	if p == nil || p.ID != id || p.State != "running" || p.cancel == nil || p.KillReason != "" {
-		return nil
-	}
-	p.KillReason = reason
-	p.cancel()
-	return p.exited
-}
-
-func (m *managedProcessRegistry) Kill(id, reason string) bool {
-	m.mu.Lock()
-	done := m.stopLocked(id, reason)
-	m.mu.Unlock()
-	if done == nil {
-		return false
-	}
-	<-done
-	return true
-}
-
-func (m *managedProcessRegistry) KillAll(reason string) []string {
-	m.mu.Lock()
-	ids := make([]string, 0, len(m.active))
-	var exits []chan struct{}
-	for id, p := range m.active {
-		if m.stopLocked(id, reason) != nil {
-			ids = append(ids, id)
-		}
-		exits = append(exits, p.exited)
-	}
-	m.mu.Unlock()
-	for _, done := range exits {
-		<-done
-	}
-	return ids
-}
-
-func (m *managedProcessRegistry) shutdown() {
-	m.mu.Lock()
-	m.closed = true
-	m.mu.Unlock()
-	m.KillAll("server_shutdown")
-	m.jobs.Wait()
-}
+func (m *managedProcessRegistry) shutdown() { m.controls.shutdown() }
 
 type localTestRun struct {
+	entry      *execution
+	group      *ownedGroup
+	cancel     context.CancelFunc
 	proc       managedProcess
 	pre        testTree
 	timeout    time.Duration
@@ -188,7 +95,30 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 		worktreeError(w, 409, "test_already_running")
 		return
 	}
-	pre, err := snapshotTestTree(r.Context(), p.Worktree)
+	p.StartedAt = time.Now().UTC()
+	p.State, p.ExitCode = "running", -1
+	parent := webIdentityFrom(r.Context()).life
+	if parent == nil {
+		parent = context.Background()
+	}
+	run.ctx, run.cancel = context.WithTimeout(parent, run.timeout)
+	run.ctx = context.WithValue(run.ctx, webIdentityKey{}, webIdentityFrom(r.Context()))
+	run.ctx = a.controls.register(run.ctx, *p, run.cancel)
+	run.entry = currentExecution(run.ctx)
+	if run.entry == nil {
+		a.studio.releaseWorktreeWrite(p.Worktree, p.ID)
+		worktreeError(w, 409, "test_cancelled")
+		return
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			run.abortPreparation()
+		}
+	}()
+	stop := context.AfterFunc(r.Context(), run.cancel)
+	pre, err := snapshotTestTree(run.ctx, p.Worktree)
+	stop()
 	if err != nil {
 		a.studio.releaseWorktreeWrite(p.Worktree, p.ID)
 		worktreeError(w, 409, "snapshot_failed")
@@ -214,9 +144,8 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 		}
 		return
 	}
-	if wtIDPattern.MatchString(r.URL.Query().Get("worktree")) {
-		initial.Worktree = wtDisplayID(initial.Worktree)
-	}
+	launched = true
+	initial.Worktree = wtDisplayID(initial.Worktree)
 	writeJSONStatus(w, 202, map[string]any{"process": initial})
 }
 
@@ -251,17 +180,19 @@ func (a *webApp) launchTest(request *http.Request, run *localTestRun) (managedPr
 		}
 	}
 	m := a.runner
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || request.Context().Err() != nil {
+	if request.Context().Err() != nil || run.ctx.Err() != nil {
 		return managedProcess{}, errPrivilegedDisabled
 	}
 	if err := m.launch(run); err != nil {
 		return managedProcess{}, err
 	}
+	m.mu.Lock()
 	m.active[run.proc.ID] = &run.proc
-	m.jobs.Add(1)
+	m.mu.Unlock()
 	initial := run.proc
+	a.controls.mu.Lock()
+	initial.progressView = run.entry.viewLocked(time.Now()).progressView
+	a.controls.mu.Unlock()
 	go a.waitTest(run)
 	return initial, nil
 }
@@ -273,28 +204,21 @@ func (m *managedProcessRegistry) launch(run *localTestRun) error {
 		return err
 	}
 	defer wr.Close()
-	run.ctx, p.cancel = context.WithTimeout(context.Background(), run.timeout)
+
 	args := run.argv
 	var cmd *exec.Cmd
 	if m.command != nil {
 		cmd = m.command(run.ctx, args[0], args[1:]...)
 	} else {
-		cmd = exec.CommandContext(run.ctx, args[0], args[1:]...)
+		cmd = exec.Command(args[0], args[1:]...)
 	}
 	cmd.Dir = p.Worktree
 	if cmd.Env == nil {
 		cmd.Env = testCommandEnv()
 	}
 	cmd.Stdout, cmd.Stderr = wr, wr
-	configureSubprocessGroup(cmd)
-	// Reap the leader without waiting for descendants to close inherited
-	// pipes. Share one group signal between cancellation and normal exit.
-	if cmd.SysProcAttr != nil {
-		cmd.Cancel = sync.OnceValue(cmd.Cancel)
-	}
-	p.StartedAt = time.Now().UTC()
-	if err = cmd.Start(); err != nil {
-		p.cancel()
+	run.group, err = startOwned(run.ctx, cmd)
+	if err != nil {
 		rd.Close()
 		return err
 	}
@@ -302,11 +226,12 @@ func (m *managedProcessRegistry) launch(run *localTestRun) error {
 	if cmd.SysProcAttr != nil {
 		p.PGID = p.PID
 	}
-	p.State, p.ExitCode, p.exited = "running", -1, make(chan struct{})
 	run.cmd, run.reader, run.drained = cmd, rd, make(chan error, 1)
 	go func() {
 		defer rd.Close()
-		_, err := io.Copy(&run.output, rd)
+		lines := &progressLines{p: &run.entry.track, goTest: p.Preset == "go_test" || p.Preset == "go_test_race"}
+		_, err := io.Copy(io.MultiWriter(&run.output, lines), rd)
+		lines.flush(time.Now())
 		run.drained <- err
 	}()
 	return nil
@@ -324,37 +249,49 @@ func testCommandEnv() []string {
 	return env
 }
 
-func killProcessGroup(cmd *exec.Cmd) {
-	if cmd.SysProcAttr != nil && cmd.Cancel != nil {
-		_ = cmd.Cancel()
+func (run *localTestRun) abortPreparation() {
+	e := run.entry
+	e.hub.mu.Lock()
+	e.proc.EndedAt = time.Now().UTC()
+	e.proc.State = "failed"
+	if e.stopping || run.ctx.Err() == context.Canceled {
+		e.stopping = true
+		e.proc.State = "killed"
 	}
+	e.proc.EvidenceError = "test_not_started"
+	e.finishLocked()
+	e.hub.mu.Unlock()
+	run.cancel()
 }
 
 func (a *webApp) waitTest(run *localTestRun) {
-	m := a.runner
-	defer m.jobs.Done()
-	err := run.cmd.Wait()
-	killProcessGroup(run.cmd)
-	m.mu.Lock()
+	err, confirmed := run.group.wait(run.ctx, run.cmd)
+	e := run.entry
+	e.hub.mu.Lock()
 	p := &run.proc
 	p.EndedAt = time.Now().UTC()
 	p.ExitCode = run.cmd.ProcessState.ExitCode()
 	p.State = "passed"
 	switch {
+	case e.stopping || run.ctx.Err() == context.Canceled:
+		p.State, p.KillReason = "killed", e.proc.KillReason
+		e.stopping = true
 	case errors.Is(run.ctx.Err(), context.DeadlineExceeded):
 		p.State, p.KillReason = "timed_out", "timeout"
-	case p.KillReason != "":
-		p.State = "killed"
-	case err != nil || p.ExitCode != 0:
+	case err != nil || p.ExitCode != 0 || !confirmed:
 		p.State = "failed"
 	}
-	p.cancel()
-	p.cancel = nil
 	p.EvidencePending = true
-	close(p.exited)
-	result := *p
-	m.mu.Unlock()
+	e.proc = *p
+	e.failed = !confirmed
+	e.done = true
+	e.hub.mu.Unlock()
+	run.cancel()
+	a.finishTestEvidence(run, *p, confirmed)
+}
 
+func (a *webApp) finishTestEvidence(run *localTestRun, result managedProcess, confirmed bool) {
+	var err error
 	result.EvidencePending = false
 	post, postErr := snapshotTestTree(context.Background(), result.Worktree)
 	if !run.drain() {
@@ -362,6 +299,9 @@ func (a *webApp) waitTest(run *localTestRun) {
 	}
 	if postErr != nil {
 		result.EvidenceError = "post_snapshot_failed"
+	}
+	if !confirmed {
+		result.EvidenceError = "cleanup_unconfirmed"
 	}
 	var ev localTestEvidence
 	if result.EvidenceError == "" {
@@ -372,18 +312,21 @@ func (a *webApp) waitTest(run *localTestRun) {
 			result.EvidenceID = ev.ID
 		}
 	}
-	m.finish(a.studio, result, ev)
-}
-
-func (m *managedProcessRegistry) finish(s *studioState, p managedProcess, ev localTestEvidence) {
+	m := a.runner
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.active, p.ID)
-	m.finished = append([]managedProcess{p}, m.finished[:min(len(m.finished), 19)]...)
+	delete(m.active, result.ID)
 	if ev.ID != "" {
 		m.recent = append([]localTestEvidence{ev}, m.recent[:min(len(m.recent), 19)]...)
 	}
-	s.releaseWorktreeWrite(p.Worktree, p.ID)
+	m.mu.Unlock()
+	if confirmed {
+		a.studio.releaseWorktreeWrite(result.Worktree, result.ID)
+	}
+	e := run.entry
+	e.hub.mu.Lock()
+	e.proc = result
+	e.finishLocked()
+	e.hub.mu.Unlock()
 }
 
 func (run *localTestRun) drain() bool {

@@ -2311,13 +2311,20 @@ html, body {
   gap: 7px;
   white-space: nowrap;
 }
-.proc-time { color: var(--good); }
+.process-bar .proc-pill .proc-time { color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.proc-state { color: var(--activity); }
+.proc-pill { --activity: var(--text-soft); }
+.proc-pill[data-state="active_progress"] { --activity: var(--good); }
+.proc-pill[data-state="heartbeat_only"] { --activity: var(--accent); }
+.proc-pill[data-state="cancelling"] { --activity: var(--warn); }
+.proc-pill[data-state="cancelled"] { --activity: var(--bad); }
+.proc-pill .proc-stop:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .proc-pill::before, .process-bar > .proc-stop::before {
   content: "";
   flex: 0 0 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--good);
+  background: var(--activity);
 }
 .process-bar > .proc-stop::before { background: var(--bad); }
 .process-bar .proc-stop { color: color-mix(in srgb, var(--bad) 85%, var(--text)); }

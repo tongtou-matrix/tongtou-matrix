@@ -68,8 +68,7 @@ func (a *webApp) pollSignOffVotes(
 			var vBuf strings.Builder
 			voteOverflow := false
 			execID := runID + ":vote:" + rand.Text()[:8]
-			vCtx, cancel := context.WithCancel(ctx)
-			a.studio.registerSeatCancel(execID, rev.Role, cancel)
+			vCtx, cancel := a.beginSeat(ctx, runID, execID, rev.Role, rev.Route)
 			vErr := ledger.exec(vCtx, a, seatExecSpec{
 				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
 				Effort: "low", System: "Cast an explicit sign-off vote on the full Caliber-A sealed synthesis.\n" + singlePassReviewRule(locale),
@@ -84,7 +83,7 @@ func (a *webApp) pollSignOffVotes(
 					}
 				}
 			})
-			stopped := !a.studio.clearSeatCancel(execID, rev.Role) || vCtx.Err() != nil
+			stopped := !a.endSeat(vCtx, vErr) || vCtx.Err() != nil
 			cancel()
 			raw := a.studio.scrubText(vBuf.String())
 			if vErr != nil || stopped || voteOverflow || strings.TrimSpace(raw) == "" || mismatchedVoteDigest(raw, sha16) {

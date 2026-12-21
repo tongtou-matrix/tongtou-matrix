@@ -439,7 +439,7 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 			ask = "Break the following large task into 3 to 5 sequential, independently verifiable steps. Output strictly one numbered line per step as `1. Short Title: Concrete deliverable & verification criteria`:\n\n" + cleanPrompt
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
-		_ = a.execSeatStream(ctx, seatExecSpec{
+		dispatchErr := a.execSeatStream(ctx, seatExecSpec{
 			Role: "lead", Route: route, Model: in.Model, Effort: "low",
 			System: sys, Prompt: ask, Permission: "read_only",
 			WorkDir: workDir, Locale: in.Locale,
@@ -449,6 +449,10 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 		cancel()
+		if errors.Is(dispatchErr, context.Canceled) || r.Context().Err() != nil {
+			worktreeError(w, 409, "decompose_cancelled")
+			return
+		}
 	}
 	steps := parseDecomposedSteps(rawBuf.String(), cleanPrompt)
 	th, lc, saveErr := a.studio.tryInitThreadSteps(in.ThreadID, workDir, cleanPrompt, steps)

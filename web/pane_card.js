@@ -1,4 +1,5 @@
-import { api, el, icon, localize, notify, t } from './api.js';
+import { cancelProcess } from './process_bar.js';
+import { el, icon, localize, notify, t } from './api.js';
 import {
   defaultVariantFor,
   isClearCommandText,
@@ -199,6 +200,7 @@ export function buildSeatPane(spec, deps) {
     lastText: '', syncControls,
     busy: false, ownerToken: 0, activeRunId: '', activeExecId: '', lastCompletedRunId: '', soloAbort: null,
     claimBusy(token, runId = '', abortCtrl = null, execId = '') {
+      uiState.stopping = false;
       uiState.ownerToken = token;
       uiState.busy = true;
       uiState.activeRunId = runId;
@@ -217,10 +219,13 @@ export function buildSeatPane(spec, deps) {
     setExecId(token, execId) {
       if (uiState.ownerToken === token && execId) {
         uiState.activeExecId = execId;
+        if (uiState.stopping) uiState.stopOnlyThisSeat();
       }
     },
-    releaseBusy(token, completedRunId = '') {
-      if (token && uiState.ownerToken !== token) return;
+    releaseBusy(token, completedRunId = '', confirmed = false) {
+      if (uiState.stopping && uiState.activeExecId && !confirmed) return;
+      if (token !== uiState.ownerToken) return;
+      uiState.stopping = false;
       if (completedRunId) uiState.lastCompletedRunId = completedRunId;
       uiState.busy = false;
       uiState.ownerToken = 0;
@@ -250,29 +255,31 @@ export function buildSeatPane(spec, deps) {
     async stopOnlyThisSeat() {
       uiState.pendingQueue.length = 0;
       const tok = uiState.ownerToken;
-      const rid = uiState.activeRunId;
-      const eid = uiState.activeExecId;
-      const ab = uiState.soloAbort;
-      if (ab) {
-        uiState.soloAbort = null;
-        ab.abort();
-        if (rid || eid) {
-          api('/stream/stop', { run_id: rid, role: spec.role, exec_id: eid }).catch(() => {});
-        }
-        uiState.releaseBusy(tok);
-        return;
-      }
-      if (!rid && !eid) return;
+      uiState.stopping = true;
+      localize(statusBadge, '', ['取消中', 'Cancelling']);
+      const exec = uiState.activeExecId;
+      if (!exec) return;
       try {
-        const res = await api('/stream/stop', { run_id: rid, role: spec.role, exec_id: eid });
-        if (res?.stopped) {
-          uiState.releaseBusy(tok);
-        }
-      } catch (err) {
-        notify(err.translations || err.message || ['停止请求未确认，请重试', 'Stop request failed; retry'], true);
+        await cancelProcess({ run_id: uiState.activeRunId, role: spec.role, exec_id: exec });
+      } catch {
+        if (tok === uiState.ownerToken) notify(['取消未确认，请重试', 'Stop unconfirmed. Retry.'], true);
       }
     }
   };
+  window.addEventListener('tongtou:process', ({ detail: p }) => {
+    if (!uiState.busy || !p.exec_id || uiState.activeExecId !== p.exec_id) return;
+    if (p.progress_state === 'cancelling') {
+      uiState.pendingQueue.length = 0;
+      uiState.stopping = true;
+      localize(statusBadge, '', ['取消中', 'Cancelling']);
+    }
+    if (p.progress_state === 'cancelled' && p.reap_confirmed) {
+      uiState.pendingQueue.length = 0;
+      statusBadge.className = 'pane-timer';
+      localize(statusBadge, '', ['已取消', 'Cancelled']);
+      uiState.releaseBusy(uiState.ownerToken, '', true);
+    }
+  });
   stopSeatBtn.onclick = () => uiState.stopOnlyThisSeat();
 
   paneInput.addEventListener('input', () => {
@@ -308,7 +315,7 @@ export function buildSeatPane(spec, deps) {
     }
     const masterLocked = Boolean(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role));
     if (uiState.busy || masterLocked) {
-      if (queued) return;
+      if (queued || uiState.stopping) return;
       const qFiles = [...(state.paneAttachments[spec.role] || [])];
       state.paneAttachments[spec.role] = [];
       filePicker.renderPaneAttachChips(spec.role);

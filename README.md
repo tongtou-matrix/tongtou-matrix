@@ -74,7 +74,8 @@ On macOS and Linux, `tongtou demo` runs four offline checks without sign-in or n
 - **Terminal workspace.** `tongtou trio` uses native iTerm2 panes on macOS or `tmux` on macOS/Linux (verified on Linux `x64` and `ARM64`) and starts the installed CLIs you select. The default lineup is AGY, Grok, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
 - **Local coordination and evidence.** Send briefs and findings with the local bus, monitor sessions with the watchdog, redact inputs, and create and verify signed evidence packs. The CLI and browser assets ship in one Go binary.
 - **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews on macOS/Linux with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
-- **Multi-worktree concurrency & authorized test evidence.** Create, switch, and safely clean sibling Git worktrees with isolated write locks; run allowlisted local test commands explicitly bound to `(HEAD, diff SHA-256)` with a live Web `running` process bar and one-click global privilege shutdown.
+- **Multi-worktree concurrency & authorized test evidence.** Use isolated write locks for sibling Git worktrees. Authorized tests record the Git HEAD and diff SHA-256. You can disable privileges across workspaces in one click.
+- **Live progress and cancellation.** The process bar shows time since meaningful output, heartbeat-only activity, or silence. Select **Cancel** at any stage. **Cancelling** stays visible until local cleanup is confirmed. For HTTP requests, remote execution may continue. Activity never grants approval or changes test evidence.
 
 <details>
 <summary><strong>Reproducible Showcase: 4-Step Compliant Brief Bridge (e.g., Deep Research Cross-Check)</strong></summary>

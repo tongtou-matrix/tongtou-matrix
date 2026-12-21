@@ -363,20 +363,6 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	sse.send("done", map[string]any{"ok": true, "complete": true, "persisted": true, "run_id": target.RunID})
 }
 
-func (a *webApp) serveStopSeat(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		RunID  string `json:"run_id"`
-		Role   string `json:"role"`
-		ExecID string `json:"exec_id,omitempty"`
-	}
-	if !readJSON(w, r, &in) || in.Role == "" || (in.RunID == "" && in.ExecID == "") {
-		http.Error(w, "run_id (or exec_id) and role required", 400)
-		return
-	}
-	stopped := a.studio.cancelSeatExec(in.RunID, in.Role, strings.TrimSpace(in.ExecID))
-	jsonReply(w, map[string]any{"ok": true, "stopped": stopped})
-}
-
 func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasions []string) string {
 	return renegotiatePromptWithHistory(locale, 1, 1, prevSynth, votes, evasions, nil)
 }

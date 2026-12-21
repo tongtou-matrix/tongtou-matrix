@@ -145,6 +145,7 @@ async function start() {
     curWsSeq: () => wsReqSeq,
     isCurrentWsSeq: s => s === wsReqSeq,
     getActiveThreadId: () => wb?.getCurrentThreadId?.() || activeThreadId,
+    isThreadPending: () => wb?.isThreadPending?.(),
     getLockedWorktree: () => wb?.getLockedWorktree?.() || '',
     isWorkspaceSwitching: () => wb?.isWorkspaceSwitching?.(),
     markWorkspaceUnavailable: badPath => wb?.markWorkspaceUnavailable?.(badPath),

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,13 +43,13 @@ func TestP01StopConfirmedMidRenegotiationWithNilErrBlocksCommit(t *testing.T) {
 			emit("revised synthesis text", false)
 			// Simulate user clicking Stop right as last delta arrives, while provider still returns err==nil.
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/stream/stop",
-				bytes.NewBufferString(`{"run_id":"`+runID+`","role":"lead"}`))
+				bytes.NewBufferString(fmt.Sprintf(`{"run_id":%q,"role":"lead","exec_id":%q}`, runID, currentExecution(ctx).proc.ExecID)))
 			rec := httptest.NewRecorder()
 			app.serveStopSeat(rec, req)
 			var resp struct {
-				Stopped bool `json:"stopped"`
+				Accepted bool `json:"accepted"`
 			}
-			if rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &resp) == nil && resp.Stopped {
+			if rec.Code == http.StatusAccepted && json.Unmarshal(rec.Body.Bytes(), &resp) == nil && resp.Accepted {
 				stoppedOK.Store(true)
 			}
 			return nil
@@ -76,7 +77,7 @@ func TestP01StopConfirmedMidRenegotiationWithNilErrBlocksCommit(t *testing.T) {
 		t.Fatalf("unexpected saveErr: %v", saveErr)
 	}
 	if !stoppedOK.Load() {
-		t.Fatal("expected serveStopSeat to confirm stopped=true")
+		t.Fatal("expected asynchronous stop acceptance")
 	}
 	if convOK {
 		t.Fatal("P01 regression: confirmed stop during renegotiation still converged")

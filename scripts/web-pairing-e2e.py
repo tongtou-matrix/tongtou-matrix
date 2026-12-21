@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import select
+import sys
 import subprocess
 import tempfile
 
@@ -24,6 +25,24 @@ def exercise(binary, theme, output):
         subprocess.run(["git", "init", "-q", "-b", "trunk", repo], env=env, check=True)
         subprocess.run(["git", "-C", repo, "-c", "user.name=Sample", "-c", "user.email=sample@example.org",
                         "commit", "-qm", "fixture", "--allow-empty"], env=env, check=True)
+        # A local stand-in for the default third seat. No model or account access.
+        cli = home / "codex"
+        cli.write_text(f"#!{sys.executable}\n" + """
+import signal, sys, time
+if sys.argv[1:2] != ['exec']:
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print('{"type":"item.completed","item":{"type":"agent_message","text":"Synthetic progress"}}', flush=True)
+time.sleep(3)
+print('{"type":"turn.completed","usage":{"input_tokens":1}}', flush=True)
+time.sleep(60)
+""")
+        cli.chmod(0o700)
+        for seat in ("agy", "grok"):
+            stub = home / seat
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o700)
+        env["PATH"] = str(home) + os.pathsep + "/usr/bin:/bin"
         reader, writer = os.pipe()
         try:
             proc = subprocess.Popen([binary, "web", "--addr", "127.0.0.1:0", "--pair-fd", str(writer),
@@ -51,7 +70,7 @@ def exercise(binary, theme, output):
 
 
 def main():
-    output = ROOT / "data" / "pairing-e2e"
+    output = ROOT / "data" / "progress-e2e"
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as build:
         binary = Path(build) / "tongtou"

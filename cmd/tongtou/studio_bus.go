@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
@@ -355,8 +354,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 			defer a.studio.releaseWorktreeWrite(workDir, execID)
 		}
 	}
-	hCtx, cancelHandoff := context.WithCancel(r.Context())
-	a.studio.registerSeatCancel(execID, in.ToRole, cancelHandoff)
+	hCtx, cancelHandoff := a.beginSeat(r.Context(), runID, execID, in.ToRole, in.ToRoute)
 	defer func() {
 		cancelHandoff()
 		a.studio.clearSeatCancel(execID, in.ToRole)
@@ -390,7 +388,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 		sse.send("delta", map[string]any{"role": in.ToRole, "chunk": chunk, "reasoning": reasoning, "phase": "handoff", "exec_id": execID})
 	})
-	hStopped := !a.studio.clearSeatCancel(execID, in.ToRole) || hCtx.Err() != nil
+	hStopped := !a.endSeat(hCtx, err) || hCtx.Err() != nil
 	elapsed := time.Since(started).Milliseconds()
 	status, errMsg := "done", ""
 	if hStopped {

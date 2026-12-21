@@ -283,7 +283,11 @@ func (b *peerBridgeSession) returnWrite() {
 
 func (b *peerBridgeSession) setRootPID(pid int) {
 	b.mu.Lock()
-	b.rootPID = pid
+	if pid == 0 {
+		b.rootGroup = nil
+	} else {
+		b.rootGroup = newOwnedGroup(pid)
+	}
 	b.mu.Unlock()
 }
 

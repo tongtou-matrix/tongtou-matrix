@@ -263,6 +263,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		initEnvelopes = append(initEnvelopes, briefEnv)
 	}
 
+	seatCtxs, seatCancels, seatExecIDs := a.beginDrafts(r.Context(), runID, in.Seats)
 	metaSeats := make([]map[string]string, len(in.Seats))
 	for i, st := range in.Seats {
 		m := byRoute[st.Route]
@@ -270,7 +271,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		eff := normalizeModelChoice(st.Effort, m.DefaultEffort)
 		strength := streamEffort(st.Route, mdl, eff)
 		metaSeats[i] = map[string]string{
-			"role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
+			"exec_id": seatExecIDs[i], "role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 		}
 	}
 	sse.send("meta", map[string]any{
@@ -291,21 +292,6 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	for _, env := range initEnvelopes {
 		sse.send("envelope", env)
 	}
-
-	seatCtxs := make([]context.Context, len(in.Seats))
-	seatCancels := make([]context.CancelFunc, len(in.Seats))
-	seatExecIDs := make([]string, len(in.Seats))
-	for i, seat := range in.Seats {
-		seatExecIDs[i] = fmt.Sprintf("%s:s%d:%s", runID, i, seat.Role)
-		seatCtxs[i], seatCancels[i] = context.WithCancel(r.Context())
-		a.studio.registerSeatCancel(seatExecIDs[i], seat.Role, seatCancels[i])
-	}
-	defer func() {
-		for i, seat := range in.Seats {
-			seatCancels[i]()
-			a.studio.clearSeatCancel(seatExecIDs[i], seat.Role)
-		}
-	}()
 
 	peerBridge := a.maybeOpenLeadPeerBridge(seatCtxs[0], sse, threadID, runID, locale, workDir, in, byRoute, priorByRole, startClearSeq)
 	if peerBridge != nil {
@@ -328,10 +314,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() {
-				seatCancels[i]()
-				a.studio.clearSeatCancel(execID, seat.Role)
-			}()
+			defer seatCancels[i]()
 			started := time.Now()
 			execSpec := specs[i]
 			effPerm := execSpec.Permission
@@ -361,7 +344,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(seatCtx.Err(), context.DeadlineExceeded)
-			seatStopped := !a.studio.clearSeatCancel(execID, seat.Role) || errors.Is(seatCtx.Err(), context.Canceled)
+			if i == 0 && peerBridge != nil {
+				if seatCtx.Err() != nil {
+					seatCancels[i]()
+				}
+				a.closeLeadPeerBridge(peerBridge)
+			}
+			seatStopped := !a.endSeat(seatCtx, err) || errors.Is(seatCtx.Err(), context.Canceled)
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
 			if timedOut {
@@ -464,7 +453,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if allPersisted && turn.Pipeline == "converge" {
 		drafts := turn.Quorum.drafts(results)
-		if len(drafts) < 2 || r.Context().Err() != nil {
+		if !complete || len(drafts) < 2 || r.Context().Err() != nil {
 			sse.send("error", map[string]string{"message": "quorum_incomplete"})
 			complete = false
 		} else {

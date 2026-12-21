@@ -66,8 +66,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cxCtx, cancelCX := context.WithCancel(ctx)
-			a.studio.registerSeatCancel(cxExecID, seat.Role, cancelCX)
+			cxCtx, cancelCX := a.beginSeat(ctx, runID, cxExecID, seat.Role, seat.Route)
 			defer func() {
 				cancelCX()
 				a.studio.clearSeatCancel(cxExecID, seat.Role)
@@ -97,7 +96,7 @@ func (a *webApp) runCrossExamAndVerdict(
 				}
 				sse.send("delta", map[string]any{"role": seat.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "cross_exam", "exec_id": cxExecID})
 			})
-			cxStopped := !a.studio.clearSeatCancel(cxExecID, seat.Role) || cxCtx.Err() != nil || ctx.Err() != nil
+			cxStopped := !a.endSeat(cxCtx, err) || cxCtx.Err() != nil || ctx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
 			if cxStopped {
@@ -139,8 +138,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	// Phase 3: The chair produces converged synthesis + Caliber-A sha256_16
 	chair := draftSeats[0]
 	vExecID := instID + ":verdict:" + chair.Role
-	vCtx, cancelV := context.WithCancel(ctx)
-	a.studio.registerSeatCancel(vExecID, chair.Role, cancelV)
+	vCtx, cancelV := a.beginSeat(ctx, runID, vExecID, chair.Role, chair.Route)
 	sse.send("phase", map[string]any{"phase": "verdict", "step": 3})
 	sse.send("seat_start", map[string]any{"role": chair.Role, "route": chair.Route, "model": chair.Model, "phase": "verdict", "exec_id": vExecID})
 	started := time.Now()
@@ -162,7 +160,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		}
 		sse.send("delta", map[string]any{"role": chair.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "verdict", "exec_id": vExecID})
 	})
-	vStopped := !a.studio.clearSeatCancel(vExecID, chair.Role) || vCtx.Err() != nil || ctx.Err() != nil
+	vStopped := !a.endSeat(vCtx, err) || vCtx.Err() != nil || ctx.Err() != nil
 	cancelV()
 	elapsed := time.Since(started).Milliseconds()
 	status, errMsg := "done", ""

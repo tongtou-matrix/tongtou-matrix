@@ -51,10 +51,10 @@ func postJSON(handler http.HandlerFunc, path, body string) *httptest.ResponseRec
 func callStopSeat(app *webApp, execID, role string) (int, bool) {
 	rec := postJSON(app.serveStopSeat, "/api/v1/stream/stop", `{"exec_id":"`+execID+`","role":"`+role+`"}`)
 	var resp struct {
-		Stopped bool `json:"stopped"`
+		Accepted bool `json:"accepted"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	return rec.Code, resp.Stopped
+	return rec.Code, resp.Accepted
 }
 
 func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
@@ -86,7 +86,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 				case "deputy_a":
 					emit("partial deputy output", false)
 					eid, _ := depExecID.Load().(string)
-					if code, stopped := callStopSeat(app, eid, "deputy_a"); code == http.StatusOK && stopped {
+					if code, stopped := callStopSeat(app, eid, "deputy_a"); code == http.StatusAccepted && stopped {
 						stopConfirmed.Store(true)
 					}
 				default:
@@ -98,7 +98,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
 			app.serveStream(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream", bytes.NewBufferString(body)))
 			if !stopConfirmed.Load() {
-				t.Fatalf("expected serveStopSeat to confirm stopped=true (pipeline=%s)", pipeline)
+				t.Fatalf("expected asynchronous stop acceptance (pipeline=%s)", pipeline)
 			}
 			sseBody := rec.Body.String()
 			if strings.Contains(sseBody, `"stage_id":"peer-reply"`) {

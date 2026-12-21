@@ -13,7 +13,7 @@ export function createStreamRunner(deps) {
   } = deps;
 
   function abortAllStreams() {
-    if (state.activeMasterRun) { state.activeMasterRun.ctrl.abort(); state.activeMasterRun = null; }
+    if (state.activeMasterRun) state.activeMasterRun = null;
     state.masterAbortCtrl = null;
     state.masterStreaming = false;
     for (const spec of SEAT_SPECS) if (state.paneUI[spec.role]?.busy) state.paneUI[spec.role].stopOnlyThisSeat();
@@ -313,7 +313,7 @@ export function createStreamRunner(deps) {
       ui.statusBadge.textContent = '0.0s';
       ui.claimBusy(tok, thisRunId, isPrimaryCaller && seats.length === 1 ? localAbort : null, execId);
       const timer = setInterval(() => {
-        if (ui.ownerToken !== tok) { clearInterval(timer); return; }
+        if (ui.ownerToken !== tok || ui.stopping) { clearInterval(timer); return; }
         ui.statusBadge.textContent = ((performance.now() - t0) / 1000).toFixed(1) + 's';
       }, 100);
       const entry = { role, tok, blk, timer, execId };
@@ -352,6 +352,16 @@ export function createStreamRunner(deps) {
         files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats, configured_roles: configuredRoles
       }, {
         meta: info => {
+          for (const seat of info.seats || []) {
+            const entry = activeExecByRole[seat.role];
+            if (!entry || !seat.exec_id) continue;
+            entry.execId = seat.exec_id;
+            execEntries.set(seat.exec_id, entry);
+            const ui = state.paneUI[seat.role];
+            ui?.setRunId(entry.tok, info.run_id);
+            ui?.setExecId(entry.tok, entry.execId);
+          }
+          window.dispatchEvent(new Event('tongtou:process-refresh'));
           if (gen !== state.threadGeneration) return;
           gotMeta = true;
           if (info.thread_id) { state.currentThreadId = info.thread_id; moveStreamKey(info.thread_id); }
@@ -423,7 +433,8 @@ export function createStreamRunner(deps) {
           if (gen !== state.threadGeneration) return;
           const entry = resolveEntry(ev);
           const blk = entry?.blk;
-          if (!blk) return;
+          const owner = state.paneUI[ev.role];
+          if (!blk || !owner || owner.ownerToken !== entry.tok || owner.stopping) return;
           if (ev.reasoning) {
             blk.reasoning += ev.chunk;
             renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: true });
@@ -442,7 +453,7 @@ export function createStreamRunner(deps) {
           const ui = state.paneUI[ev.role];
           const blk = entry.blk;
           const tok = entry.tok;
-          if (!ui || !blk) return;
+          if (!ui || !blk || ui.ownerToken !== tok || ui.stopping) return;
           blk.mdBody.classList.remove('is-streaming');
           if (blk.reasoning) renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: false });
           const sec = ((ev.elapsed_ms || 0) / 1000).toFixed(1) + 's';

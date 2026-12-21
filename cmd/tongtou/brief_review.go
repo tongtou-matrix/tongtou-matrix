@@ -460,7 +460,12 @@ func (a *webApp) runBriefSeat(ctx context.Context, req briefSeatDispatch) (brief
 	if a.execSeatHook != nil {
 		err = a.execSeatStream(ctx, spec, emit)
 	} else {
-		err = a.briefHTTPRound(ctx, spec, req, emit)
+		seatCtx, stop := a.directSeat(ctx, spec)
+		defer stop()
+		err = a.briefHTTPRound(seatCtx, spec, req, progressEmit(seatCtx, emit))
+		if !a.endSeat(seatCtx, err) {
+			err = context.Canceled
+		}
 	}
 	if errors.Is(err, redact.ErrRedactionFailed) || ollamaCode(err) != "" {
 		return briefSeatResult{}, err

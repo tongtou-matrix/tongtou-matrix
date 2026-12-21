@@ -112,7 +112,22 @@ func sealCaliberASynthesis(runID, synthesis string) (sha16 string, evasions []st
 	return res.SHA256_16, evasions
 }
 
+// Built-in entries predate ProviderTrust. A custom route or provider always
+// identifies a relay, even when the catalog lacks an explicit trust value.
+func seatProviderTrust(route, provider, trust string) string {
+	if strings.HasPrefix(route, "custom:") || strings.HasPrefix(provider, "custom:") {
+		return provenance.ProviderTrustUnverifiedRelay
+	}
+	if trust == "" {
+		return provenance.ProviderTrustOfficial
+	}
+	return trust
+}
+
 func effectiveSeatProvider(m studioModel, selectedModel string) string {
+	if seatProviderTrust(m.Route, m.Provider, m.ProviderTrust) != provenance.ProviderTrustOfficial {
+		return m.Provider
+	}
 	mdl := strings.ToLower(strings.TrimSpace(selectedModel))
 	if strings.HasPrefix(mdl, "claude") || mdl == "sonnet" || mdl == "opus" || mdl == "haiku" {
 		return "anthropic"
@@ -120,7 +135,25 @@ func effectiveSeatProvider(m studioModel, selectedModel string) string {
 	return m.Provider
 }
 
-// evaluateProvenanceGrade binds #4 internal/provenance directly to Web multi-seat configurations.
+type reviewSource struct{ provider, trust string }
+
+// Check the whole roster before accepting any pair. A duplicate anywhere
+// takes precedence over a relay on a different host.
+func sourceGrade(sources []reviewSource) string {
+	seen := make(map[string]bool, len(sources))
+	grade := ""
+	for _, s := range sources {
+		if seen[s.provider] {
+			return "same_vendor_warning"
+		}
+		seen[s.provider] = true
+		if s.trust != provenance.ProviderTrustOfficial || s.provider == "" || s.provider == "unknown" {
+			grade = "assisted_review"
+		}
+	}
+	return grade
+}
+
 func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string {
 	if len(seats) <= 1 {
 		return "solo"
@@ -129,55 +162,51 @@ func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string
 	for _, m := range models {
 		byRoute[m.Route] = m
 	}
-	allSim := true
-	for _, st := range seats {
-		if byRoute[st.Route].Provider != "simulated" {
-			allSim = false
+	sources := make([]reviewSource, len(seats))
+	simulated := 0
+	for i, st := range seats {
+		m, ok := byRoute[st.Route]
+		if !ok {
+			m = studioModel{Route: st.Route, Provider: "unknown"}
 		}
+		if m.Provider == "simulated" {
+			simulated++
+		}
+		sources[i] = reviewSource{effectiveSeatProvider(m, st.Model), seatProviderTrust(m.Route, m.Provider, m.ProviderTrust)}
 	}
-	if allSim {
+	if simulated == len(seats) {
 		return "simulated"
 	}
-	for _, st := range seats {
-		if byRoute[st.Route].Provider == "simulated" {
-			return "mixed_demo"
-		}
+	if simulated > 0 {
+		return "mixed_demo"
 	}
-	leadM := byRoute[seats[0].Route]
-	leadProv := effectiveSeatProvider(leadM, seats[0].Model)
+	if grade := sourceGrade(sources); grade != "" {
+		return grade
+	}
+	lead := sources[0]
 	author := provenance.AuthorRecordV2{
 		OriginSeat:      seats[0].Role,
-		AuthorProviders: []string{leadProv},
-		AuthorAccounts:  []string{leadM.Route + ":" + leadProv},
+		AuthorProviders: []string{lead.provider},
+		AuthorAccounts:  []string{seats[0].Route + ":" + lead.provider},
 		NestedStatus:    provenance.NestedNone,
-		ProviderTrust:   provenance.ProviderTrustOfficial,
+		ProviderTrust:   lead.trust,
 		TransportKind:   "studio",
 	}
-	seenProv := map[string]bool{leadProv: true}
-	distinctAll := true
-	for _, rev := range seats[1:] {
-		m := byRoute[rev.Route]
-		revProv := effectiveSeatProvider(m, rev.Model)
+	for i, rev := range seats[1:] {
+		source := sources[i+1]
 		vote := provenance.ReviewVoteV2{
 			SeatRole:      rev.Role,
-			ProviderID:    revProv,
-			AccountID:     m.Route + ":" + revProv,
+			ProviderID:    source.provider,
+			AccountID:     rev.Route + ":" + source.provider,
 			NestedStatus:  provenance.NestedNone,
-			ProviderTrust: provenance.ProviderTrustOfficial,
+			ProviderTrust: source.trust,
 			TransportKind: "studio",
 		}
 		if !provenance.EligibleReviewer(author, vote) {
 			return "same_vendor_warning"
 		}
-		if seenProv[revProv] {
-			distinctAll = false
-		}
-		seenProv[revProv] = true
 	}
-	if distinctAll {
-		return "cross_vendor_independent"
-	}
-	return "assisted_review"
+	return "cross_vendor_independent"
 }
 
 // saveEncryptedWebTranscript writes completed turns into #17 internal/transcript (0600 AEAD).

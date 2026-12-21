@@ -324,10 +324,6 @@ func TestCustomGatewayOriginGrouping(t *testing.T) {
 			t.Fatal("leaked into official catalog")
 		}
 	}
-	seats := []streamSeatReq{{Role: "lead", Route: g1.route(), Model: g1.Model}, {Role: "deputy_a", Route: g2.route(), Model: g2.Model}}
-	if grade := evaluateProvenanceGrade(a.studio.models(), seats); grade != "same_vendor_warning" {
-		t.Fatal(grade)
-	}
 }
 
 func TestGatewayBriefStoreLockAndReplace(t *testing.T) {
@@ -440,5 +436,62 @@ func TestCustomGatewayWipeStopsRetryAndBlocksBriefLeak(t *testing.T) {
 	}}
 	if err := a.execSeatStream(t.Context(), spec, func(string, bool) {}); err == nil || calls != 1 {
 		t.Fatal("request continued after wipe", calls)
+	}
+}
+
+func TestCustomGatewayMixedTrustGrades(t *testing.T) {
+	models := []studioModel{
+		{Route: "api:one", Provider: "openai"},
+		{Route: "api:two", Provider: "google"},
+		{Route: "custom:a", Provider: "custom:a.example", ProviderTrust: "unverified_relay"},
+		{Route: "custom:b", Provider: "custom:b.example"},
+		{Route: "custom:c", Provider: "custom:a.example"},
+		{Route: "api:relay", Provider: "relay", ProviderTrust: "unverified_relay"},
+	}
+	for _, m := range models[2:] {
+		for _, alias := range []string{"claude-sonnet", "sonnet", "opus", "haiku"} {
+			if got := effectiveSeatProvider(m, alias); got != m.Provider {
+				t.Errorf("%s %s mapped to %s", m.Route, alias, got)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		indices       []int
+		studio, brief string
+	}{
+		{"same host", []int{2, 4}, "same_vendor_warning", "same_vendor_warning"},
+		{"two hosts", []int{2, 3}, "assisted_review", "assisted_review"},
+		{"mixed", []int{0, 2}, "assisted_review", "assisted_review"},
+		{"relay lead", []int{3, 0}, "assisted_review", "assisted_review"},
+		{"trust alone", []int{0, 5}, "assisted_review", "assisted_review"},
+		{"late relay", []int{0, 1, 2}, "assisted_review", "assisted_review"},
+		{"duplicate reviewers", []int{0, 2, 4}, "same_vendor_warning", "same_vendor_warning"},
+		{"official", []int{0, 1}, "cross_vendor_independent", "cross_vendor_blind"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seats []streamSeatReq
+			var frozen []briefSeat
+			catalog := map[string]studioModel{}
+			for i, idx := range tc.indices {
+				m := models[idx]
+				model := []string{"gpt-test", "gemini-test", "claude-sonnet", "alternative", "alternative", "claude-sonnet"}[idx]
+				m.ModelChoices, m.Ready = []string{model}, true
+				catalog[m.Route] = m
+				s := streamSeatReq{Role: []string{"lead", "deputy_a", "deputy_b"}[i], Route: m.Route, Model: model}
+				seats = append(seats, s)
+				frozen = append(frozen, briefSeat{s, "read_only"})
+			}
+			if got := evaluateProvenanceGrade(models, seats); got != tc.studio {
+				t.Errorf("studio %s, want %s", got, tc.studio)
+			}
+			var p briefPreview
+			p.destinations, p.authorizedProviders = freezeBriefDestinations(frozen, nil, catalog)
+			var tx briefReview
+			tx.prepare(briefReceipt{ReadonlySeats: frozen}, p, catalog)
+			if got := briefGrade(tx.requests); len(tx.requests) != len(seats) || got != tc.brief {
+				t.Errorf("brief %s (%s), want %s", got, tx.refusal, tc.brief)
+			}
+		})
 	}
 }

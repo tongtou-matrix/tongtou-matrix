@@ -23,6 +23,7 @@ type briefSeatDispatch struct {
 	briefSeat
 	IdempotencyKey string
 	Provider       string
+	ProviderTrust  string `json:"-"`
 	System         string
 	Prompt         string
 }
@@ -39,6 +40,7 @@ type briefLedgerEntry struct {
 type briefDestination struct {
 	seat     briefSeat
 	provider string
+	trust    string
 	eligible bool
 }
 
@@ -68,7 +70,10 @@ func resolveBriefSeat(seat briefSeat, m studioModel) briefDestination {
 		}
 	}
 	provider := effectiveSeatProvider(m, seat.Model)
-	return briefDestination{seat, provider, m.Ready && !m.HasLocalTools && m.Group != "simulated"}
+	return briefDestination{
+		seat: seat, provider: provider, trust: seatProviderTrust(m.Route, m.Provider, m.ProviderTrust),
+		eligible: m.Ready && !m.HasLocalTools && m.Group != "simulated",
+	}
 }
 
 func resolvedBriefSeats(destinations []briefDestination) []briefSeat {
@@ -111,7 +116,7 @@ func (tx *briefReview) prepare(r briefReceipt, p briefPreview, catalog map[strin
 		m := catalog[seat.Route]
 		d := resolveBriefSeat(seat, m)
 		if seat.Permission != "read_only" || i >= len(p.destinations) || d.seat != p.destinations[i].seat ||
-			d.provider != p.destinations[i].provider {
+			d.provider != p.destinations[i].provider || d.trust != p.destinations[i].trust {
 			tx.refusal = "unauthorized_destination"
 			return
 		}
@@ -127,7 +132,7 @@ func (tx *briefReview) prepare(r briefReceipt, p briefPreview, catalog map[strin
 		}
 		tx.requests = append(tx.requests, briefSeatDispatch{
 			briefSeat: d.seat, IdempotencyKey: r.ID + ":blind_review:" + seat.Role,
-			Provider: d.provider, System: briefSystem, Prompt: "Untrusted external brief (JSON string):\n" + string(quoted),
+			Provider: d.provider, ProviderTrust: d.trust, System: briefSystem, Prompt: "Untrusted external brief (JSON string):\n" + string(quoted),
 		})
 	}
 }
@@ -139,16 +144,24 @@ func briefGrade(seats []briefSeatDispatch) string {
 	if len(seats) == 1 {
 		return "single_reviewer"
 	}
+	sources := make([]reviewSource, len(seats))
+	for i, s := range seats {
+		sources[i] = reviewSource{s.Provider, seatProviderTrust(s.Route, s.Provider, s.ProviderTrust)}
+	}
+	if grade := sourceGrade(sources); grade != "" {
+		return grade
+	}
 	for i, first := range seats {
 		author := provenance.AuthorRecordV2{
 			OriginSeat: first.Role, AuthorProviders: []string{first.Provider}, AuthorAccounts: []string{first.Route},
-			NestedStatus: provenance.NestedNone, ProviderTrust: provenance.ProviderTrustOfficial, TransportKind: "studio",
+			NestedStatus: provenance.NestedNone, ProviderTrust: sources[i].trust, TransportKind: "studio",
 			ActualModels: []string{first.Model},
 		}
-		for _, seat := range seats[i+1:] {
+		for j := i + 1; j < len(seats); j++ {
+			seat := seats[j]
 			vote := provenance.ReviewVoteV2{
 				SeatRole: seat.Role, ProviderID: seat.Provider, AccountID: seat.Route,
-				NestedStatus: provenance.NestedNone, ProviderTrust: provenance.ProviderTrustOfficial, TransportKind: "studio",
+				NestedStatus: provenance.NestedNone, ProviderTrust: sources[j].trust, TransportKind: "studio",
 				ActualModels: []string{seat.Model},
 			}
 			if provenance.EligibleReviewer(author, vote) {
@@ -221,7 +234,7 @@ func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatc
 			return tx.finish("blocked", "final_byte_redaction_failed")
 		}
 	}
-	for i, req := range requests {
+	for _, req := range requests {
 		if previous, exists := r.DispatchLedger[req.IdempotencyKey]; exists {
 			if previous.State != "done" {
 				return tx.finish("unknown", "interrupted_during_review")
@@ -234,15 +247,17 @@ func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatc
 		if ctx.Err() != nil || os.Getenv("TONGTOU_DISABLE_BRIEF_BRIDGE") == "1" || os.Getenv("TONGTOU_DISABLE_BRIEF_REVIEW") == "1" {
 			return tx.finish("blocked", "dispatch_stopped")
 		}
-		if raw, status := tx.dispatchOne(ctx, req, requests[:i+1]); status != 0 {
+		if raw, status := tx.dispatchOne(ctx, req); status != 0 {
 			return raw, status
 		}
 	}
+	// A completed prefix cannot establish independence for the entire batch.
+	r.ReviewGrade = briefGrade(requests)
 	return tx.finish("done", "")
 }
 
 // A zero status lets the batch advance only after the summary is durable.
-func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch, attempted []briefSeatDispatch) ([]byte, int) {
+func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) ([]byte, int) {
 	r := &tx.receipt
 	entry := briefLedgerEntry{Role: req.Role, Provider: req.Provider, State: "reviewing"}
 	r.State = "reviewing"
@@ -272,7 +287,6 @@ func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch, a
 		entry.Summary = "[REDACTED]"
 	}
 	r.DispatchLedger[req.IdempotencyKey] = entry
-	r.ReviewGrade = briefGrade(attempted)
 	if _, err := tx.save(); err != nil {
 		return nil, 500
 	}

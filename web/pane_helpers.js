@@ -84,8 +84,13 @@ export function pickDefaults(models) {
   return chosen;
 }
 
+function isUnverifiedRelay(m) {
+  return m?.provider_trust === 'unverified_relay' || m?.route?.startsWith('custom:') || m?.provider?.startsWith('custom:');
+}
+
 export function effectiveClientProvider(m, selectedModel = '') {
-  const mdl = (selectedModel || '').toLowerCase();
+  if (isUnverifiedRelay(m)) return m.provider || 'unknown';
+  const mdl = (selectedModel || '').trim().toLowerCase();
   if (mdl.startsWith('claude') || mdl === 'sonnet' || mdl === 'opus' || mdl === 'haiku') {
     return 'anthropic';
   }
@@ -93,6 +98,7 @@ export function effectiveClientProvider(m, selectedModel = '') {
 }
 
 export function effectiveClientVendor(m, selectedModel = '') {
+  if (isUnverifiedRelay(m)) return m.vendor || m.provider || '';
   const mdl = (selectedModel || '').toLowerCase();
   if (m?.route === 'cli:agy' && mdl.startsWith('claude')) return 'Anthropic · AGY';
   return m?.vendor || '';
@@ -100,6 +106,8 @@ export function effectiveClientVendor(m, selectedModel = '') {
 
 export function gradeMeta(grade, activeSeats, models) {
   const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
+  // An old turn may predate relay trust checks or refer to a different lineup.
+  if (grade === 'cross_vendor_independent') grade = lineupGrade(activeSeats, byRoute);
   const vendors = [...new Set(activeSeats.map(s => effectiveClientVendor(byRoute[s.route], s.model)).filter(Boolean))];
   if (grade === 'solo' || activeSeats.length <= 1) {
     return { cls: 'is-solo', text: ['单屏专注', 'Solo Focus'] };
@@ -115,18 +123,23 @@ export function gradeMeta(grade, activeSeats, models) {
   if (grade === 'same_vendor_warning') {
     return { cls: 'is-warn', text: ['同厂告警', 'Same Vendor'], tip: ['同厂复核 · 建议切换不同厂商防自审', 'Same Vendor · Mix providers to avoid self-review'] };
   }
-  return { cls: 'is-warn', text: ['多席辅助', 'Assisted Multi-Seat'] };
+  return { cls: 'is-warn', text: ['多席辅助', 'Assisted Multi-Seat'],
+    tip: ['未确认各席来自独立厂商', 'Independent providers have not been verified'] };
 }
 
 export function computeClientGrade(activeSeats, models) {
+  return lineupGrade(activeSeats, Object.fromEntries(models.map(m => [m.route, m])));
+}
+
+function lineupGrade(activeSeats, byRoute) {
   if (activeSeats.length <= 1) return 'solo';
-  const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
-  const provs = activeSeats.map(s => effectiveClientProvider(byRoute[s.route], s.model));
+  const sources = activeSeats.map(s => byRoute[s.route] || s);
+  const provs = sources.map((m, i) => effectiveClientProvider(m, activeSeats[i].model));
   if (provs.every(p => p === 'simulated')) return 'simulated';
   if (provs.includes('simulated')) return 'mixed_demo';
-  if (provs.slice(1).includes(provs[0])) return 'same_vendor_warning';
-  if (new Set(provs).size === provs.length) return 'cross_vendor_independent';
-  return 'assisted_review';
+  if (new Set(provs).size < provs.length) return 'same_vendor_warning';
+  if (sources.some(isUnverifiedRelay) || provs.includes('unknown')) return 'assisted_review';
+  return 'cross_vendor_independent';
 }
 
 export function isClearCommandText(rawText) {

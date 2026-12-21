@@ -2335,3 +2335,6 @@ body:has(.process-bar:not([hidden])) #toast { bottom: 42px; pointer-events: none
   .proc-time { display: none; }
   .proc-pill { min-width: 70px; }
 }
+.auto-pill { white-space: nowrap; flex-shrink: 0; }
+.auto-migration-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 14px 0; padding: 7px 12px; font-size: 12.5px; }
+.auto-migration-banner[hidden] { display: none; }

@@ -6,8 +6,10 @@
   let reqSeq = 0;
   let busy = false;
   let status;
-  const kill = document.createElement('button');
+  let bannerDismissed = false;
   const banner = document.createElement('div');
+  const bannerText = document.createElement('span');
+  const bannerClose = document.createElement('button');
 
   const scope = () => t(
     '屏幕文本绝不自动批准写盘/命令，仅限观察、告警与自有空壳进程有限重启（最多 2 次）。',
@@ -34,15 +36,13 @@
   }
 
   function renderButton() {
-    kill.disabled = busy;
-    kill.textContent = t('一键关闭全部特权', 'Disable All Privileges');
-    kill.title = t('立即停用所有工作区的特权', 'Disable privileges for all worktrees immediately');
-
-    banner.hidden = !(status?.legacy_downgraded || status?.migration_notice);
-    banner.textContent = banner.hidden ? '' : status.migration_notice || t(
-      '升级后已关闭旧版自动审批。如需有限重启，请重新确认开启。',
-      'Legacy automatic approval is now off. Confirm again to enable bounded restarts.'
+    const showBanner = !bannerDismissed && Boolean(status?.legacy_downgraded || status?.migration_notice);
+    banner.hidden = !showBanner;
+    bannerText.textContent = !showBanner ? '' : t(
+      '升级至 v0.8.0 后已自动关闭旧版自动审批；屏幕提示均需手动确认（如需自有空壳进程有限重启，请重新确认开启）。',
+      'Upgraded to v0.8.0: legacy screen-text approvals are off and manual-only. Re-confirm to opt into bounded own-shell restarts.'
     );
+    bannerClose.setAttribute('aria-label', t('关闭提示', 'Dismiss notice'));
 
     const btn = document.getElementById(BTN_ID);
     if (!btn) return;
@@ -156,13 +156,21 @@
     cancelBtn.textContent = t('取消', 'Cancel');
     cancelBtn.onclick = closeConfirmModal;
 
+    const killBtn = document.createElement('button');
+    killBtn.type = 'button';
+    killBtn.id = 'autonomous-kill-all';
+    killBtn.className = 'pill-btn proc-stop';
+    killBtn.disabled = busy;
+    killBtn.textContent = t('一键关闭全部特权', 'Disable All Privileges');
+    killBtn.onclick = () => updatePrivileges();
+
     const okBtn = document.createElement('button');
     okBtn.type = 'button';
     okBtn.className = 'pill-btn auto-modal-confirm';
     okBtn.textContent = t('确认开启自主模式', 'Confirm & Enable');
     okBtn.onclick = () => updatePrivileges({ worktree: wt, enabled: true, confirmed: true });
 
-    actions.append(cancelBtn, okBtn);
+    actions.append(killBtn, cancelBtn, okBtn);
     box.append(title, list, actions);
     backdrop.appendChild(box);
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeConfirmModal(); });
@@ -182,19 +190,23 @@
       if (status.enabled) updatePrivileges({ worktree: status.worktree, enabled: false, confirmed: false });
       else openConfirmModal();
     });
-    right.prepend(btn, kill);
+    right.prepend(btn);
     renderButton();
   }
 
   function boot() {
-    kill.type = 'button';
-    kill.id = 'autonomous-kill-all';
-    kill.className = 'pill-btn';
-    kill.onclick = () => updatePrivileges();
-    banner.className = 'brief-callout';
+    banner.className = 'brief-callout auto-migration-banner';
     banner.setAttribute('role', 'status');
     banner.hidden = true;
+    bannerClose.type = 'button';
+    bannerClose.className = 'icon-btn';
+    bannerClose.textContent = '×';
+    bannerClose.onclick = () => { bannerDismissed = true; banner.hidden = true; };
+    banner.replaceChildren(bannerText, bannerClose);
     document.getElementById('toolbar')?.after(banner);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.getElementById(MODAL_ID)) closeConfirmModal();
+    });
     ensureButtonMounted();
     const toolbar = document.getElementById('toolbar');
     if (toolbar) new MutationObserver(ensureButtonMounted).observe(toolbar, { childList: true, subtree: true });
@@ -202,6 +214,7 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshState(); });
     function worktreeChanged() {
       ++reqSeq;
+      bannerDismissed = false;
       closeConfirmModal();
       status = undefined;
       renderButton();

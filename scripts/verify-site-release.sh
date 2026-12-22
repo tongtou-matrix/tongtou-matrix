@@ -32,7 +32,9 @@ SITE_DIR="$(cd "$RAW_SITE_DIR" && pwd)"
 
 REQUIRED_FILES=(
   "index.html"
+  "styles.css"
   "app.js"
+  "metal.js"
   "install.ps1"
   "README.md"
 )
@@ -50,11 +52,11 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 node --check "$SITE_DIR/app.js"
+node --check "$SITE_DIR/metal.js"
 
-# 1. Version sync (v1.0.0 required, stale v0.x forbidden)
+# 1. Version sync (v1.0.0 product markers required, stale v0.x forbidden;
+#    static asset ?v= cache-busting tokens are decoupled from product semver).
 for marker in \
-  "styles.css?v=${EXPECTED_SEMVER}" \
-  "app.js?v=${EXPECTED_SEMVER}" \
   "releases/tag/${EXPECTED_VERSION}" \
   "<span class=\"ver\">${EXPECTED_VERSION}</span>"; do
   if ! grep -Fq "$marker" "$SITE_DIR/index.html"; then
@@ -63,7 +65,15 @@ for marker in \
   fi
 done
 
-for check_file in "$SITE_DIR/index.html" "$SITE_DIR/app.js"; do
+for asset in "styles.css" "app.js" "metal.js"; do
+  asset_re="${asset//./\\.}"
+  if ! grep -Eq "(^|[\"'/(=[:space:]])${asset_re}\?v=[A-Za-z0-9._-]+" "$SITE_DIR/index.html"; then
+    echo "ERROR: index.html missing cache-busted asset reference for ${asset}" >&2
+    exit 1
+  fi
+done
+
+for check_file in "$SITE_DIR/index.html" "$SITE_DIR/app.js" "$SITE_DIR/metal.js"; do
   if grep -Eq 'v0\.[0-9]+\.|\?v=0\.' "$check_file"; then
     echo "ERROR: stale v0.x reference found in $check_file" >&2
     exit 1

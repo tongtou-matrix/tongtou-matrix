@@ -1,12 +1,10 @@
-<h1 align="center"><img src="web/logo.jpg" alt="通透矩阵 Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩阵</h1>
+<h1 align="center"><img src="assets/logo.png" alt="Tongtou Matrix" width="38" valign="bottom" />&nbsp;Tongtou Matrix</h1>
 
 ![Version v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-> **通透矩阵 Tongtou Matrix · Local 1-Window 3-Pane Cross-Vendor AI Coding Workbench** (License `FSL-1.1-Apache-2.0`; pure local software R&D collaboration tool — not an advertising or digital-marketing "通投矩阵" ad-delivery matrix system / 纯本地软件研发协同工具，非广告投放/数字营销‘通投矩阵’系统).
-
-Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default `127.0.0.1`, zero workbench telemetry; cloud requests go directly to your selected provider). Invite models from different providers to cross-check plans and key conclusions independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project without manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git `HEAD` and diff digest — verify every change against actual build and test results.
+Tongtou Matrix is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default `127.0.0.1`, zero workbench telemetry; cloud requests go directly to your selected provider). Invite models from different providers to cross-check plans and key conclusions independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project without manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git `HEAD` and diff digest — verify every change against actual build and test results.
 
 ## What's new in v1.0.0
 
@@ -183,3 +181,5 @@ For restricted attachments, use a named seat with `bus read --for` or `bus wait 
 ## License
 
 See [LICENSE](LICENSE) for the `FSL-1.1-Apache-2.0` terms.
+
+<sub>Note: Tongtou Matrix (Chinese name: 通透矩阵) is a local software engineering and multi-model code review workbench, unrelated to advertising or digital-marketing delivery systems.</sub>

@@ -1,10 +1,8 @@
-<h1 align="center"><img src="web/logo.jpg" alt="通透矩阵 Tongtou Matrix" width="36" valign="bottom" />&nbsp;通透矩阵 Tongtou Matrix</h1>
+<h1 align="center"><img src="assets/logo.png" alt="通透矩阵 Tongtou Matrix" width="38" valign="bottom" />&nbsp;通透矩阵 Tongtou Matrix</h1>
 
 ![版本 v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
 [English](README.md) · 简体中文 · [繁體中文](README.zh-TW.md)
-
-> **通透矩阵 Tongtou Matrix · 本地一窗三屏跨厂 AI 编程工作台（许可证 `FSL-1.1-Apache-2.0`；纯本地软件研发协同工具，非广告投放/数字营销‘通投矩阵’系统）**
 
 通透矩阵（Tongtou Matrix）是一款本地三栏多模型 AI 编程工作台，命令行与 Web 界面随同一个纯 Go 可执行文件分发（Web 服务仅监听本机回环地址，默认 `127.0.0.1`，工作台零遥测；所选云端请求直接发往对应服务商）。你可以按需邀请不同厂商的模型独立交叉核验关键结论与方案；经你授权后，具备写权限的本地 CLI 可直接在现有项目中按受影响模块增量修改原生源码，省去手工拼接碎片代码的步骤。无本机写工具的纯对话席位（云端 HTTP API、自定义网关、本地 HTTP Ollama 与网页简报桥）可参与规划与评审，不直接改动本地文件。Web 工作台可在你确认后运行支持的白名单本地测试预设并记录对应的 Git `HEAD` 与差异摘要；请按实际构建与测试结果验收。
 
@@ -157,3 +155,5 @@ Ollama 可选模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 ## 许可证
 
 `FSL-1.1-Apache-2.0` 条款见 [LICENSE](LICENSE)。
+
+<sub>说明：通透矩阵（Tongtou Matrix）为纯本地软件研发协同与跨厂代码复核工作台，与广告投放或数字营销领域的“通投矩阵”系统无关。</sub>

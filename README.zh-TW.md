@@ -1,10 +1,8 @@
-<h1 align="center"><img src="web/logo.jpg" alt="通透矩陣 Tongtou Matrix" width="36" valign="bottom" />&nbsp;通透矩陣 Tongtou Matrix</h1>
+<h1 align="center"><img src="assets/logo.png" alt="通透矩陣 Tongtou Matrix" width="38" valign="bottom" />&nbsp;通透矩陣 Tongtou Matrix</h1>
 
 ![版本 v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文
-
-> **通透矩陣 Tongtou Matrix · 本機一窗三屏跨廠 AI 程式開發工作台（授權條款 `FSL-1.1-Apache-2.0`；純本機軟體研發協同工具，非廣告投放／數位行銷「通投矩陣」系統）**
 
 通透矩陣（Tongtou Matrix）是一款本機三欄多模型 AI 程式開發工作台，命令列與 Web 介面隨同一個純 Go 執行檔發行（Web 服務僅監聽本機回環位址，預設 `127.0.0.1`，工作台零遙測；所選雲端請求直接發往對應服務商）。你可以按需邀請不同供應商的模型獨立交叉核驗關鍵結論與方案；經你授權後，具寫入權限的本機 CLI 可直接在既有專案中按受影響模組增量修改原生原始碼，省去手工拼接碎片程式碼的步驟。無本機寫入工具的純對話席位（雲端 HTTP API、自訂閘道、本機 HTTP Ollama 與網頁簡報橋）可參與規劃與審查，不直接修改本機檔案。Web 工作台可在你確認後執行支援的白名單本機測試預設並記錄對應的 Git `HEAD` 與差異摘要；請依實際建置與測試結果驗收。
 
@@ -155,3 +153,5 @@ Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 ## 授權條款
 
 `FSL-1.1-Apache-2.0` 條款請見 [LICENSE](LICENSE)。
+
+<sub>說明：通透矩陣（Tongtou Matrix）為純本機軟體研發協同與跨廠程式碼複核工作台，與廣告投放或數位行銷領域的「通投矩陣」系統無關。</sub>

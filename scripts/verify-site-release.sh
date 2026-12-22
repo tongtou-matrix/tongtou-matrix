@@ -63,22 +63,44 @@ const raw = fs.readFileSync(htmlPath, 'utf8');
 // Strip HTML comments so commented-out tags or markers cannot satisfy the gate.
 const active = raw.replace(/<!--[\s\S]*?-->/g, '');
 
-for (const marker of [
-  `releases/tag/${expectedVersion}`,
-  `<span class="ver">${expectedVersion}</span>`,
-]) {
-  if (!active.includes(marker)) {
-    console.error(`ERROR: active index.html missing expected ${expectedVersion} marker: ${marker}`);
-    process.exit(1);
+function parseAttrs(tag) {
+  const attrs = Object.create(null);
+  const body = tag.replace(/^<[A-Za-z0-9-]+\b/, '').replace(/\/?>$/, '');
+  for (const m of body.matchAll(/(?:^|\s)([A-Za-z_:][A-Za-z0-9:._-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const name = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    if (!(name in attrs)) attrs[name] = val;
   }
+  return attrs;
 }
 
-const activeLinks = [...active.matchAll(/<link\b[^>]*>/gi)].map(m => m[0]);
-const activeScripts = [...active.matchAll(/<script\b[^>]*>/gi)].map(m => m[0]);
+const activeLinks = [...active.matchAll(/<link\b[^>]*>/gi)].map(m => parseAttrs(m[0]));
+const activeScripts = [...active.matchAll(/<script\b[^>]*>/gi)].map(m => parseAttrs(m[0]));
+const activeAnchors = [...active.matchAll(/<a\b[^>]*>/gi)].map(m => parseAttrs(m[0]));
 
-const hasActiveStylesheet = activeLinks.some(tag =>
-  /\brel=["']stylesheet["']/i.test(tag) &&
-  /\bhref=["'](?:\.\/|\/)?styles\.css\?v=[A-Za-z0-9._-]+["']/i.test(tag)
+const expectedReleaseSuffix = `/releases/tag/${expectedVersion}`;
+const hasActiveReleaseAnchor = activeAnchors.some(a => {
+  const href = a.href || '';
+  return href.endsWith(expectedReleaseSuffix) &&
+    /^https:\/\/github\.com\/tongtou-matrix\/tongtou-matrix\/releases\/tag\/[^/?#]+$/.test(href);
+});
+if (!hasActiveReleaseAnchor) {
+  console.error(`ERROR: active index.html missing active <a href="...${expectedReleaseSuffix}"> release link`);
+  process.exit(1);
+}
+
+const hasActiveVerSpan = [...active.matchAll(/<span\b[^>]*>([^<]*)<\/span>/gi)].some(m => {
+  const attrs = parseAttrs(m[0].slice(0, m[0].indexOf('>') + 1));
+  return (attrs.class || '').split(/\s+/).includes('ver') && m[1].trim() === expectedVersion;
+});
+if (!hasActiveVerSpan) {
+  console.error(`ERROR: active index.html missing active <span class="ver">${expectedVersion}</span>`);
+  process.exit(1);
+}
+
+const hasActiveStylesheet = activeLinks.some(a =>
+  (a.rel || '').toLowerCase().split(/\s+/).includes('stylesheet') &&
+  /^(?:\.\/|\/)?styles\.css\?v=[A-Za-z0-9._-]+$/.test(a.href || '')
 );
 if (!hasActiveStylesheet) {
   console.error('ERROR: active index.html missing active <link rel="stylesheet" href="styles.css?v=...">');
@@ -87,8 +109,8 @@ if (!hasActiveStylesheet) {
 
 for (const jsAsset of ['app.js', 'metal.js']) {
   const escaped = jsAsset.replace('.', '\\.');
-  const re = new RegExp(`\\bsrc=["'](?:\\.\\/|\\/)?${escaped}\\?v=[A-Za-z0-9._-]+["']`, 'i');
-  if (!activeScripts.some(tag => re.test(tag))) {
+  const re = new RegExp(`^(?:\\.\\/|\\/)?${escaped}\\?v=[A-Za-z0-9._-]+$`);
+  if (!activeScripts.some(a => re.test(a.src || ''))) {
     console.error(`ERROR: active index.html missing active <script src="${jsAsset}?v=...">`);
     process.exit(1);
   }

@@ -12,7 +12,11 @@ import (
 )
 
 func privateDirectory(root string) error {
-	h, err := brand.OpenStateDir(root, true)
+	return checkPrivateDirectory(root, true)
+}
+
+func checkPrivateDirectory(root string, create bool) error {
+	h, err := brand.OpenStateDir(root, create)
 	if err != nil {
 		return errState
 	}
@@ -29,7 +33,10 @@ func writePrivateFile(dir, name string, data []byte) error {
 }
 
 func readPrivateFile(dir, name string, limit int64) ([]byte, error) {
-	h, err := brand.OpenStateDir(dir, true)
+	h, err := brand.OpenStateDir(dir, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, os.ErrNotExist
+	}
 	if err != nil {
 		return nil, errState
 	}

@@ -38,7 +38,8 @@ func assertStoppedCrossExam(t *testing.T, f runnerFixture, thread string, calls 
 	}
 }
 
-func TestWebControlStopAfterDraftRelease(t *testing.T) {
+func completedBlindDrafts(t *testing.T, thread string) (runnerFixture, *atomic.Int32) {
+	t.Helper()
 	f := streamControlFixture(t)
 	var calls atomic.Int32
 	f.app.execSeatHook = func(_ context.Context, _ seatExecSpec, emit deltaFunc) error {
@@ -46,7 +47,6 @@ func TestWebControlStopAfterDraftRelease(t *testing.T) {
 		emit("draft", false)
 		return nil
 	}
-	const thread = "th-after-drafts"
 	w := f.send(f.request(t, "POST", "/api/v1/stream", streamRequest{
 		ThreadID: thread, Prompt: "review", Mode: "trio", Pipeline: "blind",
 		Seats: []streamSeatReq{{Role: "lead", Route: "sim:offline"}, {Role: "deputy_a", Route: "sim:offline"}},
@@ -54,6 +54,12 @@ func TestWebControlStopAfterDraftRelease(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"complete":true`) || len(f.app.controls.runs) != 0 {
 		t.Fatalf("drafts did not finish: %d %s", w.Code, w.Body.String())
 	}
+	return f, &calls
+}
+
+func TestWebControlStopAfterDraftRelease(t *testing.T) {
+	const thread = "th-after-drafts"
+	f, calls := completedBlindDrafts(t, thread)
 	run := f.app.studio.getThread(thread).Turns[0].RunID
 	for range 2 {
 		stop := f.send(f.request(t, "POST", "/api/v1/stream/stop", map[string]string{"run_id": run}))
@@ -61,7 +67,37 @@ func TestWebControlStopAfterDraftRelease(t *testing.T) {
 			t.Fatalf("unconfirmed stop: %d %s", stop.Code, stop.Body.String())
 		}
 	}
-	assertStoppedCrossExam(t, f, thread, &calls)
+	assertStoppedCrossExam(t, f, thread, calls)
+}
+
+func TestWebControlKillAllAfterDraftRelease(t *testing.T) {
+	const thread = "th-kill-all"
+	f, calls := completedBlindDrafts(t, thread)
+	w := f.send(f.request(t, "POST", "/api/v1/autonomous/kill-all", struct{}{}))
+	briefStatus(t, w, 200)
+	assertStoppedCrossExam(t, f, thread, calls)
+}
+
+func TestControlHubKillAllRetainsNewestRuns(t *testing.T) {
+	h := &controlHub{}
+	now := time.Now()
+	// Unresolved entries have a separate quota, so all 257 survive pruning.
+	for i := range 257 {
+		h.entries = append(h.entries, &execution{done: true, failed: i == 256,
+			proc: managedProcess{RunID: fmt.Sprint(i), EndedAt: now.Add(-time.Duration(i) * time.Second)}})
+	}
+	// A prior stop must not leave a recently seen run at the eviction end.
+	h.markRunStoppedLocked("1")
+	h.entries = append(h.entries, &execution{done: true, proc: managedProcess{RunID: "expired", EndedAt: now.Add(-time.Hour)}})
+	ack, status := h.stop(stopTarget{global: true})
+	if status != 200 || !ack.Accepted || !ack.Stopped || len(h.stoppedOrder) != 256 || len(h.stoppedRuns) != 256 {
+		t.Fatalf("global stop: %d %+v, retained %d", status, ack, len(h.stoppedRuns))
+	}
+	for i, id := range h.stoppedOrder {
+		if id != fmt.Sprint(255-i) || !h.isRunStopped(id) {
+			t.Fatalf("wrong stop order at %d: %s", i, id)
+		}
+	}
 }
 
 func TestWebControlCrossExamStoredConflict(t *testing.T) {

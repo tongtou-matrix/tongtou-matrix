@@ -369,7 +369,7 @@ func (m *managedProcessRegistry) readEvidence(state, worktree string) ([]localTe
 		}
 		return nil, errState
 	}
-	if !filepath.IsAbs(dir) || privateDirectory(dir) != nil {
+	if !filepath.IsAbs(dir) || checkPrivateDirectory(dir, false) != nil {
 		return nil, errState
 	}
 	files, err := os.ReadDir(dir)

@@ -32,8 +32,12 @@ func checkedDirectory(fd int, private bool) error {
 	return nil
 }
 
-// Walk from / and check each pinned parent before creating any child.
 func privateDirectory(root string) error {
+	return checkPrivateDirectory(root, true)
+}
+
+// Never recreate a directory that disappears during a read.
+func checkPrivateDirectory(root string, create bool) error {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return errState
 	}
@@ -47,7 +51,7 @@ func privateDirectory(root string) error {
 			return err
 		}
 		next, e := unix.Openat(fd, part, directoryFlags, 0)
-		if errors.Is(e, unix.ENOENT) {
+		if create && errors.Is(e, unix.ENOENT) {
 			if e = unix.Mkdirat(fd, part, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
 				return e
 			}
@@ -70,10 +74,18 @@ func writePrivateFile(dir, name string, data []byte) error {
 }
 
 func readPrivateFile(dir, name string, limit int64) ([]byte, error) {
-	if !filepath.IsLocal(name) || filepath.Base(name) != name || privateDirectory(dir) != nil {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || limit < 0 || int64(int(limit)) != limit {
 		return nil, errState
 	}
-	if limit < 0 || int64(int(limit)) != limit {
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil, os.ErrNotExist
+	} else if err != nil {
+		return nil, errState
+	}
+	if err := checkPrivateDirectory(dir, false); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
 		return nil, errState
 	}
 	return readEvidenceInput(filepath.Join(dir, name), "", int(limit))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -87,9 +88,6 @@ func TestSeal_RejectsInjectedFooterLines(t *testing.T) {
 }
 
 func TestSealVerifyStepwiseNoFollowAndBounds(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("stepwise no-reparse verification is disabled on Windows v0.1")
-	}
 	realRoot, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatalf("eval root: %v", err)
@@ -108,6 +106,12 @@ func TestSealVerifyStepwiseNoFollowAndBounds(t *testing.T) {
 	}
 
 	got, err := VerifyFileTwice(target, realRoot)
+	if runtime.GOOS == "windows" {
+		if !errors.Is(err, ErrUnsupportedWindowsStepwiseSeal) || got != (Result{}) {
+			t.Fatalf("Windows VerifyFileTwice: got %+v, %v", got, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("VerifyFileTwice: %v", err)
 	}

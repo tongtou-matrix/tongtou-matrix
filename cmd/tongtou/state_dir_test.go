@@ -127,6 +127,16 @@ func TestPrivateDirectoryRequiresCleanAbsolutePath(t *testing.T) {
 	}
 }
 
+func TestWebControlReadPrivateFileMissingDirectory(t *testing.T) {
+	dir := filepath.Join(testStateDir(t), "test-evidence")
+	if data, err := readPrivateFile(dir, "missing.json", 1024); err != os.ErrNotExist || data != nil {
+		t.Fatalf("missing evidence directory: got %q, %v", data, err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("read created the evidence directory or stat failed: %v", err)
+	}
+}
+
 func TestWebControlPrivateEvidenceLimits(t *testing.T) {
 	dir := filepath.Join(testStateDir(t), "test-evidence")
 	const name = "fixture.json"

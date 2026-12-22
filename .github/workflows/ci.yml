@@ -149,6 +149,9 @@ jobs:
       - name: Native state ACL and evidence seal regressions
         run: go test -v -count=1 -run "^(TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
       # Collect independent results after a test failure without masking it.
+      - name: Native evidence rollback isolation boundary
+        if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
+        run: go test -v -count=1 -run "^TestWinEvidenceRollbackReturnsUnsupported$" ./internal/evidence
       - name: Native tests (libraries and architecture)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         run: go test -v -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./internal/transcript ./pkg/protocol ./test/arch

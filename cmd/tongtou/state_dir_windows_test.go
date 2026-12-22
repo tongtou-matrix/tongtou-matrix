@@ -89,6 +89,20 @@ func checkTranscriptACL(t *testing.T, root, target string) {
 	if rows, err := s.Show("one"); err == nil || len(rows) != 0 {
 		t.Fatal("transcript returned despite unsafe DACL")
 	}
+	next, err := s.BeginTurn(transcript.ModeFull)
+	if target == filepath.Join(root, "transcripts") {
+		if err == nil {
+			t.Fatal("began a turn in an unsafe transcript directory")
+		}
+		// The earlier valid handle must also fail when Append reopens the directory.
+		next = turn
+	} else if err != nil {
+		t.Fatalf("failed before reaching the session file: %v", err)
+	}
+	input := transcript.AppendInput{SessionID: "one", RawInput: "second local example"}
+	if saved, err := s.Append(next, input); err == nil || saved.Persisted {
+		t.Fatal("appended a transcript despite unsafe DACL")
+	}
 }
 
 func checkTestEvidenceACL(t *testing.T, root string, directory bool) {

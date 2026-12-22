@@ -319,15 +319,34 @@ func (h *controlHub) matchesLocked(t stopTarget) []*execution {
 	return matches
 }
 
+// register prepends entries. Replay the retained IDs oldest first so the
+// newest executions win even if a run already had a stop record.
+func (h *controlHub) stopAllRunsLocked() bool {
+	for id := range h.runs {
+		h.stopRunLocked(id)
+	}
+	accepted := len(h.runs) != 0
+	for i := len(h.entries) - 1; i >= 0; i-- {
+		id := h.entries[i].proc.RunID
+		if id == "" {
+			continue
+		}
+		if idx := slices.Index(h.stoppedOrder, id); idx >= 0 {
+			h.stoppedOrder = slices.Delete(h.stoppedOrder, idx, idx+1)
+			delete(h.stoppedRuns, id)
+		}
+		h.markRunStoppedLocked(id)
+		accepted = true
+	}
+	return accepted
+}
+
 // Validate the complete key before cancelling anything. Explicit run stops
 // also work in the gap between drafts and cross-examination.
 func (h *controlHub) resolveStopLocked(t stopTarget, res *stopResult) ([]*execution, int) {
 	matches := h.matchesLocked(t)
 	if t.global {
-		for id := range h.runs {
-			h.stopRunLocked(id)
-		}
-		res.Accepted = len(h.runs) != 0
+		res.Accepted = h.stopAllRunsLocked()
 		return matches, 0
 	}
 	if t.all {

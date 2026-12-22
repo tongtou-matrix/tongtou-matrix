@@ -69,7 +69,7 @@ cd "$HOME\.tongtou\bin"
 .\tongtou.exe web
 ```
 
-> macOS 和 Linux 支援完整工作台。Windows 原生 CLI 包含 `run` 與 `bus`。Web 配對與對話、本機狀態、Ollama 視窗檢查與五態程序列處於 **Windows Preview** 階段。GitHub Actions（`windows-latest`）在原生 Windows 上驗證 Win32 狀態目錄 ACL、證據封印、跨平台核心函式庫、Ollama 視窗與記憶體偵測（`GlobalMemoryStatusEx`）、Web/Git 允許清單及繼承管道控制代碼 `--pair-fd` 配對，並配合 `GOOS=windows` 下的 `go vet`、`go build`、`go test -c` 檢查。完整的 `-race`、tmux 與受管 Worktree 隔離套件在 macOS 與 Linux 上執行（Windows 建議使用 WSL2）。開啟終端機印出的網址，在 90 秒內輸入配對碼。Windows 的 `--pair-fd` 接收繼承的管道寫入端 HANDLE，只檢查管道類型，父程序須提供私有匿名管道。Windows 證據回復隔離介面會傳回 `ErrUnsupportedPlatformIsolation`。位元組與證據線封印在 Windows 上正常運作。檔案級逐步防重解析點封印校驗在 Windows 上會傳回 `ErrWindowsUnsupportedV01`。受管 Worktree 隔離、強制回收子孫程序群組與 `trio` 多窗格建議使用 **WSL2**。
+> macOS 和 Linux 支援完整工作台。Windows 原生 CLI 包含 `run` 與 `bus`。Web 配對與對話、本機狀態、Ollama 視窗檢查與五態程序列處於 **Windows Preview** 階段。GitHub Actions（`windows-latest`）在原生 Windows 上驗證 Win32 狀態目錄 ACL、證據封印、跨平台核心函式庫、Ollama 視窗與記憶體偵測（`GlobalMemoryStatusEx`）、Web/Git 允許清單及繼承管道控制代碼 `--pair-fd` 配對，並配合 `GOOS=windows` 下的 `go vet`、`go build`、`go test -c` 檢查。完整的 `-race`、tmux 與受管 Worktree 隔離套件在 macOS 與 Linux 上執行（Windows 建議使用 WSL2）。開啟終端機印出的網址，在 90 秒內輸入配對碼。Windows 的 `--pair-fd` 接收繼承的管道寫入端 HANDLE，只檢查管道類型，父程序須提供私有匿名管道。Windows 證據回復隔離介面會傳回 `ErrUnsupportedPlatformIsolation`。位元組與證據線封印在 Windows 上正常運作。檔案級逐步防重解析點封印校驗在 Windows 上會傳回 `ErrUnsupportedWindowsStepwiseSeal`。受管 Worktree 隔離、強制回收子孫程序群組與 `trio` 多窗格建議使用 **WSL2**。
 
 `tongtou demo` 包含四項離線檢查，無須登入或連線。開啟工作台後，可使用已安裝且受支援的 CLI、API 金鑰或本機 Ollama 選擇陣容，執行任務，再視需要進行跨供應商審查與封存。
 

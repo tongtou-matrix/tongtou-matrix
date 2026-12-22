@@ -54,27 +54,49 @@ fi
 node --check "$SITE_DIR/app.js"
 node --check "$SITE_DIR/metal.js"
 
-# 1. Version sync (v1.0.0 product markers required, stale v0.x forbidden;
+# 1. Version sync & active asset tags (v1.0.0 product markers required, stale v0.x forbidden;
 #    static asset ?v= cache-busting tokens are decoupled from product semver).
-for marker in \
-  "releases/tag/${EXPECTED_VERSION}" \
-  "<span class=\"ver\">${EXPECTED_VERSION}</span>"; do
-  if ! grep -Fq "$marker" "$SITE_DIR/index.html"; then
-    echo "ERROR: index.html missing expected ${EXPECTED_VERSION} marker: $marker" >&2
-    exit 1
-  fi
-done
+node - "$SITE_DIR/index.html" "$EXPECTED_VERSION" <<'NODE'
+const fs = require('fs');
+const [htmlPath, expectedVersion] = process.argv.slice(2);
+const raw = fs.readFileSync(htmlPath, 'utf8');
+// Strip HTML comments so commented-out tags or markers cannot satisfy the gate.
+const active = raw.replace(/<!--[\s\S]*?-->/g, '');
 
-for asset in "styles.css" "app.js" "metal.js"; do
-  asset_re="${asset//./\\.}"
-  if ! grep -Eq "(^|[\"'/(=[:space:]])${asset_re}\?v=[A-Za-z0-9._-]+" "$SITE_DIR/index.html"; then
-    echo "ERROR: index.html missing cache-busted asset reference for ${asset}" >&2
-    exit 1
-  fi
-done
+for (const marker of [
+  `releases/tag/${expectedVersion}`,
+  `<span class="ver">${expectedVersion}</span>`,
+]) {
+  if (!active.includes(marker)) {
+    console.error(`ERROR: active index.html missing expected ${expectedVersion} marker: ${marker}`);
+    process.exit(1);
+  }
+}
 
-for check_file in "$SITE_DIR/index.html" "$SITE_DIR/app.js" "$SITE_DIR/metal.js"; do
-  if grep -Eq 'v0\.[0-9]+\.|\?v=0\.' "$check_file"; then
+const activeLinks = [...active.matchAll(/<link\b[^>]*>/gi)].map(m => m[0]);
+const activeScripts = [...active.matchAll(/<script\b[^>]*>/gi)].map(m => m[0]);
+
+const hasActiveStylesheet = activeLinks.some(tag =>
+  /\brel=["']stylesheet["']/i.test(tag) &&
+  /\bhref=["'](?:\.\/|\/)?styles\.css\?v=[A-Za-z0-9._-]+["']/i.test(tag)
+);
+if (!hasActiveStylesheet) {
+  console.error('ERROR: active index.html missing active <link rel="stylesheet" href="styles.css?v=...">');
+  process.exit(1);
+}
+
+for (const jsAsset of ['app.js', 'metal.js']) {
+  const escaped = jsAsset.replace('.', '\\.');
+  const re = new RegExp(`\\bsrc=["'](?:\\.\\/|\\/)?${escaped}\\?v=[A-Za-z0-9._-]+["']`, 'i');
+  if (!activeScripts.some(tag => re.test(tag))) {
+    console.error(`ERROR: active index.html missing active <script src="${jsAsset}?v=...">`);
+    process.exit(1);
+  }
+}
+NODE
+
+for check_file in "$SITE_DIR/index.html" "$SITE_DIR/styles.css" "$SITE_DIR/app.js" "$SITE_DIR/metal.js"; do
+  if grep -Eq '(^|[^A-Za-z0-9_])v0\.[0-9]+(\.[0-9]+)?|\?v=0\.' "$check_file"; then
     echo "ERROR: stale v0.x reference found in $check_file" >&2
     exit 1
   fi

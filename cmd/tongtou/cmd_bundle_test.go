@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/evidence"
 )
@@ -95,11 +97,12 @@ func TestBundleCLIRoundtripAndTamper(t *testing.T) {
 	}
 
 	code, out, diag = captureRun(t, "bundle", "verify", "--report", reportPath, "--sig", sigPath, "--pubkey", pubHex, "--request", outPath, "--json")
-	if code != 0 || !strings.Contains(out, `"status":"PASS"`) || !strings.Contains(out, `"valid":true`) {
+	if code != 0 || !strings.Contains(out, `"status":"VERIFIED"`) || !strings.Contains(out, `"signature_valid":true`) ||
+		!strings.Contains(out, `"request_match":"matched"`) || !strings.Contains(out, `"verdict":"PASS"`) {
 		t.Fatalf("verify (inline pubkey) failed: code=%d out=%q diag=%q", code, out, diag)
 	}
 	code, out, diag = captureRun(t, "bundle", "verify", "--report", reportPath, "--sig", sigPath, "--pubkey", pubPath, "--request", outPath)
-	if code != 0 || !strings.Contains(out, "PASS:") {
+	if code != 0 || !strings.HasPrefix(out, "VERIFIED: signature_valid=true request_match=matched verdict=PASS ") {
 		t.Fatalf("verify (file pubkey) failed: code=%d out=%q diag=%q", code, out, diag)
 	}
 
@@ -110,10 +113,7 @@ func TestBundleCLIRoundtripAndTamper(t *testing.T) {
 	if err := os.WriteFile(tamperedPath, tampered, 0600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ = captureRun(t, "bundle", "verify", "--report", tamperedPath, "--sig", sigPath, "--pubkey", pubHex, "--request", outPath, "--json")
-	if code != 1 || !strings.Contains(out, `"status":"REJECT"`) {
-		t.Fatalf("tampered report should reject: code=%d out=%q", code, out)
-	}
+	requireBundleRejection(t, "--report", tamperedPath, "--sig", sigPath, "--pubkey", pubHex, "--request", outPath)
 
 	// 4. Request digest mismatch must fail with exit code 1 + REJECT.
 	otherOut := filepath.Join(dir, "other-request.json")
@@ -124,9 +124,113 @@ func TestBundleCLIRoundtripAndTamper(t *testing.T) {
 	if code, _, diag := captureRun(t, "bundle", "export", "--in", otherIn, "--out", otherOut); code != 0 {
 		t.Fatalf("other export failed: %d %q", code, diag)
 	}
-	code, out, _ = captureRun(t, "bundle", "verify", "--report", reportPath, "--sig", sigPath, "--pubkey", pubHex, "--request", otherOut, "--json")
-	if code != 1 || !strings.Contains(out, `"status":"REJECT"`) {
-		t.Fatalf("mismatched request should reject: code=%d out=%q", code, out)
+	requireBundleRejection(t, "--report", reportPath, "--sig", sigPath, "--pubkey", pubHex, "--request", otherOut)
+}
+
+func requireBundleRejection(t *testing.T, flags ...string) {
+	t.Helper()
+	args := append([]string{"bundle", "verify"}, flags...)
+	code, out, diag := captureRun(t, append(args, "--json")...)
+	var got map[string]any
+	if code != 1 || json.Unmarshal([]byte(out), &got) != nil || got["status"] != "REJECT" ||
+		got["signature_valid"] != false || got["request_match"] != nil || got["verdict"] != nil {
+		t.Fatalf("expected verification rejection: code=%d out=%q diag=%q", code, out, diag)
+	}
+	code, out, _ = captureRun(t, args...)
+	if code != 1 || !strings.HasPrefix(out, "REJECT: ") || strings.Contains(out, "skipped") {
+		t.Fatalf("expected text rejection: code=%d out=%q", code, out)
+	}
+}
+
+// Sign the original bytes directly so invalid metadata reaches the CLI verifier.
+func signedBundleFlags(t *testing.T, report string) []string {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	reportPath, sigPath := filepath.Join(dir, "report.json"), filepath.Join(dir, "report.sig")
+	if err := os.WriteFile(reportPath, []byte(report), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, []byte(evidence.OfflineReportDomain+report))
+	if err := os.WriteFile(sigPath, []byte(hex.EncodeToString(sig)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"--report", reportPath, "--sig", sigPath, "--pubkey", hex.EncodeToString(pub)}
+}
+
+func TestBundleCLIVerifiedReject(t *testing.T) {
+	wire, request, err := evidence.ExportOfflineRequest([]byte("Check this change."), "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := `{"schema":"tongtou.offline_report.v1","verdict":"REJECT","attribution":"Reviewer","request_sha256":"` +
+		request.PayloadSHA256 + `"}`
+	hash := sha256.Sum256([]byte(report))
+	digest := hex.EncodeToString(hash[:])
+	flags := signedBundleFlags(t, report)
+	for _, match := range []string{"matched", "skipped"} {
+		t.Run(match, func(t *testing.T) {
+			args := append([]string{"bundle", "verify"}, flags...)
+			if match == "matched" {
+				args = append(args, "--request", path)
+			}
+			code, out, diag := captureRun(t, args...)
+			want := "VERIFIED: signature_valid=true request_match=" + match + " verdict=REJECT report_sha256_16=" +
+				digest[:16] + " request_sha256=" + request.PayloadSHA256 + "\n"
+			if code != 0 || out != want || diag != "" {
+				t.Fatalf("text result: code=%d out=%q diag=%q", code, out, diag)
+			}
+			code, out, diag = captureRun(t, append(args, "--json")...)
+			var got map[string]any
+			if code != 0 || diag != "" || json.Unmarshal([]byte(out), &got) != nil ||
+				got["status"] != "VERIFIED" || got["signature_valid"] != true || got["request_match"] != match ||
+				got["verdict"] != "REJECT" || got["schema"] != evidence.OfflineReportSchema ||
+				got["report_sha256"] != digest || got["report_sha256_16"] != digest[:16] ||
+				got["request_sha256"] != request.PayloadSHA256 || got["attribution"] != "Reviewer" ||
+				strings.Contains(out, `"status":"PASS"`) || strings.Contains(out, "PASS:") {
+				t.Fatalf("JSON result: code=%d out=%q diag=%q", code, out, diag)
+			}
+		})
+	}
+}
+
+func TestBundleCLIRequestPresence(t *testing.T) {
+	flags := signedBundleFlags(t, `{"schema":"tongtou.offline_report.v1","verdict":"ACCEPT"}`)
+	args := append([]string{"bundle", "verify"}, flags...)
+	code, out, _ := captureRun(t, args...)
+	if code != 0 || !strings.Contains(out, "request_match=skipped") || !strings.HasSuffix(out, "request_sha256=-\n") {
+		t.Fatalf("omitted request: code=%d out=%q", code, out)
+	}
+	requireBundleRejection(t, append(flags, "--request=")...)
+	for _, raw := range []string{"", " \t\n", "{", strings.Repeat("x", evidence.MaxOfflineReportBytes+1)} {
+		path := filepath.Join(t.TempDir(), "request.json")
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		requireBundleRejection(t, append(flags, "--request", path)...)
+	}
+}
+
+func TestBundleCLIInvalidSignedMetadata(t *testing.T) {
+	const prefix = `{"schema":"tongtou.offline_report.v1","verdict":`
+	for name, report := range map[string]string{
+		"unknown schema":    `{"schema":"tongtou.offline_report.v2","verdict":"ACCEPT"}`,
+		"empty schema":      `{"schema":"","verdict":"ACCEPT"}`,
+		"unknown verdict":   prefix + `"APPROVED"}`,
+		"empty verdict":     prefix + `""}`,
+		"duplicate verdict": prefix + `"PASS","verdict":"REJECT"}`,
+		"short digest":      prefix + `"ACCEPT","request_sha256":"ab"}`,
+		"uppercase digest":  prefix + `"ACCEPT","request_sha256":"` + strings.Repeat("A", 64) + `"}`,
+		"nonhex digest":     prefix + `"ACCEPT","request_sha256":"` + strings.Repeat("z", 64) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) { requireBundleRejection(t, signedBundleFlags(t, report)...) })
 	}
 }
 
@@ -137,7 +241,8 @@ func TestBundleCLIStdinRejectionsAndHelp(t *testing.T) {
 	if code, out, _ := captureRun(t, "bundle", "export", "--help"); code != 0 || !strings.Contains(out, "bundle export") {
 		t.Fatalf("bundle export --help failed: %d %q", code, out)
 	}
-	if code, out, _ := captureRun(t, "bundle", "verify", "--help"); code != 0 || !strings.Contains(out, "bundle verify") {
+	if code, out, _ := captureRun(t, "bundle", "verify", "--help"); code != 0 || !strings.Contains(out, "bundle verify") ||
+		!strings.Contains(out, "Exit 0") || !strings.Contains(out, "REJECT") || !strings.Contains(out, "Exit 1") {
 		t.Fatalf("bundle verify --help failed: %d %q", code, out)
 	}
 	if code, _, _ := captureRun(t, "bundle"); code != 1 {

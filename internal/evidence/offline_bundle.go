@@ -19,7 +19,10 @@ import (
 
 const (
 	// OfflineRequestSchema identifies the P0 redacted offline request bundle format.
-	OfflineRequestSchema = "tongtou.offline_request.v1"
+	OfflineRequestSchema       = "tongtou.offline_request.v1"
+	OfflineReportSchema        = "tongtou.offline_report.v1"
+	OfflineRequestMatchMatched = "matched"
+	OfflineRequestMatchSkipped = "skipped"
 	// OfflineReportDomain separates offline report projection Ed25519 signatures.
 	OfflineReportDomain = "tongtou.offline_report_projection.v1\n"
 	// MaxOfflineRequestBytes is the hard UTF-8 byte ceiling (8 KiB) for offline requests.
@@ -50,22 +53,37 @@ type OfflineRequestBundle struct {
 	CreatedAtUTC     string `json:"created_at_utc"`
 }
 
-// OfflineReportVerifyResult summarizes an offline Ed25519 report projection check.
+// OfflineReportVerifyResult is populated only after all requested checks succeed.
+// Verdict is the signed business decision, independent of verification success.
 type OfflineReportVerifyResult struct {
-	Valid           bool   `json:"valid"`
+	SignatureValid  bool   `json:"signature_valid"`
+	RequestMatch    string `json:"request_match"`
 	ReportSHA256    string `json:"report_sha256"`
 	ReportSHA256_16 string `json:"report_sha256_16"`
-	RequestSHA256   string `json:"request_sha256,omitempty"`
-	Schema          string `json:"schema,omitempty"`
-	Verdict         string `json:"verdict,omitempty"`
-	Attribution     string `json:"attribution,omitempty"`
+	RequestSHA256   string `json:"request_sha256"`
+	Schema          string `json:"schema"`
+	Verdict         string `json:"verdict"`
+	Attribution     string `json:"attribution"`
 }
 
 type offlineReportMetadata struct {
-	Schema        string `json:"schema"`
-	RequestSHA256 string `json:"request_sha256"`
-	Verdict       string `json:"verdict"`
-	Attribution   string `json:"attribution"`
+	Schema        string              `json:"schema"`
+	RequestSHA256 offlineReportDigest `json:"request_sha256"`
+	Verdict       string              `json:"verdict"`
+	Attribution   string              `json:"attribution"`
+}
+
+// The digest may be omitted, but an explicit null is not a string.
+type offlineReportDigest string
+
+func (d *offlineReportDigest) UnmarshalJSON(raw []byte) error {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil ||
+		(*value != "" && !isCanonicalSHA256Hex(*value)) {
+		return errors.New("invalid request_sha256")
+	}
+	*d = offlineReportDigest(*value)
+	return nil
 }
 
 // ExportOfflineRequest validates, redacts, and serializes a P0 offline request bundle.
@@ -154,6 +172,9 @@ func SignOfflineReportProjection(reportBytes []byte, priv ed25519.PrivateKey) ([
 	if err := validateOfflineReportBytes(reportBytes); err != nil {
 		return nil, err
 	}
+	if _, err := parseOfflineReportMetadata(reportBytes); err != nil {
+		return nil, err
+	}
 	msg := offlineReportSigningMessage(reportBytes)
 	sig := ed25519.Sign(priv, msg)
 	return []byte(hex.EncodeToString(sig)), nil
@@ -161,6 +182,7 @@ func SignOfflineReportProjection(reportBytes []byte, priv ed25519.PrivateKey) ([
 
 // VerifyOfflineReportProjection verifies an offline JSON report projection against
 // its Ed25519 hex signature, Ed25519 hex public key, and optional request bundle.
+// Only a nil request omits the binding check.
 func VerifyOfflineReportProjection(reportBytes, sigHexBytes, pubKeyHexBytes, optionalRequestBundleBytes []byte) (OfflineReportVerifyResult, error) {
 	var empty OfflineReportVerifyResult
 	if err := validateOfflineReportBytes(reportBytes); err != nil {
@@ -179,11 +201,12 @@ func VerifyOfflineReportProjection(reportBytes, sigHexBytes, pubKeyHexBytes, opt
 		return empty, ErrOfflineSigInvalid
 	}
 
-	var meta offlineReportMetadata
-	if err := json.Unmarshal(reportBytes, &meta); err != nil {
-		return empty, fmt.Errorf("%w: parse report metadata: %v", ErrOfflineBundleInvalid, err)
+	meta, err := parseOfflineReportMetadata(reportBytes)
+	if err != nil {
+		return empty, err
 	}
-	if len(optionalRequestBundleBytes) > 0 {
+	match := OfflineRequestMatchSkipped
+	if optionalRequestBundleBytes != nil {
 		expectedReqSHA, err := parseVerifiedRequestBundleDigest(optionalRequestBundleBytes)
 		if err != nil {
 			return empty, err
@@ -194,18 +217,36 @@ func VerifyOfflineReportProjection(reportBytes, sigHexBytes, pubKeyHexBytes, opt
 		if subtle.ConstantTimeCompare([]byte(meta.RequestSHA256), []byte(expectedReqSHA)) != 1 {
 			return empty, ErrOfflineDigestMismatch
 		}
+		match = OfflineRequestMatchMatched
 	}
 
 	reportHash := offlineSHA256Hex(reportBytes)
 	return OfflineReportVerifyResult{
-		Valid:           true,
+		SignatureValid:  true,
+		RequestMatch:    match,
 		ReportSHA256:    reportHash,
 		ReportSHA256_16: reportHash[:16],
-		RequestSHA256:   meta.RequestSHA256,
+		RequestSHA256:   string(meta.RequestSHA256),
 		Schema:          meta.Schema,
 		Verdict:         meta.Verdict,
 		Attribution:     meta.Attribution,
 	}, nil
+}
+
+func parseOfflineReportMetadata(raw []byte) (offlineReportMetadata, error) {
+	var meta offlineReportMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return offlineReportMetadata{}, fmt.Errorf("%w: parse report metadata: %v", ErrOfflineBundleInvalid, err)
+	}
+	if meta.Schema != OfflineReportSchema {
+		return offlineReportMetadata{}, fmt.Errorf("%w: unexpected report schema", ErrOfflineBundleInvalid)
+	}
+	switch meta.Verdict {
+	case "PASS", "ACCEPT", "CONDITIONAL_APPROVE", "REJECT", "BLOCKED", "EVIDENCE_GAP":
+		return meta, nil
+	default:
+		return offlineReportMetadata{}, fmt.Errorf("%w: unexpected report verdict", ErrOfflineBundleInvalid)
+	}
 }
 
 func validateOfflineReportBytes(reportBytes []byte) error {

@@ -146,7 +146,8 @@ func TestOfflineVerifyReportProjectionHappyPathAndTamper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyOfflineReportProjection failed: %v", err)
 	}
-	if !res.Valid || res.Verdict != "PASS" || res.Schema != "tongtou.offline_report.v1" ||
+	if !res.SignatureValid || res.RequestMatch != OfflineRequestMatchMatched ||
+		res.Verdict != "PASS" || res.Schema != "tongtou.offline_report.v1" ||
 		res.RequestSHA256 != reqBundle.PayloadSHA256 || res.Attribution != "Independent Offline Review" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
@@ -156,7 +157,7 @@ func TestOfflineVerifyReportProjectionHappyPathAndTamper(t *testing.T) {
 
 	// Happy path without optional request bundle.
 	resNoReq, err := VerifyOfflineReportProjection(reportBytes, sigHex, pubHex, nil)
-	if err != nil || !resNoReq.Valid {
+	if err != nil || !resNoReq.SignatureValid || resNoReq.RequestMatch != OfflineRequestMatchSkipped {
 		t.Fatalf("verify without request bundle failed: %+v %v", resNoReq, err)
 	}
 
@@ -218,7 +219,7 @@ func TestOfflineVerifyRejectsDuplicateJSONKeysAndOversizedReport(t *testing.T) {
 	pubHex := []byte(hex.EncodeToString(pub))
 
 	// Duplicate JSON key signed directly with Ed25519 must still be rejected fail-closed.
-	dupReport := []byte(`{"verdict":"PASS","verdict":"REJECT"}`)
+	dupReport := []byte(`{"schema":"tongtou.offline_report.v1","verdict":"PASS","verdict":"REJECT"}`)
 	dupSig := []byte(hex.EncodeToString(ed25519.Sign(priv, offlineReportSigningMessage(dupReport))))
 	if _, err := VerifyOfflineReportProjection(dupReport, dupSig, pubHex, nil); !errors.Is(err, ErrOfflineBundleInvalid) {
 		t.Fatalf("duplicate JSON key: got %v, want ErrOfflineBundleInvalid", err)
@@ -228,7 +229,7 @@ func TestOfflineVerifyRejectsDuplicateJSONKeysAndOversizedReport(t *testing.T) {
 	}
 
 	// Case-folded duplicate JSON key must also be rejected.
-	caseDupReport := []byte(`{"Verdict":"PASS","verdict":"REJECT"}`)
+	caseDupReport := []byte(`{"schema":"tongtou.offline_report.v1","Verdict":"PASS","verdict":"REJECT"}`)
 	caseDupSig := []byte(hex.EncodeToString(ed25519.Sign(priv, offlineReportSigningMessage(caseDupReport))))
 	if _, err := VerifyOfflineReportProjection(caseDupReport, caseDupSig, pubHex, nil); !errors.Is(err, ErrOfflineBundleInvalid) {
 		t.Fatalf("case-folded duplicate JSON key: got %v, want ErrOfflineBundleInvalid", err)
@@ -239,5 +240,89 @@ func TestOfflineVerifyRejectsDuplicateJSONKeysAndOversizedReport(t *testing.T) {
 	oversized = append(oversized, []byte(`"}`)...)
 	if _, err := VerifyOfflineReportProjection(oversized, dupSig, pubHex, nil); !errors.Is(err, ErrOfflineBundleInvalid) {
 		t.Fatalf("oversized report: got %v, want ErrOfflineBundleInvalid", err)
+	}
+}
+
+func TestOfflineSignedVerdictsAndRequestPresence(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := []byte(hex.EncodeToString(pub))
+	wire, request, err := ExportOfflineRequest([]byte("Review this change."), "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verdict := range []string{"PASS", "ACCEPT", "CONDITIONAL_APPROVE", "REJECT", "BLOCKED", "EVIDENCE_GAP"} {
+		t.Run(verdict, func(t *testing.T) {
+			report := []byte(`{"schema":"tongtou.offline_report.v1","verdict":"` + verdict +
+				`","request_sha256":"` + request.PayloadSHA256 + `"}`)
+			sig, err := SignOfflineReportProjection(report, priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := VerifyOfflineReportProjection(report, sig, pubHex, wire)
+			if err != nil || !got.SignatureValid || got.RequestMatch != "matched" || got.Verdict != verdict ||
+				got.Schema != OfflineReportSchema || got.RequestSHA256 != request.PayloadSHA256 {
+				t.Fatalf("bound report: %+v, %v", got, err)
+			}
+			got, err = VerifyOfflineReportProjection(report, sig, pubHex, nil)
+			if err != nil || !got.SignatureValid || got.RequestMatch != "skipped" || got.Verdict != verdict {
+				t.Fatalf("unbound report: %+v, %v", got, err)
+			}
+			for _, raw := range [][]byte{{}, []byte(" \n\t"), []byte("{"), []byte(`{"a":0,"a":1}`)} {
+				got, err = VerifyOfflineReportProjection(report, sig, pubHex, raw)
+				if !errors.Is(err, ErrOfflineBundleInvalid) || got != (OfflineReportVerifyResult{}) {
+					t.Fatalf("invalid request %q: %+v, %v", raw, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestOfflineReportMetadataRequiredForSigningAndVerification(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := []byte(hex.EncodeToString(pub))
+	for _, tc := range []struct {
+		name, field string
+		value       any
+	}{
+		{"missing schema", "schema", nil},
+		{"empty schema", "schema", ""},
+		{"unknown schema", "schema", "tongtou.offline_report.v2"},
+		{"missing verdict", "verdict", nil},
+		{"empty verdict", "verdict", ""},
+		{"unknown verdict", "verdict", "APPROVED"},
+		{"lowercase verdict", "verdict", "pass"},
+		{"padded verdict", "verdict", "REJECT "},
+		{"short digest", "request_sha256", strings.Repeat("a", 63)},
+		{"long digest", "request_sha256", strings.Repeat("a", 65)},
+		{"uppercase digest", "request_sha256", strings.Repeat("A", 64)},
+		{"nonhex digest", "request_sha256", strings.Repeat("x", 64)},
+		{"null digest", "request_sha256", json.RawMessage("null")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]any{"schema": OfflineReportSchema, "verdict": "REJECT"}
+			if tc.value == nil {
+				delete(fields, tc.field)
+			} else {
+				fields[tc.field] = tc.value
+			}
+			report, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SignOfflineReportProjection(report, priv); !errors.Is(err, ErrOfflineBundleInvalid) {
+				t.Fatalf("signing invalid metadata: %v", err)
+			}
+			sig := ed25519.Sign(priv, offlineReportSigningMessage(report))
+			got, err := VerifyOfflineReportProjection(report, []byte(hex.EncodeToString(sig)), pubHex, nil)
+			if !errors.Is(err, ErrOfflineBundleInvalid) || got != (OfflineReportVerifyResult{}) {
+				t.Fatalf("signed invalid metadata: %+v, %v", got, err)
+			}
+		})
 	}
 }

@@ -107,6 +107,8 @@ func runBundleExport(args []string) error {
 func runBundleVerify(args []string) error {
 	if isHelpArg(args) {
 		fmt.Fprintln(os.Stdout, bundleVerifyUsage)
+		fmt.Fprintln(os.Stdout, "Exit 0 confirms signature, schema, verdict format and any requested binding.")
+		fmt.Fprintln(os.Stdout, "A verified report can still say REJECT. Exit 1 means input or verification failed.")
 		return nil
 	}
 	fs := flag.NewFlagSet("bundle verify", flag.ContinueOnError)
@@ -114,10 +116,14 @@ func runBundleVerify(args []string) error {
 	reportPath := fs.String("report", "", "signed report JSON file")
 	sigPath := fs.String("sig", "", "Ed25519 hex signature file")
 	pubKeyArg := fs.String("pubkey", "", "Ed25519 public key (64-hex or file path)")
-	reqPath := fs.String("request", "", "optional request-bundle.json for request_sha256 binding")
+	var reqPath *string
+	fs.Func("request", "optional request-bundle.json for request_sha256 binding", func(path string) error {
+		reqPath = &path
+		return nil
+	})
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *reportPath == "" || *sigPath == "" || *pubKeyArg == "" {
-		return errors.New(bundleVerifyUsage)
+		return reportBundleVerifyErr(*asJSON, errors.New(bundleVerifyUsage))
 	}
 
 	reportBytes, err := readBoundedRegularFile(*reportPath, evidence.MaxOfflineReportBytes)
@@ -133,10 +139,13 @@ func runBundleVerify(args []string) error {
 		return reportBundleVerifyErr(*asJSON, fmt.Errorf("read --pubkey: %w", err))
 	}
 	var reqBytes []byte
-	if *reqPath != "" {
+	if reqPath != nil {
 		reqBytes, err = readBoundedRegularFile(*reqPath, evidence.MaxOfflineReportBytes)
 		if err != nil {
 			return reportBundleVerifyErr(*asJSON, fmt.Errorf("read --request: %w", err))
+		}
+		if len(reqBytes) == 0 {
+			return reportBundleVerifyErr(*asJSON, fmt.Errorf("%w: empty --request file", evidence.ErrOfflineBundleInvalid))
 		}
 	}
 
@@ -144,29 +153,23 @@ func runBundleVerify(args []string) error {
 	if err != nil {
 		return reportBundleVerifyErr(*asJSON, err)
 	}
-	if *asJSON {
+	return printBundleVerification(*asJSON, result)
+}
+
+func printBundleVerification(asJSON bool, result evidence.OfflineReportVerifyResult) error {
+	if asJSON {
 		return json.NewEncoder(os.Stdout).Encode(struct {
-			Status          string `json:"status"`
-			Valid           bool   `json:"valid"`
-			ReportSHA256    string `json:"report_sha256"`
-			ReportSHA256_16 string `json:"report_sha256_16"`
-			RequestSHA256   string `json:"request_sha256,omitempty"`
-			Schema          string `json:"schema,omitempty"`
-			Verdict         string `json:"verdict,omitempty"`
-			Attribution     string `json:"attribution,omitempty"`
-		}{
-			Status:          "PASS",
-			Valid:           result.Valid,
-			ReportSHA256:    result.ReportSHA256,
-			ReportSHA256_16: result.ReportSHA256_16,
-			RequestSHA256:   result.RequestSHA256,
-			Schema:          result.Schema,
-			Verdict:         result.Verdict,
-			Attribution:     result.Attribution,
-		})
+			Status string `json:"status"`
+			evidence.OfflineReportVerifyResult
+		}{Status: "VERIFIED", OfflineReportVerifyResult: result})
 	}
-	_, err = fmt.Fprintf(os.Stdout, "PASS: report_sha256_16=%s verdict=%s request_sha256=%s\n",
-		result.ReportSHA256_16, result.Verdict, result.RequestSHA256)
+	digest := result.RequestSHA256
+	if digest == "" {
+		digest = "-"
+	}
+	_, err := fmt.Fprintf(os.Stdout,
+		"VERIFIED: signature_valid=%t request_match=%s verdict=%s report_sha256_16=%s request_sha256=%s\n",
+		result.SignatureValid, result.RequestMatch, result.Verdict, result.ReportSHA256_16, digest)
 	return err
 }
 
@@ -289,10 +292,10 @@ func reportBundleExportErr(asJSON bool, err error) error {
 func reportBundleVerifyErr(asJSON bool, err error) error {
 	if asJSON {
 		_ = json.NewEncoder(os.Stdout).Encode(struct {
-			Status string `json:"status"`
-			Valid  bool   `json:"valid"`
-			Detail string `json:"detail"`
-		}{Status: "REJECT", Valid: false, Detail: err.Error()})
+			Status         string `json:"status"`
+			SignatureValid bool   `json:"signature_valid"`
+			Detail         string `json:"detail"`
+		}{Status: "REJECT", SignatureValid: false, Detail: err.Error()})
 	} else {
 		_, _ = fmt.Fprintf(os.Stdout, "REJECT: %s\n", err)
 	}

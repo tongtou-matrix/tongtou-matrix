@@ -143,12 +143,19 @@ jobs:
       - name: Offline demo
         run: .\tongtou.exe demo --json
       - name: Native Web pairing via inherited --pair-fd
-        if: success() || failure()
         timeout-minutes: 2
         run: python scripts/web-pair-smoke.py
-      - name: Native tests
-        if: success() || failure()
-        run: go test -count=1 ./...
+      # Windows Preview excludes Unix-only tmux, /bin/sh, and dirfd O_NOFOLLOW
+      # worktree mutation and rollback isolation. Both ubuntu-latest and
+      # ubuntu-24.04-arm run the full suite with -race above.
+      - name: Native state ACL and evidence seal regressions
+        run: go test -count=1 -run "^(TestWinStateDescriptor|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
+      - name: Native tests (libraries and architecture)
+        run: go test -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./pkg/protocol ./test/arch
+      - name: Native tests (Ollama and wire budgets)
+        run: go test -count=1 -run "TestOllama|TestWindow|TestWireBudget" ./internal/adapter
+      - name: Native tests (Web, Windows and Git allowlist)
+        run: go test -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
 
   cross-build:
     runs-on: ubuntu-latest

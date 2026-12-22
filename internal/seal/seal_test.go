@@ -33,6 +33,25 @@ func TestSealBytesDoesNotMutateBodyAndRejectsPathLineBreaks(t *testing.T) {
 	}
 }
 
+func TestDeclaredPathRoundTrip(t *testing.T) {
+	for _, name := range []string{"docs/sample.md", "/tmp/stable.md", "docs/..notes.md",
+		"docs/说明.md", filepath.Join(t.TempDir(), "sample.md")} {
+		raw, want, err := SealBytes([]byte("body"), name)
+		if err != nil || !bytes.Contains(raw, []byte("\npath: "+name+"\n")) {
+			t.Fatalf("declared path %q changed or rejected: %v", name, err)
+		}
+		if got, err := VerifyCanonicalBytes(raw, name); err != nil || got != want {
+			t.Fatalf("verify %q: %v, got %+v want %+v", name, err, got, want)
+		}
+	}
+	for _, name := range []string{"", " ", "a\rb", "a\nb", "a\tb", "a\x00b", "a\u0085b",
+		"..", "../b", "a/../b", `..\b`, "a//b", "a/./b", "a/"} {
+		if _, _, err := SealBytes([]byte("body"), name); err == nil {
+			t.Errorf("accepted noncanonical path %q", name)
+		}
+	}
+}
+
 func TestSealCanonicalRejectsForgedFooterVariants(t *testing.T) {
 	path := "/tmp/canonical-seal.md"
 	forge := func(prefix, footerKind string, finalNewline bool) []byte {

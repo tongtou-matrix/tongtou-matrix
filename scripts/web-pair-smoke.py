@@ -18,6 +18,7 @@ def start(binary, state, writer):
         import msvcrt
         handle = msvcrt.get_osfhandle(writer)
         startup = subprocess.STARTUPINFO()
+        # Popen adds the redirected standard handles to this explicit list.
         startup.lpAttributeList = {"handle_list": [handle]}
         options["startupinfo"] = startup
         os.set_handle_inheritable(handle, True)
@@ -80,26 +81,49 @@ def exercise(url, code):
     request("/api/v1/processes", expected=401)
 
 
+def safe_diagnostic(raw, code):
+    if code:
+        raw = raw.replace(code, b"[REDACTED]")
+    # A failed startup can also report credentials before the pipe is usable.
+    raw = re.sub(rb"(?im)^.*(?:#token=|cookie|authorization|csrf|pairing code|instance_id).*$",
+                 b"[REDACTED]", raw)
+    raw = re.sub(rb"(?<![\w-])[\w-]{22}(?![\w-])", b"[REDACTED]", raw)
+    return raw.decode("utf-8", "replace").strip()[:1024]
+
+
+def stop_and_collect(proc):
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        rest, diag = proc.communicate(timeout=10)
+        return rest, diag, None
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        rest, diag = proc.communicate()
+        return rest, diag, "shutdown timed out"
+
+
 def smoke(binary, state):
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as pipe:
         proc = start(binary, state, writer)
         code = b""
+        failure = None
         try:
             code = pipe.readline(64).strip()
             url = proc.stdout.readline(128).strip()
             exercise(url.decode("ascii"), code.decode("ascii"))
+        except (RuntimeError, OSError, ValueError) as exc:
+            failure = str(exc) or type(exc).__name__
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-            try:
-                rest, diag = proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise
-            if rest or b"#token=" in diag or (code and code in diag):
-                raise RuntimeError("unexpected startup output")
+            rest, diag, shutdown_error = stop_and_collect(proc)
+        failure = failure or shutdown_error
+        if rest or b"#token=" in diag or (code and code in diag):
+            failure = failure or "unexpected startup output"
+        if failure:
+            reason = safe_diagnostic(failure.encode(), code)
+            detail = safe_diagnostic(diag, code)
+            raise RuntimeError(f"{reason} (returncode={proc.returncode}, stderr={detail!r})")
     print("loopback pairing, models, history, snapshot, processes and logout OK")
 
 

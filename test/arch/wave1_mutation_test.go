@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ type mutation struct {
 
 func waveMutations() [8]mutation {
 	evidence := mutationSource{"evidence", "v2_verify.go", "f242f2b904baf9202030367ed62c533854c6bb055b43ff955192e1b56f8c1f1a"}
-	seal := mutationSource{"seal", "seal.go", "81b4a9c1fd76f4090ab74fffbb294aaa0c7087199bbeede4095f8cc329b9d3ad"}
+	seal := mutationSource{"seal", "seal.go", "42f21805fad650072114405e889dfe81cd4cc9afcc1d08b96fdfa2a0fb267c13"}
 	provenance := mutationSource{"provenance", "governance_v2.go", "7f7786e7fcae66fa233dea44f3dd544bf09e6dc6f90b82e936a6746f1e2f5297"}
 	return [8]mutation{
 		{evidence, "01", "scanTopLevelSchemaVer", "found", "false"},
@@ -114,8 +115,11 @@ type mutationRun struct {
 	problem string
 }
 
-func mutationCommand(ctx context.Context, t *testing.T, root string, args ...string) mutationRun {
-	flags := []string{"test", "-json", "-count=1", "-timeout=10s"}
+func mutationCommand(t *testing.T, root string, args ...string) mutationRun {
+	// Give each invocation its own compile/startup margin outside go test's timer.
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	flags := []string{"test", "-json", "-count=1", "-timeout=60s"}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, opt := range info.Settings {
 			if opt.Key == "-race" && opt.Value == "true" {
@@ -269,10 +273,14 @@ func TestWave1MutationAccounting(t *testing.T) {
 
 func TestWave1Mutation(t *testing.T) {
 	root := repositoryRoot(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 29*time.Second)
-	defer cancel()
 	mutants := waveMutations()
-	baseline := mutationCommand(ctx, t, root, "./internal/seal", "./internal/evidence", "./internal/provenance")
+	args := []string{"./internal/seal", "./internal/evidence", "./internal/provenance"}
+	if runtime.GOOS == "windows" {
+		// The full evidence suite requires Unix rollback isolation. Keep all
+		// eight unmodified controls mandatory before applying the overlays.
+		args = append([]string{"-run", "^TestWaveMut0[1-8]$"}, args...)
+	}
+	baseline := mutationCommand(t, root, args...)
 	baseline.baseline(t, mutants)
 	counts := map[string]int{}
 	for _, m := range mutants {
@@ -281,9 +289,7 @@ func TestWave1Mutation(t *testing.T) {
 			t.Errorf("MUT-%s overlay: %v", m.id, err)
 			continue
 		}
-		one, stop := context.WithTimeout(ctx, 10*time.Second)
-		run := mutationCommand(one, t, root, "-overlay", overlay, "-run", "^TestWaveMut"+m.id+"$", "./internal/"+m.pkg)
-		stop()
+		run := mutationCommand(t, root, "-overlay", overlay, "-run", "^TestWaveMut"+m.id+"$", "./internal/"+m.pkg)
 		outcome := run.classify(m)
 		counts[outcome]++
 		t.Logf("MUT-%s %s", m.id, outcome)
@@ -293,7 +299,7 @@ func TestWave1Mutation(t *testing.T) {
 	}
 	t.Logf("MUTATION_SUMMARY killed=%d/%d survived=%d compile_errors=%d timeouts=%d",
 		counts["killed"], len(mutants), counts["survived"], counts["compile"], counts["timeout"])
-	if counts["survived"] > 0 || counts["killed"] != len(mutants) || ctx.Err() != nil {
+	if counts["survived"] > 0 || counts["killed"] != len(mutants) || t.Context().Err() != nil {
 		t.Fatal("every frozen mutation must be killed by its designated assertion within the deadline")
 	}
 }

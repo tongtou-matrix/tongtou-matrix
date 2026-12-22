@@ -32,8 +32,14 @@ func winErr(err error) error {
 	return err
 }
 
-func trustedSID(sid, user *windows.SID) bool {
-	return sid != nil && (sid.Equals(user) || sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid))
+// The Windows servicing account may own and maintain system ancestors.
+// It is never a trusted owner or grantee on private state.
+var trustedInstaller, installerErr = windows.StringToSid("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+
+func trustedSID(sid, user *windows.SID, private bool) bool {
+	return sid != nil && (sid.Equals(user) || sid.IsWellKnown(windows.WinLocalSystemSid) ||
+		sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
+		(!private && installerErr == nil && sid.Equals(trustedInstaller)))
 }
 
 func checkACL(h windows.Handle, private bool) error {
@@ -45,8 +51,12 @@ func checkACL(h windows.Handle, private bool) error {
 	if err != nil {
 		return err
 	}
+	return checkStateDescriptor(sd, user.User.Sid, private)
+}
+
+func checkStateDescriptor(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID, private bool) error {
 	owner, _, err := sd.Owner()
-	if err != nil || !trustedSID(owner, user.User.Sid) {
+	if err != nil || !trustedSID(owner, user, private) {
 		return errUnsafeState
 	}
 	acl, _, err := sd.DACL()
@@ -64,12 +74,13 @@ func checkACL(h windows.Handle, private bool) error {
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
 			return errUnsafeState
 		}
-		if trustedSID((*windows.SID)(unsafe.Pointer(&ace.SidStart)), user.User.Sid) {
+		if trustedSID((*windows.SID)(unsafe.Pointer(&ace.SidStart)), user, private) {
 			continue
 		}
 		// Ancestors may permit listing and creating siblings, but not replacing
 		// an existing child, rewriting its ACL or turning it into a junction.
-		const change = windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE | windows.FILE_WRITE_ATTRIBUTES | 0x40 | windows.GENERIC_ALL | windows.GENERIC_WRITE
+		const fileDeleteChild = 0x40
+		const change = windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE | windows.FILE_WRITE_ATTRIBUTES | fileDeleteChild | windows.GENERIC_ALL | windows.GENERIC_WRITE
 		if private || (ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && ace.Mask&change != 0) {
 			return errUnsafeState
 		}
@@ -96,7 +107,8 @@ func ntOpen(parent windows.Handle, name string, access, disp, options uint32) (w
 	}
 	var h windows.Handle
 	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
-	if options&windows.FILE_NON_DIRECTORY_FILE != 0 && access&windows.GENERIC_WRITE == 0 {
+	if (disp == windows.FILE_OPEN && options&windows.FILE_DIRECTORY_FILE != 0) ||
+		(options&windows.FILE_NON_DIRECTORY_FILE != 0 && access&windows.GENERIC_WRITE == 0) {
 		share |= windows.FILE_SHARE_DELETE
 	}
 	err = windows.NtCreateFile(&h, access|windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const MaxArtifactBytes = 1024 * 1024 // 1 MiB cap matching hash_seal.py
@@ -24,13 +25,34 @@ type Result struct {
 	SizeBytes  int
 }
 
+// Compare separators only for validation. The footer binds the original bytes.
+func validateDeclaredPath(name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return errors.New("empty declared path")
+	case strings.ContainsAny(name, "\r\n"):
+		return errors.New("CR or LF characters forbidden in declared path")
+	case strings.IndexFunc(name, unicode.IsControl) >= 0:
+		return errors.New("control character forbidden in declared path")
+	}
+	// Clean preserves leading parent components on relative paths.
+	parts := strings.ReplaceAll(strings.TrimPrefix(name, filepath.VolumeName(name)), `\`, "/")
+	if strings.Contains("/"+parts+"/", "/../") {
+		return errors.New("parent component forbidden in declared path")
+	}
+	if strings.Contains(parts, "//") || filepath.ToSlash(filepath.Clean(name)) != filepath.ToSlash(name) {
+		return errors.New("noncanonical declared path")
+	}
+	return nil
+}
+
 // SealBytes appends the canonical Caliber-A path + sha256_16 footer.
 func SealBytes(body []byte, declaredPath string) ([]byte, Result, error) {
 	if bytes.ContainsRune(body, '\r') {
 		return nil, Result{}, errors.New("CR characters forbidden in sealed artifact")
 	}
-	if strings.TrimSpace(declaredPath) == "" || strings.ContainsAny(declaredPath, "\r\n") || filepath.Clean(declaredPath) != declaredPath {
-		return nil, Result{}, errors.New("CR or LF characters forbidden in declared path")
+	if err := validateDeclaredPath(declaredPath); err != nil {
+		return nil, Result{}, err
 	}
 	for _, line := range bytes.Split(body, []byte{'\n'}) {
 		if bytes.HasPrefix(line, []byte("path:")) || bytes.HasPrefix(line, []byte("path=")) ||
@@ -86,7 +108,7 @@ func VerifyFileTwice(target, root string) (Result, error) {
 // reconstructing the exact bytes that SealBytes would produce.
 func VerifyCanonicalBytes(raw []byte, expectedPath string) (Result, error) {
 	if len(raw) == 0 || len(raw) > MaxArtifactBytes || raw[len(raw)-1] != '\n' ||
-		strings.TrimSpace(expectedPath) == "" || filepath.Clean(expectedPath) != expectedPath {
+		validateDeclaredPath(expectedPath) != nil {
 		return Result{}, errors.New("noncanonical sealed artifact")
 	}
 	anchor := []byte("\n\npath: " + expectedPath + "\n\nsha256_16: ")

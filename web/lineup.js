@@ -6,6 +6,32 @@ export function isFlagshipLineup(seatConfig) {
     seatConfig?.deputy_b?.route === 'cli:codex';
 }
 
+function lineupModalTitles(roles) {
+  const n = Array.isArray(roles) ? roles.length : 0;
+  if (n === 2) {
+    return {
+      main: ['双席模式 · 席位分工与推荐阵容', 'Dual Mode · Division of Labor & Lineups'],
+      section: ['二、当前双席岗位分工契约（单审边界）', '2. Active 2-Seat Division of Labor (Single Reviewer)'],
+    };
+  }
+  if (n === 1) {
+    return {
+      main: ['单席模式 · 席位分工与推荐阵容', 'Solo Mode · Division of Labor & Lineups'],
+      section: ['二、当前单席岗位分工契约', '2. Active 1-Seat Division of Labor'],
+    };
+  }
+  if (n === 4) {
+    return {
+      main: ['四席深度模式 · 席位分工总表与推荐阵容', '4-Seat Deep Mode · Division of Labor & Lineups'],
+      section: ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor'],
+    };
+  }
+  return {
+    main: ['一窗三屏 · 席位分工总表与推荐阵容', '1-Window 3-Pane · Division of Labor & Lineups'],
+    section: ['二、当前三席岗位分工契约', '2. Active 3-Seat Division of Labor'],
+  };
+}
+
 export function roleFitBadge(model, role) {
   if (!model || !role || !Array.isArray(model.recommended_roles)) return '';
   if (!model.recommended_roles.includes(role)) return '';
@@ -131,13 +157,14 @@ export function createLineupController(ctx, hooks) {
       ])
     );
 
+    const titles = lineupModalTitles(roles);
     const card = el('div', 'lineup-modal-card',
       el('div', 'lineup-modal-header',
-        el('h3', '', ['一窗三屏 · 席位分工总表与推荐阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
+        el('h3', '', titles.main),
         closeBtn),
       el('div', 'lineup-section-title', ['一、一键推荐阵容预设', '1. Recommended Lineup Presets']),
       el('div', 'lineup-preset-list', ...presetCards),
-      el('div', 'lineup-section-title', ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor']),
+      el('div', 'lineup-section-title', titles.section),
       el('div', 'lineup-charter-list', ...charterRows),
       el('div', 'lineup-section-title', ['三、多向盲审闭环与切换门禁', '3. Multi-Seat Blind Review & Switching Gate']),
       el('div', 'lineup-wf-list', ...wfItems),

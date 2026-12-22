@@ -23,20 +23,7 @@ jobs:
         with:
           node-version: '20'
       - name: JS syntax check
-        run: |
-          set -euo pipefail
-          checked=0
-          for f in web/*.js packaging/npm/bin/tongtou.js; do
-            if [ ! -f "$f" ]; then
-              echo "missing expected tracked JS file: $f" >&2
-              exit 1
-            fi
-            node --check "$f"
-            checked=$((checked + 1))
-          done
-          echo "Verified syntax of $checked tracked JS files."
-      - name: JS checkJs type check
-        run: npx --yes -p typescript@5 tsc -p scripts/tsconfig.web.json
+        run: bash scripts/check-web-js.sh
       - name: Vet
         run: go vet ./...
       - name: Build

@@ -237,16 +237,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	a.studio.markThreadRun(threadID, 1)
 	defer a.studio.markThreadRun(threadID, -1)
 	flagshipTrio := isDefaultFlagshipTrio(in.Seats)
-	mode := in.Mode
-	if mode == "" {
-		if len(in.Seats) == 1 && len(in.PeerSeats) == 0 && len(in.ConfiguredRoles) < 2 {
-			mode = "solo"
-		} else if len(in.Seats) == 4 {
-			mode = "quad"
-		} else {
-			mode = "trio"
-		}
-	}
+	mode := resolvedStreamMode(in)
 	locale := in.Locale
 	if locale == "" {
 		locale = a.locale

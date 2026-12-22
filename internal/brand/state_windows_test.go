@@ -3,8 +3,13 @@
 package brand
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -38,4 +43,125 @@ func TestWinStateDescriptor(t *testing.T) {
 		windows.FILE_WRITE_ATTRIBUTES, 0x40, windows.GENERIC_ALL, windows.GENERIC_WRITE} {
 		check(installer, system+fmt.Sprintf("(A;;0x%x;;;BU)", mask), false, false)
 	}
+}
+
+func TestWinOpenStateDirHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp, err := os.MkdirTemp(home, "tongtou-state-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(tmp); err != nil {
+			t.Error(err)
+		}
+	})
+	path := filepath.Join(tmp, "state")
+	h, err := OpenStateDir(path, true)
+	if err != nil {
+		t.Errorf("OpenStateDir(%q, true): %v", path, err)
+		traceStatePath(t, path)
+		return
+	}
+	if err := windows.CloseHandle(h); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func traceStatePath(t *testing.T, path string) {
+	parent, err := openVolume(path)
+	if err != nil {
+		t.Logf("openVolume: %v", err)
+		return
+	}
+	defer windows.CloseHandle(parent)
+	dir := path[:3]
+	gitErr := noGit(parent)
+	t.Logf("%s noGit=%v", dir, gitErr)
+	safe := gitErr == nil
+	parts := strings.Split(path[3:], `\`)
+	for i, name := range parts {
+		dir = filepath.Join(dir, name)
+		if !validLeaf(name) {
+			t.Logf("%s invalid leaf", dir)
+			return
+		}
+		private := i == len(parts)-1
+		const access = windows.FILE_LIST_DIRECTORY | windows.FILE_TRAVERSE
+		h, err := ntOpen(parent, name, access, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
+		t.Logf("%s ntOpen(FILE_OPEN) err=%v", dir, err)
+		// Only replay creation for the disposable leaf after every ancestor passed.
+		if private && safe && errors.Is(err, os.ErrNotExist) {
+			h, err = ntOpen(parent, name, access, windows.FILE_OPEN_IF, windows.FILE_DIRECTORY_FILE)
+			t.Logf("%s ntOpen(FILE_OPEN_IF) err=%v", dir, err)
+		}
+		if err != nil {
+			return
+		}
+		defer windows.CloseHandle(h)
+		aclErr, gitErr := checkACL(h, private), noGit(h)
+		t.Logf("%s private=%t checkACL=%v noGit=%v", dir, private, aclErr, gitErr)
+		logStateDescriptor(t, h)
+		safe = safe && aclErr == nil && gitErr == nil
+		parent = h
+	}
+}
+
+func logStateDescriptor(t *testing.T, h windows.Handle) {
+	var info windows.ByHandleFileInformation
+	err := windows.GetFileInformationByHandle(h, &info)
+	t.Logf("FileAttributes=%#x err=%v", info.FileAttributes, err)
+	const fields = windows.OWNER_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, fields)
+	if err != nil {
+		t.Logf("GetSecurityInfo: %v", err)
+		return
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		t.Logf("Owner SID unavailable: %v", err)
+	} else {
+		t.Logf("Owner SID=%s", owner.String())
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		t.Logf("DACL unavailable: %v", err)
+		return
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			t.Logf("GetAce[%d]: %v", i, err)
+			continue
+		}
+		t.Logf("ACE[%d] type=%#x flags=%#x mask=%#x sid=%s", i,
+			ace.Header.AceType, ace.Header.AceFlags, ace.Mask, stateACESID(ace))
+	}
+}
+
+func stateACESID(ace *windows.ACCESS_ALLOWED_ACE) string {
+	offset := unsafe.Offsetof(ace.SidStart)
+	switch ace.Header.AceType {
+	case windows.ACCESS_ALLOWED_ACE_TYPE, windows.ACCESS_DENIED_ACE_TYPE, 9, 10: // Includes callbacks.
+	case 5, 6, 11, 12: // Object ACEs insert flags and up to two GUIDs before the SID.
+		offset += 4
+		for _, flag := range []uint32{1, 2} {
+			if ace.SidStart&flag != 0 {
+				offset += unsafe.Sizeof(windows.GUID{})
+			}
+		}
+	default:
+		return "<unknown ACE layout>"
+	}
+	if offset+8 > uintptr(ace.Header.AceSize) {
+		return "<short ACE>"
+	}
+	sid := (*windows.SID)(unsafe.Add(unsafe.Pointer(ace), offset))
+	if !sid.IsValid() || offset+uintptr(sid.Len()) > uintptr(ace.Header.AceSize) {
+		return "<invalid SID>"
+	}
+	return sid.String()
 }

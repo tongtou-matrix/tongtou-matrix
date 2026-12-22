@@ -258,6 +258,7 @@ export function createWorkbench(ctx) {
 
   const lineup = createLineupController(ctx, {
     getSeatConfig: () => state.seatConfig,
+    getActiveRoles: () => activeRoles(),
     getGeneration: () => state.threadGeneration,
     hasContext: () => Boolean(state.knownTurnCount || state.lifecycle?.steps?.length || state.lifecycle?.compacted_brief),
     setSwapping: value => { swapping = value; syncSeatLockStates(); },
@@ -274,8 +275,9 @@ export function createWorkbench(ctx) {
     applyPreset: async (seats, announce) => {
       if (anySeatBusy()) return false;
       const hasHistory = Boolean(state.currentThreadId && state.currentThreadObj?.turns?.length);
+      const visibleRoles = new Set(activeRoles());
       for (const st of seats) {
-        if (!state.seatConfig[st.role]) continue;
+        if (!visibleRoles.has(st.role) || !state.seatConfig[st.role]) continue;
         const prevCfg = { ...state.seatConfig[st.role] };
         const nextCfg = { route: st.route, model: st.model || '', effort: st.effort || '' };
         state.seatConfig[st.role] = nextCfg;
@@ -485,6 +487,7 @@ export function createWorkbench(ctx) {
     btnBlade.classList.toggle('active', state.mode === 'quad');
     btnBlade.hidden = state.mode === 'solo' || state.mode === 'dual';
     lineup.button.hidden = state.mode === 'solo';
+    lineup.syncButtonLabel();
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
       if (state.paneUI[spec.role].paneFoot) state.paneUI[spec.role].paneFoot.hidden = false;

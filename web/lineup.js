@@ -31,7 +31,12 @@ export function createLineupController(ctx, hooks) {
 
   function syncButtonLabel() {
     const sc = hooks.getSeatConfig();
-    if (isFlagshipLineup(sc)) {
+    const roles = hooks.getActiveRoles ? hooks.getActiveRoles() : ['lead', 'deputy_a', 'deputy_b'];
+    const isDual = roles.length === 2 && !roles.includes('deputy_b');
+    if (isDual) {
+      btnText.replaceChildren(el('span', '', ['⚙️ 双席阵容·分工', '⚙️ Dual Lineup · Duties']));
+      button.classList.remove('is-flagship');
+    } else if (isFlagshipLineup(sc)) {
       btnText.replaceChildren(el('span', '', ['🏆 默认三席·分工', '🏆 Default Trio · Duties']));
       button.classList.add('is-flagship');
     } else {
@@ -59,7 +64,9 @@ export function createLineupController(ctx, hooks) {
     const workflow = catalog.workflow || [];
     const presets = catalog.presets || [];
     const sc = hooks.getSeatConfig();
-    const flagship = isFlagshipLineup(sc);
+    const roles = hooks.getActiveRoles ? hooks.getActiveRoles() : ['lead', 'deputy_a', 'deputy_b'];
+    const activeRoleSet = new Set(roles);
+    const flagship = activeRoleSet.has('deputy_b') && isFlagshipLineup(sc);
 
     const closeBtn = el('button', 'icon-btn', icon('x'));
     closeBtn.type = 'button';
@@ -86,7 +93,7 @@ export function createLineupController(ctx, hooks) {
       );
     });
 
-    const charterRows = charters.map(ch => {
+    const charterRows = charters.filter(ch => activeRoleSet.has(ch.role)).map(ch => {
       const cur = sc[ch.role] || {};
       const m = ctx.models.find(x => x.route === cur.route);
       const toolTag = m?.has_local_tools

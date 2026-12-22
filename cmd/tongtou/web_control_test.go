@@ -102,6 +102,8 @@ func TestCancelRaceAndIsolation(t *testing.T) {
 	defer cancel()
 	sibling, closeSibling := app.beginSeat(context.Background(), "r", "r:s1:lead", "lead", "sim:offline")
 	defer closeSibling()
+	other, closeOther := app.beginSeat(context.Background(), "other", "other:s0:lead", "lead", "sim:offline")
+	defer closeOther()
 	hub := &app.controls
 	if _, status := hub.stop(stopTarget{run: "r", role: "lead"}); status != 409 {
 		t.Fatal("ambiguous stop")
@@ -118,11 +120,11 @@ func TestCancelRaceAndIsolation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if ctx.Err() != context.Canceled || sibling.Err() != nil || app.endSeat(ctx, nil) {
+	if ctx.Err() != context.Canceled || sibling.Err() != context.Canceled || app.endSeat(ctx, nil) {
 		t.Fatal("stop ownership")
 	}
-	if !app.endSeat(sibling, nil) {
-		t.Fatal("sibling cancelled")
+	if app.endSeat(sibling, nil) || other.Err() != nil || !app.endSeat(other, nil) {
+		t.Fatal("cancellation must cover exactly the matching run")
 	}
 	result, status := hub.stop(key)
 	if status != 200 || !result.ReapConfirmed || result.ProgressState != progressCancelled {
@@ -240,7 +242,7 @@ func TestWebControlStopBetweenDraftAndCrossExam(t *testing.T) {
 		return nil
 	}
 	req := f.request(t, "POST", "/api/v1/stream", streamRequest{
-		Prompt: "review", Mode: "trio", Pipeline: "converge",
+		ThreadID: "th-stream-stop", Prompt: "review", Mode: "trio", Pipeline: "converge",
 		Seats: []streamSeatReq{{Role: "lead", Route: "sim:offline"}, {Role: "deputy_a", Route: "sim:offline"}},
 	})
 	rec := &sseInterceptRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -255,7 +257,7 @@ func TestWebControlStopBetweenDraftAndCrossExam(t *testing.T) {
 		run := h.runs[id]
 		h.mu.Unlock()
 		w := f.send(f.request(t, "POST", "/api/v1/stream/stop", map[string]string{"run_id": id}))
-		cancelled = w.Code == 202 && run != nil && run.ctx.Err() == context.Canceled
+		cancelled = confirmedRunStop(w) && run != nil && run.ctx.Err() == context.Canceled
 	}
 	f.handler.ServeHTTP(rec, req)
 	out := rec.Body.String()
@@ -263,6 +265,7 @@ func TestWebControlStopBetweenDraftAndCrossExam(t *testing.T) {
 		strings.Contains(out, `"phase":"cross_exam"`) || !strings.Contains(out, `"complete":false`) {
 		t.Fatalf("draft stop failed: cancelled=%v calls=%d body=%s", cancelled, calls.Load(), out)
 	}
+	assertStoppedCrossExam(t, f, "th-stream-stop", &calls)
 }
 
 func TestWebControlSeatStopCancelsBatchProbe(t *testing.T) {
@@ -320,7 +323,8 @@ func TestControlHubRunLifetime(t *testing.T) {
 		t.Fatal("invalid seat stopped the run")
 	}
 	other, endOther := h.beginRun(page, "other")
-	if _, status := h.stop(stopTarget{owner: [32]byte{2}, run: "r"}); status != 202 ||
+	if ack, status := h.stop(stopTarget{owner: [32]byte{2}, run: "r"}); status != 200 ||
+		!ack.Accepted || !ack.Stopped || !ack.ReapConfirmed || ack.ProgressState != progressCancelled ||
 		second.Err() != context.Canceled || other.Err() != nil {
 		t.Fatal("wrong cancellation scope")
 	}

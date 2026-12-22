@@ -29,9 +29,13 @@ The peer dispatch endpoint accepts only the dedicated local CLI bridge.
 
 ## Web execution boundaries
 
-- **Windows Preview** covers native Web and state. Cross-checks with
-  `GOOS=windows` include `go vet`, `go build` and `go test -c`. Native Win32
-  validation awaits `windows-latest` CI. The caller must supply a private
+- Native **Windows Preview** checks run on GitHub Actions (`windows-latest`)
+  for Win32 state-directory ACLs, evidence seals, cross-platform libraries,
+  Ollama window checks and `GlobalMemoryStatusEx`, the Web/Git allowlist,
+  and inherited-HANDLE `--pair-fd` pairing. Cross-checks use `GOOS=windows`
+  with `go vet`, `go build` and `go test -c`. The full `-race`, tmux and managed
+  worktree isolation suites run on macOS and Linux (WSL2 on Windows).
+  The caller must supply a private
   anonymous pipe for `--pair-fd`. Windows evidence rollback isolation
   returns `ErrUnsupportedPlatformIsolation`.
 - `git worktree remove` deletes the checkout, including its `.gitignore`
@@ -39,8 +43,11 @@ The peer dispatch endpoint accepts only the dedicated local CLI bridge.
   `gitOneShot` checks directories before launch. A same-UID process can
   still swap paths before Git opens them. The workbench trusts repository-local
   Git filters under the same UID.
-- Stopping a streaming seat stops its run, including sibling seats and
-  subsequent review stages. For local processes, `reap_confirmed` covers
+- Stopping an active streaming seat stops its run, including sibling seats
+  and subsequent review stages. A late stop for a finished seat leaves
+  siblings running. Send only `run_id` to stop the run between stages.
+  Each instance remembers the last 256 distinct stopped runs in memory.
+  For local processes, `reap_confirmed` covers
   only the original process group (PGID). Descendants that leave via
   `setsid` or `setpgid` fall outside it. Unconfirmed test cleanup keeps
   the workspace write lock and reports `cleanup_unconfirmed` until the

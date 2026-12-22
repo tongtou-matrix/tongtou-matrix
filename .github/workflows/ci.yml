@@ -147,17 +147,17 @@ jobs:
       # worktree mutation and rollback isolation. Both ubuntu-latest and
       # ubuntu-24.04-arm run the full suite with -race above.
       - name: Native state ACL and evidence seal regressions
-        run: go test -v -count=1 -run "^(TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
+        run: go test -v -count=1 -run "^(TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
       # Collect independent results after a test failure without masking it.
       - name: Native tests (libraries and architecture)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./pkg/protocol ./test/arch
+        run: go test -v -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./internal/transcript ./pkg/protocol ./test/arch
       - name: Native tests (Ollama and wire budgets)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -count=1 -run "TestOllama|TestWindow|TestWireBudget" ./internal/adapter
+        run: go test -v -count=1 -run "TestWinNativeMemory|TestWinOllamaMemory|TestOllama|TestWindow|TestWireBudget" ./internal/adapter
       - name: Native tests (Web, Windows and Git allowlist)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
+        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
       - name: Native Web pairing via inherited --pair-fd
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         timeout-minutes: 2

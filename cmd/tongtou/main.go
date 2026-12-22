@@ -77,12 +77,15 @@ Get started: tongtou demo
              tongtou web --open --locale zh-CN
 `
 
-const webBoundaries = `  Windows Preview covers native Web and state. GOOS=windows go vet, go build and go test -c passed
-  alongside local logic tests. Native Win32 checks await a push to GitHub Actions (windows-latest).
+const webBoundaries = `  Native Windows Preview checks run on GitHub Actions (windows-latest) for Win32 state directory ACLs,
+  evidence seals, cross-platform libraries, Ollama window checks and GlobalMemoryStatusEx, the Web/Git
+  allowlist and inherited-HANDLE --pair-fd pairing. GOOS=windows checks use go vet, go build and go test -c.
+  Full -race, tmux and managed worktree isolation suites run on macOS and Linux (WSL2 on Windows).
   Windows --pair-fd requires a caller-supplied private anonymous pipe. Only the pipe type is checked.
   Evidence rollback isolation on Windows returns ErrUnsupportedPlatformIsolation.
   After refresh, pair again. Authenticated sessions on one instance can see and stop its browser jobs.
-  Stopping a streaming seat stops its run, including sibling seats and subsequent review stages.
+  Stopping an active streaming seat stops its run, including sibling seats and subsequent review stages.
+  After a seat finishes, send only run_id to stop the entire run.
   git worktree remove deletes the checkout including its .gitignore files. Ignored files block cleanup.
   For local processes, reap_confirmed covers the original process group (PGID). Descendants that leave
   via setsid or setpgid are outside that group.

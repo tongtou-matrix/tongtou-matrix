@@ -12,11 +12,13 @@ import (
 )
 
 type controlHub struct {
-	mu      sync.Mutex
-	closed  bool
-	jobs    sync.WaitGroup
-	entries []*execution
-	runs    map[string]*runControl
+	mu           sync.Mutex
+	closed       bool
+	jobs         sync.WaitGroup
+	entries      []*execution
+	runs         map[string]*runControl
+	stoppedRuns  map[string]struct{}
+	stoppedOrder []string
 }
 
 type runControl struct {
@@ -60,7 +62,8 @@ func (h *controlHub) beginRun(ctx context.Context, runID string) (context.Contex
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	run := h.runs[runID]
-	if h.closed || run != nil && (run.stopped || run.owner != owner) {
+	_, stopped := h.stoppedRuns[runID]
+	if h.closed || stopped || run != nil && (run.stopped || run.owner != owner) {
 		cancelled, cancel := context.WithCancel(parent)
 		cancel()
 		return cancelled, func() {}
@@ -85,7 +88,33 @@ func (h *controlHub) beginRun(ctx context.Context, runID string) (context.Contex
 	})
 }
 
+// Remember distinct stops across requests without retaining contexts or owners.
+const stoppedRunLimit = 256
+
+func (h *controlHub) markRunStoppedLocked(runID string) {
+	if _, seen := h.stoppedRuns[runID]; seen {
+		return
+	}
+	if h.stoppedRuns == nil {
+		h.stoppedRuns = make(map[string]struct{})
+	}
+	if len(h.stoppedOrder) == stoppedRunLimit {
+		delete(h.stoppedRuns, h.stoppedOrder[0])
+		h.stoppedOrder = slices.Delete(h.stoppedOrder, 0, 1)
+	}
+	h.stoppedRuns[runID] = struct{}{}
+	h.stoppedOrder = append(h.stoppedOrder, runID)
+}
+
+func (h *controlHub) isRunStopped(runID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, stopped := h.stoppedRuns[runID]
+	return stopped
+}
+
 func (h *controlHub) stopRunLocked(runID string) {
+	h.markRunStoppedLocked(runID)
 	if run := h.runs[runID]; run != nil && !run.stopped {
 		run.stopped = true
 		run.cancel()
@@ -314,19 +343,19 @@ func (h *controlHub) resolveStopLocked(t stopTarget, res *stopResult) ([]*execut
 		}
 		e := matches[0]
 		res.ID = e.proc.ID
-		if runID == "" && !e.ended() {
-			runID = e.proc.RunID
+		// A late seat acknowledgement never widens to a run stop.
+		if e.ended() || t.role == "" || e.proc.RunID == "" {
+			return matches, 0
 		}
+		runID = e.proc.RunID
+		matches = h.matchesLocked(stopTarget{run: runID, owner: t.owner})
 	}
-	if run := h.runs[runID]; runID != "" && run != nil && sameControlScope(run.owner, t.owner) {
-		h.stopRunLocked(runID)
-		res.Accepted = true
-		if !t.wholeRun() {
-			matches = h.matchesLocked(stopTarget{run: runID, owner: t.owner})
-		}
-	} else if len(matches) == 0 {
+	run := h.runs[runID]
+	if run == nil && len(matches) == 0 || run != nil && !sameControlScope(run.owner, t.owner) {
 		return nil, 404
 	}
+	h.stopRunLocked(runID)
+	res.Accepted = true
 	return matches, 0
 }
 
@@ -338,9 +367,6 @@ func (h *controlHub) stop(t stopTarget) (stopResult, int) {
 	if status != 0 {
 		h.mu.Unlock()
 		return stopResult{}, status
-	}
-	if res.Accepted {
-		res.ProgressState, res.ReapConfirmed = progressCancelling, false
 	}
 	var callbacks []context.CancelFunc
 	for _, e := range matches {

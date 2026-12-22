@@ -326,6 +326,35 @@ func collectThreadMultiSeatDrafts(th *studioThread, runID string) (*threadTurn, 
 	return target, ensureLeadFirstConsolidated(merged)
 }
 
+// Check both snapshots: a stopped or incomplete target must not borrow
+// older successful drafts from the same thread.
+func (a *webApp) crossExamConflict(turn *threadTurn) string {
+	if turn == nil {
+		return ""
+	}
+	if strings.TrimSpace(turn.RunID) == "" {
+		return "run_id required for cross-examination"
+	}
+	if a.controls.isRunStopped(turn.RunID) {
+		return "run_stopped"
+	}
+	if turn.FormalStarted || turn.Converged {
+		return "review_already_started"
+	}
+	if turn.Truncated || len(turn.Seats) == 0 {
+		return "run_incomplete"
+	}
+	for _, seat := range turn.Seats {
+		if seat.Status == "stopped" {
+			return "run_stopped"
+		}
+		if seat.Status != "done" || strings.TrimSpace(seat.Output) == "" {
+			return "run_incomplete"
+		}
+	}
+	return ""
+}
+
 func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ThreadID string `json:"thread_id"`
@@ -345,6 +374,10 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		preSlices = th.Lifecycle.SlicesClosed
 	}
 	preTarget, preDrafts := collectThreadMultiSeatDrafts(th, in.RunID)
+	if reason := a.crossExamConflict(preTarget); reason != "" {
+		http.Error(w, reason, http.StatusConflict)
+		return
+	}
 	if preTarget == nil || len(preDrafts) < 2 {
 		http.Error(w, "multi-seat turn required for cross-examination", 400)
 		return
@@ -383,6 +416,10 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, draftSeats := collectThreadMultiSeatDrafts(freshTh, preTarget.RunID)
+	if reason := a.crossExamConflict(target); reason != "" {
+		http.Error(w, reason, http.StatusConflict)
+		return
+	}
 	if target == nil || len(draftSeats) < 2 {
 		http.Error(w, "multi-seat turn invalidated by step closure or clear", http.StatusConflict)
 		return
@@ -414,16 +451,16 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	for _, m := range a.studio.models() {
 		byRoute[m.Route] = m
 	}
+	runCtx, endRun := a.controls.beginRun(r.Context(), target.RunID)
+	defer endRun()
+	if runCtx.Err() != nil {
+		http.Error(w, "run_stopped", http.StatusConflict)
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
-	runCtx := executionContext(r.Context())
-	if target.RunID != "" {
-		var endRun func()
-		runCtx, endRun = a.controls.beginRun(r.Context(), target.RunID)
-		defer endRun()
-	}
 	convOK, convSaveErr := a.runCrossExamAndVerdict(runCtx, sse, th.ID, target.RunID, locale, a.studio.resolveSafeWorktree(th.Worktree), draftSeats, byRoute, cxOwner)
 	if !convOK && target.Grade == "cross_vendor_independent" {
 		a.studio.setTurnGrade(th.ID, target.RunID, "assisted_review")

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -67,12 +68,14 @@ func TestV0110_TranscriptDefaultSummaryDeterministicAndRedacted(t *testing.T) {
 	if rows[0].Encrypted || strings.Contains(rows[0].Content, "test0123456789abcdef0123") {
 		t.Fatal("summary leaked secret or claimed encryption")
 	}
-	info, err := os.Stat(filepath.Join(s.opts.StateDir, "transcripts"))
-	if err != nil || info.Mode().Perm() != 0o700 {
+	// On Windows Show opens both objects through the DACL-checked store.
+	// FileMode there reflects the read-only attribute, not the ACL.
+	info, err := os.Lstat(filepath.Join(s.opts.StateDir, "transcripts"))
+	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Fatalf("directory mode %v %v", info, err)
 	}
-	info, err = os.Stat(filepath.Join(s.opts.StateDir, "transcripts", "sessions", "one.ndjson"))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	info, err = os.Lstat(filepath.Join(s.opts.StateDir, "transcripts", "sessions", "one.ndjson"))
+	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("file mode %v %v", info, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,33 @@ const passTestEvents = `{"Action":"run","Package":"a","Test":"T"}
 {"Action":"pass","Package":"a","Test":"T"}
 {"Action":"pass","Package":"a"}
 `
+
+func TestWebControlEvidenceFirstSave(t *testing.T) {
+	state := testStateDir(t)
+	dir := filepath.Join(state, "test-evidence")
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("expected absent evidence directory, got %v", err)
+	}
+	p := managedProcess{ID: "first", Worktree: t.TempDir(), Preset: "go_test", State: "passed", EndedAt: time.Now()}
+	var out testOutput
+	out.Write([]byte(passTestEvents))
+	ev, err := saveTestEvidenceFromStream(state, p, testTree{}, testTree{}, &out)
+	if err != nil || !ev.Passed || ev.SealedSHA16 == "" {
+		t.Fatalf("first save: %+v, %v", ev, err)
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
+		t.Fatalf("evidence directory: %v %v", info, err)
+	}
+	path := filepath.Join(dir, ev.ID+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := evidenceWire(ev, path)
+	if err != nil || !bytes.Equal(raw, want) {
+		t.Fatalf("sealed bytes differ on disk: %v", err)
+	}
+}
 
 func TestWebControlEvidenceDirectory(t *testing.T) {
 	state := testStateDir(t)

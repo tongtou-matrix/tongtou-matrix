@@ -3,14 +3,49 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const passTestEvents = `{"Action":"run","Package":"a","Test":"T"}
 {"Action":"pass","Package":"a","Test":"T"}
 {"Action":"pass","Package":"a"}
 `
+
+func TestWebControlEvidenceDirectory(t *testing.T) {
+	state := testStateDir(t)
+	dir := filepath.Join(state, "test-evidence")
+	var registry managedProcessRegistry
+	p := managedProcess{ID: "fixture", Worktree: t.TempDir(), Preset: "pytest", State: "passed", EndedAt: time.Now()}
+	if list, err := registry.readEvidence(state, p.Worktree); err != nil || len(list) != 0 {
+		t.Fatalf("missing evidence directory: %v", err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal("listing created the evidence directory")
+	}
+	save := func() (localTestEvidence, error) {
+		return saveTestEvidenceFromStream(state, p, testTree{}, testTree{}, &testOutput{})
+	}
+	ev, err := save()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, err := registry.readEvidence(state, p.Worktree); err != nil || len(list) != 1 || list[0].ID != ev.ID {
+		t.Fatalf("evidence round trip: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.readEvidence(state, p.Worktree); err != errState {
+		t.Fatalf("read inside Git: %v", err)
+	}
+	if _, err := save(); err != errState {
+		t.Fatalf("write inside Git: %v", err)
+	}
+}
 
 func TestGoTestEventEvidence(t *testing.T) {
 	for _, tc := range []struct {

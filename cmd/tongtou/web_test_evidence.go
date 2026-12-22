@@ -320,10 +320,7 @@ func evidenceWire(ev localTestEvidence, path string) ([]byte, error) {
 func saveTestEvidenceFromStream(state string, p managedProcess, pre, post testTree, output *testOutput) (localTestEvidence, error) {
 	counts := output.stream.finish(p.Preset)
 	dir := filepath.Join(state, "test-evidence")
-	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-		return localTestEvidence{}, err
-	}
-	if !privateEvidenceDir(dir) {
+	if !filepath.IsAbs(dir) || privateDirectory(dir) != nil {
 		return localTestEvidence{}, errState
 	}
 	key := evidenceKey(p.Worktree)
@@ -367,10 +364,13 @@ func saveTestEvidenceFromStream(state string, p managedProcess, pre, post testTr
 func (m *managedProcessRegistry) readEvidence(state, worktree string) ([]localTestEvidence, error) {
 	dir := filepath.Join(state, "test-evidence")
 	list := make([]localTestEvidence, 0, 20)
-	if _, err := os.Lstat(dir); os.IsNotExist(err) {
-		return list, nil
+	if _, err := os.Lstat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return list, nil
+		}
+		return nil, errState
 	}
-	if !privateEvidenceDir(dir) {
+	if !filepath.IsAbs(dir) || privateDirectory(dir) != nil {
 		return nil, errState
 	}
 	files, err := os.ReadDir(dir)
@@ -418,9 +418,4 @@ func verifiedTestEvidence(path, key string, cache []localTestEvidence) (localTes
 	}
 	want, err := evidenceWire(ev, path)
 	return ev, err == nil && bytes.Equal(want, raw)
-}
-
-func privateEvidenceDir(dir string) bool {
-	info, err := os.Lstat(dir)
-	return err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0 && realWorktreeDir(dir)
 }

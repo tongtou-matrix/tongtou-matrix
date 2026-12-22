@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 
@@ -91,6 +92,27 @@ def safe_diagnostic(raw, code):
     return raw.decode("utf-8", "replace").strip()[:1024]
 
 
+def state_diagnostic(state, code):
+    details = [f"state={str(state)!r}"]
+    if os.name == "nt":
+        try:
+            home = Path.home()
+            details.append(f"home={str(home)!r} resolved_home={str(home.resolve(strict=True))!r}")
+        except (OSError, RuntimeError) as exc:
+            details.append(f"home resolution failed ({type(exc).__name__})")
+        icacls = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"
+        for target in (state, state.parent):
+            try:
+                result = subprocess.run(
+                    [icacls, target, "/L"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, timeout=5, check=False)
+                acl = safe_diagnostic(result.stdout, code)
+                details.append(f"icacls {str(target)!r} rc={result.returncode} {acl!r}")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                details.append(f"icacls {str(target)!r} failed ({type(exc).__name__})")
+    return ", ".join(safe_diagnostic(item.encode("utf-8", "replace"), code) for item in details)
+
+
 def stop_and_collect(proc):
     if proc.poll() is None:
         proc.terminate()
@@ -106,7 +128,10 @@ def stop_and_collect(proc):
 def smoke(binary, state):
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as pipe:
-        proc = start(binary, state, writer)
+        try:
+            proc = start(binary, state, writer)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"startup failed ({type(exc).__name__}, {state_diagnostic(state, b'')})") from None
         code = b""
         failure = None
         try:
@@ -123,7 +148,8 @@ def smoke(binary, state):
         if failure:
             reason = safe_diagnostic(failure.encode(), code)
             detail = safe_diagnostic(diag, code)
-            raise RuntimeError(f"{reason} (returncode={proc.returncode}, stderr={detail!r})")
+            location = state_diagnostic(state, code)
+            raise RuntimeError(f"{reason} (returncode={proc.returncode}, stderr={detail!r}, {location})")
     print("loopback pairing, models, history, snapshot, processes and logout OK")
 
 
@@ -136,6 +162,15 @@ if __name__ == "__main__":
         parser.error("build the local tongtou executable first")
     if args.state_dir:
         smoke(binary, args.state_dir.resolve(strict=True))
+    elif os.name == "nt":
+        # Python's 0o700 adds an OWNER RIGHTS full-control ACE. Match Go's
+        # MkdirTemp for the empty parent and let OpenStateDir secure the leaf.
+        root = Path.home() / ("tongtou-smoke-" + secrets.token_hex(16))
+        root.mkdir()
+        try:
+            smoke(binary, root / "state")
+        finally:
+            shutil.rmtree(root)
     else:
         with tempfile.TemporaryDirectory(dir=Path.home()) as root:
             smoke(binary, Path(root) / "state")

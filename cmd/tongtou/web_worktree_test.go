@@ -61,9 +61,8 @@ func newWTFixture(t *testing.T) wtFixture {
 	hunkTestGit(t, repo, "add", "--", "notes.txt")
 	wtCommit(t, repo)
 	app := makeBriefTestApp(t)
-	if err := os.Chmod(app.state.dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	// Evidence validates every ancestor. A system TMPDIR can be world-writable.
+	app.state.dir = testStateDir(t)
 	app.studio = newStudioState(repo, app.state.dir)
 	app.worktree = repo
 	return wtFixture{app, repo, filepath.Join(parent, ".tongtou-worktrees", filepath.Base(repo))}

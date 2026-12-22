@@ -78,6 +78,10 @@ cd "$HOME\.tongtou\bin"
 
 [![Tongtou Matrix three-pane workbench](https://tongtoumatrix.com/assets/workbench-en.png)](https://tongtoumatrix.com/)
 
+[![Tongtou Matrix 3-pane terminal live cross-vendor review](https://tongtoumatrix.com/assets/trio-terminal-en.png?v=6)](https://tongtoumatrix.com/?demo=terminal)
+
+<sub>**Live 3-Pane Terminal Review (`tongtou trio`):** Click the preview above to watch the 18-second recording on [tongtoumatrix.com/?demo=terminal](https://tongtoumatrix.com/?demo=terminal) ([direct MP4](https://tongtoumatrix.com/assets/trio-terminal-en.mp4?v=6)).</sub>
+
 ## Capabilities
 
 - **Browser workbench.** Configure a lead and two reviewers in a browser UI served on loopback. Use solo Q&A for small requests or ask for input from other seats. Quick consultation is labeled **Unvoted**.

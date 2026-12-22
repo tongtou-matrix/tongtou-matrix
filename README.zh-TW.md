@@ -76,6 +76,10 @@ cd "$HOME\.tongtou\bin"
 
 [![通透矩陣三窗格工作台](https://tongtoumatrix.com/assets/workbench-zh.png)](https://tongtoumatrix.com/)
 
+[![通透矩陣終端一窗三屏跨廠盲審實錄](https://tongtoumatrix.com/assets/trio-terminal-en.png?v=6)](https://tongtoumatrix.com/?demo=terminal)
+
+<sub>**終端一窗三屏實機實錄（`tongtou trio`）：** 點擊上方預覽圖前往官網觀看 18 秒併發盲審錄影 [tongtoumatrix.com/?demo=terminal](https://tongtoumatrix.com/?demo=terminal)（或直連播放 [MP4](https://tongtoumatrix.com/assets/trio-terminal-en.mp4?v=6)）。</sub>
+
 ## 主要功能
 
 - **瀏覽器工作台。** 服務監聽本機回送位址，可設定一位主筆和兩位審查者。簡單問題可交由單一席位回答，也可徵詢其他席位的意見。快速徵詢會標示為**未表決**。

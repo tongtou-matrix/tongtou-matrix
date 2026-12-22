@@ -1,4 +1,7 @@
-<h1 align="center"><img src="assets/logo.png" alt="通透矩阵 Tongtou Matrix" width="38" valign="bottom" />&nbsp;通透矩阵 Tongtou Matrix</h1>
+<p align="center">
+  <img src="https://tongtoumatrix.com/assets/logo-128.png" alt="通透矩阵 Tongtou Matrix" width="68" />
+</p>
+<h1 align="center">通透矩阵 Tongtou Matrix</h1>
 
 ![版本 v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
@@ -71,7 +74,7 @@ cd "$HOME\.tongtou\bin"
 
 `tongtou demo` 包含四项离线检查，无需登录或联网。进入工作台后，可用已安装且受支持的 CLI、API Key 或本地 Ollama 选定阵容，运行任务，再按需进行跨厂商复核和封存。
 
-[![通透矩阵三栏工作台](docs/media/workbench-zh.png)](docs/media/workbench-zh.mp4)
+[![通透矩阵三栏工作台](https://tongtoumatrix.com/assets/workbench-zh.png)](https://tongtoumatrix.com/)
 
 ## 主要功能
 

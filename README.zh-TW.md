@@ -1,4 +1,7 @@
-<h1 align="center"><img src="assets/logo.png" alt="通透矩陣 Tongtou Matrix" width="38" valign="bottom" />&nbsp;通透矩陣 Tongtou Matrix</h1>
+<p align="center">
+  <img src="https://tongtoumatrix.com/assets/logo-128.png" alt="通透矩陣 Tongtou Matrix" width="68" />
+</p>
+<h1 align="center">通透矩陣 Tongtou Matrix</h1>
 
 ![版本 v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
@@ -71,7 +74,7 @@ cd "$HOME\.tongtou\bin"
 
 `tongtou demo` 包含四項離線檢查，無須登入或連線。開啟工作台後，可使用已安裝且受支援的 CLI、API 金鑰或本機 Ollama 選擇陣容，執行任務，再視需要進行跨供應商審查與封存。
 
-[![通透矩陣三窗格工作台](docs/media/workbench-zh.png)](docs/media/workbench-zh.mp4)
+[![通透矩陣三窗格工作台](https://tongtoumatrix.com/assets/workbench-zh.png)](https://tongtoumatrix.com/)
 
 ## 主要功能
 

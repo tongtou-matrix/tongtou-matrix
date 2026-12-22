@@ -1,4 +1,7 @@
-<h1 align="center"><img src="assets/logo.png" alt="Tongtou Matrix" width="38" valign="bottom" />&nbsp;Tongtou Matrix</h1>
+<p align="center">
+  <img src="https://tongtoumatrix.com/assets/logo-128.png" alt="Tongtou Matrix" width="68" />
+</p>
+<h1 align="center">Tongtou Matrix</h1>
 
 ![Version v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
@@ -73,7 +76,7 @@ cd "$HOME\.tongtou\bin"
 
 `tongtou demo` runs four offline checks without sign-in or network access. In the workbench, choose a lineup using supported installed CLIs, API keys, or local Ollama, run a task, then use cross-provider review and seal when the task calls for it.
 
-[![Tongtou Matrix three-pane workbench](docs/media/workbench-en.png)](docs/media/workbench-en.mp4)
+[![Tongtou Matrix three-pane workbench](https://tongtoumatrix.com/assets/workbench-en.png)](https://tongtoumatrix.com/)
 
 ## Capabilities
 

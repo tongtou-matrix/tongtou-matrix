@@ -491,23 +491,36 @@ function inboundSection(request, refresh, signal, ctx) {
   const clipWatchBox = el('input', '');
   clipWatchBox.type = 'checkbox';
   let lastClipPreview = '';
+  let clipCheckSeq = 0;
   const clipBanner = el('div', 'brief-clip-banner');
   clipBanner.hidden = true;
+  const invalidateClipCheck = () => {
+    clipCheckSeq++;
+    clipBanner.hidden = true;
+  };
+  clipWatchBox.addEventListener('change', () => {
+    if (!clipWatchBox.checked) invalidateClipCheck();
+  });
   const checkClipboardOnFocus = async () => {
-    if (!clipWatchBox.checked || document.hidden || !navigator.clipboard?.readText) return;
+    if (!clipWatchBox.checked || document.hidden || signal.aborted || !navigator.clipboard?.readText) return;
+    const seq = ++clipCheckSeq;
     try {
-      const clip = (await navigator.clipboard.readText() || '').trim();
-      if (!clip || clip === lastClipPreview || clip === text.value.trim() || clip.length < 40) return;
-      const bytes = new TextEncoder().encode(clip).length;
-      if (bytes > inboundLimit) return;
-      lastClipPreview = clip;
+      const clipRaw = await navigator.clipboard.readText();
+      if (seq !== clipCheckSeq || !clipWatchBox.checked || document.hidden || signal.aborted) return;
+      if (!clipRaw || clipRaw.trim().length < 40 || clipRaw === lastClipPreview || clipRaw === text.value) return;
+      const bytes = new TextEncoder().encode(clipRaw).length;
+      if (bytes > inboundLimit) {
+        clipBanner.hidden = true;
+        return;
+      }
+      lastClipPreview = clipRaw;
       const kb = (bytes / 1024).toFixed(1);
       const importBtn = action([`一键填入并脱敏预览（${kb} KB）`, `Fill & Redact (${kb} KB)`], async () => {
-        clipBanner.hidden = true;
-        await fill(() => clip);
+        invalidateClipCheck();
+        await fill(() => clipRaw);
         preview.click();
       }, 'btn-primary');
-      const dismissBtn = action(['忽略', 'Dismiss'], () => { clipBanner.hidden = true; }, 'btn-ghost');
+      const dismissBtn = action(['忽略', 'Dismiss'], () => { invalidateClipCheck(); }, 'btn-ghost');
       clipBanner.replaceChildren(
         el('span', 'brief-clip-msg', [`检测到剪贴板新增文本（${kb} KB）`, `Detected new clipboard text (${kb} KB)`]),
         el('div', 'brief-controls', importBtn, dismissBtn)
@@ -518,6 +531,8 @@ function inboundSection(request, refresh, signal, ctx) {
     }
   };
   window.addEventListener('focus', () => { void checkClipboardOnFocus(); }, { signal });
+  window.addEventListener('blur', invalidateClipCheck, { signal });
+  signal.addEventListener('abort', invalidateClipCheck);
 
   return el('section', 'drawer-card',
     el('h3', '', ['导入简报', 'Inbound Brief']),

@@ -4,6 +4,10 @@ import { copy, el, t } from './api.js';
 const CODE_KW_RE = /\b(func|return|if|else|for|range|switch|case|default|type|struct|interface|package|import|export|const|let|var|async|await|function|class|new|try|catch|throw|finally|def|from|as|with|yield|true|false|null|nil|undefined|error|string|int|bool|void)\b/g;
 
 function appendHighlightedCodeLine(target, line) {
+  if (line.length > 2000) {
+    target.append(document.createTextNode(line));
+    return;
+  }
   const trimmed = line.trimStart();
   if (trimmed.startsWith('//') || trimmed.startsWith('# ')) {
     target.append(el('span', 'md-tok-cmt', line));
@@ -34,7 +38,7 @@ function buildCodeElement(lang, codeLines) {
     (codeLines.some(l => l.startsWith('@@ ')) && codeLines.some(l => l.startsWith('+') || l.startsWith('-')));
   const codeEl = el('code', isDiff ? 'md-diff-code' : '');
   if (isDiff) {
-    for (const line of codeLines) {
+    codeLines.forEach((line, idx) => {
       let cls = 'md-diff-line';
       if (line.startsWith('@@')) cls += ' is-hunk';
       else if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-meta';
@@ -42,8 +46,9 @@ function buildCodeElement(lang, codeLines) {
       else if (line.startsWith('-')) cls += ' is-del';
       const row = el('span', cls);
       appendHighlightedCodeLine(row, line);
-      codeEl.append(row, document.createTextNode('\n'));
-    }
+      codeEl.append(row);
+      if (idx + 1 < codeLines.length) codeEl.append(document.createTextNode('\n'));
+    });
     return codeEl;
   }
   const highlightLangs = new Set(['go', 'golang', 'js', 'javascript', 'ts', 'typescript', 'py', 'python', 'sh', 'bash', 'zsh', 'rust', 'rs', 'json']);

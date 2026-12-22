@@ -132,7 +132,7 @@ export function gradeMeta(grade, activeSeats, models) {
     if (activeSeats.length === 2) {
       return {
         cls: 'is-good',
-        text: ['2 厂 · 1人复核', '2 Vendors · 1-Rev'],
+        text: ['2 厂 · 1 审席', '2 Vendors · 1-Rev'],
         tip: [tip + '（双席 1+1：1 名独立审席复核）', tipEN + ' (Dual 1+1: single independent reviewer)']
       };
     }

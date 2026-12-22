@@ -224,6 +224,7 @@ async function start() {
 
   palette = createCommandPalette(() => [
     { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },
+    { icon: 'columns', label: ['切换到 双席 1+1（1 名独立审席）', 'Switch to 2-Seat 1+1 (Single Reviewer)'], keywords: 'dual 2 seat pair side by side', badge: 'Layout', run: () => wb.applyMode('dual') },
     { icon: 'columns', label: ['切换到 一窗三屏 (Trio)', 'Switch to 1-Window 3-Pane (Trio)'], keywords: 'trio 3 pane multi', badge: 'Layout', run: () => wb.applyMode('trio') },
     { icon: 'layers', label: ['开启 +1 左下扩展屏（规划与独立终审 · 2×2 分屏）', 'Enable +1 Left-Bottom Extension (Planning & Audit · 2×2 Split)'], keywords: 'quad 4th blade extension claude', badge: 'Layout', run: () => wb.applyMode('quad') },
     { icon: 'solo', label: ['切换到 单屏专注模式 (Solo)', 'Switch to Solo Focus Mode'], keywords: 'solo 1 pane single', badge: 'Layout', run: () => wb.applyMode('solo') },

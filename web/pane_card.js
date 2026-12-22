@@ -100,20 +100,22 @@ export function buildSeatPane(spec, deps) {
   const modelPill = el('button', 'pane-model-pill', modelPillText, el('span', 'pane-model-caret', '▾'));
   modelPill.type = 'button';
   localize(modelPill, 'title', ['点击切换模型版本与推理强度', 'Click to switch model variant & reasoning effort']);
-  const modelPop = el('div', 'pane-model-pop',
-    el('label', 'pane-pop-row', el('span', 'pane-pop-lbl', ['模型版本', 'Model']), modelSel),
-    el('label', 'pane-pop-row', el('span', 'pane-pop-lbl', ['推理强度', 'Effort']), effortSel));
+  const modelPopRow = el('label', 'pane-pop-row', el('span', 'pane-pop-lbl', ['模型版本', 'Model']), modelSel);
+  const effortPopRow = el('label', 'pane-pop-row', el('span', 'pane-pop-lbl', ['推理强度', 'Effort']), effortSel);
+  const modelPop = el('div', 'pane-model-pop', modelPopRow, effortPopRow);
   modelPop.hidden = true;
   const modelWrap = el('div', 'pane-model-wrap', modelPill, modelPop);
+  const closeModelPop = () => { modelPop.hidden = true; };
   modelPill.onclick = e => {
     e.stopPropagation();
+    if (modelPill.disabled) return;
     const willOpen = modelPop.hidden;
     document.querySelectorAll('.pane-model-pop').forEach(p => { /** @type {HTMLElement} */ (p).hidden = true; });
     if (!willOpen) return;
     const rect = modelPill.getBoundingClientRect();
     modelPop.hidden = false;
     const popW = Math.max(230, modelPop.offsetWidth || 230);
-    const popH = Math.max(120, modelPop.offsetHeight || 130);
+    const popH = Math.max(80, modelPop.offsetHeight || 130);
     const left = Math.min(window.innerWidth - popW - 10, Math.max(10, rect.left));
     const top = Math.min(window.innerHeight - popH - 10, rect.bottom + 6);
     modelPop.style.left = `${Math.round(left)}px`;
@@ -121,8 +123,11 @@ export function buildSeatPane(spec, deps) {
   };
   document.addEventListener('click', e => {
     const tgt = /** @type {Node | null} */ (e.target instanceof Node ? e.target : null);
-    if (!modelPop.hidden && (!tgt || !modelWrap.contains(tgt))) modelPop.hidden = true;
+    if (!modelPop.hidden && (!tgt || !modelWrap.contains(tgt))) closeModelPop();
   });
+  window.addEventListener('resize', closeModelPop);
+  window.addEventListener('scroll', closeModelPop, true);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !modelPop.hidden) closeModelPop(); });
 
   const head = el('div', 'pane-head',
     el('div', 'pane-head-left',
@@ -149,7 +154,10 @@ export function buildSeatPane(spec, deps) {
     const modeLabel = effortShort ? `${shortLabel} · ${effortShort}` : shortLabel;
     modelPillText.textContent = modeLabel;
     modelPill.title = rawLabel + (cur.effort ? ` · ${cur.effort}` : '');
+    modelPopRow.hidden = modelSel.hidden;
+    effortPopRow.hidden = effortSel.hidden;
     modelPill.hidden = modelSel.hidden && effortSel.hidden;
+    if (modelPill.hidden) closeModelPop();
     paneModeTag.textContent = modeLabel;
     paneModeTag.title = modeLabel;
     paneModeTag.hidden = true;
@@ -227,7 +235,7 @@ export function buildSeatPane(spec, deps) {
   };
 
   const uiState = {
-    el: paneEl, routeSel, modelSel, effortSel, setupBtn, fontBadge, statusBadge, stopSeatBtn,
+    el: paneEl, routeSel, modelSel, effortSel, modelPill, modelPop, setupBtn, fontBadge, statusBadge, stopSeatBtn,
     copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneQuota, paneClearBadge, paneCacheChip,
     paneInput, paneSendBtn, fileBtn, attachRow, growInput,
     lastText: '', syncControls,

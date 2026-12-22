@@ -15,7 +15,7 @@ if [ -n "${TONGTOU_TSC_BIN:-}" ] && [ -x "$TONGTOU_TSC_BIN" ]; then
 elif command -v tsc >/dev/null 2>&1; then
   tsc -p "$TSCONFIG"
 else
-  npx --yes -p typescript tsc -p "$TSCONFIG"
+  npx --yes -p typescript@5 tsc -p "$TSCONFIG"
 fi
 
 echo "check-web-js: PASS (node --check + tsc checkJs)"

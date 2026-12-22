@@ -151,18 +151,18 @@ jobs:
       - name: Native state ACL and evidence seal regressions
         run: go test -v -count=1 -run "^(TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
       # Collect independent results after a test failure without masking it.
-      - name: Native evidence rollback isolation boundary
+      - name: Native evidence rollback isolation and offline bundle boundaries
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "^TestWinEvidenceRollbackReturnsUnsupported$" ./internal/evidence
+        run: go test -v -count=1 -run "^(TestWinEvidenceRollbackReturnsUnsupported|TestOffline)" ./internal/evidence
       - name: Native tests (libraries and architecture)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         run: go test -v -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./internal/transcript ./pkg/protocol ./test/arch
       - name: Native tests (Ollama and wire budgets)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         run: go test -v -count=1 -run "TestWinNativeMemory|TestWinOllamaMemory|TestOllama|TestWindow|TestWireBudget" ./internal/adapter
-      - name: Native tests (Web, Windows and Git allowlist)
+      - name: Native tests (Web, Windows, Bundle and Git allowlist)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
+        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist|TestBundleCLI" ./cmd/tongtou
       - name: Native Web pairing via inherited --pair-fd
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         timeout-minutes: 2

@@ -27,7 +27,7 @@ type streamRequest struct {
 	ThreadID        string          `json:"thread_id,omitempty"`
 	Worktree        string          `json:"worktree,omitempty"`
 	Prompt          string          `json:"prompt"`
-	Mode            string          `json:"mode"`               // "solo" | "trio" | "quad"
+	Mode            string          `json:"mode"`               // "solo" | "dual" | "trio" | "quad"
 	Pipeline        string          `json:"pipeline,omitempty"` // "blind" | "converge"
 	Permission      string          `json:"permission,omitempty"`
 	Redact          *bool           `json:"redact,omitempty"`

@@ -592,13 +592,17 @@ export function createStreamRunner(deps) {
   const exportMarkdown = () => downloadMarkdownReport(state, notify);
 
   function runDemo() {
-    if (state.mode === 'solo' && applyMode('trio') === false) return;
+    if ((state.mode === 'solo' || state.mode === 'dual') && applyMode('trio') === false) return;
     const prompt = state.paneUI.lead?.paneInput?.value.trim() || t('审查我们的新产品上线方案、架构解耦与安全边界', 'Review our launch plan, modular decoupling, and security boundaries');
     startStream(prompt, [
       { role: 'lead', route: 'sim:offline', model: 'offline' },
       { role: 'deputy_a', route: 'sim:offline', model: 'offline' },
       { role: 'deputy_b', route: 'sim:offline', model: 'offline' }
     ], 'converge', { fromPane: false });
+  }
+
+  function normalizeThreadMode(raw) {
+    return ['solo', 'dual', 'trio', 'quad'].includes(raw) ? raw : 'trio';
   }
 
   async function loadThread(thread) {
@@ -614,7 +618,7 @@ export function createStreamRunner(deps) {
     state.lastRunId = '';
     state.sealedPacksByRun.clear();
     filePicker.clearAllPaneAttachments();
-    applyMode(thread.mode === 'solo' ? 'solo' : (thread.mode === 'quad' ? 'quad' : 'trio'), { force: true });
+    applyMode(normalizeThreadMode(thread.mode), { force: true });
     resetPaneChrome(false);
     if (!(await restoreThreadWorkspace(thread, gen, state, ctx, { syncSeatLockStates, syncPermBtn }))) return;
     restoreThreadSeats(thread, state, ctx);

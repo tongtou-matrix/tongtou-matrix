@@ -317,6 +317,8 @@ export function createWorkbench(ctx) {
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
+      if (ui.modelPill) ui.modelPill.disabled = lockPane;
+      if (lockPane && ui.modelPop) ui.modelPop.hidden = true;
       ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
     }
     lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);

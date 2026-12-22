@@ -149,7 +149,7 @@ func TestPublicWebBoundaries(t *testing.T) {
 		for _, term := range []string{
 			"Windows Preview", "GOOS=windows", "go test -c", "windows-latest", "--pair-fd",
 			"git worktree remove", ".gitignore", "reap_confirmed", "PGID", "setsid", "setpgid",
-			"ErrUnsupportedPlatformIsolation", "cleanup_unconfirmed",
+			"ErrUnsupportedPlatformIsolation", "ErrWindowsUnsupportedV01", "cleanup_unconfirmed",
 			"OllamaOutputReserve = 1024 tokens", "UTF-8", "tokenizer", "digest", "gitOneShot", "UID",
 		} {
 			if !bytes.Contains(data, []byte(term)) {

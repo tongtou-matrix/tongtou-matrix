@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -33,6 +34,9 @@ func checkedDirectory(fd int, private bool) error {
 
 // Walk from / and check each pinned parent before creating any child.
 func privateDirectory(root string) error {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return errState
+	}
 	fd, err := unix.Open("/", directoryFlags, 0)
 	if err != nil {
 		return err
@@ -56,6 +60,23 @@ func privateDirectory(root string) error {
 		fd = next
 	}
 	return checkedDirectory(fd, true)
+}
+
+func writePrivateFile(dir, name string, data []byte) error {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || privateDirectory(dir) != nil {
+		return errState
+	}
+	return writeAtomicFile(filepath.Join(dir, name), data)
+}
+
+func readPrivateFile(dir, name string, limit int64) ([]byte, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || privateDirectory(dir) != nil {
+		return nil, errState
+	}
+	if limit < 0 || int64(int(limit)) != limit {
+		return nil, errState
+	}
+	return readEvidenceInput(filepath.Join(dir, name), "", int(limit))
 }
 
 // Serialize first use across processes. Never rotate a missing or invalid key

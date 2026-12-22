@@ -83,6 +83,8 @@ const webBoundaries = `  Native Windows Preview checks run on GitHub Actions (wi
   Full -race, tmux and managed worktree isolation suites run on macOS and Linux (WSL2 on Windows).
   Windows --pair-fd requires a caller-supplied private anonymous pipe. Only the pipe type is checked.
   Evidence rollback isolation on Windows returns ErrUnsupportedPlatformIsolation.
+  Canonical byte/evidence wire seals run on Windows.
+  Stepwise no-reparse file sealing returns ErrWindowsUnsupportedV01 on Windows.
   After refresh, pair again. Authenticated sessions on one instance can see and stop its browser jobs.
   Stopping an active streaming seat stops its run, including sibling seats and subsequent review stages.
   After a seat finishes, send only run_id to stop the entire run.

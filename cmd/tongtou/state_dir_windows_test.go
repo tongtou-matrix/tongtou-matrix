@@ -6,49 +6,123 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 
 	"golang.org/x/sys/windows"
 )
 
 func TestWinStateACL(t *testing.T) {
-	for _, name := range []string{"parent", "state", "transcript.key", "audit.jsonl"} {
+	for _, name := range []string{
+		"parent", "state", "transcript.key", "audit.jsonl",
+		"transcripts", "transcripts/sessions/one.ndjson",
+		"test-evidence", "test-evidence/ev.json",
+	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "parent", "state")
 			if _, err := openState(root); err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(root, name)
-			if name == "parent" {
-				target = filepath.Dir(root)
-			}
-			if name == "state" {
+			target, perm := filepath.Join(root, name), "FR"
+			switch name {
+			case "transcripts", "transcripts/sessions/one.ndjson":
+				checkTranscriptACL(t, root, target)
+				return
+			case "test-evidence", "test-evidence/ev.json":
+				checkTestEvidenceACL(t, root, name == "test-evidence")
+				return
+			case "parent":
+				target, perm = filepath.Dir(root), "0x40" // delete-child
+			case "state":
 				target = root
 			}
-			// Keep the fixture empty of user data. Grant Users read on the key or
-			// delete-child on the ancestor. Both must be rejected on the next open.
-			perm := "FR"
-			if name == "parent" {
-				perm = "0x40"
-			}
-			user, err := windows.GetCurrentProcessToken().GetTokenUser()
-			if err != nil {
-				t.Fatal(err)
-			}
-			sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;" + perm + ";;;BU)")
-			if err != nil {
-				t.Fatal(err)
-			}
-			dacl, _, err := sd.DACL()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = windows.SetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
-				t.Fatal(err)
-			}
+			grantUsersAccess(t, target, perm)
 			if _, err := openState(root); err == nil {
 				t.Fatal("unsafe DACL accepted")
 			}
 		})
+	}
+}
+
+// Grant Users access only on this synthetic object, without inheritance.
+func grantUsersAccess(t *testing.T, target, perm string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;" + perm + ";;;BU)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const flags = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	if err = windows.SetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, flags, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkTranscriptACL(t *testing.T, root, target string) {
+	t.Helper()
+	t.Setenv("TONGTOU_TRANSCRIPT_FORCE_NONE", "")
+	s, err := transcript.NewStore(transcript.Options{StateDir: root, AllowPlaintext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.BeginTurn(transcript.ModeFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Append(turn, transcript.AppendInput{SessionID: "one", RawInput: "local example"})
+	if err != nil || !saved.Persisted {
+		t.Fatalf("append: %+v %v", saved, err)
+	}
+	if rows, err := s.Show("one"); err != nil || len(rows) != 1 {
+		t.Fatalf("initial transcript: %d rows, %v", len(rows), err)
+	}
+	grantUsersAccess(t, target, "FR")
+	if rows, err := s.Show("one"); err == nil || len(rows) != 0 {
+		t.Fatal("transcript returned despite unsafe DACL")
+	}
+}
+
+func checkTestEvidenceACL(t *testing.T, root string, directory bool) {
+	t.Helper()
+	p := managedProcess{ID: "ev", Worktree: t.TempDir(), Preset: "pytest", State: "passed", EndedAt: time.Now()}
+	ev, err := saveTestEvidenceFromStream(root, p, testTree{}, testTree{}, &testOutput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registry managedProcessRegistry
+	if list, err := registry.readEvidence(root, p.Worktree); err != nil || len(list) != 1 || list[0].ID != ev.ID {
+		t.Fatalf("initial evidence: %d entries, %v", len(list), err)
+	}
+	dir, name := filepath.Join(root, "test-evidence"), ev.ID+".json"
+	if directory {
+		grantUsersAccess(t, dir, "FR")
+		if privateDirectory(dir) == nil {
+			t.Fatal("evidence directory with unsafe DACL accepted")
+		}
+		if list, err := registry.readEvidence(root, p.Worktree); err == nil || len(list) != 0 {
+			t.Fatal("unsafe directory listed")
+		}
+		return
+	}
+	grantUsersAccess(t, filepath.Join(dir, name), "FR")
+	if _, err := readPrivateFile(dir, name, seal.MaxArtifactBytes); err == nil {
+		t.Fatal("evidence file with unsafe DACL accepted")
+	}
+	registry.recent = []localTestEvidence{ev}
+	if list, err := registry.readEvidence(root, p.Worktree); err != nil || len(list) != 0 {
+		t.Fatalf("expected unsafe cached file to be omitted: %d entries, %v", len(list), err)
+	}
+	if _, err := saveTestEvidenceFromStream(root, p, testTree{}, testTree{}, &testOutput{}); err == nil {
+		t.Fatal("replaced evidence with unsafe DACL")
 	}
 }
 

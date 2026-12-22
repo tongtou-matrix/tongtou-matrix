@@ -38,6 +38,8 @@ The peer dispatch endpoint accepts only the dedicated local CLI bridge.
   The caller must supply a private
   anonymous pipe for `--pair-fd`. Windows evidence rollback isolation
   returns `ErrUnsupportedPlatformIsolation`.
+  Canonical byte/evidence wire seals run on Windows.
+  Stepwise no-reparse file sealing returns `ErrWindowsUnsupportedV01` on Windows.
 - `git worktree remove` deletes the checkout, including its `.gitignore`
   files. The workbench blocks cleanup when it finds ignored files.
   `gitOneShot` checks directories before launch. A same-UID process can
@@ -47,6 +49,10 @@ The peer dispatch endpoint accepts only the dedicated local CLI bridge.
   and subsequent review stages. A late stop for a finished seat leaves
   siblings running. Send only `run_id` to stop the run between stages.
   Each instance remembers the last 256 distinct stopped runs in memory.
+  Kill-all stops active runs. Runs already released between stages are unaffected.
+  Ordinary ended execution records expire after 10 minutes or sooner if more
+  than 256 accumulate. Failed cleanup and pending evidence records have separate
+  limits of one hour and 64 entries. Records holding a write lock are retained.
   For local processes, `reap_confirmed` covers
   only the original process group (PGID). Descendants that leave via
   `setsid` or `setpgid` fall outside it. Unconfirmed test cleanup keeps

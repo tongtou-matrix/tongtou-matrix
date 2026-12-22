@@ -118,6 +118,35 @@ func TestLocalStateUnsafePaths(t *testing.T) {
 	}
 }
 
+func TestPrivateDirectoryRequiresCleanAbsolutePath(t *testing.T) {
+	root := testStateDir(t)
+	for _, path := range []string{filepath.Base(root), root + string(filepath.Separator) + "."} {
+		if err := privateDirectory(path); err != errState {
+			t.Fatalf("expected invalid state path to be rejected, got %v", err)
+		}
+	}
+}
+
+func TestWebControlPrivateEvidenceLimits(t *testing.T) {
+	dir := filepath.Join(testStateDir(t), "test-evidence")
+	const name = "fixture.json"
+	if err := writePrivateFile(dir, name, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readPrivateFile(dir, name, 2); err != nil || string(b) != "{}" {
+		t.Fatalf("exact limit: %q %v", b, err)
+	}
+	if _, err := readPrivateFile(dir, name, 1); err == nil {
+		t.Fatal("oversize file accepted")
+	}
+	if err := os.Link(filepath.Join(dir, name), filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPrivateFile(dir, name, 2); err == nil {
+		t.Fatal("hard-linked evidence accepted")
+	}
+}
+
 func TestConcurrentInitialization(t *testing.T) {
 	root := filepath.Join(testStateDir(t), "state")
 	var wg sync.WaitGroup

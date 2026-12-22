@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -320,7 +319,7 @@ func evidenceWire(ev localTestEvidence, path string) ([]byte, error) {
 func saveTestEvidenceFromStream(state string, p managedProcess, pre, post testTree, output *testOutput) (localTestEvidence, error) {
 	counts := output.stream.finish(p.Preset)
 	dir := filepath.Join(state, "test-evidence")
-	if !filepath.IsAbs(dir) || privateDirectory(dir) != nil {
+	if !filepath.IsAbs(dir) {
 		return localTestEvidence{}, errState
 	}
 	key := evidenceKey(p.Worktree)
@@ -349,12 +348,12 @@ func saveTestEvidenceFromStream(state string, p managedProcess, pre, post testTr
 		HeadSHA: pre.head, DiffSHA256: pre.diff, PostHeadSHA: post.head, PostDiffSHA256: post.diff,
 		TreeUnchanged: unchanged, OutputTail: output.clean(),
 	}
-	path := filepath.Join(dir, ev.ID+".json")
-	raw, err := evidenceWire(ev, path)
+	name := ev.ID + ".json"
+	raw, err := evidenceWire(ev, filepath.Join(dir, name))
 	if err != nil {
 		return localTestEvidence{}, err
 	}
-	if err = writeAtomicFile(path, raw); err != nil {
+	if err = writePrivateFile(dir, name, raw); err != nil {
 		return localTestEvidence{}, err
 	}
 	err = json.Unmarshal(raw, &ev)
@@ -397,13 +396,9 @@ func (m *managedProcessRegistry) readEvidence(state, worktree string) ([]localTe
 
 func verifiedTestEvidence(path, key string, cache []localTestEvidence) (localTestEvidence, bool) {
 	var ev localTestEvidence
-	f, err := os.Open(path)
+	// Recheck the file even on a cache hit: permissions may have changed.
+	raw, err := readPrivateFile(filepath.Dir(path), filepath.Base(path), seal.MaxArtifactBytes)
 	if err != nil {
-		return ev, false
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, seal.MaxArtifactBytes+1))
-	if err != nil || len(raw) > seal.MaxArtifactBytes {
 		return ev, false
 	}
 	for _, known := range cache {

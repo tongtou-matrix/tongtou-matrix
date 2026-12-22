@@ -19,6 +19,24 @@ func privateDirectory(root string) error {
 	return windows.CloseHandle(h)
 }
 
+func writePrivateFile(dir, name string, data []byte) error {
+	h, err := brand.OpenStateDir(dir, true)
+	if err != nil {
+		return errState
+	}
+	defer windows.CloseHandle(h)
+	return brand.WriteStateFile(h, name, data, false)
+}
+
+func readPrivateFile(dir, name string, limit int64) ([]byte, error) {
+	h, err := brand.OpenStateDir(dir, true)
+	if err != nil {
+		return nil, errState
+	}
+	defer windows.CloseHandle(h)
+	return brand.ReadStateFile(h, name, limit)
+}
+
 func stateKey(root string) ([]byte, error) {
 	dir, err := brand.OpenStateDir(root, false)
 	if err != nil {

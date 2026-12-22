@@ -157,7 +157,7 @@ jobs:
         run: go test -v -count=1 -run "TestWinNativeMemory|TestWinOllamaMemory|TestOllama|TestWindow|TestWireBudget" ./internal/adapter
       - name: Native tests (Web, Windows and Git allowlist)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
+        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
       - name: Native Web pairing via inherited --pair-fd
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         timeout-minutes: 2

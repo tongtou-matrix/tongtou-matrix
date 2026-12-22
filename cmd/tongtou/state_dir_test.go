@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
-	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 )
 
 func testStateDir(t *testing.T) string {
@@ -61,30 +64,71 @@ func TestLocalStateIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	checkStateKeyRecovery(t, s, path, key)
+	t.Run("symlink", func(t *testing.T) { checkStateKeySymlink(t, path) })
+}
+
+func checkStateKeySymlink(t *testing.T, path string) {
+	t.Helper()
+	// A valid target ensures that following the link would open the history.
+	target := path + ".original"
+	if err := os.Rename(path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		const privilegeNotHeld = syscall.Errno(1314) // Windows ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+			t.Skip("creating a symlink requires Windows privileges")
+		}
+		t.Fatal(err)
+	}
+	if _, err := openState(filepath.Dir(path)); !errors.Is(err, errCipher) {
+		t.Fatalf("expected symlink key rejection, got %v", err)
+	}
+}
+
+func checkStateKeyRecovery(t *testing.T, s *localState, path string, key []byte) {
+	t.Helper()
 	turn, err := s.transcripts.BeginTurn(transcript.ModeFull)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := s.transcripts.Append(turn, transcript.AppendInput{SessionID: "example", RawInput: "local example"}); err != nil || !saved.Persisted {
+	input := transcript.AppendInput{SessionID: "example", RawInput: "local example"}
+	saved, err := s.transcripts.Append(turn, input)
+	if err != nil || !saved.Persisted {
+		t.Fatalf("failed to persist original record: %v", err)
+	}
+	badKey := bytes.Clone(key)
+	badKey[0] ^= 1
+	if err := os.WriteFile(path, badKey, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path, make([]byte, 32), 0600); err != nil {
+	if _, err := openState(s.dir); !errors.Is(err, errCipher) {
+		t.Fatalf("expected wrong key rejection, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, badKey) {
+		t.Fatalf("wrong key not preserved: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = openState(s.dir); err == nil {
-		t.Fatal("wrong key accepted")
+	if _, err := openState(s.dir); !errors.Is(err, errCipher) {
+		t.Fatalf("expected missing key rejection, got %v", err)
 	}
-	if err = os.Remove(path); err != nil {
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected key to remain absent, got %v", err)
+	}
+	if err := writePrivateFile(s.dir, filepath.Base(path), key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = openState(s.dir); err == nil {
-		t.Fatal("lost key silently regenerated")
+	reopened, err := openState(s.dir)
+	if err != nil {
+		t.Fatal("reopen with original key", err)
 	}
-	if err = os.Symlink(filepath.Join(s.dir, "audit.jsonl"), path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = openState(s.dir); err == nil {
-		t.Fatal("symlink key")
+	rows, err := reopened.transcripts.Show(input.SessionID)
+	if err != nil || len(rows) != 1 || rows[0].SessionID != input.SessionID || rows[0].Seq != saved.Seq ||
+		!rows[0].Encrypted || rows[0].Content != input.RawInput+"\n"+input.RawOutput {
+		t.Fatalf("original record not recovered: count=%d err=%v", len(rows), err)
 	}
 }
 

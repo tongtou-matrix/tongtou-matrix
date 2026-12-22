@@ -148,8 +148,8 @@ jobs:
       # Windows Preview excludes Unix-only tmux, /bin/sh, and dirfd O_NOFOLLOW
       # worktree mutation and rollback isolation. Both ubuntu-latest and
       # ubuntu-24.04-arm run the full suite with -race above.
-      - name: Native state ACL and evidence seal regressions
-        run: go test -v -count=1 -run "^(TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
+      - name: Native state isolation, ACL and evidence seal regressions
+        run: go test -v -count=1 -run "^(TestLocalStateIsolation|TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
       # Collect independent results after a test failure without masking it.
       - name: Native evidence rollback isolation and offline bundle boundaries
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}

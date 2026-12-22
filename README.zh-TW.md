@@ -150,6 +150,14 @@ Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 
 </details>
 
+<details>
+<summary><strong>開發背景與公開路線圖</strong></summary>
+
+- **開發背景**：以我們實戰打磨數月的多模型跨廠協作方法論親手打造——首個可用版本僅一週成形，並在兩週內歷經多輪跨廠獨立盲審與三平台 CI 實測驗證迭代至 `v1.0.0` 正式上線。採用純 Go 單一執行檔與零建置原生 HTML/CSS/JS 內嵌架構，無須 Node、Python 或其他外部執行環境，本機每一行程式碼皆透明可稽核。
+- **公開路線圖**：持續同步維護於 [ROADMAP.md](ROADMAP.md)（遵循 SemVer 2.0.0：低頻 `v1.0.x` 修補版本，下一個功能里程碑 `v1.1.0`）。
+
+</details>
+
 ## 授權條款
 
 `FSL-1.1-Apache-2.0` 條款請見 [LICENSE](LICENSE)。

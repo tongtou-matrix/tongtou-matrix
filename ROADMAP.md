@@ -6,8 +6,8 @@
 | v0.7.1 | Shipped | Hunk undo, Open in Editor, and platform-specific npm packages |
 | v0.7.2 | Shipped | Fail-closed `.tongtou/charter.toml` display governance and compliant Brief Bridge v1 (`archive` + blind `review`) |
 | v0.8.0 | Shipped | Parallel Git worktrees, commit+diff-bound local test evidence, Web `running` process bar, and manual-only screen-text guardrails |
-| v0.9.0 | Previous milestone | Peer messaging, single-target write delegation, lead model hot-swap, SSRF-protected custom gateways, Windows CLI preview & native Brief Bridge `LockFileEx`, and local PR review reply drafts |
-| v1.0.0 | Under review | Managed worktree guards, Ollama context checks, one-time Web pairing and five-state progress with cancellation |
+| v0.9.0 | Shipped | Peer messaging, single-target write delegation, lead model hot-swap, SSRF-protected custom gateways, Windows CLI preview & native Brief Bridge `LockFileEx`, and local PR review reply drafts |
+| v1.0.0 | Shipped | Managed worktree guards, Ollama context checks, one-time Web pairing, five-state progress with cancellation, and native Windows 13-package CI preview |
 | v1.0.x | Maintenance | Occasional compatible fixes under SemVer 2.0.0 |
 | v1.1.0 | Planned | Next feature milestone |
 

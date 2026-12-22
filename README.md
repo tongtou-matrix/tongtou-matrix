@@ -178,6 +178,14 @@ For restricted attachments, use a named seat with `bus read --for` or `bus wait 
 
 </details>
 
+<details>
+<summary><strong>Project Background &amp; Public Roadmap</strong></summary>
+
+- **How it was built:** Built by dogfooding our own multi-model cross-vendor collaboration workflow honed over months of real engineering — the first working version came together in one week, then went through multiple rounds of independent cross-vendor blind reviews and three-platform CI verification within two weeks to reach `v1.0.0`. Distributed as a single pure-Go binary with zero-build native HTML/CSS/JS embedded, no Node/Python runtime required, and every local line open for line-by-line audit.
+- **Public roadmap:** Maintained in [ROADMAP.md](ROADMAP.md) (SemVer 2.0.0: low-frequency `v1.0.x` fixes and the next feature milestone at `v1.1.0`).
+
+</details>
+
 ## License
 
 See [LICENSE](LICENSE) for the `FSL-1.1-Apache-2.0` terms.

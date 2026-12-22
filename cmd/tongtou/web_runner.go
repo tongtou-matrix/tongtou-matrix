@@ -105,9 +105,13 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 		worktreeError(w, 409, "test_cancelled")
 		return
 	}
+	a.controls.mu.Lock()
+	run.entry.holdsWriteLock = true
+	a.controls.mu.Unlock()
 	launched := false
 	defer func() {
 		if !launched {
+			a.studio.releaseWorktreeWrite(p.Worktree, p.ID)
 			run.abortPreparation()
 		}
 	}()
@@ -115,12 +119,10 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 	pre, err := snapshotTestTree(run.ctx, p.Worktree)
 	stop()
 	if err != nil {
-		a.studio.releaseWorktreeWrite(p.Worktree, p.ID)
 		worktreeError(w, 409, "snapshot_failed")
 		return
 	}
 	if current := a.testWorktree(w, r); current != p.Worktree {
-		a.studio.releaseWorktreeWrite(p.Worktree, p.ID)
 		if current != "" {
 			worktreeError(w, 409, "worktree_unavailable")
 		}
@@ -129,7 +131,6 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 	run.pre = pre
 	initial, err := a.launchTest(r, run)
 	if err != nil {
-		a.studio.releaseWorktreeWrite(p.Worktree, p.ID)
 		if errors.Is(err, errRunnerBinding) {
 			worktreeError(w, 409, "worktree_unavailable")
 		} else if errors.Is(err, errPrivilegedDisabled) {
@@ -247,6 +248,7 @@ func testCommandEnv() []string {
 func (run *localTestRun) abortPreparation() {
 	e := run.entry
 	e.hub.mu.Lock()
+	e.holdsWriteLock = false
 	e.proc.EndedAt = time.Now().UTC()
 	e.proc.State = "failed"
 	if e.stopping || run.ctx.Err() == context.Canceled {
@@ -288,7 +290,9 @@ func (a *webApp) waitTest(run *localTestRun) {
 func (a *webApp) finishTestEvidence(run *localTestRun, result managedProcess, confirmed bool) {
 	var err error
 	result.EvidencePending = false
-	post, postErr := snapshotTestTree(context.Background(), result.Worktree)
+	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer postCancel()
+	post, postErr := snapshotTestTree(postCtx, result.Worktree)
 	if !run.drain() {
 		result.EvidenceError = "output_incomplete"
 	}
@@ -319,6 +323,9 @@ func (a *webApp) finishTestEvidence(run *localTestRun, result managedProcess, co
 	}
 	e := run.entry
 	e.hub.mu.Lock()
+	if confirmed {
+		e.holdsWriteLock = false
+	}
 	e.proc = result
 	e.finishLocked()
 	e.hub.mu.Unlock()

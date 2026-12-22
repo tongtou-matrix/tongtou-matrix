@@ -26,7 +26,7 @@ func ollamaFixture(t *testing.T, w http.ResponseWriter, r *http.Request, model s
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"models":[{"name":%q,"context_length":%d}]}`, model, n)
+	fmt.Fprintf(w, `{"models":[{"name":%q,"context_length":%d,"digest":%q}]}`, model, n, strings.Repeat("a", 64))
 }
 
 func TestOllamaRetryNeedsNewConsent(t *testing.T) {

@@ -263,7 +263,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		initEnvelopes = append(initEnvelopes, briefEnv)
 	}
 
-	runCtx := executionContext(r.Context())
+	runCtx, endRun := a.controls.beginRun(r.Context(), runID)
+	defer endRun()
 	seatCtxs, seatCancels, seatExecIDs := a.beginDrafts(runCtx, runID, in.Seats)
 	metaSeats := make([]map[string]string, len(in.Seats))
 	for i, st := range in.Seats {
@@ -400,7 +401,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	results, initEnvelopes = peerBridge.mergeIntoTurn(results, initEnvelopes)
 
-	complete := true
+	complete := runCtx.Err() == nil
 	seenSeat := map[string]bool{}
 	var doneSeats []streamSeatReq
 	for _, sr := range results {

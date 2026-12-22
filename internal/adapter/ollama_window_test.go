@@ -17,6 +17,10 @@ import (
 
 type ollamaDoer func(*http.Request) (*http.Response, error)
 
+func loadedPS(window int, digest string) string {
+	return fmt.Sprintf(`{"models":[{"name":"a:latest","context_length":%d,"digest":%q}]}`, window, digest)
+}
+
 func TestOllamaDispatcherLedger(t *testing.T) {
 	st := NewMemoryDispatchStore()
 	if err := st.CreateTask("task", "synthetic", "lead", "stage", 0, 0, 0); err != nil {
@@ -48,7 +52,7 @@ func TestOllamaDispatcherLedger(t *testing.T) {
 		if calls == 2 {
 			n = 512
 		}
-		return psFixture(t, fmt.Sprintf(`{"models":[{"name":"a","context_length":%d}]}`, n))(r)
+		return psFixture(t, loadedPS(n, strings.Repeat("a", 64)))(r)
 	})
 	_, err = d.Dispatch(t.Context(), req)
 	action, readErr := st.GetExternalAction(req.ExternalActionID)
@@ -75,17 +79,19 @@ func psFixture(t *testing.T, raw string) ollamaDoer {
 }
 
 func TestOllamaLoadedWindow(t *testing.T) {
+	const digest = `"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`
 	for _, tc := range []struct {
 		row    string
 		ram    uint64
 		window int64
 		clue   bool
 	}{
-		{`{"model":"a:latest","context_length":32768,"size":1}`, 8, 32768, false},
-		{`{"name":"a","context_length":4096},{"name":"a:x","context_length":123}`, 32, 4096, false},
-		{`{"name":"a","size":99999999999}`, 23, 0, true},
-		{`{"name":"a","context_length":null}`, 23, 0, true},
-		{`{"name":"a","size":1}`, 24, 0, false},
+		{`{"model":"a:latest","context_length":32768,"size":1,` + digest + `}`, 8, 32768, false},
+		{`{"name":"a","context_length":4096,` + digest + `},{"name":"a:x","context_length":123}`, 32, 4096, false},
+		{`{"name":"a","size":99999999999,` + digest + `}`, 23, 0, true},
+		{`{"name":"a","context_length":null,` + digest + `}`, 23, 0, true},
+		{`{"name":"a","size":1,` + digest + `}`, 24, 0, false},
+		{`{"name":"a","context_length":4096,"digest":"bad"}`, 8, 0, false},
 		{`{"name":"a"}`, 0, 0, false},
 		{`{"name":"a:other","context_length":1024}`, 16, 0, false},
 		{`{"name":"a","model":"a:other","context_length":1024}`, 16, 0, false},
@@ -93,7 +99,7 @@ func TestOllamaLoadedWindow(t *testing.T) {
 		{`{"name":"a","context_length":1024,"remote_host":"remote"}`, 16, 0, false},
 		{`{"name":"a","context_length":1024,"expires_at":"2020-01-01T00:00:00Z"}`, 16, 0, false},
 		{`{"name":"a","context_length":1024,"context_length":9999}`, 16, 0, false},
-		{`{"name":"a","context_length":-1}`, 8, 0, false},
+		{`{"name":"a","context_length":-1,` + digest + `}`, 8, 0, false},
 		{`{"name":"a","context_length":1.5}`, 8, 0, false},
 		{`{"name":"a","context_length":999999999999999999999}`, 8, 0, false},
 		{"", 8, 0, false},
@@ -111,7 +117,7 @@ func TestOllamaWireBudget(t *testing.T) {
 	original := bytes.Clone(raw)
 	for _, delta := range []int64{-1, 0, 1} {
 		total := int64(len(raw)) + 1024 + 256 + 16*3
-		f := psFixture(t, fmt.Sprintf(`{"models":[{"name":"a:latest","context_length":%d}]}`, total+delta))
+		f := psFixture(t, loadedPS(int(total+delta), strings.Repeat("a", 64)))
 		b, err := CheckOllamaRound(t.Context(), f, "a", raw, nil)
 		if b.CountMode != "byte_estimate" || b.InputEstimate+b.ToolEstimate != int64(len(raw)) || b.ToolEstimate != tools ||
 			b.Total != total || (err != nil) != (delta < 0) || (b.Code == OllamaOver) != (delta < 0) || !bytes.Equal(raw, original) {
@@ -147,23 +153,34 @@ func TestOllamaNullToolContent(t *testing.T) {
 	}
 }
 
-func TestOllamaDigestlessIdentity(t *testing.T) {
-	raw, err := OllamaEnvelope("a", testEnvelope("envelope-1"))
+func TestOllamaPreflightRequiresDigest(t *testing.T) {
+	a, err := NewOpenAICompatFromPreset("ollama", "a", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, contextField := range []string{"", `,"context_length":512`} {
-		client := psFixture(t, `{"models":[{"name":"a:latest"`+contextField+`}]}`)
-		accept := func(context.Context, WindowBudget) bool { return true }
-		b, err := CheckOllamaRound(t.Context(), client, "a", raw, accept)
-		if err != nil || b.MatchedModel != "a:latest" || b.Digest != "" {
-			t.Fatal("expected a stable normalized model", b, err)
+	env := testEnvelope("envelope-1")
+	for _, ps := range []string{`{"models":[{"name":"a","context_length":32768}]}`, loadedPS(32768, ""), loadedPS(32768, " \t ")} {
+		for _, ram := range []uint64{0, 8 << 30, 24 << 30} {
+			w := loadedWindow([]byte(ps), "a", ram, time.Now())
+			if w.Window != 0 || w.Reason != "digest_missing" || w.Clue4K != (ram == 8<<30) {
+				t.Fatalf("unexpected missing digest sample: %+v", w)
+			}
 		}
-		// Hold every other sample field and the wire bytes constant.
-		b.MatchedModel = "other:latest"
-		if got, err := confirmRound(t.Context(), client, "a", raw, b, accept); err == nil || got.Code != OllamaChanged {
-			t.Fatal("accepted identity drift with empty digest")
+		a.client = psFixture(t, ps)
+		_, err = a.preflightLocal(t.Context(), env)
+		if gate, ok := errors.AsType[*OllamaError](err); !ok || gate.Budget.Code != OllamaUnknown || gate.Budget.Reason != "digest_missing" {
+			t.Fatal("automatic preflight accepted missing digest", err)
 		}
+	}
+	a.client = psFixture(t, loadedPS(32768, strings.Repeat("a", 64)))
+	ctx, err := a.preflightLocal(t.Context(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.client = psFixture(t, loadedPS(32768, strings.Repeat("b", 64)))
+	_, err = a.localBody(ctx, env)
+	if gate, ok := errors.AsType[*OllamaError](err); !ok || gate.Budget.Code != OllamaChanged {
+		t.Fatal("same model and window with changed digest", err)
 	}
 }
 
@@ -214,14 +231,14 @@ func TestOllamaConfirmDrift(t *testing.T) {
 			}
 			return kind != "refused"
 		})
-		if err == nil || (kind == "remote" && b.Code != OllamaRemote) || (kind == "refused" && calls != 1) {
+		if err == nil || (kind == "remote" && b.Code != OllamaRemote) || (kind == "refused" && calls != 1) || (kind == "digest" && b.Code != OllamaChanged) {
 			t.Fatal(kind, b)
 		}
 	}
 	// Healthy window (b.Code == "") must proceed without prompting confirmation.
 	raw, _ := OllamaEnvelope("a", testEnvelope("envelope-healthy"))
 	prompted := false
-	healthy := psFixture(t, `{"models":[{"name":"a:latest","context_length":32768}]}`)
+	healthy := psFixture(t, loadedPS(32768, strings.Repeat("a", 64)))
 	if b, err := CheckOllamaRound(t.Context(), healthy, "a", raw, func(context.Context, WindowBudget) bool {
 		prompted = true
 		return false
@@ -243,7 +260,7 @@ func TestOllamaDispatchFrozenOnce(t *testing.T) {
 	posts := 0
 	a.client = ollamaDoer(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "GET" {
-			return psFixture(t, `{"models":[{"name":"a","context_length":32768}]}`)(r)
+			return psFixture(t, loadedPS(32768, strings.Repeat("a", 64)))(r)
 		}
 		posts++
 		raw, _ := io.ReadAll(r.Body)

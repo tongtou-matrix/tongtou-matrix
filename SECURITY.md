@@ -27,6 +27,28 @@ Request nonces prevent identical replays, but cannot
 protect a compromised browser or replace operation-specific confirmation.
 The peer dispatch endpoint accepts only the dedicated local CLI bridge.
 
+## Web execution boundaries
+
+- **Windows Preview** covers native Web and state. Cross-checks with
+  `GOOS=windows` include `go vet`, `go build` and `go test -c`. Native Win32
+  validation awaits `windows-latest` CI. The caller must supply a private
+  anonymous pipe for `--pair-fd`. Windows evidence rollback isolation
+  returns `ErrUnsupportedPlatformIsolation`.
+- `git worktree remove` deletes the checkout, including its `.gitignore`
+  files. The workbench blocks cleanup when it finds ignored files.
+  `gitOneShot` checks directories before launch. A same-UID process can
+  still swap paths before Git opens them. The workbench trusts repository-local
+  Git filters under the same UID.
+- Stopping a streaming seat stops its run, including sibling seats and
+  subsequent review stages. For local processes, `reap_confirmed` covers
+  only the original process group (PGID). Descendants that leave via
+  `setsid` or `setpgid` fall outside it. Unconfirmed test cleanup keeps
+  the workspace write lock and reports `cleanup_unconfirmed` until the
+  instance restarts.
+- Ollama reserves `OllamaOutputReserve = 1024 tokens` for output. Input
+  estimates conservatively count UTF-8 bytes. Exact tokenizer counts can
+  differ. Automated requests stop if the model digest is missing.
+
 Do not put real credentials in demo input or issue reports. The redaction layer
 is a defense in depth measure, not a substitute for credential rotation after
 exposure. The `seats` command discovers local CLI candidates; a found binary

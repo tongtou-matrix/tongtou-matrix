@@ -141,7 +141,7 @@ func TestPublicTreeHygiene(t *testing.T) {
 
 func TestPublicWebBoundaries(t *testing.T) {
 	root := repositoryRoot(t)
-	for _, path := range []string{"README.md", "README.zh-CN.md", "README.zh-TW.md", "packaging/npm/README.md", "cmd/tongtou/main.go"} {
+	for _, path := range []string{"SECURITY.md", "README.md", "README.zh-CN.md", "README.zh-TW.md", "packaging/npm/README.md", "cmd/tongtou/main.go"} {
 		data, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
 			t.Fatal(err)
@@ -149,7 +149,8 @@ func TestPublicWebBoundaries(t *testing.T) {
 		for _, term := range []string{
 			"Windows Preview", "GOOS=windows", "go test -c", "windows-latest", "--pair-fd",
 			"git worktree remove", ".gitignore", "reap_confirmed", "PGID", "setsid", "setpgid",
-			"OllamaOutputReserve = 1024", "tokenizer", "gitOneShot", "UID",
+			"ErrUnsupportedPlatformIsolation", "cleanup_unconfirmed",
+			"OllamaOutputReserve = 1024 tokens", "UTF-8", "tokenizer", "digest", "gitOneShot", "UID",
 		} {
 			if !bytes.Contains(data, []byte(term)) {
 				t.Errorf("%s missing Web boundary %q", path, term)

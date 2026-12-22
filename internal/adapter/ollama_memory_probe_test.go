@@ -23,7 +23,8 @@ func TestWinOllamaMemory(t *testing.T) {
 		if tc.ok && ram != tc.total || !tc.ok && ram != 0 {
 			t.Fatalf("physical memory %d", ram)
 		}
-		w := loadedWindow([]byte(`{"models":[{"model":"test"}]}`), "test", ram, time.Now())
+		const ps = `{"models":[{"model":"test","digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}`
+		w := loadedWindow([]byte(ps), "test", ram, time.Now())
 		if w.Clue4K != tc.clue || w.Window != 0 || w.Reason != "context_missing" {
 			t.Fatalf("ram=%d: %+v", ram, w)
 		}

@@ -231,6 +231,161 @@ func TestCancelPruneUnresolved(t *testing.T) {
 	}
 }
 
+func TestWebControlStopBetweenDraftAndCrossExam(t *testing.T) {
+	f := streamControlFixture(t)
+	var calls atomic.Int32
+	f.app.execSeatHook = func(_ context.Context, _ seatExecSpec, emit deltaFunc) error {
+		calls.Add(1)
+		emit("draft", false)
+		return nil
+	}
+	req := f.request(t, "POST", "/api/v1/stream", streamRequest{
+		Prompt: "review", Mode: "trio", Pipeline: "converge",
+		Seats: []streamSeatReq{{Role: "lead", Route: "sim:offline"}, {Role: "deputy_a", Route: "sim:offline"}},
+	})
+	rec := &sseInterceptRecorder{ResponseRecorder: httptest.NewRecorder()}
+	var cancelled bool
+	rec.onWrite = func(events string) {
+		if cancelled || strings.Count(events, "event: seat_done") != 2 {
+			return
+		}
+		h := &f.app.controls
+		h.mu.Lock()
+		id := h.entries[0].proc.RunID
+		run := h.runs[id]
+		h.mu.Unlock()
+		w := f.send(f.request(t, "POST", "/api/v1/stream/stop", map[string]string{"run_id": id}))
+		cancelled = w.Code == 202 && run != nil && run.ctx.Err() == context.Canceled
+	}
+	f.handler.ServeHTTP(rec, req)
+	out := rec.Body.String()
+	if !cancelled || calls.Load() != 2 || len(f.app.controls.runs) != 0 ||
+		strings.Contains(out, `"phase":"cross_exam"`) || !strings.Contains(out, `"complete":false`) {
+		t.Fatalf("draft stop failed: cancelled=%v calls=%d body=%s", cancelled, calls.Load(), out)
+	}
+}
+
+func TestWebControlSeatStopCancelsBatchProbe(t *testing.T) {
+	f := streamControlFixture(t)
+	var calls atomic.Int32
+	f.app.execSeatHook = func(context.Context, seatExecSpec, deltaFunc) error {
+		calls.Add(1)
+		return nil
+	}
+	var cancelled bool
+	meshHandlerTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/ps" {
+			t.Error("unexpected dispatch")
+			return
+		}
+		list := f.callRunner(t, runnerList, nil, 200)
+		if list.Running != 2 {
+			t.Fatal("drafts not registered before preflight")
+		}
+		id := list.Processes[0].RunID
+		stop := f.send(f.request(t, "POST", "/api/v1/stream/stop", map[string]string{"run_id": id, "role": "lead"}))
+		cancelled = stop.Code == 202 && r.Context().Err() == context.Canceled
+		ollamaFixture(t, w, r, "a", 32768)
+	}))
+	w := f.send(f.request(t, "POST", "/api/v1/stream", streamRequest{
+		Prompt: "batch", Mode: "trio", Pipeline: "converge",
+		Seats: []streamSeatReq{{Role: "lead", Route: "sim:offline"}, {Role: "deputy_a", Route: "local:ollama", Model: "a"}},
+	}))
+	if !cancelled || calls.Load() != 0 || strings.Contains(w.Body.String(), `"phase":"cross_exam"`) {
+		t.Fatalf("preflight survived stop: cancelled=%v calls=%d status=%d", cancelled, calls.Load(), w.Code)
+	}
+	for _, p := range f.callRunner(t, runnerList, nil, 200).Processes {
+		if p.State != "stopped" || !p.ReapConfirmed {
+			t.Fatal("draft not cancelled", p)
+		}
+	}
+}
+
+func TestControlHubRunLifetime(t *testing.T) {
+	h := &controlHub{}
+	owner := [32]byte{1}
+	page, refresh := context.WithCancel(context.WithValue(t.Context(), webIdentityKey{}, webIdentity{session: owner}))
+	first, endFirst := h.beginRun(page, "r")
+	second, endSecond := h.beginRun(page, "r")
+	refresh()
+	endFirst()
+	endFirst()
+	if first.Err() != nil || second.Err() != nil || h.runs["r"].refs != 1 {
+		t.Fatal("refresh or double release closed the run")
+	}
+	if _, status := h.stop(stopTarget{run: "r"}); status != 404 || second.Err() != nil {
+		t.Fatal("zero identity reached a browser run")
+	}
+	if _, status := h.stop(stopTarget{owner: owner, run: "r", role: "unknown"}); status != 404 || second.Err() != nil {
+		t.Fatal("invalid seat stopped the run")
+	}
+	other, endOther := h.beginRun(page, "other")
+	if _, status := h.stop(stopTarget{owner: [32]byte{2}, run: "r"}); status != 202 ||
+		second.Err() != context.Canceled || other.Err() != nil {
+		t.Fatal("wrong cancellation scope")
+	}
+	late, endLate := h.beginRun(page, "r")
+	if late.Err() != context.Canceled {
+		t.Fatal("stopped run restarted")
+	}
+	endLate()
+	endSecond()
+	h.shutdown()
+	endOther()
+	closed, endClosed := h.beginRun(page, "closed")
+	endClosed()
+	if other.Err() != context.Canceled || closed.Err() != context.Canceled || len(h.runs) != 0 {
+		t.Fatal("shutdown did not close run registration")
+	}
+}
+
+func TestControlHubRetainsUnconfirmedWriteLock(t *testing.T) {
+	h := &controlHub{}
+	now := time.Now()
+	held := &execution{done: true, failed: true, holdsWriteLock: true,
+		proc: managedProcess{ID: "held", Kind: "test_evidence", State: "failed", EndedAt: now.Add(-3 * time.Hour)}}
+	for range 100 {
+		h.entries = append(h.entries, &execution{done: true, failed: true, proc: managedProcess{EndedAt: now}})
+	}
+	h.entries = append(h.entries, held)
+	list, _, pending := h.snapshot([32]byte{})
+	if len(list) != 65 || pending != 65 || list[64].ID != "held" || list[64].CleanupState != "cleanup_unconfirmed" {
+		t.Fatal("lost blocking worktree or ordinary failure quota", len(list), pending)
+	}
+	h.mu.Lock()
+	held.holdsWriteLock = false
+	h.prune(now)
+	h.mu.Unlock()
+	if len(h.entries) != 64 {
+		t.Fatal("released lock blocked expiry")
+	}
+}
+
+func TestWebControlRunnerWriteLockLifetime(t *testing.T) {
+	f := newRunnerFixture(t, "sleep")
+	p := f.callRunner(t, runnerRun, runPreset("pytest"), 202).Process
+	h := &f.app.controls
+	holds := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, e := range h.entries {
+			if e.proc.ID == p.ID {
+				return e.holdsWriteLock
+			}
+		}
+		t.Fatal("runner entry missing")
+		return false
+	}
+	if !holds() || !f.app.studio.ownsMeshWrite(p.Worktree, p.ID) {
+		t.Fatal("running test lacks write lock")
+	}
+	f.callRunner(t, runnerKill, map[string]string{"id": p.ID}, 202)
+	f.assertStopped(t, p, "user_kill")
+	if holds() || f.app.studio.ownsMeshWrite(p.Worktree, p.ID) {
+		t.Fatal("confirmed cleanup retained the lock")
+	}
+}
+
 func TestProcessBarTextCannotDispatch(t *testing.T) {
 	f := streamControlFixture(t)
 	var calls atomic.Int32

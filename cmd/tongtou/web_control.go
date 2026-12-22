@@ -16,6 +16,15 @@ type controlHub struct {
 	closed  bool
 	jobs    sync.WaitGroup
 	entries []*execution
+	runs    map[string]*runControl
+}
+
+type runControl struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	owner   [32]byte
+	stopped bool
+	refs    int
 }
 
 type execution struct {
@@ -25,6 +34,7 @@ type execution struct {
 	track                  progressTracker
 	cancel                 context.CancelFunc
 	done, failed, stopping bool
+	holdsWriteLock         bool
 }
 
 type executionKey struct{}
@@ -43,9 +53,48 @@ func executionContext(ctx context.Context) context.Context {
 	return context.WithoutCancel(ctx)
 }
 
+// Keep the run cancellable even between seats, when only completed entries exist.
+func (h *controlHub) beginRun(ctx context.Context, runID string) (context.Context, func()) {
+	parent := executionContext(ctx)
+	owner := webIdentityFrom(ctx).session
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	run := h.runs[runID]
+	if h.closed || run != nil && (run.stopped || run.owner != owner) {
+		cancelled, cancel := context.WithCancel(parent)
+		cancel()
+		return cancelled, func() {}
+	}
+	if run == nil {
+		if h.runs == nil {
+			h.runs = make(map[string]*runControl)
+		}
+		run = &runControl{owner: owner}
+		run.ctx, run.cancel = context.WithCancel(parent)
+		h.runs[runID] = run
+	}
+	run.refs++
+	return run.ctx, sync.OnceFunc(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		run.refs--
+		if run.refs == 0 {
+			delete(h.runs, runID)
+			run.cancel()
+		}
+	})
+}
+
+func (h *controlHub) stopRunLocked(runID string) {
+	if run := h.runs[runID]; run != nil && !run.stopped {
+		run.stopped = true
+		run.cancel()
+	}
+}
+
 // Each instance has its own hub. The zero identity belongs to non-Web work.
-func (e *execution) visibleTo(owner [32]byte) bool {
-	return (e.owner == [32]byte{}) == (owner == [32]byte{})
+func sameControlScope(a, b [32]byte) bool {
+	return (a == [32]byte{}) == (b == [32]byte{})
 }
 
 // A test may already be reaped while its evidence writer still owns a job.
@@ -54,7 +103,7 @@ func (e *execution) ended() bool { return e.done || e.proc.EvidencePending }
 func (h *controlHub) prune(now time.Time) {
 	kept, unresolved := 0, 0
 	h.entries = slices.DeleteFunc(h.entries, func(e *execution) bool {
-		if !e.ended() {
+		if e.holdsWriteLock || !e.ended() {
 			return false
 		}
 		if e.failed || e.proc.EvidencePending {
@@ -166,7 +215,7 @@ func (h *controlHub) snapshot(owner [32]byte) (list []managedProcess, running, p
 	h.prune(now)
 	list = []managedProcess{}
 	for _, e := range h.entries {
-		if !e.visibleTo(owner) {
+		if !sameControlScope(e.owner, owner) {
 			continue
 		}
 		p := e.viewLocked(now)
@@ -205,13 +254,20 @@ type stopTarget struct {
 	all, global                 bool
 }
 
+func (t stopTarget) wholeRun() bool {
+	return t.run != "" && t.role == "" && t.exec == ""
+}
+
 func (t stopTarget) match(e *execution) bool {
 	p := &e.proc
 	if t.global {
 		return !e.ended()
 	}
-	if !e.visibleTo(t.owner) {
+	if !sameControlScope(e.owner, t.owner) {
 		return false
+	}
+	if t.wholeRun() {
+		return p.RunID == t.run
 	}
 	if t.role == "" {
 		return p.Kind == "test_evidence" && ((t.all && !e.ended()) || p.ID == t.id)
@@ -219,11 +275,7 @@ func (t stopTarget) match(e *execution) bool {
 	return p.Role == t.role && (t.run == "" || t.run == p.RunID) && (t.exec == "" || t.exec == p.ExecID)
 }
 
-// Resolve the entire opaque key under the same lock as completion.
-// A late stop acknowledges cleanup without changing the original result.
-func (h *controlHub) stop(t stopTarget) (stopResult, int) {
-	h.mu.Lock()
-	h.prune(time.Now())
+func (h *controlHub) matchesLocked(t stopTarget) []*execution {
 	var matches []*execution
 	for _, e := range h.entries {
 		if t.match(e) {
@@ -235,19 +287,63 @@ func (h *controlHub) stop(t stopTarget) (stopResult, int) {
 			matches = slices.DeleteFunc(matches, (*execution).ended)
 		}
 	}
-	if !t.global && !t.all && len(matches) != 1 {
-		h.mu.Unlock()
-		if len(matches) > 1 {
-			return stopResult{}, 409
+	return matches
+}
+
+// Validate the complete key before cancelling anything. Explicit run stops
+// also work in the gap between drafts and cross-examination.
+func (h *controlHub) resolveStopLocked(t stopTarget, res *stopResult) ([]*execution, int) {
+	matches := h.matchesLocked(t)
+	if t.global {
+		for id := range h.runs {
+			h.stopRunLocked(id)
 		}
-		return stopResult{}, 404
+		res.Accepted = len(h.runs) != 0
+		return matches, 0
 	}
+	if t.all {
+		return matches, 0
+	}
+	runID := t.run
+	if !t.wholeRun() {
+		if len(matches) == 0 {
+			return nil, 404
+		}
+		if len(matches) > 1 {
+			return nil, 409
+		}
+		e := matches[0]
+		res.ID = e.proc.ID
+		if runID == "" && !e.ended() {
+			runID = e.proc.RunID
+		}
+	}
+	if run := h.runs[runID]; runID != "" && run != nil && sameControlScope(run.owner, t.owner) {
+		h.stopRunLocked(runID)
+		res.Accepted = true
+		if !t.wholeRun() {
+			matches = h.matchesLocked(stopTarget{run: runID, owner: t.owner})
+		}
+	} else if len(matches) == 0 {
+		return nil, 404
+	}
+	return matches, 0
+}
+
+func (h *controlHub) stop(t stopTarget) (stopResult, int) {
+	h.mu.Lock()
+	h.prune(time.Now())
 	res := stopResult{OK: true, Killed: []string{}, ProgressState: progressCancelled, ReapConfirmed: true}
+	matches, status := h.resolveStopLocked(t, &res)
+	if status != 0 {
+		h.mu.Unlock()
+		return stopResult{}, status
+	}
+	if res.Accepted {
+		res.ProgressState, res.ReapConfirmed = progressCancelling, false
+	}
 	var callbacks []context.CancelFunc
 	for _, e := range matches {
-		if !t.all && !t.global {
-			res.ID = e.proc.ID
-		}
 		if !e.ended() && !e.stopping {
 			e.stopping = true
 			e.proc.KillReason = t.reason
@@ -291,7 +387,7 @@ func (a *webApp) serveStopSeat(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Role == "" || in.RunID == "" && in.ExecID == "" {
+	if in.RunID == "" && in.ExecID == "" || in.Role == "" && in.ExecID != "" {
 		worktreeError(w, 400, "execution_key_required")
 		return
 	}

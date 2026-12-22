@@ -80,12 +80,17 @@ Get started: tongtou demo
 const webBoundaries = `  Windows Preview covers native Web and state. GOOS=windows go vet, go build and go test -c passed
   alongside local logic tests. Native Win32 checks await a push to GitHub Actions (windows-latest).
   Windows --pair-fd requires a caller-supplied private anonymous pipe. Only the pipe type is checked.
+  Evidence rollback isolation on Windows returns ErrUnsupportedPlatformIsolation.
   After refresh, pair again. Authenticated sessions on one instance can see and stop its browser jobs.
-  git worktree remove deletes the checkout including its .gitignore files. Git can also delete ignored files.
+  Stopping a streaming seat stops its run, including sibling seats and subsequent review stages.
+  git worktree remove deletes the checkout including its .gitignore files. Ignored files block cleanup.
   For local processes, reap_confirmed covers the original process group (PGID). Descendants that leave
   via setsid or setpgid are outside that group.
-  OllamaOutputReserve = 1024 tokens by default. Conservative byte estimates can differ from tokenizer counts.
-  gitOneShot blocks detected pre-launch swaps. A brief same-UID race remains until Git opens the paths.`
+  Unconfirmed test cleanup retains the workspace write lock and reports cleanup_unconfirmed until restart.
+  OllamaOutputReserve = 1024 tokens for output. Input estimates conservatively count UTF-8 bytes and may
+  differ from tokenizer counts. A missing model digest stops automated requests.
+  gitOneShot blocks detected pre-launch swaps. A brief same-UID race remains until Git opens the paths.
+  Repository-local Git filters are trusted under the same UID.`
 
 func main() { os.Exit(run(os.Args[1:])) }
 

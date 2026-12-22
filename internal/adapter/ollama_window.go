@@ -28,11 +28,10 @@ const (
 
 // Only a positive Window is a measured sample. Clue4K is diagnostic only.
 type OllamaWindow struct {
-	Window       int64  `json:"window"`
-	Clue4K       bool   `json:"clue_4k"`
-	Reason       string `json:"reason,omitempty"`
-	Digest       string `json:"-"`
-	MatchedModel string `json:"-"`
+	Window int64  `json:"window"`
+	Clue4K bool   `json:"clue_4k"`
+	Reason string `json:"reason,omitempty"`
+	Digest string `json:"-"`
 }
 
 type WindowBudget struct {
@@ -111,19 +110,20 @@ func loadedWindow(raw []byte, model string, ram uint64, now time.Time) OllamaWin
 	if match.Expires != nil && !now.Before(*match.Expires) {
 		return OllamaWindow{Reason: "expired"}
 	}
-	if match.Digest != "" {
-		digest, err := hex.DecodeString(strings.TrimPrefix(match.Digest, "sha256:"))
-		if err != nil || len(digest) != sha256.Size {
-			return bad
-		}
+	if strings.TrimSpace(match.Digest) == "" {
+		return OllamaWindow{Reason: "digest_missing", Clue4K: ram > 0 && ram < 24<<30}
+	}
+	digest, err := hex.DecodeString(strings.TrimPrefix(match.Digest, "sha256:"))
+	if err != nil || len(digest) != sha256.Size {
+		return bad
 	}
 	if match.Context == nil {
-		return OllamaWindow{Reason: "context_missing", Clue4K: ram > 0 && ram < 24<<30, Digest: match.Digest, MatchedModel: want}
+		return OllamaWindow{Reason: "context_missing", Clue4K: ram > 0 && ram < 24<<30, Digest: match.Digest}
 	}
 	if *match.Context <= 0 || *match.Context > 1<<31-1 {
 		return bad
 	}
-	return OllamaWindow{Window: *match.Context, Digest: match.Digest, MatchedModel: want}
+	return OllamaWindow{Window: *match.Context, Digest: match.Digest}
 }
 
 // The client is the same origin-pinned NewHardenedGatewayClient used for

@@ -237,7 +237,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	a.studio.markThreadRun(threadID, 1)
 	defer a.studio.markThreadRun(threadID, -1)
 	flagshipTrio := isDefaultFlagshipTrio(in.Seats)
-	mode := resolvedStreamMode(in)
+	mode := resolvedStreamMode(in, existingThreadMode(existingTh))
 	locale := in.Locale
 	if locale == "" {
 		locale = a.locale

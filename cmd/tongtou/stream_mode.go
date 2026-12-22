@@ -1,10 +1,23 @@
 package main
 
-func resolvedStreamMode(in streamRequest) string {
+func resolvedStreamMode(in streamRequest, existingMode string) string {
 	if in.Mode != "" {
 		return in.Mode
 	}
+	if len(in.ConfiguredRoles) > 0 {
+		return inferStreamMode(in)
+	}
+	if existingMode != "" {
+		return existingMode
+	}
 	return inferStreamMode(in)
+}
+
+func existingThreadMode(th *studioThread) string {
+	if th == nil {
+		return ""
+	}
+	return th.Mode
 }
 
 func inferStreamMode(in streamRequest) string {

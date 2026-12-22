@@ -76,9 +76,9 @@ cd "$HOME\.tongtou\bin"
 
 [![通透矩陣三窗格工作台](https://tongtoumatrix.com/assets/workbench-zh.png)](https://tongtoumatrix.com/)
 
-[![通透矩陣終端一窗三屏跨廠盲審實錄](https://tongtoumatrix.com/assets/trio-terminal-en.png?v=6)](https://tongtoumatrix.com/?demo=terminal)
+[![通透矩陣終端一窗三屏跨廠盲審實錄](https://tongtoumatrix.com/assets/trio-terminal-en.gif)](https://tongtoumatrix.com/?demo=terminal)
 
-<sub>**終端一窗三屏實機實錄（`tongtou trio`）：** 點擊上方預覽圖前往官網觀看 18 秒併發盲審錄影 [tongtoumatrix.com/?demo=terminal](https://tongtoumatrix.com/?demo=terminal)（或直連播放 [MP4](https://tongtoumatrix.com/assets/trio-terminal-en.mp4?v=6)）。</sub>
+<sub>**終端一窗三屏實機實錄（`tongtou trio`）：** 上方原生動態預覽 · 點擊前往官網觀看 1440p 高畫質錄影 [tongtoumatrix.com](https://tongtoumatrix.com/?demo=terminal)（或直連 [MP4](https://tongtoumatrix.com/assets/trio-terminal-en.mp4?v=6)）。</sub>
 
 ## 主要功能
 

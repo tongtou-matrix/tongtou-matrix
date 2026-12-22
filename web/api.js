@@ -162,6 +162,7 @@ export const check = (name, control) => el('label', 'check', control, name);
 
 let timer;
 export function notify(message, failure = false) {
+  /** @type {HTMLElement | null} */
   const toast = document.querySelector('#toast');
   if (!toast) return;
   clearTimeout(timer);

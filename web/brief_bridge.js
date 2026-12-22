@@ -22,18 +22,22 @@ function briefQuery(ctx) {
 }
 
 function currentSeats() {
-  const stage = document.querySelector('#workbench .stage[data-mode]');
+  const stage = /** @type {HTMLElement | null} */ (document.querySelector('#workbench .stage[data-mode]'));
   if (!stage) return [];
   const roles = ['lead'];
-  if (stage.dataset.mode !== 'solo') roles.push('deputy_a', 'deputy_b');
+  if (stage.dataset.mode === 'dual') roles.push('deputy_a');
+  else if (stage.dataset.mode !== 'solo') roles.push('deputy_a', 'deputy_b');
   if (stage.dataset.mode === 'quad') roles.push('blade');
   return roles.map(role => {
     const pane = stage.querySelector(`.pane[data-role="${role}"]`);
+    const routeSel = /** @type {HTMLSelectElement | null} */ (pane?.querySelector('.pane-select'));
+    const modelSel = /** @type {HTMLSelectElement | null} */ (pane?.querySelector('.pane-model-select'));
+    const effortSel = /** @type {HTMLSelectElement | null} */ (pane?.querySelector('.pane-effort-select'));
     return {
       role,
-      route: pane.querySelector('.pane-select').value,
-      model: pane.querySelector('.pane-model-select').value || 'offline',
-      effort: pane.querySelector('.pane-effort-select').value
+      route: routeSel?.value || '',
+      model: modelSel?.value || 'offline',
+      effort: effortSel?.value || ''
     };
   });
 }
@@ -484,6 +488,37 @@ function inboundSection(request, refresh, signal, ctx) {
     );
   }, 'btn-primary');
 
+  const clipWatchBox = el('input', '');
+  clipWatchBox.type = 'checkbox';
+  let lastClipPreview = '';
+  const clipBanner = el('div', 'brief-clip-banner');
+  clipBanner.hidden = true;
+  const checkClipboardOnFocus = async () => {
+    if (!clipWatchBox.checked || document.hidden || !navigator.clipboard?.readText) return;
+    try {
+      const clip = (await navigator.clipboard.readText() || '').trim();
+      if (!clip || clip === lastClipPreview || clip === text.value.trim() || clip.length < 40) return;
+      const bytes = new TextEncoder().encode(clip).length;
+      if (bytes > inboundLimit) return;
+      lastClipPreview = clip;
+      const kb = (bytes / 1024).toFixed(1);
+      const importBtn = action([`一键填入并脱敏预览（${kb} KB）`, `Fill & Redact (${kb} KB)`], async () => {
+        clipBanner.hidden = true;
+        await fill(() => clip);
+        preview.click();
+      }, 'btn-primary');
+      const dismissBtn = action(['忽略', 'Dismiss'], () => { clipBanner.hidden = true; }, 'btn-ghost');
+      clipBanner.replaceChildren(
+        el('span', 'brief-clip-msg', [`检测到剪贴板新增文本（${kb} KB）`, `Detected new clipboard text (${kb} KB)`]),
+        el('div', 'brief-controls', importBtn, dismissBtn)
+      );
+      clipBanner.hidden = false;
+    } catch {
+      /* browser requires user gesture or permission */
+    }
+  };
+  window.addEventListener('focus', () => { void checkClipboardOnFocus(); }, { signal });
+
   return el('section', 'drawer-card',
     el('h3', '', ['导入简报', 'Inbound Brief']),
     el('div', 'brief-controls',
@@ -495,8 +530,10 @@ function inboundSection(request, refresh, signal, ctx) {
         }
       }), 'btn-ghost'),
       action(['选择文件', 'Choose File'], () => filePicker.click(), 'btn-ghost', 'upload'),
+      el('label', 'brief-clip-opt', clipWatchBox, el('span', '', ['切回窗口时感应剪贴板', 'Detect clipboard on focus'])),
       filePicker
     ),
+    clipBanner,
     drop,
     field(['声明简报来源提供商（可选，防同源回音）', 'Declared brief source provider (optional, anti-echo)'], sourceSelect),
     field(['待脱敏文本（最多 256 KiB）', 'Text to redact (up to 256 KiB)'], text),

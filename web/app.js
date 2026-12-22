@@ -27,7 +27,7 @@ function applyTheme(themeId) {
   currentThemeIdx = idx >= 0 ? idx : 0;
   const cur = THEMES[currentThemeIdx];
   document.documentElement.dataset.theme = cur.id;
-  document.querySelectorAll('.hero-prism').forEach(img => { img.src = heroSrcForTheme(cur.id); });
+  document.querySelectorAll('.hero-prism').forEach(img => { /** @type {HTMLImageElement} */ (img).src = heroSrcForTheme(cur.id); });
   try { localStorage.setItem(THEME_KEY, cur.id); } catch {}
   const button = find('theme');
   localize(button, 'title', ['点击切换主题（黑曜 / 亮色 / 莫兰迪）', 'Cycle theme (Obsidian / Daylight / Morandi)']);
@@ -55,7 +55,7 @@ function renderThreadList(threads, activeId, onSelect, onDelete) {
       onDelete(th.id);
     };
     const item = el('div', 'thread-item' + (th.id === activeId ? ' is-active' : ''),
-      el('span', 'thread-mode-tag', th.mode === 'solo' ? '1P' : th.mode === 'quad' ? '4P' : '3P'),
+      el('span', 'thread-mode-tag', th.mode === 'solo' ? '1P' : th.mode === 'dual' ? '2P' : th.mode === 'quad' ? '4P' : '3P'),
       el('span', 'thread-title', th.title),
       del);
     item.onclick = () => onSelect(th.id);

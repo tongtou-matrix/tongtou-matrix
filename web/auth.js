@@ -1,17 +1,19 @@
 // Read only non-secret launch intent. Discard old links before any API call.
 const intent = new URLSearchParams(location.search);
 const mode = intent.get('mode');
-export const initialLaunchMode = ['solo', 'trio', 'quad'].includes(mode) ? mode : '';
+export const initialLaunchMode = ['solo', 'dual', 'trio', 'quad'].includes(mode) ? mode : '';
 export const isExplicitNewTab = intent.get('new') === '1';
 history.replaceState(null, '', location.pathname);
 try { sessionStorage.removeItem('tongtou.capability'); } catch {}
 
 let grant;
 let expiry;
+/** @type {Promise<void> | undefined} */
 let pairing;
 const lifetime = new AbortController();
 const tabs = new Set();
 const byID = id => document.getElementById(id);
+/** @type {RequestInit} */
 const options = {
   credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store'
 };
@@ -74,7 +76,7 @@ function post(path) {
 }
 
 async function logout() {
-  const button = byID('logout');
+  const button = /** @type {HTMLButtonElement} */ (byID('logout'));
   button.disabled = true;
   try {
     const reply = await post('/api/v1/auth/logout');
@@ -101,7 +103,7 @@ async function exchange(path, body, instance) {
 
 export function ensurePaired() {
   pairing ??= new Promise(resolve => {
-    const input = byID('pair-code');
+    const input = /** @type {HTMLInputElement} */ (byID('pair-code'));
     const form = byID('pair-form');
     const error = byID('pair-error');
     let busy = false;
@@ -116,7 +118,7 @@ export function ensurePaired() {
       stopWaiting();
       error.hidden = true;
       input.value = '';
-      byID('pair-submit').disabled = true;
+      /** @type {HTMLButtonElement} */ (byID('pair-submit')).disabled = true;
       try {
         await exchange(path, payload, instance);
         if (port) connectTab(port);
@@ -128,7 +130,7 @@ export function ensurePaired() {
       } catch {
         port?.close();
         error.hidden = false;
-        byID('pair-submit').disabled = false;
+        /** @type {HTMLButtonElement} */ (byID('pair-submit')).disabled = false;
         busy = false;
         input.focus();
       }
@@ -165,7 +167,7 @@ export async function openPairedTab(mode, pathID) {
   if (!tab) throw Error('请允许打开新标签页。 / Allow pop-ups for this workbench.');
   try {
     tab.opener = null;
-    const selected = ['solo', 'quad'].includes(mode) ? mode : 'trio';
+    const selected = ['solo', 'dual', 'quad'].includes(mode) ? mode : 'trio';
     const storage = tab.sessionStorage;
     storage.setItem('tongtou.tab_thread', '');
     storage.removeItem('tongtou.tab_title');

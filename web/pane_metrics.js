@@ -168,6 +168,10 @@ export function createAssistantBlock(paneUI, role, label = '', variant = '', tur
   return blkState;
 }
 
+/**
+ * @param {any[]} votes
+ * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[] }} opts
+ */
 export function reviewOutcome(votes, { converged, persisted = true, evasions = [] }) {
   if (converged === true && persisted && !evasions?.length && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0)) {
     const roles = new Set(votes.map(v => v.role).filter(Boolean));
@@ -187,6 +191,12 @@ export function reviewSynthesisLabel({ full, label }) {
     : [`第三阶 · 综合草案（${label[0]}）`, `Phase 3 · Synthesis Draft (${label[1]})`];
 }
 
+/**
+ * @param {any} paneUI
+ * @param {string} sha16
+ * @param {any[]} [votes]
+ * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[], verdictLabel?: string }} [opts]
+ */
 export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
   const outcome = reviewOutcome(votes, opts);
   const existing = paneUI.lead.stream.querySelector('.vote-strip-latest');
@@ -194,6 +204,7 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
   const evasions = Array.isArray(opts.evasions) ? opts.evasions : [];
   const isConfirmedPass = outcome.full;
   const srvLabel = typeof opts.verdictLabel === 'string' ? opts.verdictLabel.trim() : '';
+  /** @type {string | string[]} */
   let titleText = outcome.label;
   if (isConfirmedPass) {
     const tally = ` (${votes.length}/${votes.length} ACCEPT · blockers=0)`;

@@ -175,7 +175,8 @@ class ProcessBar {
 
   mount() {
     window.addEventListener('tongtou:process-refresh', () => this.refresh());
-    window.addEventListener('tongtou:process', ({ detail }) => {
+    window.addEventListener('tongtou:process', e => {
+      const { detail } = /** @type {CustomEvent} */ (e);
       if (!detail.id) return;
       const item = this.pills.get(detail.id);
       item?.update(detail);
@@ -190,7 +191,7 @@ class ProcessBar {
     window.addEventListener('tongtou:worktree-changed', () => this.refresh(true));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.refresh(true); });
     document.addEventListener('pointerdown', e => {
-      if (!this.panel.hidden && !this.bar.contains(e.target)) this.show(false);
+      if (!this.panel.hidden && !this.bar.contains(/** @type {Node} */ (e.target))) this.show(false);
     });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !this.panel.hidden) {

@@ -129,6 +129,13 @@ export function gradeMeta(grade, activeSeats, models) {
   if (grade === 'cross_vendor_independent') {
     const tip = vendors.length ? `当前阵容采用不同厂商 · ${vendors.join(' / ')}` : '当前阵容采用不同厂商';
     const tipEN = vendors.length ? `Lineup uses distinct vendors · ${vendors.join(' / ')}` : 'Lineup uses distinct vendors';
+    if (activeSeats.length === 2) {
+      return {
+        cls: 'is-good',
+        text: ['2 厂 · 1人复核', '2 Vendors · 1-Rev'],
+        tip: [tip + '（双席 1+1：1 名独立审席复核）', tipEN + ' (Dual 1+1: single independent reviewer)']
+      };
+    }
     return { cls: 'is-good', text: [`${activeSeats.length} 厂独立`, `${activeSeats.length} Vendors`], tip: [tip, tipEN] };
   }
   if (grade === 'same_vendor_warning') {
@@ -342,7 +349,8 @@ export function createFilePickerController({ ctx, rootEl, state }) {
   }
 
   document.addEventListener('click', e => {
-    if (!filePopover.hidden && !filePopover.contains(e.target) && !e.target.closest?.('.pane-file-btn')) {
+    const tgt = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+    if (!filePopover.hidden && (!tgt || (!filePopover.contains(tgt) && !tgt.closest('.pane-file-btn')))) {
       closePopover();
     }
   });

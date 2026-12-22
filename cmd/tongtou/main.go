@@ -54,6 +54,7 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
                             Sign a local Ed25519 V2 evidence pack outside Git
   verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]
                             Verify an evidence pack; LOCAL_PASS verifies a local seal without review approval
+  bundle <export|verify>    Export P0-redacted <=8 KiB offline request bundles or verify Ed25519 report projections
   observe [--state-dir DIR] [--demo] [--json]
                             Verify the persistent SHA-256 audit hash chain or an isolated example
   transcript status|export|purge-preview|purge [--state-dir DIR] [--json]
@@ -144,6 +145,8 @@ func run(args []string) int {
 		err = runPack(args[1:])
 	case "verify":
 		err = runVerify(args[1:])
+	case "bundle":
+		err = runBundle(args[1:])
 	case "redact":
 		err = runRedact(args[1:])
 	case "seats":

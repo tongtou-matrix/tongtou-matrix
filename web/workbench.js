@@ -70,6 +70,7 @@ export function createWorkbench(ctx) {
 
   function activeRoles() {
     if (state.mode === 'solo') return ['lead'];
+    if (state.mode === 'dual') return ['lead', 'deputy_a'];
     if (state.mode === 'quad') return ['lead', 'deputy_a', 'deputy_b', 'blade'];
     return ['lead', 'deputy_a', 'deputy_b'];
   }
@@ -140,7 +141,7 @@ export function createWorkbench(ctx) {
     const dirtyCount = ctx.workspace?.is_git ? (ctx.workspace.files?.length || 0) : 0;
     projDirtyBadge.hidden = dirtyCount === 0;
     projDirtyBadge.textContent = dirtyCount > 0 ? String(dirtyCount) : '';
-    const modeTag = state.mode === 'solo' ? t('单屏', 'Solo') : (state.mode === 'quad' ? t('四席', '4-Pane') : t('三席', '3-Pane'));
+    const modeTag = state.mode === 'solo' ? t('单屏', 'Solo') : (state.mode === 'dual' ? t('双席 1+1', '2-Seat') : (state.mode === 'quad' ? t('四席', '4-Pane') : t('三席', '3-Pane')));
     const runPrefix = anySeatBusy() ? t('● 运行中 · ', '● Running · ') : '';
     const projPart = displayLabel ? `${displayLabel} · ${modeTag}` : modeTag;
     document.title = `${runPrefix}${projPart} — Tongtou Matrix`;
@@ -152,6 +153,8 @@ export function createWorkbench(ctx) {
 
   const btnSolo = el('button', 'seg-btn', icon('solo'), el('span', '', ['单屏', 'Solo']));
   btnSolo.type = 'button';
+  const btnDual = el('button', 'seg-btn', icon('columns'), el('span', '', ['双席 1+1', '2-Seat']));
+  btnDual.type = 'button';
   const btnTrio = el('button', 'seg-btn', icon('columns'), el('span', '', ['一窗三屏', '3-Pane Trio']));
   btnTrio.type = 'button';
   const btnBlade = el('button', 'seg-btn blade-toggle', icon('layers'), el('span', '', ['+1 扩展屏', '+1 Extension']));
@@ -303,6 +306,7 @@ export function createWorkbench(ctx) {
     permBtn.disabled = swapping;
     lineup.setLocked(anyBusy);
     btnSolo.disabled = anyBusy;
+    btnDual.disabled = anyBusy;
     btnTrio.disabled = anyBusy;
     btnBlade.disabled = anyBusy;
     for (const spec of SEAT_SPECS) {
@@ -323,7 +327,7 @@ export function createWorkbench(ctx) {
     el('div', 'toolbar-left',
       railExpandBtn,
       btnProjTop,
-      el('div', 'mode-seg', btnSolo, btnTrio),
+      el('div', 'mode-seg', btnSolo, btnDual, btnTrio),
       btnBlade,
       btnNewWin,
       lineup.button,
@@ -474,9 +478,10 @@ export function createWorkbench(ctx) {
     stage.dataset.mode = state.mode;
     stage.dataset.zoom = '';
     btnSolo.classList.toggle('active', state.mode === 'solo');
+    btnDual.classList.toggle('active', state.mode === 'dual');
     btnTrio.classList.toggle('active', state.mode === 'trio');
     btnBlade.classList.toggle('active', state.mode === 'quad');
-    btnBlade.hidden = state.mode === 'solo';
+    btnBlade.hidden = state.mode === 'solo' || state.mode === 'dual';
     lineup.button.hidden = state.mode === 'solo';
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
@@ -495,6 +500,7 @@ export function createWorkbench(ctx) {
   }
 
   btnSolo.onclick = () => applyMode('solo');
+  btnDual.onclick = () => applyMode('dual');
   btnTrio.onclick = () => applyMode('trio');
   btnBlade.onclick = () => applyMode(state.mode === 'quad' ? 'trio' : 'quad');
 

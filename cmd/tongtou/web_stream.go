@@ -263,7 +263,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		initEnvelopes = append(initEnvelopes, briefEnv)
 	}
 
-	seatCtxs, seatCancels, seatExecIDs := a.beginDrafts(r.Context(), runID, in.Seats)
+	runCtx := executionContext(r.Context())
+	seatCtxs, seatCancels, seatExecIDs := a.beginDrafts(runCtx, runID, in.Seats)
 	metaSeats := make([]map[string]string, len(in.Seats))
 	for i, st := range in.Seats {
 		m := byRoute[st.Route]
@@ -302,7 +303,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		threadID: threadID, workDir: workDir, normWorkDir: normWorkDir, permission: reqPerm, mode: mode, locale: locale,
 		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute,
 	})
-	batchErr := a.checkStreamBatch(r.Context(), specs)
+	batchErr := a.checkStreamBatch(runCtx, specs)
 	callerDraftEnvs := make([]*protocol.Envelope, len(in.Seats))
 	var wg sync.WaitGroup
 	for i, seat := range in.Seats {
@@ -453,11 +454,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if allPersisted && turn.Pipeline == "converge" {
 		drafts := turn.Quorum.drafts(results)
-		if !complete || len(drafts) < 2 || r.Context().Err() != nil {
+		if !complete || len(drafts) < 2 || runCtx.Err() != nil {
 			sse.send("error", map[string]string{"message": "quorum_incomplete"})
 			complete = false
 		} else {
-			convOK, convSaveErr := a.runCrossExamAndVerdict(r.Context(), sse, th.ID, runID, locale, workDir, drafts, byRoute, runID, turn.Quorum.ChairRole, turn.Quorum.Topic)
+			convOK, convSaveErr := a.runCrossExamAndVerdict(runCtx, sse, th.ID, runID, locale, workDir, drafts, byRoute, runID, turn.Quorum.ChairRole, turn.Quorum.Topic)
 			if convSaveErr != nil {
 				allPersisted = false
 			}

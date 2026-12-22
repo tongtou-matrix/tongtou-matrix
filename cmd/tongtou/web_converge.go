@@ -418,7 +418,7 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
-	convOK, convSaveErr := a.runCrossExamAndVerdict(r.Context(), sse, th.ID, target.RunID, locale, a.studio.resolveSafeWorktree(th.Worktree), draftSeats, byRoute, cxOwner)
+	convOK, convSaveErr := a.runCrossExamAndVerdict(executionContext(r.Context()), sse, th.ID, target.RunID, locale, a.studio.resolveSafeWorktree(th.Worktree), draftSeats, byRoute, cxOwner)
 	if !convOK && target.Grade == "cross_vendor_independent" {
 		a.studio.setTurnGrade(th.ID, target.RunID, "assisted_review")
 	}

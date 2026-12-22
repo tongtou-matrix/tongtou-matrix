@@ -125,6 +125,48 @@ func TestOllamaWireBudget(t *testing.T) {
 	}
 }
 
+func TestOllamaNullToolContent(t *testing.T) {
+	const calls = `[{"id":"call_1","type":"function","function":{"name":"sample","arguments":"{}"}}]`
+	for _, tc := range []struct {
+		role, calls string
+		valid       bool
+	}{
+		{"assistant", calls, true}, {"assistant", "null", false}, {"assistant", "[]", false},
+		{"assistant", "[null]", false}, {"assistant", "{}", false}, {"assistant", "", false},
+		{"tool", calls, false}, {"user", calls, false}, {"system", calls, false},
+	} {
+		msg := `{"role":"` + tc.role + `","content":null`
+		if tc.calls != "" {
+			msg += `,"tool_calls":` + tc.calls
+		}
+		raw := []byte(`{"model":"a","max_tokens":1024,"messages":[` + msg + `}]}`)
+		b, ok := wireBudget("a", raw)
+		if ok != tc.valid || ok && (b.ToolEstimate != int64(len(calls)) || b.InputEstimate+b.ToolEstimate != int64(len(raw))) {
+			t.Errorf("%s: valid=%v budget=%+v", msg, ok, b)
+		}
+	}
+}
+
+func TestOllamaDigestlessIdentity(t *testing.T) {
+	raw, err := OllamaEnvelope("a", testEnvelope("envelope-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, contextField := range []string{"", `,"context_length":512`} {
+		client := psFixture(t, `{"models":[{"name":"a:latest"`+contextField+`}]}`)
+		accept := func(context.Context, WindowBudget) bool { return true }
+		b, err := CheckOllamaRound(t.Context(), client, "a", raw, accept)
+		if err != nil || b.MatchedModel != "a:latest" || b.Digest != "" {
+			t.Fatal("expected a stable normalized model", b, err)
+		}
+		// Hold every other sample field and the wire bytes constant.
+		b.MatchedModel = "other:latest"
+		if got, err := confirmRound(t.Context(), client, "a", raw, b, accept); err == nil || got.Code != OllamaChanged {
+			t.Fatal("accepted identity drift with empty digest")
+		}
+	}
+}
+
 func TestOllamaUnknown(t *testing.T) {
 	raw, _ := OllamaEnvelope("a", testEnvelope("envelope-1"))
 	for _, f := range []ollamaDoer{

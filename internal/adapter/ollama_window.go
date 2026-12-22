@@ -28,10 +28,11 @@ const (
 
 // Only a positive Window is a measured sample. Clue4K is diagnostic only.
 type OllamaWindow struct {
-	Window int64  `json:"window"`
-	Clue4K bool   `json:"clue_4k"`
-	Reason string `json:"reason,omitempty"`
-	Digest string `json:"-"`
+	Window       int64  `json:"window"`
+	Clue4K       bool   `json:"clue_4k"`
+	Reason       string `json:"reason,omitempty"`
+	Digest       string `json:"-"`
+	MatchedModel string `json:"-"`
 }
 
 type WindowBudget struct {
@@ -90,9 +91,9 @@ func loadedWindow(raw []byte, model string, ram uint64, now time.Time) OllamaWin
 		return bad
 	}
 	var match *loadedModel
+	want := ollamaName(model)
 	for i := range ps.Models {
 		m := &ps.Models[i]
-		want := ollamaName(model)
 		if ollamaName(m.Model) != want && ollamaName(m.Name) != want {
 			continue
 		}
@@ -117,12 +118,12 @@ func loadedWindow(raw []byte, model string, ram uint64, now time.Time) OllamaWin
 		}
 	}
 	if match.Context == nil {
-		return OllamaWindow{Reason: "context_missing", Clue4K: ram > 0 && ram < 24<<30, Digest: match.Digest}
+		return OllamaWindow{Reason: "context_missing", Clue4K: ram > 0 && ram < 24<<30, Digest: match.Digest, MatchedModel: want}
 	}
 	if *match.Context <= 0 || *match.Context > 1<<31-1 {
 		return bad
 	}
-	return OllamaWindow{Window: *match.Context, Digest: match.Digest}
+	return OllamaWindow{Window: *match.Context, Digest: match.Digest, MatchedModel: want}
 }
 
 // The client is the same origin-pinned NewHardenedGatewayClient used for
@@ -153,6 +154,21 @@ func probeOllama(ctx context.Context, client HTTPDoer, model string) OllamaWindo
 	return loadedWindow(raw, model, physicalMemory(), time.Now())
 }
 
+// RawMessage also preserves the bytes of null and [], neither of which
+// represents a tool call. Keep the original bytes for budget accounting.
+func hasToolCalls(raw json.RawMessage) bool {
+	var calls []map[string]json.RawMessage
+	if json.Unmarshal(raw, &calls) != nil || len(calls) == 0 {
+		return false
+	}
+	for _, call := range calls {
+		if call == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // Use disjoint slices of the final UTF-8 JSON. One byte counts as one
 // estimated token, not a tokenizer measurement or proof of completeness.
 func wireBudget(model string, raw []byte) (WindowBudget, bool) {
@@ -174,7 +190,7 @@ func wireBudget(model string, raw []byte) (WindowBudget, bool) {
 			Content *string         `json:"content"`
 			Calls   json.RawMessage `json:"tool_calls"`
 		}
-		if json.Unmarshal(msg, &m) != nil || m.Content == nil {
+		if json.Unmarshal(msg, &m) != nil || m.Content == nil && (m.Role != "assistant" || !hasToolCalls(m.Calls)) {
 			return WindowBudget{}, false
 		}
 		switch m.Role {

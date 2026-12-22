@@ -13,12 +13,17 @@ per minute per instance.
 Browser APIs require an exact listener origin, a host-only HttpOnly
 SameSite=Strict session cookie and per-page credentials with a fresh request
 nonce. Sessions expire after 30 minutes. New tabs exchange a 15-second
-single-use ticket for an independent page credential. Logging out revokes
-the session and its streams. Reloading a page discards its credential.
+single-use ticket for an independent page credential.
+Logging out revokes the session and closes its browser streams (running jobs continue until explicitly stopped).
+Reloading a page discards its credential.
 
-Cookies on the same host can be shared across ports. Use separate browser
-profiles for concurrent instances. Treat other services running on the same
-host as trusted. Request nonces prevent identical replays, but cannot
+The port suffix in `tongtou_session_<port>` prevents accidental replacement
+by another instance. Browsers still send host cookies across ports. Treat
+other services running on the same host as trusted. Each instance assumes
+one local user. All its authenticated sessions can see and stop browser jobs,
+including those started before a refresh or logout. Explicitly stop work
+before leaving if it should end. Page approvals remain page-specific.
+Request nonces prevent identical replays, but cannot
 protect a compromised browser or replace operation-specific confirmation.
 The peer dispatch endpoint accepts only the dedicated local CLI bridge.
 

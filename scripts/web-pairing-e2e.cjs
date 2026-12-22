@@ -152,7 +152,7 @@ async function run() {
     const cookies = await ctx.cookies();
     assert.equal(cookies.length, 1);
     const [cookie] = cookies;
-    assert.ok(cookie.name === 'tongtou_session' && cookie.httpOnly && cookie.sameSite === 'Strict' &&
+    assert.ok(cookie.name === 'tongtou_session_' + new URL(base).port && cookie.httpOnly && cookie.sameSite === 'Strict' &&
       cookie.path === '/' && !cookie.secure);
     secrets.add(cookie.value);
     await page.screenshot({ path: path.join(output, theme + '-trio.png') });

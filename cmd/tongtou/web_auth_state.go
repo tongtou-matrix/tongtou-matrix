@@ -25,16 +25,17 @@ const (
 )
 
 type webAuth struct {
-	mu       sync.Mutex
-	now      func() time.Time
-	entropy  io.Reader
-	instance string
-	secure   bool
-	code     [32]byte
-	until    time.Time
-	failures int
-	attempts []time.Time
-	sessions map[[32]byte]*webSession
+	mu         sync.Mutex
+	now        func() time.Time
+	entropy    io.Reader
+	instance   string
+	cookieName string
+	secure     bool
+	code       [32]byte
+	until      time.Time
+	failures   int
+	attempts   []time.Time
+	sessions   map[[32]byte]*webSession
 }
 
 type webSession struct {
@@ -66,6 +67,7 @@ func (a *webApp) bindWeb(addr string, secure bool) error {
 	if err != nil {
 		return err
 	}
+	g.cookieName = sessionName + "_" + port
 	a.auth = g
 	a.listenAddr = addr
 	a.listenOrigin = scheme + "://" + authority
@@ -76,7 +78,7 @@ func (a *webApp) bindWeb(addr string, secure bool) error {
 }
 
 func newWebAuth(now func() time.Time, entropy io.Reader, secure bool) (*webAuth, error) {
-	g := &webAuth{now: now, entropy: entropy, secure: secure, sessions: make(map[[32]byte]*webSession)}
+	g := &webAuth{now: now, entropy: entropy, secure: secure, cookieName: sessionName, sessions: make(map[[32]byte]*webSession)}
 	instance, err := g.random(16)
 	if err != nil {
 		return nil, err
@@ -173,7 +175,7 @@ func (g *webAuth) cookie(value string) *http.Cookie {
 	if value == "" {
 		age = -1
 	}
-	return &http.Cookie{Name: sessionName, Value: value, Path: "/", HttpOnly: true,
+	return &http.Cookie{Name: g.cookieName, Value: value, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: g.secure, MaxAge: age}
 }
 

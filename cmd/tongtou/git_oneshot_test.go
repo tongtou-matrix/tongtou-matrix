@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,6 +48,53 @@ func TestGitOneShotProductionCalls(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("got %d Git boundaries", calls)
+	}
+}
+
+func TestGitOneShotAllowlistAndDiffOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"rm", "-f", "--", "foo"}, {"checkout", "HEAD", "--", "foo"},
+	} {
+		got, err := gitOptions(nil, args)
+		if err != nil || len(got) < len(args) || !slices.Equal(got[len(got)-len(args):], args) {
+			t.Errorf("expected exact revert argv %v, got %v: %v", args, got, err)
+		}
+	}
+	for _, args := range [][]string{
+		nil, {"commit"}, {"checkout"}, {"apply"}, {"custom-alias"}, {"reset"}, {"push"},
+		{"checkout", "-b", "foo"}, {"checkout", "--detach", "HEAD"},
+		{"checkout", "HEAD", "foo"}, {"checkout", "HEAD", "--", "foo", "bar"},
+		{"checkout", "HEAD", "--", ""}, {"checkout", "HEAD", "--", "-foo"},
+		{"rm", "-rf", "--", "foo"}, {"rm", "-f", "foo"}, {"rm", "-f", "--", "foo", "bar"},
+		{"rm", "-f", "--", ""}, {"rm", "-f", "--", "-foo"},
+		{"symbolic-ref", "HEAD", "refs/heads/other"}, {"cat-file", "--textconv", "HEAD:file"},
+		{"diff", "--ext-diff"}, {"show", "--textconv"}, {"log", "--output=result"},
+	} {
+		if _, err := gitOptions(nil, args); err == nil || err.Error() != "git_command_forbidden" {
+			t.Errorf("expected git_command_forbidden for %v, got %v", args, err)
+		}
+	}
+	for _, sub := range []string{"diff", "show", "log"} {
+		args := []string{sub, "HEAD", "--", "--textconv"}
+		got, err := gitOptions(nil, args)
+		idx := slices.Index(got, sub)
+		if err != nil || idx < 0 || !slices.Equal(got[idx:], []string{sub, "--no-ext-diff", "--no-textconv", "HEAD", "--", "--textconv"}) {
+			t.Fatalf("incorrect argv for %s: %v %v", sub, got, err)
+		}
+	}
+}
+
+func TestGitOneShotPlainDiff(t *testing.T) {
+	dir := hunkTestRepo(t, "before\n")
+	hunkTestWrite(t, dir, "notes.txt", "after\n")
+	hunkTestWrite(t, dir, ".gitattributes", "notes.txt diff=notes\n")
+	hunkTestGit(t, dir, "config", "diff.external", "missing-external-driver")
+	hunkTestGit(t, dir, "config", "diff.notes.textconv", "missing-text-converter")
+	for _, args := range [][]string{{"diff"}, {"show", "HEAD"}, {"log", "-1", "-p"}} {
+		out, err := gitOneShot(t.Context(), dir, nil, args...)
+		if err != nil || !strings.Contains(string(out), "before") {
+			t.Fatalf("expected built-in diff for %s: %v", args[0], err)
+		}
 	}
 }
 

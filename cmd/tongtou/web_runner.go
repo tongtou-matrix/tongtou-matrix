@@ -97,12 +97,7 @@ func (a *webApp) startTest(w http.ResponseWriter, r *http.Request, run *localTes
 	}
 	p.StartedAt = time.Now().UTC()
 	p.State, p.ExitCode = "running", -1
-	parent := webIdentityFrom(r.Context()).life
-	if parent == nil {
-		parent = context.Background()
-	}
-	run.ctx, run.cancel = context.WithTimeout(parent, run.timeout)
-	run.ctx = context.WithValue(run.ctx, webIdentityKey{}, webIdentityFrom(r.Context()))
+	run.ctx, run.cancel = context.WithTimeout(executionContext(r.Context()), run.timeout)
 	run.ctx = a.controls.register(run.ctx, *p, run.cancel)
 	run.entry = currentExecution(run.ctx)
 	if run.entry == nil {
@@ -284,7 +279,7 @@ func (a *webApp) waitTest(run *localTestRun) {
 	p.EvidencePending = true
 	e.proc = *p
 	e.failed = !confirmed
-	e.done = true
+	e.hub.prune(time.Now())
 	e.hub.mu.Unlock()
 	run.cancel()
 	a.finishTestEvidence(run, *p, confirmed)

@@ -32,9 +32,9 @@ def start(binary, state, writer):
         os.close(writer)
 
 
-def session_headers(cookie, data):
+def session_headers(cookie, data, port):
     grant = json.loads(data)
-    sid = SimpleCookie(cookie)["tongtou_session"]
+    sid = SimpleCookie(cookie)[f"tongtou_session_{port}"]
     if not (sid.value and sid["httponly"] and sid["samesite"] == "Strict" and sid["path"] == "/"
             and grant.get("csrf_token") and grant.get("instance_id")):
         raise RuntimeError("incomplete session or missing cookie protections")
@@ -67,7 +67,7 @@ def exercise(url, code):
 
     request("/")
     cookie, data = request("/api/auth/pair", {"code": code})
-    session.update(session_headers(cookie, data))
+    session.update(session_headers(cookie, data, match[1]))
     for endpoint in ("models", "history", "snapshot"):
         _, body = request("/api/v1/" + endpoint)
         if not isinstance(json.loads(body), dict):

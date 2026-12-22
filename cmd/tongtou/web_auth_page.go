@@ -113,8 +113,8 @@ func onlyHeader(r *http.Request, name string) string {
 	return v[0]
 }
 
-func webSID(r *http.Request) string {
-	cookies := r.CookiesNamed(sessionName)
+func (g *webAuth) webSID(r *http.Request) string {
+	cookies := r.CookiesNamed(g.cookieName)
 	if len(cookies) != 1 || cookies[0].Quoted {
 		return ""
 	}
@@ -123,7 +123,7 @@ func webSID(r *http.Request) string {
 
 func (g *webAuth) authenticate(r *http.Request) (webIdentity, int) {
 	csrf := onlyHeader(r, "X-Tongtou-CSRF")
-	sid := webSID(r)
+	sid := g.webSID(r)
 	nonce := onlyHeader(r, "X-Tongtou-Request")
 	if !webEqual(onlyHeader(r, "X-Tongtou-Instance"), g.instance) || len(sid) != 43 || len(csrf) != 43 || len(nonce) != 22 {
 		return webIdentity{}, 401

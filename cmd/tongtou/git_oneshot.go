@@ -22,12 +22,49 @@ func gitOneShot(ctx context.Context, dir string, extraC []string, args ...string
 	return out.buffer.Bytes(), nil
 }
 
-func gitOptions(extraC []string, args []string) ([]string, error) {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") || args[0] == "stash" || args[0] == "clean" || args[0] == "reset" {
-		return nil, errors.New("git_command_forbidden")
+func allowedGitCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
 	}
-	if args[0] == "config" && !slices.Equal(args[1:], []string{"--local", "--get-all", "remote.origin.url"}) && !slices.Equal(args[1:], []string{"--name-only", "--list", "-z"}) {
-		return nil, errors.New("git_config_forbidden")
+	switch args[0] {
+	case "rev-parse", "status", "ls-files", "ls-tree", "check-attr", "merge-base":
+		return true
+	case "cat-file":
+		return len(args) == 3 && args[1] == "blob" && wtOID.MatchString(args[2])
+	case "symbolic-ref":
+		return slices.Equal(args[1:], []string{"-q", "HEAD"})
+	case "rm":
+		return len(args) == 4 && args[1] == "-f" && args[2] == "--" && args[3] != "" && !strings.HasPrefix(args[3], "-")
+	case "checkout":
+		return len(args) == 4 && args[1] == "HEAD" && args[2] == "--" && args[3] != "" && !strings.HasPrefix(args[3], "-")
+	case "config":
+		return slices.Equal(args[1:], []string{"--local", "--get-all", "remote.origin.url"}) ||
+			slices.Equal(args[1:], []string{"--name-only", "--list", "-z"})
+	case "worktree", "update-ref":
+		// Except for the exact list query, mutationOK must also validate the full argv and pin.
+		return true
+	case "diff", "show", "log":
+		for _, arg := range args[1:] {
+			switch arg {
+			case "--":
+				return true
+			case "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--inter-hunk-context=0",
+				"-U3", "--cached", "--numstat", "-z", "--binary", "-p", "-1":
+			default:
+				if strings.HasPrefix(arg, "-") {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Return the complete argv so diff protections always precede revisions and paths.
+func gitOptions(extraC []string, args []string) ([]string, error) {
+	if !allowedGitCommand(args) {
+		return nil, errors.New("git_command_forbidden")
 	}
 	opts := []string{"--literal-pathspecs", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", gitMaintOff}
 	// The PR driver probe builds its own validated attribute pathspecs.
@@ -44,7 +81,12 @@ func gitOptions(extraC []string, args []string) ([]string, error) {
 		}
 		return nil, errors.New("git_config_key_forbidden")
 	}
-	return opts, nil
+	opts = append(opts, args[0])
+	switch args[0] {
+	case "diff", "show", "log":
+		opts = append(opts, "--no-ext-diff", "--no-textconv")
+	}
+	return append(opts, args[1:]...), nil
 }
 
 func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, extraC []string, args ...string) error {
@@ -66,7 +108,7 @@ func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, ex
 		}
 		return errors.New("git_directory_unavailable")
 	}
-	cmd := exec.CommandContext(ctx, "git", append(opts, args...)...)
+	cmd := exec.CommandContext(ctx, "git", opts...)
 	cmd.Dir, cmd.Stdout = dir, out
 	cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
 	configureSubprocessGroup(cmd)

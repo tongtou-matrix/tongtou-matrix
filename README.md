@@ -10,10 +10,10 @@ Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding work
 
 ## What's new in v1.0.0
 
-- **Managed worktrees.** Before a Git change, `gitOneShot` reopens pinned directories with `O_NOFOLLOW` and checks their identities. The UI uses `path_id` to hide paths. Cleanup checks for outstanding PRs. Forced removal returns `409 force_disabled`.
-- **Local Ollama.** The budget check uses the loaded model’s `context_length` from `/api/ps`. Unknown or insufficient context stops automated work.
-- **Local pairing.** A one-time code establishes an `HttpOnly; SameSite=Strict` session cookie. CSRF credentials stay in memory. New tabs use `MessageChannel`, with no `#token=` in the URL.
-- **Five process states.** Progress, heartbeat only, no signal, cancelling and cancelled distinguish meaningful output from background activity. On macOS and Linux, cancellation waits for local process-group cleanup.
+- **Managed worktrees.** Before a Git change, `gitOneShot` reopens pinned directories with `O_NOFOLLOW` and checks their identities. The UI uses `path_id` to hide paths. Cleanup checks for outstanding PRs. Forced removal returns `409 force_disabled`. The pre-launch check blocks directory swaps detected before Git starts. A same-UID process can still change a path in the brief interval before Git opens it. `git worktree remove` deletes the checkout, including its `.gitignore` files. Git can also remove ignored files, so the workbench blocks cleanup if it finds any.
+- **Local Ollama.** The budget check uses the loaded model’s `context_length` from `/api/ps`. Unknown or insufficient context stops automated work. The default output limit is `OllamaOutputReserve = 1024` tokens. The input budget uses a conservative byte estimate. Exact tokenizer counts may differ.
+- **Local pairing.** A one-time code establishes an `HttpOnly; SameSite=Strict` session cookie named `tongtou_session_<port>`. After a refresh, pair again to view or stop running browser jobs. All paired sessions on this instance share those controls. CSRF credentials stay in memory. New tabs use `MessageChannel`, with no `#token=` in the URL.
+- **Five process states.** Progress, heartbeat only, no signal, cancelling and cancelled distinguish meaningful output from background activity. On macOS and Linux, cancellation waits for local process-group cleanup. For local processes, `reap_confirmed` covers the original process group (PGID) only. Descendants that leave via `setsid` or `setpgid` fall outside that group.
 
 We follow SemVer 2.0.0. After `v1.0.0`, expect occasional `v1.0.x` fixes and the next feature milestone at `v1.1.0`.
 
@@ -71,7 +71,7 @@ cd "$HOME\.tongtou\bin"
 .\tongtou.exe web
 ```
 
-> macOS and Linux support the full workbench. Native Windows supports the CLI, `run`, `bus`, Web pairing and chat, Ollama context checks and the five-state process bar. Open the printed URL and enter the terminal code within 90 seconds. For `--pair-fd` pass an inherited pipe write HANDLE. Windows checks the pipe type only, so the parent must supply a private anonymous pipe. Use **WSL2** for managed worktree isolation, terminating descendant process groups and `trio`.
+> macOS and Linux support the full workbench. The native CLI includes `run` and `bus`. **Windows Preview** covers Web pairing, chat, local state, Ollama checks and the process bar. Local checks passed for `GOOS=windows` (`go vet`, `go build`, `go test -c`) and platform-independent logic tests. Native Win32 verification awaits a push to GitHub Actions (`windows-latest`). Open the printed URL and enter the terminal code within 90 seconds. For `--pair-fd` pass an inherited pipe write HANDLE. Windows checks the pipe type only, so the parent must supply a private anonymous pipe. Use **WSL2** for managed worktree isolation, terminating descendant process groups and `trio`.
 
 `tongtou demo` runs four offline checks without sign-in or network access. In the workbench, choose a lineup using supported installed CLIs, API keys, or local Ollama, run a task, then use cross-provider review and seal when the task calls for it.
 
@@ -85,7 +85,7 @@ cd "$HOME\.tongtou\bin"
 - **Local coordination and evidence.** Send briefs and findings with the local bus, monitor sessions with the watchdog, redact inputs, and create and verify signed evidence packs. The CLI and browser assets ship in one Go binary.
 - **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews on macOS/Linux with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
 - **Multi-worktree concurrency & authorized test evidence.** Use isolated write locks for sibling Git worktrees. Authorized tests record the Git HEAD and diff SHA-256. You can disable privileges across workspaces in one click.
-- **Live progress and cancellation.** The process bar shows time since meaningful output, heartbeat-only activity, or silence. Select **Cancel** at any stage. **Cancelling** stays visible until local cleanup is confirmed. For HTTP requests, remote execution may continue. Activity never grants approval or changes test evidence.
+- **Live progress and cancellation.** The process bar shows time since meaningful output, heartbeat-only activity, or silence. Select **Cancel** at any stage. An unconfirmed cleanup remains **Cancelling** while its record is retained. The instance keeps up to 64 unresolved records for at most one hour. For HTTP requests, remote execution may continue. Activity never grants approval or changes test evidence.
 
 <details>
 <summary><strong>Reproducible Showcase: 4-Step Compliant Brief Bridge (e.g., Deep Research Cross-Check)</strong></summary>
@@ -134,7 +134,7 @@ The estimate counts each byte of the final JSON once, including history and tool
 
 The workbench reports local file risks using short, process-scoped path IDs. It never stashes or transfers local files between checkouts. A managed checkout must be clean, inactive, and merged into the main checkout's current branch. Forced deletion is disabled. Stop external writers first. Immediately before starting a Git mutation, the workbench reopens the pinned directories without following links and checks their identities. A mismatch blocks Git from starting. Other processes must still respect the workspace lock because Git opens the paths after this check.
 
-Cleanup is offline by default. A trusted local verifier must place a single JSON record in `<state-dir>/worktree-cleanup/<sha256(branch)>.json` after checking for open PRs, including drafts. Use owner-only directories (`0700`) and a regular file (`0600`). The record is a local assertion trusted for at most five minutes. Use lowercase hexadecimal SHA-256 digests.
+Cleanup is offline by default. A trusted local verifier must place a single JSON record in `<state-dir>/worktree-cleanup/<sha256(repository + NUL + branch)>.json` after checking for open PRs, including drafts. Use owner-only directories (`0700`) and a regular file (`0600`). The record is a local assertion trusted for at most five minutes. Use lowercase hexadecimal SHA-256 digests. Hash the ASCII `repository` digest, one NUL byte and the UTF-8 `branch` name for the filename. Regenerate old branch-only receipts.
 
 | Field | Value |
 | --- | --- |
@@ -144,7 +144,7 @@ Cleanup is offline by default. A trusted local verifier must place a single JSON
 | `pr_state` | `none`, `closed` or `merged` only when no PR remains open |
 | `checked_at`, `expires` | RFC 3339 timestamps for verification and expiry |
 
-Only an explicit `online_pr: true` on a DELETE request can use the local `gh` CLI when the receipt is missing. This checks a GitHub origin and requires one matching closed or merged result. Missing, ambiguous or stale evidence keeps the checkout.
+Only an explicit `online_pr: true` on a DELETE request can use the local `gh` CLI when the receipt is missing. This checks a GitHub origin and requires one closed or merged PR from the same repository with matching head branch, head commit and target branch (`baseRefName` must equal `base`). Missing, ambiguous or stale evidence keeps the checkout.
 
 ## CLI Reference
 

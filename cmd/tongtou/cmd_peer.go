@@ -334,7 +334,8 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
 	var synth strings.Builder
-	err := a.execSeatStream(r.Context(), seatExecSpec{
+	ctx := executionContext(r.Context())
+	err := a.execSeatStream(ctx, seatExecSpec{
 		Role:       "lead",
 		Route:      route,
 		Model:      in.Model,
@@ -349,8 +350,8 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		}
 		sse.send("delta", map[string]any{"chunk": chunk, "reasoning": reasoning})
 	})
-	if err != nil || r.Context().Err() != nil || strings.TrimSpace(synth.String()) == "" {
-		if err != nil && r.Context().Err() == nil {
+	if err != nil || ctx.Err() != nil || strings.TrimSpace(synth.String()) == "" {
+		if err != nil && ctx.Err() == nil {
 			sse.send("error", map[string]string{"message": redact.RedactCrashText(err.Error())})
 		}
 		return

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -144,11 +145,87 @@ func TestWaveCCookie(t *testing.T) {
 			t.Fatal("exchange", resp.StatusCode)
 		}
 		c := cookies[0]
-		if c.Name != sessionName || c.Domain != "" || c.Path != "/" || c.MaxAge != 1800 || !c.HttpOnly ||
+		if c.Name != sessionName+"_"+r.URL.Port() || c.Domain != "" || c.Path != "/" || c.MaxAge != 1800 || !c.HttpOnly ||
 			c.SameSite != http.SameSiteStrictMode || c.Secure != tc.secure || len(c.Value) != 43 {
 			t.Fatal("cookie attributes")
 		}
 	}
+}
+
+func TestWaveCPairTwoListeners(t *testing.T) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	pair := func() (*webApp, *testWebClient) {
+		a := runApp(t, false)
+		server := httptest.NewUnstartedServer(a.handler())
+		t.Cleanup(server.Close)
+		if err := a.bindWeb(server.Listener.Addr().String(), false); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(a.auth.shutdown)
+		server.Start()
+		if !strings.HasPrefix(server.URL, "http://127.0.0.1:") {
+			t.Fatal("expected IPv4 loopback")
+		}
+		body := `{"code":"` + issueCode(t, a.auth) + `"}`
+		resp := pairHTTP(t, client, a, nil, pairPath, body)
+		defer resp.Body.Close()
+		c := new(testWebClient)
+		if len(resp.Cookies()) != 1 || json.NewDecoder(resp.Body).Decode(&c.webGrant) != nil {
+			t.Fatal("missing grant")
+		}
+		c.cookie = resp.Cookies()[0]
+		return a, c
+	}
+	a, first := pair()
+	pairHTTP(t, client, a, first, ticketPath, "{}").Body.Close()
+	b, second := pair()
+	if first.cookie.Name == second.cookie.Name {
+		t.Fatal("cookie collision")
+	}
+	pairHTTP(t, client, a, first, ticketPath, "{}").Body.Close()
+	pairHTTP(t, client, b, second, logoutPath, "{}").Body.Close()
+	pairHTTP(t, client, a, first, ticketPath, "{}").Body.Close()
+}
+
+func pairHTTP(t *testing.T, client *http.Client, a *webApp, c *testWebClient, path, body string) *http.Response {
+	t.Helper()
+	r, err := http.NewRequest("POST", a.listenOrigin+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Origin", a.listenOrigin)
+	r.Header.Set("Content-Type", "application/json")
+	if c != nil {
+		c.sign(r)
+		r.Header.Del("Cookie") // Only the shared browser jar may supply cookies.
+	}
+	resp, err := client.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		t.Fatal(path, resp.StatusCode)
+	}
+	return resp
+}
+
+func TestWaveCPortCookieGuard(t *testing.T) {
+	a, _ := waveApp(t)
+	c := pairedFor(a)
+	r := waveRequest(a, c, "GET", "/api/v1/snapshot")
+	r.AddCookie(&http.Cookie{Name: sessionName + "_22222", Value: "otherSession"})
+	text := c.cookie.Value + " otherSession tongtou_session_33333=anotherSession"
+	if strings.Contains(scrubWebAuth(r, text), "Session") || strings.Contains(scrubWebAuth(r, text), c.cookie.Value) {
+		t.Fatal("session in log")
+	}
+	r.AddCookie(c.cookie)
+	briefStatus(t, recordBrief(a, r), 401)
+	briefStatus(t, recordBrief(a, waveRequest(a, c, "GET", "/api/v1/snapshot?"+c.cookie.Name+"=x")), 401)
 }
 
 func TestWaveCNoLegacyToken(t *testing.T) {

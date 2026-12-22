@@ -301,7 +301,8 @@ On Windows pass the inherited OS write HANDLE, not a CRT descriptor. Open the pr
 Five CLI probes and ten presets include nine cloud APIs and local Ollama (/api/ps window check).
 Sessions use HttpOnly, SameSite=Strict cookies and in-memory CSRF. New tabs use MessageChannel.
 The process bar distinguishes progress, heartbeat only, no signal, cancelling and cancelled.
-Use macOS/Linux or WSL2 for process-group cleanup and managed Worktrees (path_id, PR check, 409 force_disabled).`
+Use macOS/Linux or WSL2 for process-group cleanup and managed Worktrees (path_id, PR check, 409 force_disabled).
+` + webBoundaries
 
 func runWeb(args []string) error {
 	if isHelpArg(args) {

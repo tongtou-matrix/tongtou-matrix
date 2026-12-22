@@ -21,7 +21,7 @@ func receiptFixture(t *testing.T, f wtFixture, dir string) (string, cleanupRecei
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(root, digestHex([]byte(tree.Branch))+".json"), rec
+	return filepath.Join(root, digestHex([]byte(rec.Repository+"\x00"+tree.Branch))+".json"), rec
 }
 
 func writePRFixture(t *testing.T, path string, rec cleanupReceipt) {
@@ -101,6 +101,27 @@ func TestPRReceiptFileProtection(t *testing.T) {
 	f.rejectDelete(t, wtAPI, dir, false, 409, "pr_unknown")
 }
 
+func TestPRReceiptRepositoryIsolation(t *testing.T) {
+	f := newWTFixture(t)
+	path, first := receiptFixture(t, f, f.create(t, "shared"))
+	second := first
+	second.Repository = digestHex([]byte("another repository"))
+	second.PRState = "closed"
+	state := f.app.studio.stateDir
+	writePRFixture(t, path, first)
+	if _, err := readCleanupReceipt(state, second); !os.IsNotExist(err) {
+		t.Fatal("another repository supplied the receipt", err)
+	}
+	key := second.Repository + "\x00" + second.Branch
+	writePRFixture(t, filepath.Join(filepath.Dir(path), digestHex([]byte(key))+".json"), second)
+	for _, want := range []cleanupReceipt{first, second} {
+		got, err := readCleanupReceipt(state, want)
+		if err != nil || !got.sameAs(want) {
+			t.Fatal("wrong repository receipt", err)
+		}
+	}
+}
+
 func TestPRReceiptMergedRemoval(t *testing.T) {
 	f := newWTFixture(t)
 	cfg := filepath.Join(f.repo, ".git", "config")
@@ -112,6 +133,16 @@ func TestPRReceiptMergedRemoval(t *testing.T) {
 	wtCommit(t, dir)
 	hunkTestGit(t, f.repo, "merge", "--ff-only", "tongtou/merged")
 	file, rec := receiptFixture(t, f, dir)
+	offset := time.FixedZone("test", 5*3600+45*60)
+	utc := rec
+	rec.CheckedAt, rec.Expires = rec.CheckedAt.In(offset), rec.Expires.In(offset)
+	if !rec.sameAs(utc) {
+		t.Fatal("equivalent instants differ")
+	}
+	utc.Expires = utc.Expires.Add(time.Second)
+	if rec.sameAs(utc) {
+		t.Fatal("expiry change ignored")
+	}
 	writePRFixture(t, file, rec)
 	reply := f.call(t, "DELETE", "/api/worktrees", map[string]string{"path_id": wtDisplayID(dir)}, 200)
 	if len(reply.Worktrees) != 1 || !absentWorktree(dir) || len(hunkTestGit(t, f.repo, "branch", "--list", rec.Branch)) != 0 {
@@ -148,15 +179,17 @@ func TestPRReceiptExplicitOnlineOnly(t *testing.T) {
 func TestPRReceiptOnlineAmbiguity(t *testing.T) {
 	bin := briefTestDir(t)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	scope := cleanupReceipt{Branch: "tongtou/sample", Head: strings.Repeat("a", 40)}
-	row := `{"state":"MERGED","headRefName":"tongtou/sample","headRefOid":"` + scope.Head + `","isCrossRepository":false}`
+	scope := cleanupReceipt{Branch: "tongtou/sample", Head: strings.Repeat("a", 40), Base: "trunk"}
+	row := `{"state":"MERGED","baseRefName":"trunk","headRefName":"tongtou/sample","headRefOid":"` + scope.Head + `","isCrossRepository":false}`
 	for _, tc := range []struct{ response, want string }{
 		{"[]", "pr_unknown"}, {"invalid", "pr_unknown"}, {"[" + row + "," + row + "]", "pr_unknown"},
 		{"[" + strings.Replace(row, "false", "true", 1) + "]", "pr_unknown"},
 		{"[" + strings.Replace(row, scope.Head, "other", 1) + "]", "pr_unknown"},
+		{"[" + strings.Replace(row, "trunk", "other", 1) + "]", "pr_unknown"},
+		{"[" + strings.Replace(row, `"baseRefName":"trunk",`, "", 1) + "]", "pr_unknown"},
 		{"[" + row + "]", ""},
 	} {
-		script := "#!/bin/sh\nprintf '%s' '" + tc.response + "'\n"
+		script := "#!/bin/sh\ncase \"$*\" in *--json*baseRefName*) ;; *) exit 1 ;; esac\nprintf '%s' '" + tc.response + "'\n"
 		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}

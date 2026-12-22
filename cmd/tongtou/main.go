@@ -24,7 +24,8 @@ Visual Workbench (Loopback Browser IDE):
                             Progress, heartbeat only, no signal, cancelling and cancelled track local work.
                             macOS/Linux support process-group cleanup and managed Worktrees with PR checks.
                             gitOneShot rechecks directories with O_NOFOLLOW. Paths use path_id. Force returns 409 force_disabled.
-                            Native Windows supports run, bus and Web chat. Use WSL2 for trio and managed Worktrees.
+                            Windows CLI includes run and bus. Use WSL2 for trio and managed Worktrees.
+` + webBoundaries + `
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--autonomous] [--dry-run]
@@ -75,6 +76,16 @@ SemVer 2.0.0 releases start at v1.0.0, occasional v1.0.x fixes, then the v1.1.0 
 Get started: tongtou demo
              tongtou web --open --locale zh-CN
 `
+
+const webBoundaries = `  Windows Preview covers native Web and state. GOOS=windows go vet, go build and go test -c passed
+  alongside local logic tests. Native Win32 checks await a push to GitHub Actions (windows-latest).
+  Windows --pair-fd requires a caller-supplied private anonymous pipe. Only the pipe type is checked.
+  After refresh, pair again. Authenticated sessions on one instance can see and stop its browser jobs.
+  git worktree remove deletes the checkout including its .gitignore files. Git can also delete ignored files.
+  For local processes, reap_confirmed covers the original process group (PGID). Descendants that leave
+  via setsid or setpgid are outside that group.
+  OllamaOutputReserve = 1024 tokens by default. Conservative byte estimates can differ from tokenizer counts.
+  gitOneShot blocks detected pre-launch swaps. A brief same-UID race remains until Git opens the paths.`
 
 func main() { os.Exit(run(os.Args[1:])) }
 

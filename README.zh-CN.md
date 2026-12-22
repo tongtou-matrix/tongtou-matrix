@@ -10,10 +10,10 @@
 
 ## v1.0.0 新功能
 
-- **受管 Worktree** 在 Git 变更前，`gitOneShot` 以 `O_NOFOLLOW` 重新打开并核对目录身份。界面用 `path_id` 隐去路径。清理前检查 PR，强删返回 `409 force_disabled`。
-- **本地 Ollama** 通过 `/api/ps` 读取已加载模型的 `context_length`。窗口未知或不足时，自动任务停止。
-- **一次性本机配对** 使用 `HttpOnly; SameSite=Strict` 会话 Cookie，CSRF 凭据只存内存。新标签通过 `MessageChannel` 配对，网址不含 `#token=`。
-- **五态进程条** 区分有进展、仅心跳、等待信号、取消中和已取消。macOS、Linux 会等待本机进程组回收后再确认取消。
+- **受管 Worktree** 在 Git 变更前，`gitOneShot` 以 `O_NOFOLLOW` 重新打开并核对目录身份。界面用 `path_id` 隐去路径。清理前检查 PR，强删返回 `409 force_disabled`。入口校验会拦截启动前发现的目录替换。校验通过到 Git 打开路径之间，同 UID 进程仍有极短的替换时间窗。`git worktree remove` 会连同工作树内的 `.gitignore` 文件一起删除。Git 也可能删除被忽略的文件，因此工作台发现此类文件时会阻止清理。
+- **本地 Ollama** 通过 `/api/ps` 读取已加载模型的 `context_length`。窗口未知或不足时，自动任务停止。默认输出上限为 `OllamaOutputReserve = 1024` tokens。输入按字节保守估算，与 tokenizer 精确计数可能有差异。
+- **一次性本机配对** 使用 `HttpOnly; SameSite=Strict` 会话 Cookie，按端口命名为 `tongtou_session_<port>`。刷新后重新配对即可查看和停止运行中的浏览器任务，同一实例的已认证会话共享此权限。CSRF 凭据只存内存。新标签通过 `MessageChannel` 配对，网址不含 `#token=`。
+- **五态进程条** 区分有进展、仅心跳、等待信号、取消中和已取消。macOS、Linux 会等待本机进程组回收后再确认取消。`reap_confirmed` 仅覆盖原进程组（PGID），不含通过 `setsid` 或 `setpgid` 脱离该组的子孙进程。
 
 版本遵循 SemVer 2.0.0。`v1.0.0` 后以低频 `v1.0.x` 发布修复，下一个功能里程碑为 `v1.1.0`。
 
@@ -69,7 +69,7 @@ cd "$HOME\.tongtou\bin"
 .\tongtou.exe web
 ```
 
-> macOS 和 Linux 支持完整工作台。Windows 原生支持 CLI、`run`、`bus`、Web 配对与聊天、Ollama 窗口检查和五态进程条。打开终端打印的网址，在 90 秒内输入配对码。Windows 的 `--pair-fd` 接收继承的管道写端 HANDLE，只校验管道类型，父进程须提供私有匿名管道。受管 Worktree 隔离、强制回收孙进程组与 `trio` 多屏推荐用 **WSL2**。
+> macOS 和 Linux 支持完整工作台。Windows 原生 CLI 包含 `run` 和 `bus`。Web 配对与聊天、本地状态、Ollama 窗口检查和五态进程条处于 **Windows Preview** 阶段。本机已通过 `GOOS=windows` 下的 `go vet`、`go build`、`go test -c` 和跨平台纯逻辑单测。原生 Win32 内核运行态待推送后由 GitHub Actions 的 `windows-latest` 验证。打开终端打印的网址，在 90 秒内输入配对码。Windows 的 `--pair-fd` 接收继承的管道写端 HANDLE，只校验管道类型，父进程须提供私有匿名管道。受管 Worktree 隔离、强制回收孙进程组与 `trio` 多屏推荐用 **WSL2**。
 
 `tongtou demo` 包含四项离线检查，无需登录或联网。进入工作台后，可用已安装且受支持的 CLI、API Key 或本地 Ollama 选定阵容，运行任务，再按需进行跨厂商复核和封存。
 

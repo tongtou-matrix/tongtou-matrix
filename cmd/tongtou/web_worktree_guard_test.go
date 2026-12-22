@@ -32,8 +32,11 @@ func TestWorktreeGuardUnmerged(t *testing.T) {
 	dir := f.create(t, "unmerged")
 	wtCommit(t, dir)
 	file, rec := receiptFixture(t, f, dir)
-	writePRFixture(t, file, rec)
-	f.rejectDelete(t, wtAPI, dir, false, 409, "worktree_unmerged")
+	for _, state := range []string{"none", "closed", "merged"} {
+		rec.PRState = state
+		writePRFixture(t, file, rec)
+		f.rejectDelete(t, wtAPI, dir, false, 409, "worktree_unmerged")
+	}
 	hunkTestAssertFile(t, dir, "base\n")
 }
 

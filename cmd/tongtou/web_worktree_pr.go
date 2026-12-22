@@ -66,7 +66,13 @@ func (r cleanupReceipt) check(scope cleanupReceipt, now time.Time) string {
 	return ""
 }
 
-func readCleanupReceipt(state, branch string) (cleanupReceipt, error) {
+func (r cleanupReceipt) sameAs(other cleanupReceipt) bool {
+	return r.Repository == other.Repository && r.Branch == other.Branch && r.Head == other.Head &&
+		r.Base == other.Base && r.BaseHead == other.BaseHead && r.PRState == other.PRState &&
+		r.CheckedAt.Equal(other.CheckedAt) && r.Expires.Equal(other.Expires)
+}
+
+func readCleanupReceipt(state string, scope cleanupReceipt) (cleanupReceipt, error) {
 	var rec cleanupReceipt
 	dir := filepath.Join(state, "worktree-cleanup")
 	for _, path := range []string{state, dir} {
@@ -79,7 +85,7 @@ func readCleanupReceipt(state, branch string) (cleanupReceipt, error) {
 			return rec, errWTChanged
 		}
 	}
-	path := filepath.Join(dir, digestHex([]byte(branch))+".json")
+	path := filepath.Join(dir, digestHex([]byte(scope.Repository+"\x00"+scope.Branch))+".json")
 	if _, err := os.Lstat(path); err != nil {
 		return rec, err
 	}
@@ -113,7 +119,7 @@ func (p *wtPin) proof(ctx context.Context, state string, online bool) (removalPr
 	if err != nil {
 		return removalProof{}, "pr_unknown"
 	}
-	rec, err := readCleanupReceipt(state, scope.Branch)
+	rec, err := readCleanupReceipt(state, scope)
 	if err == nil {
 		return removalProof{record: rec}, rec.check(scope, time.Now())
 	}
@@ -130,12 +136,12 @@ func (proof removalProof) validate(ctx context.Context, state string, p *wtPin) 
 	if err != nil {
 		return "pr_unknown"
 	}
-	rec, err := readCleanupReceipt(state, p.tree.Branch)
+	rec, err := readCleanupReceipt(state, scope)
 	if proof.online {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "pr_unknown"
 		}
-	} else if err != nil || rec != proof.record {
+	} else if err != nil || !rec.sameAs(proof.record) {
 		return "pr_unknown"
 	}
 	return proof.record.check(scope, time.Now())
@@ -153,7 +159,7 @@ func lookupWorktreePR(parent context.Context, origin string, scope cleanupReceip
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", "pr", "list", "--repo", "github.com/"+m[1], "--head", scope.Branch,
-		"--state", "all", "--limit", "2", "--json", "state,headRefName,headRefOid,isCrossRepository")
+		"--state", "all", "--limit", "2", "--json", "state,headRefName,headRefOid,baseRefName,isCrossRepository")
 	cmd.Env = append(testCommandEnv(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
 	var out hunkGitOutput
 	cmd.Stdout = &out
@@ -162,8 +168,8 @@ func lookupWorktreePR(parent context.Context, origin string, scope cleanupReceip
 		return scope, "pr_unknown"
 	}
 	var rows []struct {
-		State, HeadRefName, HeadRefOid string
-		IsCrossRepository              *bool
+		State, HeadRefName, HeadRefOid, BaseRefName string
+		IsCrossRepository                           *bool
 	}
 	raw := out.buffer.Bytes()
 	if redact.ValidateJSONStructure(raw) != nil || json.Unmarshal(raw, &rows) != nil || len(rows) != 1 {
@@ -173,7 +179,8 @@ func lookupWorktreePR(parent context.Context, origin string, scope cleanupReceip
 	if row.State == "OPEN" {
 		return scope, "pr_open"
 	}
-	if row.IsCrossRepository == nil || *row.IsCrossRepository || row.HeadRefName != scope.Branch || row.HeadRefOid != scope.Head {
+	if row.IsCrossRepository == nil || *row.IsCrossRepository || row.HeadRefName != scope.Branch ||
+		row.HeadRefOid != scope.Head || row.BaseRefName == "" || row.BaseRefName != scope.Base {
 		return scope, "pr_unknown"
 	}
 	if row.State != "CLOSED" && row.State != "MERGED" {

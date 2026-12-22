@@ -139,6 +139,25 @@ func TestPublicTreeHygiene(t *testing.T) {
 	}
 }
 
+func TestPublicWebBoundaries(t *testing.T) {
+	root := repositoryRoot(t)
+	for _, path := range []string{"README.md", "README.zh-CN.md", "README.zh-TW.md", "packaging/npm/README.md", "cmd/tongtou/main.go"} {
+		data, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, term := range []string{
+			"Windows Preview", "GOOS=windows", "go test -c", "windows-latest", "--pair-fd",
+			"git worktree remove", ".gitignore", "reap_confirmed", "PGID", "setsid", "setpgid",
+			"OllamaOutputReserve = 1024", "tokenizer", "gitOneShot", "UID",
+		} {
+			if !bytes.Contains(data, []byte(term)) {
+				t.Errorf("%s missing Web boundary %q", path, term)
+			}
+		}
+	}
+}
+
 func countGoLines(data []byte) int {
 	lines := bytes.Count(data, []byte{'\n'})
 	if len(data) > 0 && data[len(data)-1] != '\n' {

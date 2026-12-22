@@ -73,7 +73,7 @@ func invalidAPIQuery(r *http.Request) bool {
 		case "token", "code", "csrf", "csrf_token", "ticket", "tab_ticket", "sid", "instance_id", "nonce", "tongtou_session", "authorization", "_method":
 			return true
 		}
-		if strings.HasPrefix(normalized, "x_tongtou_") {
+		if strings.HasPrefix(normalized, "x_tongtou_") || strings.HasPrefix(normalized, sessionName+"_") {
 			return true
 		}
 	}
@@ -202,7 +202,7 @@ func (a *webApp) serveExchange(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid instance", 401)
 			return
 		}
-		grant, status = a.auth.redeemTab(webSID(r), ticket)
+		grant, status = a.auth.redeemTab(a.auth.webSID(r), ticket)
 	}
 	if status != 200 {
 		http.Error(w, "pairing unavailable", status)
@@ -313,10 +313,16 @@ func validWebMedia(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-var webAuthFields = regexp.MustCompile(`(?i)(?:#token=|(?:tongtou_session|csrf_token|instance_id|tab_ticket|pair_code|X-Tongtou-(?:CSRF|Instance|Request|Token|Peer-Token))["']?\s*[:=]\s*["']?)[a-zA-Z0-9_-]+`)
+var webAuthFields = regexp.MustCompile(`(?i)(?:#token=|(?:tongtou_session(?:_[0-9]+)?|csrf_token|instance_id|tab_ticket|pair_code|X-Tongtou-(?:CSRF|Instance|Request|Token|Peer-Token))["']?\s*[:=]\s*["']?)[a-zA-Z0-9_-]+`)
 
 func scrubWebAuth(r *http.Request, text string) string {
-	for _, secret := range []string{webSID(r), r.Header.Get("X-Tongtou-CSRF"), r.Header.Get("X-Tongtou-Instance"), r.Header.Get("X-Tongtou-Request")} {
+	// Browsers send cookies for every port on this host.
+	for _, c := range r.Cookies() {
+		if c.Value != "" && (c.Name == sessionName || strings.HasPrefix(c.Name, sessionName+"_")) {
+			text = strings.ReplaceAll(text, c.Value, "[REDACTED]")
+		}
+	}
+	for _, secret := range []string{r.Header.Get("X-Tongtou-CSRF"), r.Header.Get("X-Tongtou-Instance"), r.Header.Get("X-Tongtou-Request")} {
 		if secret != "" {
 			text = strings.ReplaceAll(text, secret, "[REDACTED]")
 		}

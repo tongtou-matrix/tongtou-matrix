@@ -354,7 +354,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 			defer a.studio.releaseWorktreeWrite(workDir, execID)
 		}
 	}
-	hCtx, cancelHandoff := a.beginSeat(r.Context(), runID, execID, in.ToRole, in.ToRoute)
+	hCtx, cancelHandoff := a.beginSeat(executionContext(r.Context()), runID, execID, in.ToRole, in.ToRoute)
 	defer func() {
 		cancelHandoff()
 		a.studio.clearSeatCancel(execID, in.ToRole)

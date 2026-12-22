@@ -34,11 +34,35 @@ func currentExecution(ctx context.Context) *execution {
 	return e
 }
 
+// Detach only at the authenticated dispatch boundary. The SSE writer remains
+// page-bound, and child seats still inherit cancellation from their parent.
+func executionContext(ctx context.Context) context.Context {
+	if webIdentityFrom(ctx).session == ([32]byte{}) {
+		return ctx
+	}
+	return context.WithoutCancel(ctx)
+}
+
+// Each instance has its own hub. The zero identity belongs to non-Web work.
+func (e *execution) visibleTo(owner [32]byte) bool {
+	return (e.owner == [32]byte{}) == (owner == [32]byte{})
+}
+
+// A test may already be reaped while its evidence writer still owns a job.
+func (e *execution) ended() bool { return e.done || e.proc.EvidencePending }
+
 func (h *controlHub) prune(now time.Time) {
-	kept := 0
+	kept, unresolved := 0, 0
 	h.entries = slices.DeleteFunc(h.entries, func(e *execution) bool {
-		if !e.done || e.failed || e.proc.EvidencePending {
+		if !e.ended() {
 			return false
+		}
+		if e.failed || e.proc.EvidencePending {
+			if now.Sub(e.proc.EndedAt) >= time.Hour {
+				return true
+			}
+			unresolved++
+			return unresolved > 64
 		}
 		if now.Sub(e.proc.EndedAt) >= 10*time.Minute {
 			return true
@@ -92,6 +116,10 @@ func (a *webApp) endSeat(ctx context.Context, err error) bool {
 	}
 	h := e.hub
 	h.mu.Lock()
+	if e.done {
+		h.mu.Unlock()
+		return false
+	}
 	p := &e.proc
 	stopped := e.stopping || context.Cause(ctx) == context.Canceled
 	switch {
@@ -110,17 +138,21 @@ func (a *webApp) endSeat(ctx context.Context, err error) bool {
 }
 
 func (e *execution) finishLocked() {
+	if e.done {
+		return
+	}
 	e.done = true
 	e.cancel = nil
 	e.track.mu.Lock()
 	e.track.phases = nil
 	e.track.mu.Unlock()
+	e.hub.prune(time.Now())
 	e.hub.jobs.Done()
 }
 
 func (e *execution) viewLocked(now time.Time) managedProcess {
 	p := e.proc
-	p.progressView = e.track.view(now, e.stopping, e.done, e.failed)
+	p.progressView = e.track.view(now, e.stopping, e.ended(), e.failed)
 	if p.Worktree != "" {
 		p.Worktree = wtDisplayID(p.Worktree)
 	}
@@ -134,7 +166,7 @@ func (h *controlHub) snapshot(owner [32]byte) (list []managedProcess, running, p
 	h.prune(now)
 	list = []managedProcess{}
 	for _, e := range h.entries {
-		if e.owner != owner {
+		if !e.visibleTo(owner) {
 			continue
 		}
 		p := e.viewLocked(now)
@@ -176,13 +208,13 @@ type stopTarget struct {
 func (t stopTarget) match(e *execution) bool {
 	p := &e.proc
 	if t.global {
-		return !e.done
+		return !e.ended()
 	}
-	if e.owner != t.owner {
+	if !e.visibleTo(t.owner) {
 		return false
 	}
 	if t.role == "" {
-		return p.Kind == "test_evidence" && ((t.all && !e.done) || p.ID == t.id)
+		return p.Kind == "test_evidence" && ((t.all && !e.ended()) || p.ID == t.id)
 	}
 	return p.Role == t.role && (t.run == "" || t.run == p.RunID) && (t.exec == "" || t.exec == p.ExecID)
 }
@@ -198,6 +230,11 @@ func (h *controlHub) stop(t stopTarget) (stopResult, int) {
 			matches = append(matches, e)
 		}
 	}
+	if t.run != "" && t.role != "" && t.exec == "" && len(matches) > 1 {
+		if slices.ContainsFunc(matches, func(e *execution) bool { return !e.ended() }) {
+			matches = slices.DeleteFunc(matches, (*execution).ended)
+		}
+	}
 	if !t.global && !t.all && len(matches) != 1 {
 		h.mu.Unlock()
 		if len(matches) > 1 {
@@ -211,13 +248,13 @@ func (h *controlHub) stop(t stopTarget) (stopResult, int) {
 		if !t.all && !t.global {
 			res.ID = e.proc.ID
 		}
-		if !e.done && !e.stopping {
+		if !e.ended() && !e.stopping {
 			e.stopping = true
 			e.proc.KillReason = t.reason
 			callbacks = append(callbacks, e.cancel)
 		}
 		res.Accepted = res.Accepted || e.stopping
-		if !e.done || e.failed {
+		if !e.ended() || e.failed {
 			res.ProgressState = progressCancelling
 			res.ReapConfirmed = false
 		} else if e.stopping && e.proc.Kind == "test_evidence" {

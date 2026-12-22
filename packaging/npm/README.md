@@ -12,14 +12,21 @@ Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding work
 
 ![Tongtou Matrix three-pane browser workbench](https://tongtoumatrix.com/assets/workbench-en.png)
 
-## v0.9.0 新功能 / What's new
+## v1.0.0 新功能 / What's new
 
-Web 与终端支持席位间多向通信（`tongtou peer --to <role>`）。Web 持锁 CLI 可在非正式复核时向单个指定本地 CLI 借出写权限（`--delegate-write`），左席可在两轮之间热切换模型并交接摘要指纹。自定义 OpenAI / Anthropic 兼容网关内置每次连接 IP 校验与禁重定向 SSRF 防护。封条抽屉可离线生成并复制脱敏的 PR 评审回复草稿（无发评或合并权限）。Windows 简报桥存储源码已支持原生 `LockFileEx`；`v0.9.0` Windows 二进制为交叉编译 CLI 预览版（`web`/`demo`/`pack`/`verify`/`trio` 默认失败关闭，待 `v1.0.0` 原生 Win32 状态根与 ConPTY），完整工作台请使用 macOS、Linux 或 WSL2 Linux 二进制。
+- **受管 Worktree** 在 Git 变更前，`gitOneShot` 以 `O_NOFOLLOW` 重新打开并核对目录身份。界面用 `path_id` 隐去路径。清理前检查 PR，强删返回 `409 force_disabled`。
+- **本地 Ollama** 通过 `/api/ps` 读取已加载模型的 `context_length`。窗口未知或不足时，自动任务停止。
+- **一次性本机配对** 使用 `HttpOnly; SameSite=Strict` 会话 Cookie，CSRF 凭据只存内存。新标签通过 `MessageChannel` 配对，网址不含 `#token=`。
+- **五态进程条** 区分有进展、仅心跳、等待信号、取消中和已取消。macOS、Linux 会等待本机进程组回收后再确认取消。
 
-- **Peer messaging & delegated writes.** Web and terminal seats contact each other directly; a Web CLI holding the write lock can delegate to one named local CLI (`--delegate-write`) outside formal review.
-- **Lead hot-swap & SSRF-guarded gateways.** Hot-swap the lead model between turns with handoff digests; custom OpenAI/Anthropic-compatible gateways validate destination IPs per connection and block redirects.
-- **Local PR review replies.** Preview and copy redacted Markdown drafts offline with votes, `sha256_16` digest, source grade, and `(HEAD, diff SHA-256)` test evidence (no network, post, or merge capability).
-- **Windows CLI preview.** Native Windows `LockFileEx` in Brief Bridge source; `v0.9.0` Windows binaries are cross-compiled CLI previews (`web`, `demo`, `pack`, `verify`, `trio` fail closed pending `v1.0.0` native Win32 state root & ConPTY; use macOS, Linux, or WSL2 Linux binary for full workbench).
+版本遵循 SemVer 2.0.0。`v1.0.0` 后以低频 `v1.0.x` 发布修复，下一个功能里程碑为 `v1.1.0`。
+
+- **Managed worktrees.** Before a Git change, `gitOneShot` reopens pinned directories with `O_NOFOLLOW` and checks their identities. The UI uses `path_id` to hide paths. Cleanup checks for outstanding PRs. Forced removal returns `409 force_disabled`.
+- **Local Ollama.** The budget check uses the loaded model’s `context_length` from `/api/ps`. Unknown or insufficient context stops automated work.
+- **Local pairing.** A one-time code establishes an `HttpOnly; SameSite=Strict` session cookie. CSRF credentials stay in memory. New tabs use `MessageChannel`, with no `#token=` in the URL.
+- **Five process states.** Progress, heartbeat only, no signal, cancelling and cancelled distinguish meaningful output from background activity. On macOS and Linux, cancellation waits for local process-group cleanup.
+
+We follow SemVer 2.0.0. After `v1.0.0`, expect occasional `v1.0.x` fixes and the next feature milestone at `v1.1.0`.
 
 ## 安装 / Install
 
@@ -43,16 +50,31 @@ npm install -g tongtou-matrix --registry=https://registry.npmmirror.com
 tongtou --version && tongtou demo && tongtou web --open
 ```
 
-**Windows PowerShell（`v0.9.0` 交叉编译 CLI 预览 / Cross-Compiled CLI Preview）:**
+**Windows PowerShell**
 
 ```powershell
-tongtou.exe --version
-tongtou.exe --help
+tongtou --version
+tongtou demo --json
+tongtou web
 ```
 
-Linux 提供完整 Web + `tmux` 三屏工作台（已在 `x64` 与 `ARM64` 验证）；Windows 原生 `.exe` 当前仅提供 CLI 预览（`web`/`demo`/`pack`/`verify`/`trio` 失败关闭，完整工作台请使用 macOS、Linux 或 WSL2）。
+macOS 和 Linux 支持完整工作台。Windows 原生支持 CLI、`run`、`bus`、Web 配对与聊天、Ollama 窗口检查和五态进程条。打开终端打印的网址，在 90 秒内输入配对码。Windows 的 `--pair-fd` 接收继承的管道写端 HANDLE，只校验管道类型，父进程须提供私有匿名管道。受管 Worktree 隔离、强制回收孙进程组与 `trio` 多屏推荐用 **WSL2**。
 
-Linux provides the full Web + `tmux` 3-pane workbench verified on `x64` and `ARM64`. On native Windows (`v0.9.0` CLI preview), `web`, `demo`, `pack`, `verify`, and `trio` fail closed pending `v1.0.0`; run the Linux binary inside WSL2, or use macOS/Linux, for the full workbench.
+macOS and Linux support the full workbench. Native Windows supports the CLI, `run`, `bus`, Web pairing and chat, Ollama context checks and the five-state process bar. Open the printed URL and enter the terminal code within 90 seconds. For `--pair-fd` pass an inherited pipe write HANDLE. Windows checks the pipe type only, so the parent must supply a private anonymous pipe. Use **WSL2** for managed worktree isolation, terminating descendant process groups and `trio`.
+
+### 总线附件边界
+
+- 账本 `payload_expires_at_unix` 未做密码学签名。CLI 拒绝 `--ttl 0`，库层 TTL 为零时默认 24 小时。
+- “不泄露明文”仅指不会恢复过期附件正文。账本中的原摘要仍可读，请勿把秘密写入摘要。
+- 席位检查和摘要校验依赖单个可信 UID。同一 UID 下的写入者可以同时篡改账本和分块。
+- legacy 行缺失过期字段或值为零时，GC 后缺块将拒绝恢复，需重发附件。
+
+### Bus attachment boundaries
+
+- `payload_expires_at_unix` is unsigned ledger metadata. The CLI rejects `--ttl 0`. A zero library TTL selects the 24-hour default.
+- “Without revealing plaintext” applies to recovering an expired attachment body. Its original summary can remain readable in the ledger. Keep secrets out of summaries.
+- Seat checks and digests assume one trusted local UID. A writer under that UID can change both the ledger and the chunks.
+- After GC, missing chunks on legacy rows with absent or zero expiry fail closed. Re-send the attachment.
 
 ## 合规简报桥 4 步实证 / 4-Step Compliant Brief Bridge
 

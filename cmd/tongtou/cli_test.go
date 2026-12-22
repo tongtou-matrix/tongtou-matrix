@@ -13,39 +13,31 @@ import (
 // captureRun exercises the same router and exit contract used by main.
 func captureRun(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	// A full help page can exceed the Windows pipe buffer before run returns.
+	dir := t.TempDir()
+	capture := func(name string) *os.File {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
 	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	read := func(f *os.File) string {
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
 	oldOut, oldErr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = outW, errW
 	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+	os.Stdout, os.Stderr = capture("out"), capture("err")
 	code := run(args)
-	outW.Close()
-	errW.Close()
-	var out, diag strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, e := outR.Read(buf)
-		out.Write(buf[:n])
-		if e != nil {
-			break
-		}
-	}
-	for {
-		n, e := errR.Read(buf)
-		diag.Write(buf[:n])
-		if e != nil {
-			break
-		}
-	}
-	outR.Close()
-	errR.Close()
-	return code, out.String(), diag.String()
+	return code, read(os.Stdout), read(os.Stderr)
 }
 
 func TestCLIExitContract(t *testing.T) {
@@ -60,7 +52,7 @@ func TestCLIExitContract(t *testing.T) {
 	if code, _, _ := captureRun(t, "help", "nonexistent"); code != 1 {
 		t.Fatalf("help unknown command should exit 1: %d", code)
 	}
-	if code, out, _ := captureRun(t, "--version"); code != 0 || !strings.Contains(out, "tongtou ") {
+	if code, out, _ := captureRun(t, "--version"); code != 0 || out != "tongtou 1.0.0\n" {
 		t.Fatalf("version: %d %q", code, out)
 	}
 	if code, _, diag := captureRun(t); code != 1 || !strings.Contains(diag, "missing command") {

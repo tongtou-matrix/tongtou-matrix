@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
+
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -20,7 +22,7 @@ const (
 	DefaultMCPProtocolVersion = "2025-03-26"
 
 	mcpServerName        = "tongtou-mcp"
-	mcpServerVersion     = "0.2.4-dev"
+	mcpServerVersion     = brand.DefaultEngineVersion
 	rpcErrParseError     = -32700
 	rpcErrInvalidRequest = -32600
 	rpcErrMethodNotFound = -32601

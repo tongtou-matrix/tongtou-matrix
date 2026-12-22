@@ -1,6 +1,6 @@
 <h1 align="center"><img src="web/logo.jpg" alt="通透矩阵 Tongtou Matrix" width="36" valign="bottom" />&nbsp;Tongtou Matrix · 通透矩阵</h1>
 
-![Version v0.9.0](https://img.shields.io/badge/version-v0.9.0-blue)
+![Version v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
@@ -8,13 +8,21 @@ English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
 Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding workbench whose CLI and web UI ship in one pure-Go executable (loopback-only web server, default `127.0.0.1`, zero workbench telemetry; cloud requests go directly to your selected provider). Invite models from different providers to cross-check plans and key conclusions independently; with your approval, a local CLI with write access edits affected source modules incrementally in your existing project without manual fragment stitching. Chat-only seats without local file-write tools (cloud HTTP APIs, custom gateways, local HTTP Ollama, and the Brief Bridge) participate in planning and review without modifying local files. With your confirmation, the web workbench runs supported allowlisted local test presets and records the corresponding Git `HEAD` and diff digest — verify every change against actual build and test results.
 
-## What's new in v0.9.0
+## What's new in v1.0.0
+
+- **Managed worktrees.** Before a Git change, `gitOneShot` reopens pinned directories with `O_NOFOLLOW` and checks their identities. The UI uses `path_id` to hide paths. Cleanup checks for outstanding PRs. Forced removal returns `409 force_disabled`.
+- **Local Ollama.** The budget check uses the loaded model’s `context_length` from `/api/ps`. Unknown or insufficient context stops automated work.
+- **Local pairing.** A one-time code establishes an `HttpOnly; SameSite=Strict` session cookie. CSRF credentials stay in memory. New tabs use `MessageChannel`, with no `#token=` in the URL.
+- **Five process states.** Progress, heartbeat only, no signal, cancelling and cancelled distinguish meaningful output from background activity. On macOS and Linux, cancellation waits for local process-group cleanup.
+
+We follow SemVer 2.0.0. After `v1.0.0`, expect occasional `v1.0.x` fixes and the next feature milestone at `v1.1.0`.
+
+### Collaboration tools
 
 - **Peer messaging and delegated writes.** Web and terminal seats can contact one another directly with `tongtou peer --to <role>`. In a Web session, a local CLI holding the workspace write lock can use `--delegate-write` to lend it to one named local CLI. The caller pauses until the write returns. Formal review (`--converge`) excludes delegated writes.
 - **Lead model hot-swap.** Switch the left pane to any supported model between turns without starting a new thread. A cross-provider switch carries over a handoff summary with a digest. Chat-only models can plan and synthesize, while local CLIs handle file changes.
 - **Custom streaming gateways.** Connect OpenAI- or Anthropic-compatible endpoints. SSRF protections check the destination on each connection, pin the validated IP, and block redirects. Unverified relays do not count as independent providers.
 - **Local PR review replies.** In the seal drawer, preview and copy a redacted Markdown draft with seat votes, the synthesis digest (`sha256_16`), source grade, and local test evidence. Incomplete votes and stale or missing tests are flagged separately. Only a passing run on an unchanged tree matching the current `HEAD` and diff SHA-256 qualifies. Review and post it yourself. Drafting makes no network requests and cannot post or merge.
-- **Windows CLI preview.** Brief Bridge storage source now uses native Windows `LockFileEx`. The `v0.9.0` Windows binary remains a cross-compiled CLI preview (`web`, `demo`, `pack`, `verify`, and `trio` fail closed pending `v1.0.0` native Win32 state root & ConPTY; use macOS, Linux, or the WSL2 Linux binary for the full workbench).
 
 ## Quick Start
 
@@ -26,7 +34,7 @@ Choose one installation method.
 curl -fsSL https://tongtoumatrix.com/install.sh | bash
 ```
 
-**Windows PowerShell** (`v0.9.0` cross-compiled CLI preview)
+**Windows PowerShell**
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
@@ -54,16 +62,18 @@ Enter the one-time code shown in the terminal within 90 seconds. Type `pair` in 
 
 For a non-interactive launch, supply `--pair-fd N` with the write end of a private anonymous pipe (descriptor 3 or higher). The parent reads one newline-terminated code. Standard output contains the root URL only. Keep the code out of logs. Restart the non-interactive service for another code.
 
-**Windows PowerShell (`v0.9.0` CLI preview) — verify the installed binary:**
+**Windows PowerShell · Verify and start**
 
 ```powershell
+cd "$HOME\.tongtou\bin"
 .\tongtou.exe --version
-.\tongtou.exe --help
+.\tongtou.exe demo --json
+.\tongtou.exe web
 ```
 
-> **Windows Preview Scope:** In `v0.9.0`, the native Windows `.exe` (installed to `$HOME\.tongtou\bin`) is a cross-compiled CLI preview — `web`, `demo`, `pack`, `verify`, and `trio` fail closed pending `v1.0.0` native Win32 state root & ConPTY. For the full Web + `tmux` workbench on a Windows machine, install and run the Linux binary inside **WSL2**, or use macOS / Linux.
+> macOS and Linux support the full workbench. Native Windows supports the CLI, `run`, `bus`, Web pairing and chat, Ollama context checks and the five-state process bar. Open the printed URL and enter the terminal code within 90 seconds. For `--pair-fd` pass an inherited pipe write HANDLE. Windows checks the pipe type only, so the parent must supply a private anonymous pipe. Use **WSL2** for managed worktree isolation, terminating descendant process groups and `trio`.
 
-On macOS and Linux, `tongtou demo` runs four offline checks without sign-in or network access. In the workbench, choose a lineup using supported installed CLIs, API keys, or local Ollama, run a task, then use cross-provider review and seal when the task calls for it.
+`tongtou demo` runs four offline checks without sign-in or network access. In the workbench, choose a lineup using supported installed CLIs, API keys, or local Ollama, run a task, then use cross-provider review and seal when the task calls for it.
 
 [![Tongtou Matrix three-pane workbench](docs/media/workbench-en.png)](docs/media/workbench-en.mp4)
 
@@ -105,6 +115,15 @@ Use Brief Bridge on macOS/Linux to combine long-form web research subscriptions 
 
 Use `tongtou seats` to list CLI and API route presets.
 
+Ollama model choices · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
+
+### Bus attachment boundaries
+
+- `payload_expires_at_unix` is unsigned ledger metadata. The CLI rejects `--ttl 0`. A zero library TTL selects the 24-hour default.
+- “Without revealing plaintext” applies to recovering an expired attachment body. Its original summary can remain readable in the ledger. Keep secrets out of summaries.
+- Seat checks and digests assume one trusted local UID. A writer under that UID can change both the ledger and the chunks.
+- After GC, missing chunks on legacy rows with absent or zero expiry fail closed. Re-send the attachment.
+
 ### Local Ollama context
 
 Load the selected model locally and check its context with `ollama ps`. The built-in route reads `/api/ps` on loopback before each request. A missing window on a machine with less than 24 GiB of RAM may indicate a 4096-token limit. That hint never authorizes a batch.
@@ -137,7 +156,7 @@ Only an explicit `online_pr: true` on a DELETE request can use the local `gh` CL
 | `tongtou bus send / read / wait / seal / status` | Exchange and seal messages on the local bus. |
 | `tongtou peer "<brief>" [--converge]` | Consult the active session or request formal review with `--converge`. |
 | `tongtou blade --diff` | Invoke the fourth seat to review the current diff. |
-| `tongtou demo [--json]` | Run offline checks for redaction, cross-provider review, tamper detection, and signed evidence verification (macOS/Linux). |
+| `tongtou demo [--json]` | Run offline checks for redaction, cross-provider review, tamper detection, and signed evidence verification. |
 | `tongtou update [--check]` | Check for updates or install an Ed25519-verified update. |
 
 For restricted attachments, use a named seat with `bus read --for` or `bus wait --for`. Seat checks apply within one local UID. The bus accepts 4–64 KiB chunks (16 KiB by default), up to 64 chunks and 256 KiB per message. Re-send legacy attachments that lack the metadata digest. Use `--json` and read `payload_body` for exact attachment bytes.

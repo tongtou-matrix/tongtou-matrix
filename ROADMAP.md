@@ -6,10 +6,12 @@
 | v0.7.1 | Shipped | Hunk undo, Open in Editor, and platform-specific npm packages |
 | v0.7.2 | Shipped | Fail-closed `.tongtou/charter.toml` display governance and compliant Brief Bridge v1 (`archive` + blind `review`) |
 | v0.8.0 | Shipped | Parallel Git worktrees, commit+diff-bound local test evidence, Web `running` process bar, and manual-only screen-text guardrails |
-| v0.9.0 | Under review | Peer messaging, single-target write delegation, lead model hot-swap, SSRF-protected custom gateways, Windows CLI preview & native Brief Bridge `LockFileEx`, and local PR review reply drafts |
-| v1.0.0 | Planned | Native Windows state-directory protection with Win32 DACLs and a ConPTY three-pane workspace, HttpOnly SameSite=Strict web sessions with CSRF protection, and clearer local progress/stall visibility and cancellation controls |
+| v0.9.0 | Previous milestone | Peer messaging, single-target write delegation, lead model hot-swap, SSRF-protected custom gateways, Windows CLI preview & native Brief Bridge `LockFileEx`, and local PR review reply drafts |
+| v1.0.0 | Under review | Managed worktree guards, Ollama context checks, one-time Web pairing and five-state progress with cancellation |
+| v1.0.x | Maintenance | Occasional compatible fixes under SemVer 2.0.0 |
+| v1.1.0 | Planned | Next feature milestone |
 
-Scope clarification: the earlier four-provider, two-round review proposal has been removed from the public v1.0.0 plan. User-directed multi-model reviews, brief bridge, and offline signed evidence verification remain available. Native Windows support remains in CLI preview until runtime validation is complete.
+Native Windows targets CLI, run, bus, Web pairing and chat, Ollama context checks and progress reporting. Native CI results are required for release. Use WSL2 for managed worktrees, process-group cleanup and trio.
 
 The public build retains `*_clear_due_3x` fields for external advisory state compatibility. It includes no private cache reset thresholds.
 

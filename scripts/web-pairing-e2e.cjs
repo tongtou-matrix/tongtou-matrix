@@ -156,6 +156,13 @@ async function run() {
       cookie.path === '/' && !cookie.secure);
     secrets.add(cookie.value);
     await page.screenshot({ path: path.join(output, theme + '-trio.png') });
+    phase = 'quick guide and models';
+    await page.click('#open-guide');
+    await page.getByText(/v1\.0\.0 使用提示|Using v1\.0\.0/).waitFor();
+    await page.click('#drawer-close');
+    await page.click('#open-models');
+    await page.locator('.model-card').filter({ hasText: 'context_length' }).waitFor();
+    await page.click('#drawer-close');
     phase = 'tab';
     const next = ctx.waitForEvent('page');
     await page.click('.new-win-btn');

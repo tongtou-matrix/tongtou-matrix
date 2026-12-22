@@ -297,7 +297,11 @@ const webUsage = `usage: tongtou web [--addr 127.0.0.1:17788] [--open] [--pair-f
 Serve the loopback-only 1-Window 3-Pane AI workbench (default http://127.0.0.1:17788/ with local pairing).
 Enter the 90-second code from your terminal. Type pair there for a new code.
 For non-interactive use, pass a private anonymous pipe write descriptor (>=3) to --pair-fd.
-Supports 5 local official CLIs (warm session cache continuity), 10 built-in APIs, local Ollama, 2x2 4th Blade, and 5-step convergence.`
+On Windows pass the inherited OS write HANDLE, not a CRT descriptor. Open the printed URL.
+Five CLI probes and ten presets include nine cloud APIs and local Ollama (/api/ps window check).
+Sessions use HttpOnly, SameSite=Strict cookies and in-memory CSRF. New tabs use MessageChannel.
+The process bar distinguishes progress, heartbeat only, no signal, cancelling and cancelled.
+Use macOS/Linux or WSL2 for process-group cleanup and managed Worktrees (path_id, PR check, 409 force_disabled).`
 
 func runWeb(args []string) error {
 	if isHelpArg(args) {

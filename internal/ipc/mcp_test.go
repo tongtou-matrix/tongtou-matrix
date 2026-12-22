@@ -95,7 +95,7 @@ func TestMCPInitializeNotificationPingAndToolsList(t *testing.T) {
 		if err := json.Unmarshal(env.Result, &initRes); err != nil {
 			t.Fatal(err)
 		}
-		if initRes.ProtocolVersion != tc.wantVer || initRes.ServerInfo.Name != "tongtou-mcp" || initRes.ServerInfo.Version != "0.2.4-dev" || initRes.Capabilities.Tools.ListChanged {
+		if initRes.ProtocolVersion != tc.wantVer || initRes.ServerInfo.Name != "tongtou-mcp" || initRes.ServerInfo.Version != "1.0.0" || initRes.Capabilities.Tools.ListChanged {
 			t.Fatalf("initialize(%q) mismatch: %+v", tc.reqVer, initRes)
 		}
 	}

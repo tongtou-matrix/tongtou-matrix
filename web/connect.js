@@ -88,7 +88,12 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
     el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', m.host || m.vendor)),
     rightHeader));
 
-  if (!isOllama) {
+  if (isOllama) {
+    card.append(el('p', 'muted small', [
+      '发送前用本机 /api/ps 核对已加载模型的 context_length。窗口未知或不足时，自动任务停止。用 ollama ps 核对模型标签和窗口。',
+      'Before sending, /api/ps checks context_length for the loaded model. Automation stops if the window is unknown or too small. Check the tag and window with ollama ps.'
+    ]));
+  } else {
     const keyInput = el('input', 'input-sm');
     keyInput.type = 'password';
     keyInput.autocomplete = 'off';

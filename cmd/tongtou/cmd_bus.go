@@ -17,12 +17,16 @@ import (
 )
 
 const busUsage = `usage: tongtou bus <send|read|wait|seal|status|quota-line> [options]
-  tongtou bus send   [--session SID] [--from SEAT] [--to *|all|SEAT] [--kind proposal|critique|verdict|vote|handoff] [--task-id ID] [--verdict ACCEPT|CONTEST] [--blockers N] [--sha16 HEX16] [--provider NAME] [--reply-to ID] [--chunk-size 4096..65536] (--summary TEXT | --body TEXT)
+  tongtou bus send   [--session SID] [--from SEAT] [--to *|all|SEAT] [--kind proposal|critique|verdict|vote|handoff] [--task-id ID] [--verdict ACCEPT|CONTEST] [--blockers N] [--sha16 HEX16] [--provider NAME] [--reply-to ID] [--chunk-size 4096..65536] [--ttl 5m..720h] (--summary TEXT | --body TEXT)
   tongtou bus read   [--session SID] [--for SEAT] [--after SEQ] [--task-id ID] [--json]
   tongtou bus wait   [--session SID] [--for SEAT[,SEAT...]] [--require-from SEAT,...] [--kind KIND,...] [--task-id ID] [--after SEQ | --cursor NAME] [--from-tail] [--timeout 120s] [--json]
   tongtou bus seal   [--session SID] [--from lead] --file PATH [--task-id ID] [--require-votes SEAT,...] [--require-cross-vendor] [--broadcast] [--json]
   tongtou bus status [--session SID] [--json]
-  tongtou bus quota-line --seat <codex|grok|agy|...> [--tmux]`
+  tongtou bus quota-line --seat <codex|grok|agy|...> [--tmux]
+  Attachment TTL defaults to 24h. Explicit --ttl 0 is rejected.
+  The unsigned payload_expires_at_unix trusts the local UID. Same-user writers can change the ledger.
+  Expiry hides the attachment body only. The summary remains visible.
+  Missing chunks without a positive ledger expiry fail closed after GC.`
 
 func writeAtomicFile(destPath string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".tongtou-*.tmp")

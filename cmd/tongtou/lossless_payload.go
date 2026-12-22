@@ -302,7 +302,13 @@ var (
 	errBusAttachmentMissing      = evidenceGapErr("missing attachment chunk")
 )
 
+type busChunkStat func(*os.Root, string) (os.FileInfo, error)
+
 func reconstructBusPayloadChunks(stateDir string, refs []string, expectedSHA string, expectedBytes int, viewerSeat, expectedSession string, now time.Time) ([]byte, error) {
+	return busChunkStat((*os.Root).Lstat).reconstruct(stateDir, refs, expectedSHA, expectedBytes, viewerSeat, expectedSession, now)
+}
+
+func (stat busChunkStat) reconstruct(stateDir string, refs []string, expectedSHA string, expectedBytes int, viewerSeat, expectedSession string, now time.Time) ([]byte, error) {
 	if len(refs) == 0 || len(refs) > maxBusChunks || expectedSHA == "" || expectedBytes < 0 || expectedBytes > maxLosslessTransportBytes {
 		return nil, evidenceGapErr("invalid attachment chunk metadata or exceeds transport cap")
 	}
@@ -320,12 +326,12 @@ func reconstructBusPayloadChunks(stateDir string, refs []string, expectedSHA str
 		if !validBlobRefRe.MatchString(ref) {
 			return nil, evidenceGapErr("invalid attachment reference")
 		}
-		info, err := root.Lstat(ref)
+		info, err := stat(root, ref)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, errBusAttachmentMissing
 			}
-			return nil, evidenceGapErr("cannot stat attachment chunk")
+			return nil, fmt.Errorf("%w: cannot stat attachment chunk: %w", errEvidenceGap, err)
 		}
 		ch, err := readBusChunk(root, ref, info)
 		if err != nil || ch.BoundVersion != protocol.SchemaVersion || ch.MetaSHA256 != ch.metadataDigest() {

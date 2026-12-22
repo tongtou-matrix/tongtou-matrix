@@ -25,9 +25,23 @@ export function renderGuideDrawer(container, ctx = null) {
       el('span', 'small', ['初次体验？免配任何密钥即可离线观看三席盲审与封存演示：', 'First time here? Preview 3-seat blind review & sealing offline:']),
       demoBtn),
     el('p', 'drawer-lead', [
-      'Tongtou Matrix 单文件内置「一窗三屏可视化工作台 (tongtou web · 固定 127.0.0.1:17788)」与「原生 iTerm2 / tmux 终端三屏 (tongtou trio) + 左下扩展屏 (tongtou blade)」。旗舰默认：左席 AGY（统筹/前端）+ 右上 Grok 4.7 · medium（架构盲审，旧 CLI 可选 grok-4.6）+ 右下 Codex（后端/安全），支持任意 3 厂自动适配。',
+      'Tongtou Matrix 单文件内置「一窗三屏可视化工作台 (tongtou web · 默认 127.0.0.1:17788)」与「原生 iTerm2 / tmux 终端三屏 (tongtou trio) + 左下扩展屏 (tongtou blade)」。旗舰默认：左席 AGY（统筹/前端）+ 右上 Grok 4.7 · medium（架构盲审，旧 CLI 可选 grok-4.6）+ 右下 Codex（后端/安全），支持任意 3 厂自动适配。',
       'Tongtou Matrix ships the 1-Window 3-Pane browser workbench (127.0.0.1:17788), native iTerm2/tmux CLI (`tongtou trio`), and on-demand Left-Bottom Extension seat (`tongtou blade`). Flagship default: Left AGY (Lead/Frontend) + Right-Top Grok 4.7 · medium (Arch Critic; grok-4.6 fallback) + Right-Bottom Codex (Backend/Security); any 3 distinct vendors auto-adapt.'
     ]),
+    el('div', 'drawer-section stack-xs',
+      el('h3', '', ['v1.0.0 使用提示', 'Using v1.0.0']),
+      btnRow(['本机配对', 'Local pairing'], [
+        '90 秒内输入终端配对码，输入 pair 可补发。会话使用 HttpOnly、SameSite=Strict Cookie，CSRF 仅存内存。新标签通过 MessageChannel 配对，网址无 #token=。',
+        'Enter the terminal code within 90 seconds or type pair for another. The session uses an HttpOnly, SameSite=Strict cookie and in-memory CSRF. New tabs pair via MessageChannel without #token= URLs.']),
+      btnRow(['工作树', 'Worktrees'], [
+        '用 path_id 标识目录。清理前核对合并状态和 PR，强删返回 409 force_disabled。',
+        'Identify folders by path_id. Cleanup checks merges and PRs. Forced removal returns 409 force_disabled.']),
+      btnRow(['模型与窗口', 'Models and context'], [
+        '默认 AGY、Grok、Codex。九家云 API 外可选本机 Ollama。/api/ps 窗口未知或不足时自动任务停止。',
+        'Start with AGY, Grok and Codex. Choose among nine cloud APIs or local Ollama. Automation stops if /api/ps reports an unknown or insufficient window.']),
+      btnRow(['进程与取消', 'Processes and cancellation'], [
+        '进程条区分有进展、仅心跳、等待信号、取消中、已取消。Windows 原生支持配对和聊天。受管工作树、进程组回收和 trio 请用 macOS、Linux 或 WSL2。',
+        'The bar distinguishes progress, heartbeat only, no signal, cancelling and cancelled. Windows supports pairing and chat. Use macOS, Linux or WSL2 for managed worktrees, process-group cleanup and trio.'])),
     el('div', 'drawer-section stack-sm',
       el('h3', '', ['简洁操作：单席直答与三席协同无缝切换', 'Unified Direct Chat & 3-Seat Team Workflow']),
       stepCard('1',

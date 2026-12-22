@@ -38,5 +38,6 @@ if (-not $Expected -or ($Actual -ne $Expected.ToLower())) {
 Expand-Archive -Force -Path "$TmpDir\$Archive" -DestinationPath $InstallDir
 Remove-Item -Recurse -Force $TmpDir
 Write-Host "Installed Tongtou Matrix to $InstallDir\tongtou.exe"
-Write-Host "Verify CLI preview (in $InstallDir): .\tongtou.exe --version ; .\tongtou.exe --help"
-Write-Host "Note: v0.9.0 Windows binary is a cross-compiled CLI preview (web, demo, pack, verify, trio fail-closed pending v1.0.0 native Win32 state root & ConPTY; use macOS, Linux, or WSL2 Linux binary for full workbench)."
+Write-Host "In $InstallDir run .\tongtou.exe --version and .\tongtou.exe --help"
+Write-Host "v1.0.0: run .\tongtou.exe web and open the printed URL. Enter the 90-second code. Type pair for a replacement."
+Write-Host "Use WSL2 for managed worktrees, process-group cleanup and trio."

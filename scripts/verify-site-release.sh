@@ -6,8 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-EXPECTED_VERSION="v0.9.0"
-EXPECTED_SEMVER="0.9.0"
+EXPECTED_VERSION="v1.0.0"
+EXPECTED_SEMVER="1.0.0"
 
 if [ "$#" -gt 1 ]; then
   echo "usage: $0 [site-dir]" >&2
@@ -51,7 +51,7 @@ fi
 
 node --check "$SITE_DIR/app.js"
 
-# 1. Version sync (v0.9.0 required, stale v0.8.0 forbidden)
+# 1. Version sync (v1.0.0 required, stale v0.x forbidden)
 for marker in \
   "styles.css?v=${EXPECTED_SEMVER}" \
   "app.js?v=${EXPECTED_SEMVER}" \
@@ -64,8 +64,8 @@ for marker in \
 done
 
 for check_file in "$SITE_DIR/index.html" "$SITE_DIR/app.js"; do
-  if grep -Eq 'v0\.8\.0|\?v=0\.8\.' "$check_file"; then
-    echo "ERROR: stale v0.8.x reference found in $check_file" >&2
+  if grep -Eq 'v0\.[0-9]+\.|\?v=0\.' "$check_file"; then
+    echo "ERROR: stale v0.x reference found in $check_file" >&2
     exit 1
   fi
 done
@@ -162,7 +162,7 @@ if (src.codeRepository !== 'https://github.com/tongtou-matrix/tongtou-matrix') {
 }
 NODE
 
-# 3. Honest copy & Windows preview command alignment
+# 3. Honest copy & Windows command alignment
 for check_file in "$SITE_DIR/index.html" "$SITE_DIR/app.js"; do
   if grep -Eq '根治幻觉|根治幻覺|1000\s*(个|篇)?\s*网页|1,?000\s+web\s*pages' "$check_file"; then
     echo "ERROR: prohibited absolute hallucination or unverified webpage-count claim in $check_file" >&2
@@ -175,12 +175,12 @@ if ! grep -Fq "交叉核验关键结论" "$SITE_DIR/app.js"; then
 fi
 
 if grep -Fq "web --open" "$SITE_DIR/install.ps1"; then
-  echo "ERROR: site install.ps1 must not recommend 'web --open' on Windows CLI preview" >&2
+  echo "ERROR: site install.ps1 must not recommend 'web --open' on Windows CLI" >&2
   exit 1
 fi
-for ps_marker in '.\tongtou.exe --version' '.\tongtou.exe --help' "${EXPECTED_VERSION}" 'v1.0.0'; do
+for ps_marker in '.\tongtou.exe --version' '.\tongtou.exe --help' "${EXPECTED_VERSION}" '.\tongtou.exe web' 'WSL2'; do
   if ! grep -Fq "$ps_marker" "$SITE_DIR/install.ps1"; then
-    echo "ERROR: site install.ps1 missing required Windows CLI preview marker: $ps_marker" >&2
+    echo "ERROR: site install.ps1 missing required Windows CLI marker: $ps_marker" >&2
     exit 1
   fi
 done

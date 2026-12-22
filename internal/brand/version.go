@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const DefaultEngineVersion = "0.2.4-dev"
+const DefaultEngineVersion = "1.0.0"
 
 type SemVer struct {
 	Major, Minor, Patch int

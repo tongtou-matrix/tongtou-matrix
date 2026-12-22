@@ -73,19 +73,12 @@ jobs:
             fi
           done
       - name: Loopback web smoke and 3-layer Unix state_dir permission gate
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           chmod go-w "$HOME"
           SMOKE_ROOT="$(mktemp -d "$HOME/.tongtou-ci-web-XXXXXX")"
-          WEB_PID=""
-          cleanup() {
-            if [ -n "$WEB_PID" ]; then
-              kill -TERM "$WEB_PID" 2>/dev/null || true
-              wait "$WEB_PID" 2>/dev/null || true
-            fi
-            rm -rf "$SMOKE_ROOT"
-          }
-          trap cleanup EXIT
+          trap 'rm -rf "$SMOKE_ROOT"' EXIT
           chmod 0755 "$SMOKE_ROOT"
 
           # 1. Compliant 0755 parent + 0700 private state_dir must start and serve HTTP 200 on /
@@ -94,34 +87,7 @@ jobs:
           mkdir -p "$STATE_OK"
           chmod 0755 "$PARENT_OK"
           chmod 0700 "$STATE_OK"
-          ./tongtou web --addr 127.0.0.1:0 --state-dir "$STATE_OK" >"$SMOKE_ROOT/web.out" 2>"$SMOKE_ROOT/web.err" &
-          WEB_PID=$!
-          BASE_URL=""
-          for _ in $(seq 1 50); do
-            if ! kill -0 "$WEB_PID" 2>/dev/null; then
-              cat "$SMOKE_ROOT/web.err" >&2 || true
-              echo "ERROR: tongtou web exited unexpectedly with compliant 0755/0700 state_dir" >&2
-              exit 1
-            fi
-            BASE_URL="$(sed -n 's|\(http://127\.0\.0\.1:[0-9]*/\).*|\1|p' "$SMOKE_ROOT/web.out" | head -n 1)"
-            if [ -n "$BASE_URL" ]; then
-              break
-            fi
-            sleep 0.1
-          done
-          if [ -z "$BASE_URL" ]; then
-            cat "$SMOKE_ROOT/web.err" >&2 || true
-            echo "ERROR: timed out waiting for loopback URL from tongtou web" >&2
-            exit 1
-          fi
-          HTTP_CODE="$(curl -sS --noproxy '*' -o "$SMOKE_ROOT/index.html" -w '%{http_code}' "$BASE_URL")"
-          if [ "$HTTP_CODE" != "200" ] || [ ! -s "$SMOKE_ROOT/index.html" ]; then
-            echo "ERROR: expected HTTP 200 from $BASE_URL, got $HTTP_CODE" >&2
-            exit 1
-          fi
-          kill -TERM "$WEB_PID"
-          wait "$WEB_PID" || true
-          WEB_PID=""
+          python3 scripts/web-pair-smoke.py --state-dir "$STATE_OK"
 
           expect_state_rejection() {
             local state="$1" label="$2" rc=0
@@ -153,6 +119,36 @@ jobs:
           trap 'rm -rf "$TMPDIR"' EXIT
           chmod 0700 "$TMPDIR"
           TMPDIR="$TMPDIR" go test -race -count=1 ./...
+
+  windows-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build -trimpath -o tongtou.exe ./cmd/tongtou
+      - name: CLI version
+        run: |
+          $version = .\tongtou.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'tongtou 1.0.0') { throw 'Version mismatch' }
+          Write-Output $version
+      - name: Offline demo
+        run: .\tongtou.exe demo --json
+      - name: Native Web pairing via inherited --pair-fd
+        if: success() || failure()
+        timeout-minutes: 2
+        run: python scripts/web-pair-smoke.py
+      - name: Native tests
+        if: success() || failure()
+        run: go test -count=1 ./...
 
   cross-build:
     runs-on: ubuntu-latest

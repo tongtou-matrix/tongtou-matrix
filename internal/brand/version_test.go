@@ -3,6 +3,13 @@ package brand
 import "testing"
 
 func TestVersionStep(t *testing.T) {
+	if err := ValidateStep("1.0.0", "1.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateStepWithPolicy("1.0.1", "1.1.0", true); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		a, b string
 		ok   bool
@@ -36,7 +43,7 @@ func TestV019_NightlySequenceNumericOrder(t *testing.T) {
 }
 
 func TestV012DefaultAndSlowStep(t *testing.T) {
-	if DefaultEngineVersion != "0.2.4-dev" {
+	if DefaultEngineVersion != "1.0.0" {
 		t.Fatalf("unexpected default %q", DefaultEngineVersion)
 	}
 	if err := ValidateStep("0.1.1-dev", "0.1.2-dev"); err != nil {

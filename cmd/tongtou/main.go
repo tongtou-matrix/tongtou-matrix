@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 )
 
 // Version and Commit are overridden by release builds using -ldflags.
-var Version = "0.9.0"
+var Version = brand.DefaultEngineVersion
 var Commit = "unknown"
 
 const usage = `Tongtou Matrix — 1-Window 3-Pane cross-vendor AI workbench & local evidence CLI
@@ -16,7 +18,13 @@ Usage: tongtou <command> [options]
 
 Visual Workbench (Loopback Browser IDE):
   web [--addr 127.0.0.1:17788] [--open] [--pair-fd N] [--locale zh-CN|en] [--worktree DIR] [--state-dir DIR] [--allow-metered]
-                            Serve the 1-Window 3-Pane loopback workbench (persistent token, Brief Bridge, .tongtou/charter.toml, 5-step convergence)
+                            Serve the 1-Window 3-Pane loopback workbench (one-time 90s code, type pair to renew)
+                            HttpOnly, SameSite=Strict cookie, in-memory CSRF and MessageChannel tabs. No #token= URLs.
+                            Ollama /api/ps checks the loaded window. Unknown or insufficient context stops automation.
+                            Progress, heartbeat only, no signal, cancelling and cancelled track local work.
+                            macOS/Linux support process-group cleanup and managed Worktrees with PR checks.
+                            gitOneShot rechecks directories with O_NOFOLLOW. Paths use path_id. Force returns 409 force_disabled.
+                            Native Windows supports run, bus and Web chat. Use WSL2 for trio and managed Worktrees.
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--autonomous] [--dry-run]
@@ -54,10 +62,15 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
                             Start the directory-confined read-only stdio MCP server
   help [command], --help, -h
                             Show this usage (or command usage); not a verification pass
-  version, --version, -v    Show version and build commit
+  version, --version, -v    Show version (the version subcommand includes the build commit)
 
 Exit codes: 0 = command succeeded or public verification rules passed;
             1 = verification failed or CLI usage error (see diagnostic).
+
+Models: AGY, Grok and Codex by default. See tongtou seats for nine API presets and local Ollama.
+Bus: same-UID writers can change unsigned payload_expires_at_unix. Expired summaries remain visible.
+     Missing legacy attachments without a recorded expiry fail closed after GC.
+SemVer 2.0.0 releases start at v1.0.0, occasional v1.0.x fixes, then the v1.1.0 milestone.
 
 Get started: tongtou demo
              tongtou web --open --locale zh-CN
@@ -100,7 +113,7 @@ func run(args []string) int {
 			break
 		}
 		fmt.Fprintf(os.Stdout, "tongtou %s", Version)
-		if Commit != "" && Commit != "unknown" {
+		if args[0] == "version" && Commit != "" && Commit != "unknown" {
 			fmt.Fprintf(os.Stdout, " (%s)", Commit)
 		}
 		fmt.Fprintln(os.Stdout)

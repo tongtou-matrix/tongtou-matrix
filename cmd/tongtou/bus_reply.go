@@ -149,6 +149,10 @@ func stateDirFromBusPath(busPath string) string {
 }
 
 func hydrateBusRecords(busPath string, recs []busRecord, viewerSeat string) error {
+	return busChunkStat((*os.Root).Lstat).hydrate(busPath, recs, viewerSeat)
+}
+
+func (stat busChunkStat) hydrate(busPath string, recs []busRecord, viewerSeat string) error {
 	sdir := stateDirFromBusPath(busPath)
 	now := time.Now().UTC()
 	session := strings.TrimSuffix(filepath.Base(busPath), ".jsonl")
@@ -176,7 +180,7 @@ func hydrateBusRecords(busPath string, recs []busRecord, viewerSeat string) erro
 			degraded[i] = true
 			continue
 		}
-		raw, err := reconstructBusPayloadChunks(sdir, m.PayloadBlobRefs, m.PayloadSHA256, m.PayloadBytes, viewerSeat, session, now)
+		raw, err := stat.reconstruct(sdir, m.PayloadBlobRefs, m.PayloadSHA256, m.PayloadBytes, viewerSeat, session, now)
 		if err != nil {
 			expiredAfterGC := errors.Is(err, errBusAttachmentMissing) && m.PayloadExpiresAtUnix > 0 && now.Unix() > m.PayloadExpiresAtUnix
 			if errors.Is(err, errBusAttachmentUnauthorized) || errors.Is(err, errBusAttachmentExpired) || expiredAfterGC {

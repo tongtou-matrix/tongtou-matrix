@@ -1,6 +1,6 @@
 <h1 align="center"><img src="web/logo.jpg" alt="通透矩陣 Tongtou Matrix" width="36" valign="bottom" />&nbsp;通透矩陣 Tongtou Matrix</h1>
 
-![版本 v0.9.0](https://img.shields.io/badge/version-v0.9.0-blue)
+![版本 v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文
 
@@ -8,13 +8,21 @@
 
 通透矩陣（Tongtou Matrix）是一款本機三欄多模型 AI 程式開發工作台，命令列與 Web 介面隨同一個純 Go 執行檔發行（Web 服務僅監聽本機回環位址，預設 `127.0.0.1`，工作台零遙測；所選雲端請求直接發往對應服務商）。你可以按需邀請不同供應商的模型獨立交叉核驗關鍵結論與方案；經你授權後，具寫入權限的本機 CLI 可直接在既有專案中按受影響模組增量修改原生原始碼，省去手工拼接碎片程式碼的步驟。無本機寫入工具的純對話席位（雲端 HTTP API、自訂閘道、本機 HTTP Ollama 與網頁簡報橋）可參與規劃與審查，不直接修改本機檔案。Web 工作台可在你確認後執行支援的白名單本機測試預設並記錄對應的 Git `HEAD` 與差異摘要；請依實際建置與測試結果驗收。
 
-## v0.9.0 新功能
+## v1.0.0 新功能
+
+- **受管 Worktree** 在 Git 變更前，`gitOneShot` 以 `O_NOFOLLOW` 重新開啟並核對目錄身分。介面用 `path_id` 隱藏路徑。清理前檢查 PR，強制移除會回傳 `409 force_disabled`。
+- **本機 Ollama** 以 `/api/ps` 取得已載入模型的 `context_length`。視窗未知或不足時，自動任務停止。
+- **一次性本機配對** 使用 `HttpOnly; SameSite=Strict` 工作階段 Cookie，CSRF 憑證僅存於記憶體。新分頁透過 `MessageChannel` 配對，網址不含 `#token=`。
+- **五種程序狀態** 區分有進展、僅心跳、等待訊號、取消中與已取消。macOS、Linux 會等候本機程序群組回收後再確認取消。
+
+版本遵循 SemVer 2.0.0。`v1.0.0` 後以低頻 `v1.0.x` 發布修正，下一個功能里程碑為 `v1.1.0`。
+
+### 協作工具
 
 - **多向通訊與單一席位寫入授權。** Web 與終端機的各席都能用 `tongtou peer --to <role>` 直接聯絡其他席位。在 Web 工作階段中，持有工作區寫入鎖的本機 CLI 可用 `--delegate-write` 暫借寫入權限給一個指定的本機 CLI，並暫停等候歸還。正式審查（`--converge`）期間禁止借用寫入權限。
 - **左側主筆模型熱切換。** 兩輪任務之間可切換至任一支援的模型，無須另開對話。跨供應商切換時，自動交接脈絡簡報與摘要指紋。純對話模型負責規劃與彙整，檔案則由本機 CLI 寫入。
 - **自訂串流閘道。** 支援相容於 OpenAI 或 Anthropic 的端點。SSRF 防護會在每次連線時檢查目的位址，鎖定已驗證的 IP 並阻擋重新導向。未經驗證的轉送服務不計為獨立供應商。
 - **本機 PR 審查回覆草稿。** 在封條面板預覽並複製已遮蔽敏感資料的 Markdown，核對三席表決、定稿指紋（`sha256_16`）、來源評級與本機實測證據。表決未達共識、測試過期或尚未執行會分別標示。只有測試通過、執行期間程式碼未變，且與目前的 `HEAD` 和 Diff SHA-256 完全相符，才會顯示實測通過。產生草稿全程離線，由你審閱與發布，工具沒有留言或合併權限。
-- **Windows CLI 預覽版。** 簡報橋儲存原始碼已支援 Windows 原生 `LockFileEx` 檔案鎖。`v0.9.0` Windows 執行檔目前為交叉編譯 CLI 預覽版（`web`、`demo`、`pack`、`verify`、`trio` 預設失敗關閉，待 `v1.0.0` 原生 Win32 狀態根與 ConPTY 完成；完整工作台請使用 macOS、Linux 或 WSL2 內的 Linux 執行檔）。
 
 ## 快速開始
 
@@ -26,7 +34,7 @@
 curl -fsSL https://tongtoumatrix.com/install.sh | bash
 ```
 
-**Windows PowerShell**（`v0.9.0` 交叉編譯 CLI 預覽版）
+**Windows PowerShell**
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
@@ -52,16 +60,18 @@ tongtou --version && tongtou demo && tongtou web --open
 
 在 90 秒內輸入終端顯示的一次性配對碼。在執行中的終端輸入 `pair` 可重新簽發。重新整理頁面需要重新配對。從工作台開啟新分頁可共用目前的 30 分鐘工作階段，登出時會撤銷所有已配對分頁的工作階段。非互動啟動時以 `--pair-fd N` 指定私有匿名管道寫入端（描述符 ≥3），由父程序讀取一行配對碼。
 
-**Windows PowerShell（`v0.9.0` CLI 預覽版）——驗證已安裝執行檔：**
+**Windows PowerShell · 驗證並啟動**
 
 ```powershell
+cd "$HOME\.tongtou\bin"
 .\tongtou.exe --version
-.\tongtou.exe --help
+.\tongtou.exe demo --json
+.\tongtou.exe web
 ```
 
-> **Windows 預覽範圍說明：** `v0.9.0` 原生 Windows 執行檔（預設安裝至 `$HOME\.tongtou\bin\tongtou.exe`）為交叉編譯 CLI 預覽版，`web`、`demo`、`pack`、`verify`、`trio` 目前預設失敗關閉（待 `v1.0.0` 原生 Win32 狀態根與 ConPTY 落地）；在 Windows 裝置上使用完整 Web + `tmux` 工作台請改跑 **WSL2 內的 Linux 執行檔**，或使用 macOS / Linux。
+> macOS 和 Linux 支援完整工作台。Windows 原生支援 CLI、`run`、`bus`、Web 配對與對話、Ollama 視窗檢查與五態程序列。開啟終端機印出的網址，在 90 秒內輸入配對碼。Windows 的 `--pair-fd` 接收繼承的管道寫入端 HANDLE，只檢查管道類型，父程序須提供私有匿名管道。受管 Worktree 隔離、強制回收子孫程序群組與 `trio` 多窗格建議使用 **WSL2**。
 
-在 macOS 與 Linux 上，`tongtou demo` 包含四項離線檢查，無須登入或連線。開啟工作台後，可使用已安裝且受支援的 CLI、API 金鑰或本機 Ollama 選擇陣容，執行任務，再視需要進行跨供應商審查與封存。
+`tongtou demo` 包含四項離線檢查，無須登入或連線。開啟工作台後，可使用已安裝且受支援的 CLI、API 金鑰或本機 Ollama 選擇陣容，執行任務，再視需要進行跨供應商審查與封存。
 
 [![通透矩陣三窗格工作台](docs/media/workbench-zh.png)](docs/media/workbench-zh.mp4)
 
@@ -101,6 +111,17 @@ tongtou --version && tongtou demo && tongtou web --open
 
 執行 `tongtou seats` 可查詢本機 CLI，並列出 API 與本機模型預設。
 
+Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
+
+請用 `ollama ps` 查看模型標籤與視窗。缺少 `context_length` 且實體記憶體低於 24 GiB 時，4K 僅作風險提示。單席互動須逐次確認，自動任務不會據此放行。
+
+### 匯流排附件邊界
+
+- 帳本 `payload_expires_at_unix` 未經密碼學簽章。CLI 拒絕 `--ttl 0`，函式庫 TTL 為零時預設 24 小時。
+- 「不洩露明文」僅指不會還原過期附件內文。帳本中的原摘要仍可讀，請勿在摘要寫入機密。
+- 席位檢查和摘要驗證依賴單一受信任 UID。同一 UID 的寫入者可以同時竄改帳本和分塊。
+- 舊版資料列缺少到期欄位或值為零時，GC 後缺塊會拒絕還原，須重送附件。
+
 ## 常用指令
 
 | 指令 | 用途 |
@@ -111,7 +132,7 @@ tongtou --version && tongtou demo && tongtou web --open
 | `tongtou bus send / read / wait / seal / status` | 透過本機匯流排交換和封存訊息。 |
 | `tongtou peer "<任務說明>" [--converge]` | 向使用中的工作階段徵詢意見，或用 `--converge` 發起正式審查。 |
 | `tongtou blade --diff` | 呼叫第四席審查目前的差異。 |
-| `tongtou demo [--json]` | 離線檢查資料遮蔽、跨供應商審查、竄改偵測與證據簽章驗證（macOS / Linux）。 |
+| `tongtou demo [--json]` | 離線檢查資料遮蔽、跨供應商審查、竄改偵測與證據簽章驗證。 |
 | `tongtou update [--check]` | 檢查更新，或安裝已通過 Ed25519 簽章驗證的更新。 |
 
 <details>

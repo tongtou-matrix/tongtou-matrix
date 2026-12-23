@@ -144,3 +144,91 @@ func TestBriefDomesticSameSource(t *testing.T) {
 		})
 	}
 }
+
+func packageBriefApp(t *testing.T) *webApp {
+	t.Helper()
+	t.Setenv("TONGTOU_GLM_CODING_KEY", "fixture-glm-sub")
+	t.Setenv("TONGTOU_MINIMAX_CODING_KEY", "fixture-mm-sub")
+	t.Setenv("TONGTOU_ARK_CODING_KEY", "fixture-ark")
+	return domesticBriefApp(t)
+}
+
+func TestBriefDomesticPackageMatrix(t *testing.T) {
+	type row struct {
+		name, source, route, model, channel, grade string
+		warn                                       bool
+	}
+	qwen := streamSeatReq{Role: "deputy_a", Route: "api:qwen", Model: "qwen-plus"}
+	rows := []row{
+		{"glm-coding-glm-5", "glm", "sub:glm-coding", "glm-5", "glm", "same_vendor_warning", true},
+		{"minimax-coding-m4", "minimax", "sub:minimax-coding", "MiniMax-M4", "minimax", "same_vendor_warning", true},
+		{"doubao-glm-4-plus", "glm", "sub:doubao-coding", "glm-4-plus", "doubao", "same_vendor_warning", true},
+		{"minimax-deepseek-chat", "deepseek", "sub:minimax-coding", "deepseek-chat", "minimax", "same_vendor_warning", true},
+		{"doubao-kimi-k2", "kimi", "sub:doubao-coding", "kimi-k2", "doubao", "same_vendor_warning", true},
+		{"doubao-deepseek-v3", "deepseek", "sub:doubao-coding", "deepseek-v3", "doubao", "same_vendor_warning", true},
+		{"doubao-seed-not-glm", "glm", "sub:doubao-coding", "doubao-seed-code", "doubao", "cross_vendor_blind", false},
+		{"minimax-channel-over-deepseek-model", "minimax", "sub:minimax-coding", "deepseek-chat", "minimax", "same_vendor_warning", true},
+	}
+	if len(rows) != 8 {
+		t.Fatalf("package matrix = %d", len(rows))
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			app := packageBriefApp(t)
+			lead := streamSeatReq{Role: "lead", Route: tc.route, Model: tc.model}
+			seats := []streamSeatReq{lead, qwen}
+			var seen string
+			app.briefs.reviewRunner = func(_ context.Context, req briefSeatDispatch) (briefSeatResult, error) {
+				if req.Role == "lead" {
+					seen = req.Provider + "/" + req.Model
+				}
+				return briefSeatResult{Summary: "independent note"}, nil
+			}
+			prev := briefObject(t, recordBrief(app, briefRequest(app, http.MethodPost, "/preview", map[string]any{
+				"direction": "inbound", "text": "packaged model brief", "source_provider": tc.source,
+				"readonly_seats": seats, "budget_cap": 2,
+			})))
+			sp := tc.source
+			got := reviewResult(t, reviewCommit(app, briefCommitRequest{
+				PreviewID: prev["preview_id"].(string), Action: "review", RequestID: "pkg-1",
+				ReadonlySeats: seats, SourceProvider: &sp,
+			}))
+			leadEntry := got.DispatchLedger[got.ID+":blind_review:lead"]
+			qwenEntry := got.DispatchLedger[got.ID+":blind_review:deputy_a"]
+			if seen != tc.channel+"/"+tc.model || leadEntry.Provider != tc.channel || got.ModelCalls != 2 ||
+				got.ReviewGrade != tc.grade || got.SameSourceWarning != tc.warn || got.SourceProvenance != "user_declared" ||
+				leadEntry.SameSourceWarning != tc.warn || qwenEntry.SameSourceWarning || qwenEntry.Provider != "qwen" {
+				t.Fatalf("seen=%s grade=%s warn=%v lead=%+v qwen=%+v", seen, got.ReviewGrade, got.SameSourceWarning, leadEntry, qwenEntry)
+			}
+			if (tc.warn && leadEntry.SameSourceNotice != briefSameSourceNotice) || (!tc.warn && leadEntry.SameSourceNotice != "") {
+				t.Fatalf("notice %+v", leadEntry)
+			}
+		})
+	}
+}
+
+func TestBriefDomesticPackageResidualCross(t *testing.T) {
+	app := packageBriefApp(t)
+	seats := []streamSeatReq{
+		{Role: "lead", Route: "sub:doubao-coding", Model: "glm-4-plus"},
+		{Role: "deputy_a", Route: "api:qwen", Model: "qwen-plus"},
+		{Role: "deputy_b", Route: "api:deepseek", Model: "deepseek-chat"},
+	}
+	prev := briefObject(t, recordBrief(app, briefRequest(app, http.MethodPost, "/preview", map[string]any{
+		"direction": "inbound", "text": "one packaged seat beside two vendors", "source_provider": "glm",
+		"readonly_seats": seats, "budget_cap": 3,
+	})))
+	sp := "glm"
+	got := reviewResult(t, reviewCommit(app, briefCommitRequest{
+		PreviewID: prev["preview_id"].(string), Action: "review", RequestID: "pkg-3",
+		ReadonlySeats: seats, SourceProvider: &sp,
+	}))
+	lead := got.DispatchLedger[got.ID+":blind_review:lead"]
+	qwen := got.DispatchLedger[got.ID+":blind_review:deputy_a"]
+	ds := got.DispatchLedger[got.ID+":blind_review:deputy_b"]
+	if got.ReviewGrade != "cross_vendor_blind" || !got.SameSourceWarning || got.ModelCalls != 3 || got.SourceProvenance != "user_declared" ||
+		lead.Provider != "doubao" || !lead.SameSourceWarning || lead.SameSourceNotice != briefSameSourceNotice ||
+		qwen.SameSourceWarning || ds.SameSourceWarning || qwen.Provider != "qwen" || ds.Provider != "deepseek" {
+		t.Fatalf("residual cross grade=%s warn=%v calls=%d lead=%+v qwen=%+v ds=%+v", got.ReviewGrade, got.SameSourceWarning, got.ModelCalls, lead, qwen, ds)
+	}
+}

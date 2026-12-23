@@ -171,7 +171,7 @@ func briefGrade(seats []briefSeatDispatch, sourceProviders ...string) string {
 	if sourceProvider != "" {
 		eval = make([]briefSeatDispatch, 0, len(seats))
 		for _, s := range seats {
-			if s.Provider != sourceProvider {
+			if !briefSeatSameSource(s.Provider, s.Model, sourceProvider) {
 				eval = append(eval, s)
 			}
 		}
@@ -292,7 +292,7 @@ func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatc
 func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) ([]byte, int) {
 	r := &tx.receipt
 	entry := briefLedgerEntry{Role: req.Role, Provider: req.Provider, State: "reviewing"}
-	if r.SourceProvider != "" && req.Provider == r.SourceProvider {
+	if briefSeatSameSource(req.Provider, req.Model, r.SourceProvider) {
 		entry.SameSourceWarning, entry.SameSourceNotice = true, briefSameSourceNotice
 		r.SameSourceWarning, r.SameSourceNotice = true, briefSameSourceNotice
 	}

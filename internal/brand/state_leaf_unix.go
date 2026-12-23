@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -62,28 +63,79 @@ func DefaultStateLeaf(home string) (string, error) {
 	return filepath.Join(clean, ".tongtou-leaf"), nil
 }
 
-// EnsureProtectedLeaf creates (if needed) and verifies a private 0700 directory
-// owned by the effective user without following symlinks on the leaf.
-func EnsureProtectedLeaf(path string) error {
+// VerifyDirAncestorsNoFollow walks from "/" to parent using O_NOFOLLOW|O_DIRECTORY
+// so no symlinked or untrusted ancestor can be followed (B7 / F1-08).
+func VerifyDirAncestorsNoFollow(dir string) error {
+	clean := filepath.Clean(dir)
+	if !filepath.IsAbs(clean) {
+		return errors.New("path must be absolute")
+	}
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}()
+	euid := uint32(os.Geteuid())
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return errors.New("parent traversal forbidden")
+		}
+		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("unsafe or symlinked ancestor %q: %w", part, err)
+		}
+		_ = unix.Close(fd)
+		fd = next
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return err
+		}
+		if st.Uid != 0 && st.Uid != euid {
+			return fmt.Errorf("ancestor %q owned by untrusted uid %d", part, st.Uid)
+		}
+		// Reject world-writable without sticky bit, or group-writable on non-root dirs.
+		perm := st.Mode & 0o777
+		sticky := st.Mode&unix.S_ISVTX != 0
+		if perm&0o002 != 0 && !sticky {
+			return fmt.Errorf("ancestor %q is world-writable without sticky bit (%04o)", part, perm)
+		}
+		if st.Uid != 0 && perm&0o020 != 0 {
+			return fmt.Errorf("ancestor %q is group-writable (%04o)", part, perm)
+		}
+	}
+	return nil
+}
+
+// VerifyProtectedLeafReadOnly verifies an existing leaf strictly without
+// modifying permissions or creating directories (F1-02 / F1-08).
+func VerifyProtectedLeafReadOnly(path string) error {
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
 		return errors.New("state leaf path must be absolute")
 	}
-	if err := os.MkdirAll(clean, 0o700); err != nil {
+	if err := VerifyDirAncestorsNoFollow(filepath.Dir(clean)); err != nil {
 		return err
 	}
-	info, err := os.Lstat(clean)
+	parentFD, err := unix.Open(filepath.Dir(clean), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return errors.New("state leaf must be a real directory, not a symlink")
-	}
-	if err := os.Chmod(clean, 0o700); err != nil {
+	defer unix.Close(parentFD)
+	leafFD, err := unix.Openat(parentFD, filepath.Base(clean), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
 		return err
 	}
+	defer unix.Close(leafFD)
 	var st unix.Stat_t
-	if err := unix.Lstat(clean, &st); err != nil {
+	if err := unix.Fstat(leafFD, &st); err != nil {
 		return err
 	}
 	euid := uint32(os.Geteuid())
@@ -93,7 +145,32 @@ func EnsureProtectedLeaf(path string) error {
 	if st.Mode&0o077 != 0 {
 		return fmt.Errorf("state leaf mode %04o exposes group/other permissions", st.Mode&0o777)
 	}
-	return SyncDir(filepath.Dir(clean))
+	return nil
+}
+
+// EnsureProtectedLeaf verifies all ancestors via O_NOFOLLOW first, then creates
+// the leaf (0700) if absent—NEVER chmod-ing an existing insecure leaf (B7 / F1-08).
+func EnsureProtectedLeaf(path string) error {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return errors.New("state leaf path must be absolute")
+	}
+	parent := filepath.Dir(clean)
+	if err := VerifyDirAncestorsNoFollow(parent); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(clean); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Mkdir(clean, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := SyncDir(parent); err != nil {
+			return err
+		}
+	}
+	return VerifyProtectedLeafReadOnly(clean)
 }
 
 // SyncFile flushes file data and metadata to durable storage.
@@ -110,6 +187,7 @@ func SyncFile(f *os.File) error {
 }
 
 // SyncDir flushes directory metadata entries to durable storage.
+// Only EINVAL (filesystem lacks dir fsync) is tolerated; EBADF propagates (N3/F1-11).
 func SyncDir(dir string) error {
 	if fn := getDurabilityHooks().BeforeDirSync; fn != nil {
 		if err := fn(dir); err != nil {
@@ -122,8 +200,7 @@ func SyncDir(dir string) error {
 	}
 	defer f.Close()
 	if err := f.Sync(); err != nil {
-		// Some virtual/tmp filesystems return EINVAL on directory fsync.
-		if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EBADF) {
+		if errors.Is(err, unix.EINVAL) {
 			return nil
 		}
 		return err
@@ -131,8 +208,8 @@ func SyncDir(dir string) error {
 	return nil
 }
 
-// AtomicRenameDurable performs a same-volume atomic rename followed by parent
-// directory fsync.
+// AtomicRenameDurable performs an atomic rename and syncs destination (and
+// source when across directories) parent metadata (F1-11).
 func AtomicRenameDurable(src, dst string) error {
 	if fn := getDurabilityHooks().BeforeRename; fn != nil {
 		if err := fn(src, dst); err != nil {
@@ -142,19 +219,34 @@ func AtomicRenameDurable(src, dst string) error {
 	if err := os.Rename(src, dst); err != nil {
 		return err
 	}
-	return SyncDir(filepath.Dir(dst))
+	dstParent := filepath.Dir(dst)
+	if err := SyncDir(dstParent); err != nil {
+		return err
+	}
+	srcParent := filepath.Dir(src)
+	if srcParent != dstParent {
+		return SyncDir(srcParent)
+	}
+	return nil
 }
 
-// LockExclusiveFile acquires a non-blocking exclusive advisory lock on path.
-// The caller must close the returned file to release the lock.
+// LockExclusiveFile acquires a non-blocking exclusive advisory lock on path
+// after verifying ancestor safety via O_NOFOLLOW (F1-04 / F1-08).
 func LockExclusiveFile(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(filepath.Clean(path))
+	if err := EnsureProtectedLeaf(dir); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
+	defer unix.Close(dirFD)
+	fd, err := unix.Openat(dirFD, filepath.Base(path), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("exclusive state lock held: %w", err)

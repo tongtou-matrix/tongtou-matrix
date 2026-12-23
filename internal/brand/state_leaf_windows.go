@@ -86,40 +86,131 @@ func buildProtectedLeafSDDL(userSID string) string {
 	return fmt.Sprintf("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)", userSID)
 }
 
-// EnsureProtectedLeaf creates (if needed) a single-level leaf directory with a
-// protective break-inheritance SDDL DACL and verifies both ancestor and leaf
-// ACLs via existing OpenStateDir / checkACL without relaxing any security check.
+func openNoReparseDirHandle(path string) (windows.Handle, error) {
+	p16, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	flags := uint32(windows.FILE_FLAG_BACKUP_SEMANTICS | windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	h, err := windows.CreateFile(p16, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, flags, 0)
+	if err != nil {
+		return 0, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		_ = windows.CloseHandle(h)
+		return 0, errUnsafeState
+	}
+	return h, nil
+}
+
+func verifyLeafProtectedDACL(h windows.Handle) error {
+	if err := checkACL(h, true); err != nil {
+		return err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	ctrl, _, err := sd.Control()
+	if err != nil {
+		return err
+	}
+	if ctrl&windows.SE_DACL_PROTECTED == 0 {
+		return fmt.Errorf("%w: leaf DACL missing SE_DACL_PROTECTED break-inheritance bit", errUnsafeState)
+	}
+	return nil
+}
+
+// VerifyDirAncestorsNoFollow verifies the parent directory is a real non-reparse
+// directory. For OS-owned ProgramData parents, it verifies trusted system
+// ownership without applying private-leaf Users-ACE bans (B8).
+func VerifyDirAncestorsNoFollow(dir string) error {
+	clean := filepath.Clean(dir)
+	if !filepath.IsAbs(clean) {
+		return errors.New("path must be absolute")
+	}
+	h, err := openNoReparseDirHandle(clean)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	// Allow OS-owned ProgramData parent without triggering private-user ancestor ban (B8).
+	if progData, pErr := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0); pErr == nil &&
+		filepath.Clean(progData) == clean {
+		sd, sErr := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+		if sErr != nil {
+			return sErr
+		}
+		owner, _, oErr := sd.Owner()
+		if oErr != nil || !trustedSID(owner, nil, false) {
+			return ErrStateUnsafeAncestor
+		}
+		return nil
+	}
+	return checkACL(h, false)
+}
+
+// VerifyProtectedLeafReadOnly verifies an existing leaf strictly without
+// modifying ACLs or creating directories (F1-02 / F1-08 / B8).
+func VerifyProtectedLeafReadOnly(path string) error {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return errors.New("state leaf path must be absolute")
+	}
+	if err := VerifyDirAncestorsNoFollow(filepath.Dir(clean)); err != nil {
+		return err
+	}
+	h, err := openNoReparseDirHandle(clean)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	return verifyLeafProtectedDACL(h)
+}
+
+// EnsureProtectedLeaf verifies parent first, creates a single-level leaf with
+// protective break-inheritance SDDL (D:P) if absent, and verifies both private
+// ACL and SE_DACL_PROTECTED without mutating insecure pre-existing dirs (B8 / F1-08).
 func EnsureProtectedLeaf(path string) error {
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
 		return errors.New("state leaf path must be absolute")
 	}
-	sid, err := WindowsUserSID()
-	if err != nil {
+	if err := VerifyDirAncestorsNoFollow(filepath.Dir(clean)); err != nil {
 		return err
 	}
-	sddl := buildProtectedLeafSDDL(sid)
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return fmt.Errorf("parse protective SDDL: %w", err)
+	if _, err := os.Lstat(clean); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		sid, sErr := WindowsUserSID()
+		if sErr != nil {
+			return sErr
+		}
+		sd, dErr := windows.SecurityDescriptorFromString(buildProtectedLeafSDDL(sid))
+		if dErr != nil {
+			return fmt.Errorf("parse protective SDDL: %w", dErr)
+		}
+		pathUTF16, uErr := windows.UTF16PtrFromString(clean)
+		if uErr != nil {
+			return uErr
+		}
+		sa := windows.SecurityAttributes{
+			Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+			SecurityDescriptor: sd,
+		}
+		if cErr := windows.CreateDirectory(pathUTF16, &sa); cErr != nil && !errors.Is(cErr, windows.ERROR_ALREADY_EXISTS) {
+			return cErr
+		}
 	}
-	pathUTF16, err := windows.UTF16PtrFromString(clean)
-	if err != nil {
-		return err
-	}
-	sa := windows.SecurityAttributes{
-		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
-		SecurityDescriptor: sd,
-	}
-	if err := windows.CreateDirectory(pathUTF16, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return err
-	}
-	h, err := OpenStateDir(clean, false)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(h)
-	return checkACL(h, true)
+	return VerifyProtectedLeafReadOnly(clean)
 }
 
 // SyncFile flushes file data and metadata via Win32 FlushFileBuffers.
@@ -167,20 +258,32 @@ func AtomicRenameDurable(src, dst string) error {
 }
 
 // LockExclusiveFile acquires a non-blocking exclusive byte-range lock via
-// Win32 LockFileEx for new-side anti-split-brain mutual exclusion (EG-26a).
+// Win32 LockFileEx after verifying leaf safety (F1-04 / F1-08 / EG-26a).
 func LockExclusiveFile(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(filepath.Clean(path))
+	if err := EnsureProtectedLeaf(dir); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	p16, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
+	flags := uint32(windows.FILE_ATTRIBUTE_NORMAL | windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	h, err := windows.CreateFile(p16, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_ALWAYS, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		_ = windows.CloseHandle(h)
+		return nil, errUnsafeState
+	}
 	var ol windows.Overlapped
-	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
-	if err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &ol); err != nil {
-		_ = f.Close()
+	lockFlags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if err := windows.LockFileEx(h, lockFlags, 0, 1, 0, &ol); err != nil {
+		_ = windows.CloseHandle(h)
 		return nil, fmt.Errorf("exclusive state lock held: %w", err)
 	}
-	return f, nil
+	return os.NewFile(uintptr(h), path), nil
 }

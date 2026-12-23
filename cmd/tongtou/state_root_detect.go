@@ -1,7 +1,7 @@
 package main
 
 import (
-	"flag"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,12 +50,42 @@ type RootDetectDecision struct {
 	Compat               CompatState
 	TableRow             string // "a".."e" or "§2.4a-row-N"
 	Halted               bool
+	LockedVault          bool // true when leaf/migration exists but VRK was not provided (distinct from corrupt!)
 	AllowM0Init          bool
 	AllowFirstRunConfirm bool // §6.4 item 3 (strictly false when §2.4a intercepts!)
 	AllowReinit          bool // §6.4 item 4 (strictly true ONLY on §2.4a Row 2!)
 	MigrationAssessment  *RecoveryAssessment
 	ShowImportEntry      bool
 	Diagnostic           string
+}
+
+func probeDirSafetyReadOnly(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	abs, err := packAbsolute(dir)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Lstat(abs); err != nil {
+		return false
+	}
+	return checkPrivateDirectory(abs, false) == nil
+}
+
+func probeLegacyDefaultDir() (path string, ancestorSafe bool) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", false
+	}
+	p, err := brand.ResolveConfigDir(brand.DefaultConfig(), home)
+	if err != nil {
+		return "", false
+	}
+	if _, stErr := os.Lstat(p); stErr == nil {
+		return p, checkPrivateDirectory(p, false) == nil
+	}
+	return p, brand.VerifyDirAncestorsNoFollow(filepath.Dir(p)) == nil
 }
 
 func evalFixedProbe(path string, checkSafe bool, isSafe bool) ProbeResult {
@@ -88,7 +118,7 @@ func evalLeafOtherContentProbe(leafDir string) ProbeResult {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if name == "migrate" || name == "state" {
+		if name == "migrate" || name == "state" || name == "leaf.lock" {
 			continue
 		}
 		return ProbePresent
@@ -97,9 +127,8 @@ func evalLeafOtherContentProbe(leafDir string) ProbeResult {
 }
 
 // ResolveStateRoot implements Plan V3.6 §2.5 exact parse order & unified M0/M3
-// table (a..e) with §2.4a step-3 exclusive priority (C-04-A).
+// table (a..e) with §2.4a step-3 exclusive priority (F1-02 / F1-06 / C-04-A).
 func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
-	// Multi-root conflict -> M5a Halted (§2.3).
 	if len(in.MultiRootCandidates) >= 2 {
 		return RootDetectDecision{
 			Compat:     CompatM5a,
@@ -115,7 +144,7 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 				Compat:     CompatM3,
 				TableRow:   "a",
 				Halted:     true,
-				Diagnostic: "检测到状态目录祖先不安全，已暂停。可用 --state-dir <安全目录> 显式指定。",
+				Diagnostic: "检测到状态目录祖先不安全或目录不存在，已暂停。可用 --state-dir <安全目录> 显式指定。",
 			}
 		}
 		return RootDetectDecision{
@@ -125,27 +154,35 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 		}
 	}
 
-	// Step 2 (row b): new-side <leaf>/state exists -> M4.
+	// Step 2 (row b): new-side <leaf>/state exists -> M4 (strictly consumes
+	// single §2.4a evaluation with zero Row-4 bypass, F1-06).
 	if in.LeafDir != "" {
-		if info, err := os.Lstat(leafStateDirPath(in.LeafDir)); err == nil && info.IsDir() {
+		stInfo, stErr := os.Lstat(leafStateDirPath(in.LeafDir))
+		if stErr == nil {
+			if !stInfo.IsDir() || stInfo.Mode()&os.ModeSymlink != 0 {
+				return RootDetectDecision{
+					Compat:     CompatM4,
+					TableRow:   "b",
+					Halted:     true,
+					Diagnostic: "新侧状态目录类型异常，已暂停（Halted）。",
+				}
+			}
+			if len(in.VRK) != vaultKeyBytes {
+				return RootDetectDecision{
+					Compat:      CompatM4,
+					TableRow:    "b",
+					Halted:      true,
+					LockedVault: true,
+					Diagnostic:  "新侧状态叶已存在，需解锁 Vault 后方可核验绑定（未解锁/未核验）。",
+				}
+			}
 			assess := ClassifyMigrationRecovery(in.LeafDir, in.VRK)
 			if assess.Row == RecoveryRow3Committed {
 				return RootDetectDecision{
 					Compat:              CompatM4,
 					TableRow:            "b",
 					MigrationAssessment: &assess,
-					Diagnostic:          "新侧 ProgramData 隔离叶核验通过。",
-				}
-			}
-			// Check if leaf state has valid anchor even without active journal (post-clean M4)
-			if len(in.VRK) == vaultKeyBytes {
-				if _, aErr := readAndVerifyAnchor(in.LeafDir, in.VRK); aErr == nil && assess.Verifiable {
-					return RootDetectDecision{
-						Compat:              CompatM4,
-						TableRow:            "b",
-						MigrationAssessment: &assess,
-						Diagnostic:          "新侧隔离叶权威锚核验通过。",
-					}
+					Diagnostic:          "新侧隔离叶核验通过。",
 				}
 			}
 			return RootDetectDecision{
@@ -153,7 +190,14 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 				TableRow:            "b",
 				Halted:              true,
 				MigrationAssessment: &assess,
-				Diagnostic:          "新侧状态目录核验未通过，已暂停（Halted）。",
+				Diagnostic:          "新侧状态目录权威锚或日志核验未通过，已暂停（Halted）。",
+			}
+		} else if !errors.Is(stErr, os.ErrNotExist) {
+			return RootDetectDecision{
+				Compat:     CompatM4,
+				TableRow:   "b",
+				Halted:     true,
+				Diagnostic: "新侧状态目录无法访问，已暂停（Halted）。",
 			}
 		}
 	}
@@ -163,10 +207,18 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 	if in.LeafDir != "" {
 		active, archives, lErr := listMigrateJournals(in.LeafDir)
 		if lErr != nil || len(active) > 0 || len(archives) > 0 {
+			if len(in.VRK) != vaultKeyBytes && lErr == nil {
+				return RootDetectDecision{
+					Compat:      CompatM5b,
+					TableRow:    "§2.4a-locked",
+					Halted:      true,
+					LockedVault: true,
+					Diagnostic:  "检测到迁移日志，需解锁 Vault 后按 §2.4a 恢复表判定（未解锁/未核验）。",
+				}
+			}
 			assess := ClassifyMigrationRecovery(in.LeafDir, in.VRK)
 			switch assess.Row {
 			case RecoveryRow2ReinitHalted:
-				// Strictly ONLY V=true && S=false && C=true grants --reinit (T-M3-06a).
 				return RootDetectDecision{
 					Compat:               CompatM5b,
 					TableRow:             "§2.4a-row-2",
@@ -177,7 +229,6 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 					Diagnostic:           "迁移日志已提交但新侧状态缺失，已暂停（Halted）；仅允许确认执行 tongtou state migrate --reinit。",
 				}
 			case RecoveryRow5Unverifiable:
-				// Unverifiable (including >=2 active journals!) -> Row 5 Halted, NO --reinit, NO first-run confirm (T-M3-06b).
 				return RootDetectDecision{
 					Compat:               CompatM5b,
 					TableRow:             "§2.4a-row-5",
@@ -188,6 +239,10 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 					Diagnostic:           "迁移日志或 Vault 不可验（含双活跃日志/损坏），已暂停（Halted），禁止首启确认与自动重迁。",
 				}
 			default:
+				if assess.Row == RecoveryRow1Rollback && assess.ActiveJournalPath == "" {
+					// Only finished non-committed archives exist (e.g. rolledback/aborted): fall through to probes!
+					break
+				}
 				return RootDetectDecision{
 					Compat:               CompatM5b,
 					TableRow:             fmt.Sprintf("§2.4a-row-%d", assess.Row),
@@ -201,7 +256,7 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 		}
 	}
 
-	// Step 4: closed fixed probes P1, P2, P3 (only when Step 3 had no migration journals).
+	// Step 4: closed fixed probes P1, P2, P3.
 	probe := func(id string, def func() ProbeResult) ProbeResult {
 		if in.ProbeOverride != nil {
 			if r, ok := in.ProbeOverride(id); ok {
@@ -223,7 +278,6 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 		return evalLeafOtherContentProbe(in.LeafDir)
 	})
 
-	// Check legacy default M1/M2 direct states when P1 present.
 	if p1 == ProbePresent && in.LegacyDefaultDir != "" {
 		if in.LegacyAncestorSafe {
 			return RootDetectDecision{
@@ -242,7 +296,6 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 			Diagnostic:           "检测到旧默认状态库但祖先不安全（M2），已暂停，请经 F1 迁移向导迁移至隔离叶。",
 		}
 	}
-
 	if p1 == ProbePresent || p2 == ProbePresent || p3 == ProbePresent {
 		return RootDetectDecision{
 			Compat:               CompatM2,
@@ -261,8 +314,6 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 			Diagnostic:           "检测到可能存在旧数据（探针结果未知），未自动初始化。",
 		}
 	}
-
-	// Row e: all fixed probes strictly Absent -> M0 safe first install + permanent import entry.
 	return RootDetectDecision{
 		Compat:          CompatM0,
 		TableRow:        "e",
@@ -270,107 +321,4 @@ func ResolveStateRoot(in RootDetectInput) RootDetectDecision {
 		ShowImportEntry: true,
 		Diagnostic:      "固定探针全部确定无，进入 M0 安全首装（首页常驻「导入已有状态目录」入口）。",
 	}
-}
-
-func runStateCmd(args []string) int {
-	if err := RejectInsecurePassphraseFlags(args); err != nil {
-		fmt.Fprintf(os.Stderr, "tongtou state: %v\n", err)
-		return 1
-	}
-	if len(args) == 0 || (args[0] != "migrate" && args[0] != "status") {
-		fmt.Fprintln(os.Stderr, "usage: tongtou state <migrate|status> [--src DIR] [--leaf DIR] [--passphrase-fd N] [--abort|--reinit] --confirm")
-		return 1
-	}
-	if args[0] == "status" {
-		fs := flag.NewFlagSet("state status", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		stateDir := fs.String("state-dir", "", "explicit state directory")
-		leaf := fs.String("leaf", "", "protected state leaf directory")
-		if err := fs.Parse(args[1:]); err != nil {
-			return 1
-		}
-		targetLeaf := *leaf
-		if targetLeaf == "" {
-			targetLeaf, _ = brand.DefaultStateLeaf("")
-		}
-		dec := ResolveStateRoot(RootDetectInput{
-			ExplicitStateDir: *stateDir,
-			ExplicitDirSafe:  *stateDir != "",
-			LeafDir:          targetLeaf,
-		})
-		fmt.Fprintf(os.Stdout, "compat=%s row=%s halted=%t reinit=%t diag=%s\n",
-			dec.Compat, dec.TableRow, dec.Halted, dec.AllowReinit, dec.Diagnostic)
-		return 0
-	}
-
-	fs := flag.NewFlagSet("state migrate", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	src := fs.String("src", "", "source state directory to migrate")
-	leaf := fs.String("leaf", "", "target protected state leaf directory")
-	passFD := fs.Int("passphrase-fd", -1, "inherited file descriptor carrying passphrase")
-	doAbort := fs.Bool("abort", false, "abort incomplete migration (clean staging only)")
-	doReinit := fs.Bool("reinit", false, "re-initiate migration from §2.4a Row 2")
-	confirm := fs.Bool("confirm", false, "explicit user confirmation required before writes")
-	if err := fs.Parse(args[1:]); err != nil {
-		return 1
-	}
-	targetLeaf := *leaf
-	if targetLeaf == "" {
-		var err error
-		targetLeaf, err = brand.DefaultStateLeaf("")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "tongtou state migrate: %v\n", err)
-			return 1
-		}
-	}
-	var vrk []byte
-	if *passFD >= 0 {
-		pass, err := ReadPassphraseFromFD(*passFD)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "tongtou state migrate: %v\n", err)
-			return 1
-		}
-		if vaultHeaderExists(targetLeaf) {
-			vrk, err = UnlockVault(targetLeaf, pass, nil)
-		} else if !*doAbort {
-			vrk, err = InitVaultWithState(targetLeaf, pass, 0, nil)
-		}
-		if err != nil && !*doAbort {
-			fmt.Fprintf(os.Stderr, "tongtou state migrate: %v\n", err)
-			return 1
-		}
-		defer zeroBytes(vrk)
-	}
-	if *doAbort {
-		if err := AbortMigration(targetLeaf, vrk, *confirm); err != nil {
-			fmt.Fprintf(os.Stderr, "tongtou state migrate --abort: %v\n", err)
-			return 1
-		}
-		fmt.Fprintln(os.Stdout, "migration aborted cleanly")
-		return 0
-	}
-	if *doReinit {
-		if *src == "" {
-			fmt.Fprintln(os.Stderr, "tongtou state migrate --reinit: --src required")
-			return 1
-		}
-		id, err := ReinitMigration(targetLeaf, *src, vrk, *confirm, nil)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "tongtou state migrate --reinit: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(os.Stdout, "migration re-initiated txn_id=%s\n", id)
-		return 0
-	}
-	if !*confirm || *src == "" {
-		fmt.Fprintln(os.Stderr, "tongtou state migrate: --src and --confirm required")
-		return 1
-	}
-	id, err := RunMigrationTxn(targetLeaf, *src, vrk, "", nil)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "tongtou state migrate: %v\n", err)
-		return 1
-	}
-	fmt.Fprintf(os.Stdout, "migration committed txn_id=%s\n", id)
-	return 0
 }

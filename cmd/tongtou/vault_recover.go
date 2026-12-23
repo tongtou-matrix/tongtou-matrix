@@ -18,6 +18,10 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 )
 
+const vaultMaxBackupBytes = 64 * 1024
+
+var ErrVaultBackupMismatch = errors.New("vault backup VRK does not match existing leaf state anchor")
+
 // ExportVaultBackup exports an encrypted backup of the in-memory VRK sealed
 // under backupPassphrase.
 func ExportVaultBackup(vrk []byte, backupPassphrase string, iterations int, outPath string) error {
@@ -67,6 +71,13 @@ func ExportVaultBackup(vrk []byte, backupPassphrase string, iterations int, outP
 }
 
 func openVaultBackup(backupPath, backupPassphrase string) ([]byte, error) {
+	info, err := os.Lstat(backupPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.Size() > vaultMaxBackupBytes {
+		return nil, ErrVaultCorrupt
+	}
 	raw, err := os.ReadFile(backupPath)
 	if err != nil {
 		return nil, err
@@ -112,47 +123,88 @@ func openVaultBackup(backupPath, backupPassphrase string) ([]byte, error) {
 	return vrk, nil
 }
 
-// archiveExistingVault moves all non-archive files inside <leaf>/vault/ into
-// <leaf>/vault/archive-<timestamp>/ without deleting any prior ciphertext.
-func archiveExistingVault(leafDir string, ts time.Time) (string, error) {
-	vdir := vaultDirPath(leafDir)
-	entries, err := os.ReadDir(vdir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
+// createUniqueArchiveDir creates an exclusive archive directory under
+// <leaf>/vault/archive-<timestamp>[-n]/ so prior archives are never overwritten (F1-14).
+func createUniqueArchiveDir(vdir string, ts time.Time) (string, error) {
+	if err := os.MkdirAll(vdir, 0o700); err != nil {
 		return "", err
 	}
-	var toMove []string
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "archive-") {
-			continue
+	base := fmt.Sprintf("archive-%s", ts.UTC().Format("20060102T150405.000000000Z"))
+	for i := 0; i < 100; i++ {
+		name := base
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", base, i)
 		}
-		toMove = append(toMove, e.Name())
-	}
-	if len(toMove) == 0 {
-		return "", nil
-	}
-	archDir := filepath.Join(vdir, fmt.Sprintf("archive-%s", ts.UTC().Format("20060102T150405.000000000Z")))
-	if err := os.MkdirAll(archDir, 0o700); err != nil {
-		return "", err
-	}
-	for _, name := range toMove {
-		src := filepath.Join(vdir, name)
-		dst := filepath.Join(archDir, name)
-		if err := brand.AtomicRenameDurable(src, dst); err != nil {
+		cand := filepath.Join(vdir, name)
+		err := os.Mkdir(cand, 0o700)
+		if err == nil {
+			if sErr := brand.SyncDir(vdir); sErr != nil {
+				return "", sErr
+			}
+			return cand, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
 	}
-	if err := brand.SyncDir(vdir); err != nil {
+	return "", errors.New("exhausted unique archive directory names")
+}
+
+// archiveVaultGeneration moves prior vault header/state and (on rebuild) stale
+// encrypted state/migrate artifacts under <leaf>/vault/archive-<ts>/ without
+// deleting any prior ciphertext so a rebuilt empty Vault never mixes keys (F1-14).
+func archiveVaultGeneration(leafDir string, includeStateAndMigrate bool, ts time.Time) (string, error) {
+	vdir := vaultDirPath(leafDir)
+	var vaultItems []string
+	if entries, err := os.ReadDir(vdir); err == nil {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), "archive-") {
+				vaultItems = append(vaultItems, e.Name())
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
+	}
+	hasState := false
+	if includeStateAndMigrate {
+		if _, err := os.Lstat(leafStateDirPath(leafDir)); err == nil {
+			hasState = true
+		}
+	}
+	hasMigrate := false
+	if includeStateAndMigrate {
+		if _, err := os.Lstat(migrateDirPath(leafDir)); err == nil {
+			hasMigrate = true
+		}
+	}
+	if len(vaultItems) == 0 && !hasState && !hasMigrate {
+		return "", nil
+	}
+	archDir, err := createUniqueArchiveDir(vdir, ts)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range vaultItems {
+		if err := brand.AtomicRenameDurable(filepath.Join(vdir, name), filepath.Join(archDir, name)); err != nil {
+			return archDir, err
+		}
+	}
+	if hasState {
+		if err := brand.AtomicRenameDurable(leafStateDirPath(leafDir), filepath.Join(archDir, "prev-state")); err != nil {
+			return archDir, err
+		}
+	}
+	if hasMigrate {
+		if err := brand.AtomicRenameDurable(migrateDirPath(leafDir), filepath.Join(archDir, "prev-migrate")); err != nil {
+			return archDir, err
+		}
 	}
 	return archDir, nil
 }
 
-// RecoverVaultRebuild archives existing Vault ciphertext/header into
-// <leaf>/vault/archive-<timestamp>/ and creates a new empty Vault.
-// Zero disk writes occur unless confirm == true (Plan V3.6 §3.3 & §6.4).
+// RecoverVaultRebuild archives existing Vault header, stale encrypted state,
+// and migration logs under <leaf>/vault/archive-<timestamp>/ (zero deletion!)
+// and initializes a clean new empty Vault (Plan V3.6 §3.3, F1-04 / F1-08 / F1-14).
 func RecoverVaultRebuild(leafDir, newPassphrase string, iterations int, confirm bool, now func() time.Time) (string, []byte, error) {
 	if !confirm {
 		return "", nil, ErrVaultConfirmNeeded
@@ -160,27 +212,44 @@ func RecoverVaultRebuild(leafDir, newPassphrase string, iterations int, confirm 
 	if newPassphrase == "" {
 		return "", nil, errors.New("new passphrase required for vault rebuild")
 	}
-	if now == nil {
-		now = time.Now
+	if err := brand.EnsureProtectedLeaf(leafDir); err != nil {
+		return "", nil, err
 	}
-	archDir, err := archiveExistingVault(leafDir, now())
+	lockFile, err := brand.LockExclusiveFile(leafExclusiveLockPath(leafDir))
 	if err != nil {
 		return "", nil, err
 	}
-	vrk, err := InitVaultWithState(leafDir, newPassphrase, iterations, now)
+	defer lockFile.Close()
+	if now == nil {
+		now = time.Now
+	}
+	archDir, err := archiveVaultGeneration(leafDir, true, now())
+	if err != nil {
+		return archDir, nil, err
+	}
+	vrk, err := initVaultWithStateLocked(leafDir, newPassphrase, iterations, now)
 	if err != nil {
 		return archDir, nil, err
 	}
 	return archDir, vrk, nil
 }
 
-// RecoverVaultImportBackup verifies the backup file and passphrase FIRST in
-// memory; only after integrity succeeds (and confirm == true) does it archive
-// the old vault and install the recovered VRK under newPassphrase.
+// RecoverVaultImportBackup verifies the backup file, passphrase, and (if
+// <leaf>/state exists) anchor/library compatibility FIRST in memory; only after
+// full verification does it archive the old vault header and install the VRK (F1-14).
 func RecoverVaultImportBackup(leafDir, backupPath, backupPassphrase, newPassphrase string, iterations int, confirm bool, now func() time.Time) (string, []byte, error) {
 	if !confirm {
 		return "", nil, ErrVaultConfirmNeeded
 	}
+	if err := brand.EnsureProtectedLeaf(leafDir); err != nil {
+		return "", nil, err
+	}
+	lockFile, err := brand.LockExclusiveFile(leafExclusiveLockPath(leafDir))
+	if err != nil {
+		return "", nil, err
+	}
+	defer lockFile.Close()
+
 	if newPassphrase == "" {
 		newPassphrase = backupPassphrase
 	}
@@ -194,6 +263,13 @@ func RecoverVaultImportBackup(leafDir, backupPath, backupPassphrase, newPassphra
 	if err != nil {
 		return "", nil, err
 	}
+	// Verify backup VRK matches existing <leaf>/state anchor if state is present (F1-14).
+	if info, stErr := os.Lstat(leafStateDirPath(leafDir)); stErr == nil && info.IsDir() {
+		if _, aErr := readAndVerifyAnchor(leafDir, vrk); aErr != nil {
+			zeroBytes(vrk)
+			return "", nil, fmt.Errorf("%w: %v", ErrVaultBackupMismatch, aErr)
+		}
+	}
 	salt := make([]byte, vaultSaltBytes)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		zeroBytes(vrk)
@@ -204,10 +280,10 @@ func RecoverVaultImportBackup(leafDir, backupPath, backupPassphrase, newPassphra
 		zeroBytes(vrk)
 		return "", nil, err
 	}
-	archDir, err := archiveExistingVault(leafDir, now())
+	archDir, err := archiveVaultGeneration(leafDir, false, now())
 	if err != nil {
 		zeroBytes(vrk)
-		return "", nil, err
+		return archDir, nil, err
 	}
 	if err := writeVaultHeaderDurable(leafDir, hdr); err != nil {
 		zeroBytes(vrk)
@@ -221,13 +297,26 @@ func RecoverVaultImportBackup(leafDir, backupPath, backupPassphrase, newPassphra
 	return archDir, vrk, nil
 }
 
+const vaultUsage = `usage: tongtou vault recover [--leaf DIR] (--rebuild | --import FILE) [--passphrase-fd N] --confirm
+  --rebuild   Archive prior Vault header/ciphertext under <leaf>/vault/archive-<ts>/ and create a new empty Vault (prior ciphertext is NOT deleted and cannot be decrypted with the new key).
+  --import    Verify encrypted backup integrity and library compatibility first, then restore Vault key.
+  --confirm   Required explicit confirmation before any write; zero disk writes occur without --confirm.
+`
+
 func runVaultCmd(args []string) int {
 	if err := RejectInsecurePassphraseFlags(args); err != nil {
 		fmt.Fprintf(os.Stderr, "tongtou vault: %v\n", err)
 		return 1
 	}
-	if len(args) == 0 || args[0] != "recover" {
-		fmt.Fprintln(os.Stderr, "usage: tongtou vault recover [--leaf DIR] (--rebuild | --import FILE) --passphrase-fd N --confirm")
+	if len(args) == 0 || isHelpArg(args) || (len(args) == 2 && args[0] == "recover" && isHelpArg(args[1:])) {
+		fmt.Fprint(os.Stdout, vaultUsage)
+		if len(args) == 0 {
+			return 1
+		}
+		return 0
+	}
+	if args[0] != "recover" {
+		fmt.Fprint(os.Stderr, vaultUsage)
 		return 1
 	}
 	fs := flag.NewFlagSet("vault recover", flag.ContinueOnError)
@@ -238,6 +327,10 @@ func runVaultCmd(args []string) int {
 	passFD := fs.Int("passphrase-fd", -1, "inherited file descriptor carrying passphrase (non-argv, non-env)")
 	confirm := fs.Bool("confirm", false, "explicit user confirmation required before any write")
 	if err := fs.Parse(args[1:]); err != nil {
+		return 1
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "tongtou vault recover: unexpected positional arguments: %v\n", fs.Args())
 		return 1
 	}
 	if !*confirm {
@@ -257,13 +350,7 @@ func runVaultCmd(args []string) int {
 			return 1
 		}
 	}
-	var pass string
-	var err error
-	if *passFD >= 0 {
-		pass, err = ReadPassphraseFromFD(*passFD)
-	} else {
-		pass, err = ReadPassphraseFromReader(os.Stdin)
-	}
+	pass, err := AcquirePassphraseCLI(*passFD, "Vault passphrase: ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tongtou vault recover: %v\n", err)
 		return 1

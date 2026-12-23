@@ -13,10 +13,10 @@ import (
 func TestM0ToM5bAndM3UnifiedTable(t *testing.T) {
 	// T-M3-05 / M0: all fixed probes Absent -> M0 safe first install + import entry.
 	t.Run("M0_all_probes_absent", func(t *testing.T) {
-		leaf := filepath.Join(t.TempDir(), "fresh-leaf")
+		leaf := filepath.Join(realTempDir(t), "fresh-leaf")
 		dec := ResolveStateRoot(RootDetectInput{
 			LeafDir:            leaf,
-			LegacyDefaultDir:   filepath.Join(t.TempDir(), "nonexistent-legacy"),
+			LegacyDefaultDir:   filepath.Join(realTempDir(t), "nonexistent-legacy"),
 			LegacyAncestorSafe: true,
 		})
 		if dec.Compat != CompatM0 || dec.TableRow != "e" || !dec.AllowM0Init || !dec.ShowImportEntry || dec.Halted {
@@ -39,7 +39,7 @@ func TestM0ToM5bAndM3UnifiedTable(t *testing.T) {
 	// T-M3-04: any probe Present or Unknown -> non-M0 (confirm in interactive, Halted in non-interactive).
 	t.Run("T-M3-04_probe_present_or_unknown", func(t *testing.T) {
 		decUnknown := ResolveStateRoot(RootDetectInput{
-			LeafDir: filepath.Join(t.TempDir(), "empty-leaf"),
+			LeafDir: filepath.Join(realTempDir(t), "empty-leaf"),
 			ProbeOverride: func(id string) (ProbeResult, bool) {
 				if id == "P1" {
 					return ProbeUnknown, true
@@ -52,7 +52,7 @@ func TestM0ToM5bAndM3UnifiedTable(t *testing.T) {
 			t.Fatalf("unknown probe in non-interactive must Halt and not M0, got %+v", decUnknown)
 		}
 		decInter := ResolveStateRoot(RootDetectInput{
-			LeafDir: filepath.Join(t.TempDir(), "empty-leaf"),
+			LeafDir: filepath.Join(realTempDir(t), "empty-leaf"),
 			ProbeOverride: func(id string) (ProbeResult, bool) {
 				if id == "P2" {
 					return ProbePresent, true
@@ -68,7 +68,7 @@ func TestM0ToM5bAndM3UnifiedTable(t *testing.T) {
 
 	// M1 (safe legacy) & M2 (unsafe legacy) & M5a (multi-root).
 	t.Run("M1_M2_M5a", func(t *testing.T) {
-		leg := filepath.Join(t.TempDir(), "legacy")
+		leg := filepath.Join(realTempDir(t), "legacy")
 		_ = os.MkdirAll(leg, 0o700)
 		m1 := ResolveStateRoot(RootDetectInput{LegacyDefaultDir: leg, LegacyAncestorSafe: true, Interactive: true})
 		if m1.Compat != CompatM1 {

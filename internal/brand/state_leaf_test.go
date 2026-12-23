@@ -8,8 +8,17 @@ import (
 	"testing"
 )
 
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if eval, err := filepath.EvalSymlinks(d); err == nil {
+		return eval
+	}
+	return d
+}
+
 func TestStateLeafProtectedAndDurable(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	leaf := filepath.Join(tmp, "leaf-root")
 	if err := EnsureProtectedLeaf(leaf); err != nil {
 		t.Fatalf("EnsureProtectedLeaf: %v", err)
@@ -47,8 +56,12 @@ func TestStateLeafProtectedAndDurable(t *testing.T) {
 }
 
 func TestStateLeafExclusiveLockContention(t *testing.T) {
-	tmp := t.TempDir()
-	lockPath := filepath.Join(tmp, "migrate.lock")
+	tmp := realTempDir(t)
+	leaf := filepath.Join(tmp, "leaf")
+	if err := EnsureProtectedLeaf(leaf); err != nil {
+		t.Fatalf("EnsureProtectedLeaf: %v", err)
+	}
+	lockPath := filepath.Join(leaf, "migrate.lock")
 	first, err := LockExclusiveFile(lockPath)
 	if err != nil {
 		t.Fatalf("first lock: %v", err)
@@ -62,7 +75,7 @@ func TestStateLeafExclusiveLockContention(t *testing.T) {
 }
 
 func TestDurabilityHooksFaultInjection(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	p := filepath.Join(tmp, "x.txt")
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

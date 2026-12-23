@@ -21,25 +21,26 @@ import (
 )
 
 const (
-	vaultSchemaVersion          = 1
-	vaultSaltBytes              = 16
-	vaultKeyBytes               = 32
-	vaultGCMNonceBytes          = 12
-	vaultDefaultPBKDF2Iter      = 600000 // provisional baseline per EG-11
-	vaultMinPBKDF2Iter          = 100000
-	vaultHeaderFilename         = "header.json"
-	vaultUnlockStateFilename    = "unlock.state"
-	vaultDEKInfo                = "tongtou/vault-dek/v1"
-	vaultHeaderMACInfo          = "tongtou/vault-header-mac/v1"
-	vaultMigrateTxnMACInfo      = "tongtou/migrate-txn/v1"
-	vaultSplitAnchorMACInfo     = "tongtou/split-anchor/v1"
-	vaultBackupSchemaVersion    = 1
-	vaultBackupKeyInfo          = "tongtou/vault-backup/v1"
-	vaultMaxHeaderBytes         = 16 * 1024
+	vaultSchemaVersion       = 1
+	vaultSaltBytes           = 16
+	vaultKeyBytes            = 32
+	vaultGCMNonceBytes       = 12
+	vaultDefaultPBKDF2Iter   = 600000 // provisional baseline per EG-11
+	vaultMinPBKDF2Iter       = 100000
+	vaultHeaderFilename      = "header.json"
+	vaultUnlockStateFilename = "unlock.state"
+	vaultDEKInfo             = "tongtou/vault-dek/v1"
+	vaultHeaderMACInfo       = "tongtou/vault-header-mac/v1"
+	vaultMigrateTxnMACInfo   = "tongtou/migrate-txn/v1"
+	vaultSplitAnchorMACInfo  = "tongtou/split-anchor/v1"
+	vaultBackupSchemaVersion = 1
+	vaultBackupKeyInfo       = "tongtou/vault-backup/v1"
+	vaultMaxHeaderBytes      = 16 * 1024
 )
 
 var (
 	ErrVaultNotInitialized = errors.New("vault not initialized")
+	ErrVaultAlreadyExists  = errors.New("vault header already exists; refusing to overwrite")
 	ErrVaultCorrupt        = errors.New("vault header missing or corrupted")
 	ErrVaultAuthFailed     = errors.New("vault passphrase verification failed")
 	ErrVaultHalted         = errors.New("vault halted: unlock refused")
@@ -80,13 +81,28 @@ func vaultDirPath(leafDir string) string {
 	return filepath.Join(leafDir, "vault")
 }
 
+func leafExclusiveLockPath(leafDir string) string {
+	return filepath.Join(leafDir, "leaf.lock")
+}
+
 func vaultHeaderPath(leafDir string) string {
 	return filepath.Join(vaultDirPath(leafDir), vaultHeaderFilename)
 }
 
+func vaultHeaderState(leafDir string) (exists bool, err error) {
+	_, err = os.Lstat(vaultHeaderPath(leafDir))
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
 func vaultHeaderExists(leafDir string) bool {
-	_, err := os.Lstat(vaultHeaderPath(leafDir))
-	return err == nil
+	ok, err := vaultHeaderState(leafDir)
+	return ok && err == nil
 }
 
 func deriveVaultKEK(passphrase string, salt []byte, iterations int) ([]byte, error) {
@@ -141,6 +157,7 @@ func DeriveSplitAnchorKey(vrk, txnID []byte) ([]byte, error) {
 
 // InitVault initializes a new passphrase-protected Vault under <leaf>/vault/
 // using Go stdlib PBKDF2 + HKDF + AES-256-GCM (zero CGO, zero new modules).
+// Strictly refuses to overwrite an existing Vault header (B3 / F1-03).
 func InitVault(leafDir, passphrase string, iterations int) ([]byte, error) {
 	if iterations == 0 {
 		iterations = vaultDefaultPBKDF2Iter
@@ -148,8 +165,18 @@ func InitVault(leafDir, passphrase string, iterations int) ([]byte, error) {
 	if err := brand.EnsureProtectedLeaf(leafDir); err != nil {
 		return nil, err
 	}
+	exists, stErr := vaultHeaderState(leafDir)
+	if stErr != nil {
+		return nil, stErr
+	}
+	if exists {
+		return nil, ErrVaultAlreadyExists
+	}
 	vdir := vaultDirPath(leafDir)
 	if err := os.MkdirAll(vdir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := brand.SyncDir(leafDir); err != nil {
 		return nil, err
 	}
 	salt := make([]byte, vaultSaltBytes)

@@ -12,9 +12,18 @@ import (
 
 const testVaultIter = vaultMinPBKDF2Iter // 100000: fast in unit tests while honoring min floor
 
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if eval, err := filepath.EvalSymlinks(d); err == nil {
+		return eval
+	}
+	return d
+}
+
 // T-V-01: Passphrase PBKDF2 baseline unlock & seal/open round-trip.
 func TestTV01_VaultPassphraseBaselineUnlock(t *testing.T) {
-	leaf := filepath.Join(t.TempDir(), "leaf")
+	leaf := filepath.Join(realTempDir(t), "leaf")
 	now := func() time.Time { return time.Unix(1700000000, 0) }
 	vrk1, err := InitVaultWithState(leaf, "correct-horse-battery", testVaultIter, now)
 	if err != nil {
@@ -45,7 +54,7 @@ func TestTV01_VaultPassphraseBaselineUnlock(t *testing.T) {
 // T-V-02 & T-V-03: Consecutive failures persist exponential backoff across
 // restarts; deleting or corrupting unlock.state never silently resets to 0.
 func TestTV02_03_VaultPersistentBackoffAndMissingStateFailClosed(t *testing.T) {
-	leaf := filepath.Join(t.TempDir(), "leaf")
+	leaf := filepath.Join(realTempDir(t), "leaf")
 	cur := time.Unix(1700001000, 0)
 	now := func() time.Time { return cur }
 
@@ -83,7 +92,7 @@ func TestTV02_03_VaultPersistentBackoffAndMissingStateFailClosed(t *testing.T) {
 
 // T-V-04: Clock rollback never shortens remaining backoff wait.
 func TestTV04_VaultClockRollbackPreservesBackoff(t *testing.T) {
-	leaf := filepath.Join(t.TempDir(), "leaf")
+	leaf := filepath.Join(realTempDir(t), "leaf")
 	cur := time.Unix(1700002000, 0)
 	now := func() time.Time { return cur }
 
@@ -96,16 +105,26 @@ func TestTV04_VaultClockRollbackPreservesBackoff(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		_, _ = UnlockVault(leaf, "wrong", now)
 	}
-	// Roll clock backward by 1 hour -> must still refuse unlock!
+	// Roll clock backward by 1 hour -> 1st, 2nd, and 3rd calls must ALL stay blocked (B4 / F1-12)!
 	cur = cur.Add(-1 * time.Hour)
+	for attempt := 1; attempt <= 3; attempt++ {
+		if _, err := UnlockVault(leaf, "pass-ok", now); !errors.Is(err, ErrVaultBackoffActive) {
+			t.Fatalf("attempt %d after clock rollback must not bypass backoff, got %v", attempt, err)
+		}
+		cur = cur.Add(1 * time.Second)
+	}
+	// Incomplete JSON "{}" must also fail closed at threshold backoff (F1-12).
+	if err := os.WriteFile(vaultUnlockStatePath(leaf), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := UnlockVault(leaf, "pass-ok", now); !errors.Is(err, ErrVaultBackoffActive) {
-		t.Fatalf("clock rollback must not bypass backoff, got %v", err)
+		t.Fatalf("incomplete unlock.state '{}' must trigger backoff, got %v", err)
 	}
 }
 
 // T-V-05: Corrupted Vault header -> Halted; normal unlock never creates a new Vault.
 func TestTV05_VaultCorruptHeaderHaltsWithoutRecreating(t *testing.T) {
-	leaf := filepath.Join(t.TempDir(), "leaf")
+	leaf := filepath.Join(realTempDir(t), "leaf")
 	now := func() time.Time { return time.Unix(1700003000, 0) }
 	vrk, err := InitVaultWithState(leaf, "pass-ok", testVaultIter, now)
 	if err != nil {
@@ -129,7 +148,7 @@ func TestTV05_VaultCorruptHeaderHaltsWithoutRecreating(t *testing.T) {
 // T-V-06 & T-V-09: vault recover zero-write before confirm; rebuild archives
 // old ciphertext without deleting; backup import verifies before write; non-argv/non-env.
 func TestTV06_09_VaultRecoverAndNonArgvNonEnv(t *testing.T) {
-	leaf := filepath.Join(t.TempDir(), "leaf")
+	leaf := filepath.Join(realTempDir(t), "leaf")
 	now := func() time.Time { return time.Unix(1700004000, 0) }
 	origVRK, err := InitVaultWithState(leaf, "orig-pass", testVaultIter, now)
 	if err != nil {
@@ -137,7 +156,7 @@ func TestTV06_09_VaultRecoverAndNonArgvNonEnv(t *testing.T) {
 	}
 	defer zeroBytes(origVRK)
 
-	bkPath := filepath.Join(t.TempDir(), "vault-backup.json")
+	bkPath := filepath.Join(realTempDir(t), "vault-backup.json")
 	if err := ExportVaultBackup(origVRK, "backup-pass", testVaultIter, bkPath); err != nil {
 		t.Fatalf("ExportVaultBackup: %v", err)
 	}

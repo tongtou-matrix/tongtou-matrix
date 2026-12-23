@@ -18,15 +18,38 @@ type localState struct {
 
 var errCipher = errors.New("encrypted history unavailable; check private key permissions and existing data")
 
+// gateDefaultStartupState enforces Plan V3.6 §2.3/§2.4a/§2.5 read-only startup
+// gating before any default-root directory creation or business I/O (F1-01 / B1).
+// When explicit --state-dir is provided (dir != ""), row a (M3) applies directly.
+func gateDefaultStartupState() (string, error) {
+	leaf, lErr := brand.DefaultStateLeaf("")
+	if lErr == nil && leaf != "" {
+		// If new-side <leaf>/state exists or <leaf>/migrate/ has journals, NEVER
+		// silently fall back to legacy ~/.tongtou (F1-01 / B1 / Codex R6-R7).
+		if info, stErr := os.Lstat(leafStateDirPath(leaf)); stErr == nil && info.IsDir() {
+			return "", errors.New("state migrated to protected leaf; unlock Vault or pass explicit --state-dir (Halted)")
+		}
+		if active, archs, jErr := listMigrateJournals(leaf); jErr != nil || len(active) > 0 || len(archs) > 0 {
+			return "", errors.New("incomplete or archived migration detected in protected leaf; run tongtou state status / migrate before startup (Halted)")
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", errState
+	}
+	dir, err := brand.ResolveConfigDir(brand.DefaultConfig(), home)
+	if err != nil {
+		return "", errState
+	}
+	return dir, nil
+}
+
 func resolveStateDir(dir string) (string, error) {
 	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || !filepath.IsAbs(home) {
-			return "", errState
-		}
-		dir, err = brand.ResolveConfigDir(brand.DefaultConfig(), home)
+		var err error
+		dir, err = gateDefaultStartupState()
 		if err != nil {
-			return "", errState
+			return "", err
 		}
 	}
 	root, err := packAbsolute(dir)

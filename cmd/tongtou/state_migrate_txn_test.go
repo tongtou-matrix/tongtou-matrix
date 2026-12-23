@@ -12,7 +12,7 @@ import (
 
 func setupMigrationFixture(t *testing.T) (leafDir, srcDir string, vrk []byte) {
 	t.Helper()
-	root := t.TempDir()
+	root := realTempDir(t)
 	leafDir = filepath.Join(root, "leaf")
 	srcDir = filepath.Join(root, "old-state")
 	if err := os.MkdirAll(filepath.Join(srcDir, "transcript"), 0o700); err != nil {
@@ -99,15 +99,23 @@ func TestTMT01_06_KillPointsAndSingleCommitPoint(t *testing.T) {
 func TestTMT07_TV07_VaultSealFailBranches(t *testing.T) {
 	t.Run("T-MT-07a_verifiable_rollback", func(t *testing.T) {
 		leaf, src, vrk := setupMigrationFixture(t)
-		_, err := RunMigrationTxn(leaf, src, vrk, "", &MigrateHooks{
+		txnID, err := RunMigrationTxn(leaf, src, vrk, "", &MigrateHooks{
 			FailVaultSeal: func() error { return errors.New("seal fail") },
 		})
 		if !errors.Is(err, ErrMigrationVaultSeal) {
 			t.Fatalf("expected ErrMigrationVaultSeal, got %v", err)
 		}
+		// Finished rolled_back journal is archived read-only so retry never creates 2 active logs (B5 / F1-05).
+		if _, err := os.Stat(rolledBackArchivePath(leaf, txnID)); err != nil {
+			t.Fatalf("expected rolled_back archive, err=%v", err)
+		}
 		assess := ClassifyMigrationRecovery(leaf, vrk)
-		if assess.Row != RecoveryRow1Rollback || !journalHasStep(assess.ActiveRecords, StepRolledBack) {
-			t.Fatalf("expected rolled_back Row 1, got row=%d", assess.Row)
+		if assess.Row != RecoveryRow1Rollback || assess.ActiveJournalPath != "" {
+			t.Fatalf("expected clean Row 1 after rollback archive, got %+v", assess)
+		}
+		// Immediate retry succeeds without hitting Row 5!
+		if _, err := RunMigrationTxn(leaf, src, vrk, "", nil); err != nil {
+			t.Fatalf("retry after verifiable rollback failed: %v", err)
 		}
 	})
 
@@ -213,12 +221,19 @@ func TestTMT09_10_11_IdempotentCleanupAndSplitBrainAnchor(t *testing.T) {
 	if st := CheckSplitBrainAndVersionBack(leaf, vrk, 1, 1, false); st.PrimaryState != "clean" {
 		t.Fatalf("tampering tombstone must not halt, got %+v", st)
 	}
-	// T-MT-11: Modifying old source under unsafe ancestor -> Halted.
+	// T-MT-11: Modifying old source under unsafe ancestor -> Halted with exact Chinese diagnostic (B6).
 	if err := os.WriteFile(filepath.Join(src, "transcript", "s1.json"), []byte(`{"mutated":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st := CheckSplitBrainAndVersionBack(leaf, vrk, 1, 1, false); st.PrimaryState != "Halted" {
-		t.Fatalf("modifying old source must Halt, got %+v", st)
+	if st := CheckSplitBrainAndVersionBack(leaf, vrk, 1, 1, false); st.PrimaryState != "Halted" || st.Reason != splitBrainChineseDiag {
+		t.Fatalf("modifying old source must Halt with exact Chinese diag, got %+v", st)
+	}
+	// Real user data in <leaf>/state MUST be sealed ciphertext, NOT plaintext copy (F1-07 / B11)!
+	if _, err := os.Stat(filepath.Join(leafStateDirPath(leaf), "transcript", "s1.json")); !os.IsNotExist(err) {
+		t.Fatal("plaintext s1.json must not remain in committed <leaf>/state")
+	}
+	if _, err := os.Stat(filepath.Join(leafStateDirPath(leaf), "transcript", "s1.json"+sealedFileSuffix)); err != nil {
+		t.Fatalf("expected sealed ciphertext s1.json.sealed in <leaf>/state, err=%v", err)
 	}
 }
 

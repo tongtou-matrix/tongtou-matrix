@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 )
 
 const (
@@ -31,6 +34,12 @@ type VaultUnlockState struct {
 	LastObservedUnix int64 `json:"last_observed_unix"`
 }
 
+type rawVaultUnlockState struct {
+	FailedCount      *int   `json:"failed_count"`
+	NextAllowedUnix  *int64 `json:"next_allowed_unix"`
+	LastObservedUnix *int64 `json:"last_observed_unix"`
+}
+
 func vaultUnlockStatePath(leafDir string) string {
 	return filepath.Join(vaultDirPath(leafDir), vaultUnlockStateFilename)
 }
@@ -50,7 +59,9 @@ func computeVaultBackoffSeconds(failedCount int) int64 {
 	return delay
 }
 
-func loadUnlockState(leafDir string, nowUnix int64) (VaultUnlockState, bool, error) {
+// loadUnlockState strictly validates all required fields so incomplete JSON
+// such as "{}" can never spoof FailedCount=0 (F1-12).
+func loadUnlockState(leafDir string) (VaultUnlockState, bool, error) {
 	p := vaultUnlockStatePath(leafDir)
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -59,11 +70,23 @@ func loadUnlockState(leafDir string, nowUnix int64) (VaultUnlockState, bool, err
 		}
 		return VaultUnlockState{}, true, err
 	}
-	var st VaultUnlockState
-	if err := json.Unmarshal(raw, &st); err != nil || st.FailedCount < 0 {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var r rawVaultUnlockState
+	if err := dec.Decode(&r); err != nil {
 		return VaultUnlockState{}, true, ErrVaultCorrupt
 	}
-	return st, true, nil
+	if r.FailedCount == nil || r.NextAllowedUnix == nil || r.LastObservedUnix == nil {
+		return VaultUnlockState{}, true, ErrVaultCorrupt
+	}
+	if *r.FailedCount < 0 || *r.LastObservedUnix <= 0 || *r.NextAllowedUnix < 0 {
+		return VaultUnlockState{}, true, ErrVaultCorrupt
+	}
+	return VaultUnlockState{
+		FailedCount:      *r.FailedCount,
+		NextAllowedUnix:  *r.NextAllowedUnix,
+		LastObservedUnix: *r.LastObservedUnix,
+	}, true, nil
 }
 
 func saveUnlockStateDurable(leafDir string, st VaultUnlockState) error {
@@ -75,17 +98,22 @@ func saveUnlockStateDurable(leafDir string, st VaultUnlockState) error {
 	return writeFileAtomicDurable(vaultUnlockStatePath(leafDir), raw, 0o600)
 }
 
-// UnlockVault verifies the passphrase against <leaf>/vault/header.json while
-// enforcing persistent cross-restart exponential backoff and clock-rollback
-// protection (Plan V3.6 §3.3).
-//
-// Invariant:
-//   - If header.json exists but unlock.state is missing or corrupted, fail closed
-//     starting at failure #5 backoff (never silently reset to 0).
-//   - Every failed attempt persists unlock.state durably BEFORE returning.
-//   - System clock rollback never shortens remaining backoff wait.
-//   - Normal unlock NEVER creates a new Vault or downgrades to plaintext.
+// UnlockVault verifies the passphrase under the cross-process leaf exclusive
+// lock while enforcing persistent exponential backoff and monotonic
+// clock-rollback defense (Plan V3.6 §3.3, B4 / F1-04 / F1-12).
 func UnlockVault(leafDir, passphrase string, now func() time.Time) ([]byte, error) {
+	if err := brand.VerifyProtectedLeafReadOnly(leafDir); err != nil {
+		return nil, fmt.Errorf("%w: leaf verification failed: %v", ErrVaultHalted, err)
+	}
+	lockFile, err := brand.LockExclusiveFile(leafExclusiveLockPath(leafDir))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrVaultHalted, err)
+	}
+	defer lockFile.Close()
+	return unlockVaultLocked(leafDir, passphrase, now)
+}
+
+func unlockVaultLocked(leafDir, passphrase string, now func() time.Time) ([]byte, error) {
 	if now == nil {
 		now = time.Now
 	}
@@ -96,9 +124,12 @@ func UnlockVault(leafDir, passphrase string, now func() time.Time) ([]byte, erro
 		return nil, fmt.Errorf("%w: %v", ErrVaultHalted, err)
 	}
 
-	st, exists, stErr := loadUnlockState(leafDir, nowUnix)
+	st, exists, stErr := loadUnlockState(leafDir)
 	if !exists || stErr != nil {
-		// Fail closed: missing or tampered unlock.state while header exists
+		if stErr != nil && !errors.Is(stErr, ErrVaultCorrupt) {
+			return nil, fmt.Errorf("%w: unlock state unreadable: %v", ErrVaultHalted, stErr)
+		}
+		// Fail closed: missing or corrupted unlock.state while header exists
 		// starts at threshold backoff rather than resetting to zero (T-V-03).
 		delay := computeVaultBackoffSeconds(vaultBackoffThreshold)
 		st = VaultUnlockState{
@@ -112,21 +143,30 @@ func UnlockVault(leafDir, passphrase string, now func() time.Time) ([]byte, erro
 		return nil, fmt.Errorf("%w: unlock state missing or corrupted; backoff %ds applied", ErrVaultBackoffActive, delay)
 	}
 
-	// Clock rollback guard (T-V-04): if wall clock moved backward below
-	// last_observed_unix, never shorten wait; preserve remaining duration.
-	effectiveNow := nowUnix
+	// Clock rollback guard (B4 / F1-12 / T-V-04):
+	// If wall clock rolled backward below LastObservedUnix:
+	//   - Preserve full remaining wait by shifting NextAllowedUnix AND updating
+	//     LastObservedUnix to nowUnix on the same time base, propagating persist errors.
+	//   - Subsequent calls at nowUnix or nowUnix+1s see NextAllowedUnix > nowUnix
+	//     and NEVER shorten or bypass the backoff window!
 	if nowUnix < st.LastObservedUnix {
 		if st.NextAllowedUnix > st.LastObservedUnix {
 			remaining := st.NextAllowedUnix - st.LastObservedUnix
+			st.LastObservedUnix = nowUnix
 			st.NextAllowedUnix = nowUnix + remaining
-			_ = saveUnlockStateDurable(leafDir, st)
+			if wErr := saveUnlockStateDurable(leafDir, st); wErr != nil {
+				return nil, fmt.Errorf("%w: persist clock-rollback backoff: %v", ErrVaultHalted, wErr)
+			}
 			return nil, fmt.Errorf("%w: clock rollback detected; wait %ds", ErrVaultBackoffActive, remaining)
 		}
-		effectiveNow = st.LastObservedUnix
+		// Even when not actively in backoff, do not let clock rollback advance past active wait.
+		if st.NextAllowedUnix > nowUnix {
+			return nil, fmt.Errorf("%w: retry after %ds", ErrVaultBackoffActive, st.NextAllowedUnix-nowUnix)
+		}
 	}
 
-	if st.NextAllowedUnix > effectiveNow {
-		return nil, fmt.Errorf("%w: retry after %ds", ErrVaultBackoffActive, st.NextAllowedUnix-effectiveNow)
+	if st.NextAllowedUnix > nowUnix {
+		return nil, fmt.Errorf("%w: retry after %ds", ErrVaultBackoffActive, st.NextAllowedUnix-nowUnix)
 	}
 
 	vrk, unwrapErr := unwrapVaultWithPassphrase(hdr, passphrase)
@@ -162,9 +202,35 @@ func UnlockVault(leafDir, passphrase string, now func() time.Time) ([]byte, erro
 	return vrk, nil
 }
 
-// InitVaultWithState initializes a new Vault and writes the initial clean
-// unlock.state durably so first normal unlock sees a valid state file.
+// UnlockVaultReadOnly verifies the passphrase purely in memory without writing
+// unlock.state (used by constrained recovery paths such as --abort so C-03
+// write set is never violated, F1-03).
+func UnlockVaultReadOnly(leafDir, passphrase string) ([]byte, error) {
+	if err := brand.VerifyProtectedLeafReadOnly(leafDir); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrVaultHalted, err)
+	}
+	hdr, err := readVaultHeader(leafDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrVaultHalted, err)
+	}
+	return unwrapVaultWithPassphrase(hdr, passphrase)
+}
+
+// InitVaultWithState initializes a new Vault under the cross-process leaf
+// exclusive lock and writes initial clean unlock.state durably (F1-03 / F1-04).
 func InitVaultWithState(leafDir, passphrase string, iterations int, now func() time.Time) ([]byte, error) {
+	if err := brand.EnsureProtectedLeaf(leafDir); err != nil {
+		return nil, err
+	}
+	lockFile, err := brand.LockExclusiveFile(leafExclusiveLockPath(leafDir))
+	if err != nil {
+		return nil, err
+	}
+	defer lockFile.Close()
+	return initVaultWithStateLocked(leafDir, passphrase, iterations, now)
+}
+
+func initVaultWithStateLocked(leafDir, passphrase string, iterations int, now func() time.Time) ([]byte, error) {
 	if now == nil {
 		now = time.Now
 	}
@@ -199,7 +265,7 @@ func ReadPassphraseFromFD(fd int) (string, error) {
 }
 
 // ReadPassphraseFromReader reads a bounded single-line passphrase from an
-// interactive TTY, desktop mTLS/stdin pipe, or inherited FD.
+// explicit stream (inherited FD or desktop mTLS/stdin channel).
 func ReadPassphraseFromReader(r io.Reader) (string, error) {
 	if r == nil {
 		return "", errors.New("nil passphrase reader")
@@ -218,6 +284,18 @@ func ReadPassphraseFromReader(r io.Reader) (string, error) {
 		return "", errors.New("empty passphrase")
 	}
 	return pass, nil
+}
+
+// AcquirePassphraseCLI enforces §3.3: uses --passphrase-fd N when supplied, or
+// real no-echo TTY otherwise; rejects echoed non-TTY stdin (B9 / F1-13).
+func AcquirePassphraseCLI(passFD int, prompt string) (string, error) {
+	if passFD >= 0 {
+		return ReadPassphraseFromFD(passFD)
+	}
+	if !isTerminalFD(int(os.Stdin.Fd())) {
+		return "", errors.New("passphrase requires --passphrase-fd N in non-interactive mode (echoed stdin refused)")
+	}
+	return ReadPassphraseFromTTY(prompt)
 }
 
 // RejectInsecurePassphraseFlags enforces §3.3: passphrases MUST NEVER be passed

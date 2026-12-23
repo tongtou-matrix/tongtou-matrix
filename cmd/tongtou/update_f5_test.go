@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -171,39 +172,63 @@ func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.
 		t.Fatalf("default HW replay must fail ERR_UPDATE_DOWNGRADE, got code=%d diag=%q", code, diag)
 	}
 
-	// B1/F5-01: Obstructed HW save after swap MUST fail closed with ERR_UPDATE_HW_SAVE and keep original bytes!
+	// B1/F5-01: Injected post-swap SaveUpdateHighWater failure (after .pending + swap succeeded!)
+	// MUST automatically roll back target2 to origBin AND clear .pending!
 	dir2 := t.TempDir()
 	target2 := filepath.Join(dir2, "tongtou")
 	_ = os.WriteFile(target2, origBin, 0o755)
-	roHWParent := filepath.Join(dir2, "ro-hw")
-	_ = os.Mkdir(roHWParent, 0o500)
-	t.Cleanup(func() { _ = os.Chmod(roHWParent, 0o700) })
-	badHWFile := filepath.Join(roHWParent, "hw.json")
-	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", target2, "--hw-file", badHWFile); code == 0 || !strings.Contains(diag, "ERR_UPDATE_HW_SAVE") {
-		t.Fatalf("failed HW save must return ERR_UPDATE_HW_SAVE, got code=%d diag=%q", code, diag)
+	origSave := saveUpdateHighWaterFn
+	saveUpdateHighWaterFn = func(string, seal.UpdateHighWaterState) error {
+		return errors.New("injected post-swap hw save error")
+	}
+	code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", target2)
+	saveUpdateHighWaterFn = origSave
+	if code == 0 || !strings.Contains(diag, "ERR_UPDATE_HW_SAVE") {
+		t.Fatalf("post-swap HW save fault must fail ERR_UPDATE_HW_SAVE, got code=%d diag=%q", code, diag)
 	}
 	if afterFail, _ := os.ReadFile(target2); string(afterFail) != string(origBin) {
-		t.Fatalf("B1 failed: failed HW save left new binary instead of original! got %q", afterFail)
+		t.Fatalf("B1 failed: post-swap HW save fault did not restore origBin! got %q", afterFail)
 	}
 
-	// F5-01 crash reconciliation: simulate SIGKILL right after swap (new binary on disk + .pending journal, old hw.json=1)!
+	// F5-01 crash reconciliation: wrong TargetPath AND unreadable target MUST retain .pending and stop!
 	dirCrash := t.TempDir()
 	targetCrash := filepath.Join(dirCrash, "tongtou")
 	_ = os.WriteFile(targetCrash, fakeBin, 0o755)
 	hwCrash := filepath.Join(dirCrash, ".tongtou-update-hw.json")
 	_ = seal.SaveUpdateHighWater(hwCrash, seal.UpdateHighWaterState{PersistedMonotonicSeq: 1, EmbeddedBuildMonotonicSeq: 1})
-	if err := writePendingUpdateCommit(hwCrash, pendingUpdateCommit{
-		TargetPath: targetCrash, ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
-	}); err != nil {
-		t.Fatal(err)
+	// 1) Wrong TargetPath -> fails ERR_UPDATE_PENDING_TARGET_MISMATCH and retains .pending!
+	_ = writePendingUpdateCommit(hwCrash, pendingUpdateCommit{
+		TargetPath: filepath.Join(dirCrash, "other-bin"), ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
+	})
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetCrash); code == 0 || !strings.Contains(diag, "ERR_UPDATE_PENDING_TARGET_MISMATCH") {
+		t.Fatalf("wrong pending target must fail closed, got code=%d diag=%q", code, diag)
 	}
-	// Next run reconciles .pending -> advances hwCrash to 10 AND blocks replaying seq=10 with ERR_UPDATE_DOWNGRADE!
+	if _, serr := os.Stat(pendingJournalPath(hwCrash)); serr != nil {
+		t.Fatal("wrong target mismatch must retain .pending journal")
+	}
+	// 2) Unreadable target -> fails ERR_UPDATE_PENDING_UNREADABLE and retains .pending!
+	_ = writePendingUpdateCommit(hwCrash, pendingUpdateCommit{
+		TargetPath: targetCrash, PriorBinSHA256: sha256HexBytes(origBin), ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
+	})
+	_ = os.Chmod(targetCrash, 0o000)
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetCrash); code == 0 || !strings.Contains(diag, "ERR_UPDATE_PENDING_UNREADABLE") {
+		_ = os.Chmod(targetCrash, 0o755)
+		t.Fatalf("unreadable pending target must fail closed, got code=%d diag=%q", code, diag)
+	}
+	_ = os.Chmod(targetCrash, 0o755)
+	if _, serr := os.Stat(pendingJournalPath(hwCrash)); serr != nil {
+		t.Fatal("unreadable target must retain .pending journal")
+	}
+	// 3) Readable target matching ExpectedBinSHA256 -> reconciles hwCrash to 10, removes .pending, and blocks seq=10 replay!
 	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetCrash); code == 0 || !strings.Contains(diag, "ERR_UPDATE_DOWNGRADE") {
 		t.Fatalf("crash reconciliation must advance floor to 10 and block replay, got code=%d diag=%q", code, diag)
 	}
 	reconciledHW, rerr := seal.LoadUpdateHighWater(hwCrash, 1)
 	if rerr != nil || reconciledHW.PersistedMonotonicSeq != 10 {
 		t.Fatalf("crash reconciliation did not persist seq=10, got %+v err=%v", reconciledHW, rerr)
+	}
+	if _, serr := os.Stat(pendingJournalPath(hwCrash)); !os.IsNotExist(serr) {
+		t.Fatal("reconciled .pending journal should be cleaned after HW save succeeds")
 	}
 
 	// F5-07: Read-only 0500 install directory on deb channel MUST complete announcement AND disclose unwritable HW state!

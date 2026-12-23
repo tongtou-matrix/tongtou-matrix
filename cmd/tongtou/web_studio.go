@@ -32,6 +32,7 @@ type studioState struct {
 	vault            keyVaultBackend
 	threads          []*studioThread
 	pendingSessions  map[string]string
+	directSessions   map[string]bool // thread|session last bound as direct chat
 	sessionEpoch     map[string]uint64
 	streamSem        chan struct{}
 	seatCancels      map[string]context.CancelFunc

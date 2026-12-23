@@ -2,17 +2,37 @@ package main
 
 import "strings"
 
-// directChatRequest is one pane talking to the user. Multi-seat review is
-// never direct chat. A lead seat that still carries peer seats is an active
-// Lead Peer collaboration and keeps the mesh prompt.
-func directChatRequest(in streamRequest) bool {
+// singleSeatDirectChat is one pane talking to the user. Multi-seat review is
+// never direct chat. A lead seat is direct chat unless this turn's filtered
+// bridge can start collaboration. A non-CLI lead keeps its native peer tool
+// on a read-only turn. A CLI lead can dispatch only with the write lock and
+// workspace permission.
+func singleSeatDirectChat(in streamRequest, b *peerBridgeSession, route, perm string) bool {
 	if len(in.Seats) != 1 {
 		return false
 	}
-	if in.Seats[0].Role == "lead" && len(in.PeerSeats) > 0 {
-		return false
+	if in.Seats[0].Role != "lead" {
+		return true
 	}
-	return true
+	if b == nil || b.callerRole != "lead" || len(b.peerSeats) == 0 {
+		return true
+	}
+	if strings.HasPrefix(route, "cli:") {
+		return !(b.callerOwnsWriteLock && perm == "workspace")
+	}
+	return false
+}
+
+// bridgeEffectivePermission applies the CLI downgrade augmentLeadSpec applies
+// once a bridge exists, so the system text matches this turn's permission.
+func bridgeEffectivePermission(b *peerBridgeSession, route, role, perm string) string {
+	if b == nil || role != b.callerRole || !strings.HasPrefix(route, "cli:") {
+		return perm
+	}
+	if !b.callerOwnsWriteLock || perm != "workspace" {
+		return "read_only"
+	}
+	return perm
 }
 
 func directChatSystemPrompt(route, perm, locale string) string {
@@ -21,10 +41,9 @@ func directChatSystemPrompt(route, perm, locale string) string {
 		return base
 	}
 	if locale == "zh-CN" {
-		return base + "\n本席无本机写文件工具。本轮仅提供评审发现、方案分析或代码参考，不得声称已修改本地文件。"
+		return base + "\n本席无本机写文件工具。不得修改本地文件，也不得声称已落盘。"
 	}
-	return base + "\nThis seat has no local file-write tools. For this turn, provide only review findings, " +
-		"plan analysis or code examples. Never claim to have changed local files."
+	return base + "\nThis seat has no local file-write tools. Do not modify local files or claim to have changed them."
 }
 
 func directChatSystemBase(locale, perm string) string {
@@ -46,26 +65,35 @@ func directChatSystemBase(locale, perm string) string {
 		"Do not reply with a workspace-status handshake such as \"工作区已可读写，等待具体任务\". " + write
 }
 
-func stripDirectChatWait(line string) string {
-	return strings.TrimSpace(strings.ReplaceAll(line, "Wait synchronously for write access to return.", ""))
+// cliPeerMeshLine appends the write-lock wait sentence only for collaboration.
+// The quoted binary is never scanned, so a path that contains the same words
+// stays byte-for-byte.
+func cliPeerMeshLine(prefix, quotedBin string, direct bool) string {
+	line := prefix + quotedBin + " peer [--to <role|all>] [--delegate-write] [--converge] \"<neutral brief>\". " +
+		"Default read-only. --delegate-write requires one explicit local CLI --to <lead|deputy_a|deputy_b|blade>, never --converge."
+	if !direct {
+		line += " Wait synchronously for write access to return."
+	}
+	return line
 }
 
 func directChatResumeCue(locale, perm string) string {
 	if locale == "zh-CN" {
 		if perm == "workspace" {
-			return "这是用户在当前窗格的直接提问。请用用户的语言直接、自然地回答。不要回复「工作区已可读写，等待具体任务」。只有用户明确要求改代码时才改文件。"
+			return "这是用户在当前窗格的直接提问。请用用户的语言直接、自然地回答。不要回复「工作区已可读写，等待具体任务」。只有用户在本轮明确要求改代码时才改文件。"
 		}
 		return "这是用户在当前窗格的直接提问。请用用户的语言直接、自然地回答。本轮只读：不得修改、创建或删除用户文件，也不得改动外部应用。不要回复「工作区已可读写，等待具体任务」。"
 	}
 	if perm == "workspace" {
 		return "The user is talking to you directly in this pane. Answer in their language, directly and naturally. Do not reply with a workspace-status handshake. Edit files only when the user explicitly asks to change code this turn."
 	}
-	return "The user is talking to you directly in this pane. Answer in their language, directly and naturally. Read-only mode for this turn: do NOT modify, create, or delete user files, and do NOT mutate external apps."
+	return "The user is talking to you directly in this pane. Answer in their language, directly and naturally. Read-only mode for this turn: do NOT modify, create, or delete user files, and do NOT mutate external apps. Do not reply with a workspace-status handshake such as \"工作区已可读写，等待具体任务\"."
 }
 
 // resumeCLIFullPrompt keeps workspace metadata off the user body for every
-// continued CLI turn. Direct chat adds a one-line answer cue and never
-// replays the cold system prompt.
+// continued CLI turn. Direct chat adds a one-line answer cue. The first
+// resume that leaves direct chat for collaboration replays that role's
+// current-turn rules once. Later same-mode resumes do not replay System.
 func resumeCLIFullPrompt(spec seatExecSpec) string {
 	marker := "[Read-Only Turn]"
 	if spec.Permission == "workspace" {
@@ -74,6 +102,11 @@ func resumeCLIFullPrompt(spec seatExecSpec) string {
 	var b strings.Builder
 	b.WriteString(marker)
 	b.WriteString("\n")
+	if spec.replayRules && !spec.DirectChat {
+		b.WriteString("[Role]\n")
+		b.WriteString(roleSystemPrompt(spec.Role, "trio", spec.Locale))
+		b.WriteString("\n")
+	}
 	if spec.DirectChat {
 		b.WriteString(directChatResumeCue(spec.Locale, spec.Permission))
 		b.WriteString("\n")

@@ -91,7 +91,7 @@ func TestDeputyDirectChatWritableTurns(t *testing.T) {
 			if strings.Contains(full, "不得修改、创建或删除") {
 				t.Fatalf("%s loosened into a read-only denial or over-tightened a writable turn: %q", turn.name, full)
 			}
-			if !strings.Contains(full, "只有用户明确要求改代码时才改文件") && !strings.Contains(full, "只有用户在本轮明确要求编辑或修改代码时才可以改文件") {
+			if !strings.Contains(full, "只有用户在本轮明确要求") {
 				t.Fatalf("%s missing explicit-edit boundary: %q", turn.name, full)
 			}
 		})
@@ -158,11 +158,13 @@ func TestMultiSeatAndLeadPeerKeepDiscipline(t *testing.T) {
 		Seats:     []streamSeatReq{{Role: "lead", Route: "cli:codex"}},
 		PeerSeats: []streamSeatReq{{Role: "deputy_a", Route: "sim:offline"}, {Role: "deputy_b", Route: "sim:offline"}},
 	}
-	leadSpecs := directChatSpecs(t, app, byRoute, leadIn)
+	sess := openDirectBridge(t, app, byRoute, leadIn, true)
+	leadSpecs := app.streamSpecs(leadIn, streamInputs{
+		permission: leadIn.Permission, mode: leadIn.Mode, locale: leadIn.Locale, prompt: leadIn.Prompt, models: byRoute, bridge: sess,
+	})
 	if leadSpecs[0].DirectChat || !strings.Contains(leadSpecs[0].System, singlePassReviewRuleEN) {
 		t.Fatalf("active lead peer became direct chat: %q", leadSpecs[0].System)
 	}
-	sess := openDirectBridge(t, app, byRoute, leadIn, true)
 	sess.augmentLeadSpec(app.listenAddr, &leadSpecs[0])
 	lead := leadSpecs[0]
 	if lead.Permission != "workspace" || !strings.Contains(lead.MeshLine, directChatWaitLine) || !strings.Contains(lead.MeshLine, "peer ") {

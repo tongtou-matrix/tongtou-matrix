@@ -27,10 +27,64 @@ func (s *studioState) bindMeshSession(spec *seatExecSpec) {
 			spec.SessionID = s.getCLISessionForWorkDir(tid, wd, role, route, "read_only")
 		}
 	}
+	// First collaboration resume of a session whose last bound turn was
+	// direct chat carries the role rules once. The slot key stays unchanged,
+	// so a later direct turn still finds the same CLI session.
+	if spec.SessionID != "" && !spec.DirectChat && !spec.PeerChild && s.sessionWasDirect(tid, spec.SessionID) {
+		spec.replayRules = true
+	}
 	if spec.OnSession == nil {
 		spec.OnSession = func(id string) { s.setCLISessionForWorkDir(tid, wd, role, route, perm, id, gen) }
 	}
+	store := spec.OnSession
+	direct, peer := spec.DirectChat, spec.PeerChild
+	spec.OnSession = func(id string) {
+		store(id)
+		if !peer {
+			s.noteSessionDialogue(tid, id, direct)
+		}
+	}
+	if spec.SessionID != "" && !peer {
+		s.noteSessionDialogue(tid, spec.SessionID, direct)
+	}
 }
+
+func sessionDialogueKey(threadID, sessionID string) string {
+	return threadID + "|" + sessionID
+}
+
+func (s *studioState) sessionWasDirect(threadID, sessionID string) bool {
+	if threadID == "" || sessionID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.directSessions[sessionDialogueKey(threadID, sessionID)]
+}
+
+func (s *studioState) noteSessionDialogue(threadID, sessionID string, direct bool) {
+	if threadID == "" || sessionID == "" {
+		return
+	}
+	key := sessionDialogueKey(threadID, sessionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !direct {
+		delete(s.directSessions, key)
+		return
+	}
+	if s.directSessions == nil {
+		s.directSessions = make(map[string]bool)
+	}
+	if _, ok := s.directSessions[key]; !ok && len(s.directSessions) >= 256 {
+		for old := range s.directSessions {
+			delete(s.directSessions, old)
+			break
+		}
+	}
+	s.directSessions[key] = true
+}
+
 func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
 	st.Prompt = s.scrubLocalText(st.Prompt)
 	st.Output = s.scrubLocalText(st.Output)

@@ -54,6 +54,7 @@ type seatExecSpec struct {
 	MeshLine      string
 	PeerChild     bool
 	DirectChat    bool
+	replayRules   bool
 	rootBridge    *peerBridgeSession
 	writeLease    *peerBridgeSession
 	ThreadID      string

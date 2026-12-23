@@ -82,17 +82,19 @@ type streamInputs struct {
 	thread                                                           *studioThread
 	history                                                          map[string][]chatMessage
 	models                                                           map[string]studioModel
+	bridge                                                           *peerBridgeSession
 }
 
 func (a *webApp) streamSpecs(in streamRequest, x streamInputs) []seatExecSpec {
 	if x.thread != nil && x.normWorkDir != "" && x.thread.Worktree != "" && normalizeWorktreeLockKey(x.thread.Worktree) != x.normWorkDir {
 		x.thread = nil
 	}
-	direct := directChatRequest(in)
 	specs := make([]seatExecSpec, len(in.Seats))
 	for i, seat := range in.Seats {
 		m := x.models[seat.Route]
 		perm := capabilityAwarePermission(x.permission, seat.Route, len(in.Seats), i, seat.Role)
+		perm = bridgeEffectivePermission(x.bridge, seat.Route, seat.Role, perm)
+		direct := singleSeatDirectChat(in, x.bridge, seat.Route, perm)
 		prompt := a.studio.consumeSwapBrief(x.threadID, seat.Role) + prependLifecycleContext(x.thread, seat.Role, x.prompt)
 		system := roleSystemPromptForSeat(seat.Role, seat.Route, x.mode, perm, x.locale, x.flagship)
 		if direct {

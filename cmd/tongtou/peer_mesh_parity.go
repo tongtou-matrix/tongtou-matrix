@@ -60,13 +60,6 @@ func (b *peerBridgeSession) augmentLeadSpec(addr string, spec *seatExecSpec) {
 	if b == nil || spec == nil || spec.Role != b.callerRole || spec.PeerChild {
 		return
 	}
-	// Direct pane chat keeps the bridge tools, but not the write-lock wait
-	// sentence Codex repeats as a workspace handshake.
-	defer func() {
-		if spec.DirectChat {
-			spec.MeshLine = stripDirectChatWait(spec.MeshLine)
-		}
-	}()
 	spec.PeerTool = nil
 	spec.ExtraEnv = nil
 	spec.MeshLine = ""
@@ -90,8 +83,7 @@ func (b *peerBridgeSession) augmentLeadSpec(addr string, spec *seatExecSpec) {
 		}
 		spec.rootBridge = b
 		spec.ExtraEnv = []string{"TONGTOU_PEER_URL=http://" + addr, "TONGTOU_PEER_CAP=" + b.secret}
-		spec.MeshLine = prefix + shellSingleQuote(selfBinaryPath()) + " peer [--to <role|all>] [--delegate-write] [--converge] \"<neutral brief>\". " +
-			"Default read-only. --delegate-write requires one explicit local CLI --to <lead|deputy_a|deputy_b|blade>, never --converge. Wait synchronously for write access to return."
+		spec.MeshLine = cliPeerMeshLine(prefix, shellSingleQuote(selfBinaryPath()), spec.DirectChat)
 	case strings.HasPrefix(spec.Route, "custom:"):
 		spec.Permission = "read_only"
 		if b.app == nil || b.app.studio == nil {

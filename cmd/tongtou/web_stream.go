@@ -293,7 +293,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	results := make([]threadSeatTurn, len(in.Seats))
 	specs := a.streamSpecs(in, streamInputs{
 		threadID: threadID, workDir: workDir, normWorkDir: normWorkDir, permission: reqPerm, mode: mode, locale: locale,
-		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute,
+		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute, bridge: peerBridge,
 	})
 	batchErr := a.checkStreamBatch(runCtx, specs)
 	callerDraftEnvs := make([]*protocol.Envelope, len(in.Seats))

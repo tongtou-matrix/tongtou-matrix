@@ -37,15 +37,6 @@ type updateV2Config struct {
 	AsJSON           bool
 }
 
-type pendingUpdateCommit struct {
-	TargetPath        string   `json:"target_path"`
-	PriorBinSHA256    string   `json:"prior_bin_sha256,omitempty"`
-	ExpectedBinSHA256 string   `json:"expected_bin_sha256"`
-	MonotonicSeq      uint64   `json:"monotonic_seq"`
-	MaxRevocationSeq  uint64   `json:"max_revocation_seq"`
-	RevokedKeyIDs     []string `json:"revoked_key_ids,omitempty"`
-}
-
 // saveUpdateHighWaterFn is overridden only in unit tests to inject post-swap HW save faults.
 var saveUpdateHighWaterFn = seal.SaveUpdateHighWater
 
@@ -174,93 +165,6 @@ func defaultDebHWPath(explicit string) string {
 		return filepath.Join(home, ".tongtou", "update-hw.json")
 	}
 	return ""
-}
-
-func pendingJournalPath(hwPath string) string { return hwPath + ".pending" }
-
-func writePendingUpdateCommit(hwPath string, p pendingUpdateCommit) error {
-	if err := os.MkdirAll(filepath.Dir(hwPath), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(hwPath), ".update-pending-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return os.Rename(tmpPath, pendingJournalPath(hwPath))
-}
-
-// reconcilePendingUpdateCommit recovers from a crash/SIGKILL between binary swap and
-// SaveUpdateHighWater. It verifies TargetPath and ONLY deletes .pending when the on-disk
-// target is proven to match ExpectedBinSHA256 (after persisting HW) or PriorBinSHA256 (unswapped).
-// Any target mismatch, read error, or ambiguous hash retains .pending and stops update (F5-01).
-func reconcilePendingUpdateCommit(hwPath, destPath string, hw *seal.UpdateHighWaterState) error {
-	jp := pendingJournalPath(hwPath)
-	raw, err := os.ReadFile(jp)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	var p pendingUpdateCommit
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return fmt.Errorf("ERR_UPDATE_PENDING_CORRUPT: 待对账更新日志损坏，已保留日志并停止更新 (%w)", err)
-	}
-	if filepath.Clean(p.TargetPath) != filepath.Clean(destPath) {
-		return fmt.Errorf("ERR_UPDATE_PENDING_TARGET_MISMATCH: 待对账日志目标 %q 与当前目标 %q 不一致，已保留日志并停止更新", p.TargetPath, destPath)
-	}
-	binBytes, rerr := os.ReadFile(destPath)
-	if rerr != nil {
-		if os.IsNotExist(rerr) && p.PriorBinSHA256 == "" {
-			return os.Remove(jp)
-		}
-		return fmt.Errorf("ERR_UPDATE_PENDING_UNREADABLE: 无法读取待对账目标文件，已保留日志并停止更新 (%w)", rerr)
-	}
-	sum := sha256.Sum256(binBytes)
-	curSHA := hex.EncodeToString(sum[:])
-	if p.ExpectedBinSHA256 != "" && curSHA == strings.ToLower(strings.TrimSpace(p.ExpectedBinSHA256)) {
-		if p.MonotonicSeq > hw.PersistedMonotonicSeq {
-			hw.PersistedMonotonicSeq = p.MonotonicSeq
-		}
-		if p.MaxRevocationSeq > hw.MaxRevocationSeq {
-			hw.MaxRevocationSeq = p.MaxRevocationSeq
-		}
-		if len(p.RevokedKeyIDs) > 0 {
-			hw.RevokedKeyIDs = mergeUniqueStrings(hw.RevokedKeyIDs, p.RevokedKeyIDs)
-		}
-		if serr := saveUpdateHighWaterFn(hwPath, *hw); serr != nil {
-			return fmt.Errorf("ERR_UPDATE_RECONCILE_HW: 对账保存高水位失败，已保留日志并停止更新 (%w)", serr)
-		}
-		return os.Remove(jp)
-	}
-	if p.PriorBinSHA256 != "" && curSHA == strings.ToLower(strings.TrimSpace(p.PriorBinSHA256)) {
-		return os.Remove(jp)
-	}
-	return fmt.Errorf("ERR_UPDATE_PENDING_AMBIGUOUS: 目标文件摘要与预期新旧版本均不匹配，已保留日志并停止更新")
 }
 
 func mergeUniqueStrings(a, b []string) []string {
@@ -395,10 +299,13 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 	}
 	defer os.RemoveAll(pkg.PrivateDir)
 
-	var priorSHA string
-	if origBytes, oerr := os.ReadFile(dest); oerr == nil {
-		s := sha256.Sum256(origBytes)
-		priorSHA = hex.EncodeToString(s[:])
+	priorAbsent, priorSHA, perr := inspectPriorBinary(dest)
+	if perr != nil {
+		return perr
+	}
+	canonDest, cerr := canonicalUpdateTarget(dest)
+	if cerr != nil {
+		return fmt.Errorf("ERR_UPDATE_TARGET_PATH: 无法解析安装目标绝对路径 (%w)", cerr)
 	}
 	var extractedSHA string
 	extractAndRecord := func(raw []byte) ([]byte, error) {
@@ -409,7 +316,8 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 		s := sha256.Sum256(bin)
 		extractedSHA = hex.EncodeToString(s[:])
 		if werr := writePendingUpdateCommit(hwPath, pendingUpdateCommit{
-			TargetPath:        filepath.Clean(dest),
+			TargetPath:        canonDest,
+			PriorAbsent:       priorAbsent,
 			PriorBinSHA256:    priorSHA,
 			ExpectedBinSHA256: extractedSHA,
 			MonotonicSeq:      m.MonotonicSeq,
@@ -425,15 +333,17 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 		func(stagedBin string) error { return smokeVerifyUpdateBinary(stagedBin, m.Version) },
 	)
 	if err != nil {
-		// Remove .pending ONLY if target on disk is verified unchanged from prior state; otherwise retain for reconciliation!
-		if priorSHA == "" {
+		// Remove .pending ONLY if target on disk is verified unchanged from proven prior state; otherwise retain!
+		if priorAbsent {
 			if _, serr := os.Stat(dest); os.IsNotExist(serr) {
 				_ = os.Remove(pendingJournalPath(hwPath))
 			}
-		} else if curBytes, rerr := os.ReadFile(dest); rerr == nil {
-			s := sha256.Sum256(curBytes)
-			if hex.EncodeToString(s[:]) == priorSHA {
-				_ = os.Remove(pendingJournalPath(hwPath))
+		} else if priorSHA != "" {
+			if curBytes, rerr := os.ReadFile(dest); rerr == nil {
+				s := sha256.Sum256(curBytes)
+				if hex.EncodeToString(s[:]) == priorSHA {
+					_ = os.Remove(pendingJournalPath(hwPath))
+				}
 			}
 		}
 		return fmt.Errorf("更新安装或自检失败：%w", err)

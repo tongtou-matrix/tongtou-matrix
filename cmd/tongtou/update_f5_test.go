@@ -189,10 +189,57 @@ func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.
 	if afterFail, _ := os.ReadFile(target2); string(afterFail) != string(origBin) {
 		t.Fatalf("B1 failed: post-swap HW save fault did not restore origBin! got %q", afterFail)
 	}
+	hw2Default := filepath.Join(dir2, ".tongtou-update-hw.json")
+	if _, serr := os.Stat(pendingJournalPath(hw2Default)); !os.IsNotExist(serr) {
+		t.Fatal("successful rollback after post-swap HW save fault must clean .pending")
+	}
+
+	// F5-01: Unreadable prior binary MUST fail ERR_UPDATE_PRIOR_READ BEFORE writing .pending!
+	dirUnreadable := t.TempDir()
+	targetUnreadable := filepath.Join(dirUnreadable, "tongtou")
+	_ = os.WriteFile(targetUnreadable, origBin, 0o000)
+	t.Cleanup(func() { _ = os.Chmod(targetUnreadable, 0o755) })
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetUnreadable); code == 0 || !strings.Contains(diag, "ERR_UPDATE_PRIOR_READ") {
+		t.Fatalf("unreadable prior binary must fail ERR_UPDATE_PRIOR_READ, got code=%d diag=%q", code, diag)
+	}
+	if _, serr := os.Stat(pendingJournalPath(filepath.Join(dirUnreadable, ".tongtou-update-hw.json"))); !os.IsNotExist(serr) {
+		t.Fatal("unreadable prior binary must stop before writing .pending")
+	}
+
+	// F5-01: Legacy .pending missing PriorAbsent=true when target is missing MUST retain .pending and fail!
+	dirLegacy := t.TempDir()
+	targetMissing := filepath.Join(dirLegacy, "tongtou")
+	canonMissing, _ := canonicalUpdateTarget(targetMissing)
+	hwLegacy := filepath.Join(dirLegacy, ".tongtou-update-hw.json")
+	_ = writePendingUpdateCommit(hwLegacy, pendingUpdateCommit{
+		TargetPath: canonMissing, ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
+	})
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetMissing); code == 0 || !strings.Contains(diag, "ERR_UPDATE_PENDING_UNREADABLE") {
+		t.Fatalf("legacy .pending without PriorAbsent on missing target must fail closed, got code=%d diag=%q", code, diag)
+	}
+	if _, serr := os.Stat(pendingJournalPath(hwLegacy)); serr != nil {
+		t.Fatal("legacy .pending without PriorAbsent must be retained on disk")
+	}
+
+	// F5-01: Shared hw-file + identical relative filename "tongtou" across two CWDs MUST mismatch!
+	cwdA, cwdB := t.TempDir(), t.TempDir()
+	sharedHW := filepath.Join(t.TempDir(), "shared-hw.json")
+	canonA, _ := canonicalUpdateTarget(filepath.Join(cwdA, "tongtou"))
+	_ = writePendingUpdateCommit(sharedHW, pendingUpdateCommit{
+		TargetPath: canonA, ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
+	})
+	origWD, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	_ = os.Chdir(cwdB)
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", "tongtou", "--hw-file", sharedHW); code == 0 || !strings.Contains(diag, "ERR_UPDATE_PENDING_TARGET_MISMATCH") {
+		t.Fatalf("same relative name in different CWD must fail ERR_UPDATE_PENDING_TARGET_MISMATCH, got code=%d diag=%q", code, diag)
+	}
+	_ = os.Chdir(origWD)
 
 	// F5-01 crash reconciliation: wrong TargetPath AND unreadable target MUST retain .pending and stop!
 	dirCrash := t.TempDir()
 	targetCrash := filepath.Join(dirCrash, "tongtou")
+	canonCrash, _ := canonicalUpdateTarget(targetCrash)
 	_ = os.WriteFile(targetCrash, fakeBin, 0o755)
 	hwCrash := filepath.Join(dirCrash, ".tongtou-update-hw.json")
 	_ = seal.SaveUpdateHighWater(hwCrash, seal.UpdateHighWaterState{PersistedMonotonicSeq: 1, EmbeddedBuildMonotonicSeq: 1})
@@ -208,7 +255,7 @@ func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.
 	}
 	// 2) Unreadable target -> fails ERR_UPDATE_PENDING_UNREADABLE and retains .pending!
 	_ = writePendingUpdateCommit(hwCrash, pendingUpdateCommit{
-		TargetPath: targetCrash, PriorBinSHA256: sha256HexBytes(origBin), ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
+		TargetPath: canonCrash, PriorBinSHA256: sha256HexBytes(origBin), ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
 	})
 	_ = os.Chmod(targetCrash, 0o000)
 	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetCrash); code == 0 || !strings.Contains(diag, "ERR_UPDATE_PENDING_UNREADABLE") {

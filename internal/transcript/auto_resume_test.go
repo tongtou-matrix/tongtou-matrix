@@ -231,4 +231,28 @@ func TestRollbackSessionContextGuardsAndDiskImmutability(t *testing.T) {
 			t.Fatalf("missing composite prohibition %s in receipt=%v event=%v", want, rcptUnres.Prohibitions, rcptUnres.Event.Prohibitions)
 		}
 	}
+
+	// F4-01 concurrent interleaved append (N+1) between rollback commit (N) and post-commit re-eval:
+	// MUST return WALCommitted=true + ErrRollbackPostCommitEvent, publish NO misaligned event, and NOT re-append!
+	walInter := filepath.Join(dir, "rb-interleaved.wal.jsonl")
+	wi, err := OpenRecoveryWAL(walInter, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wi.Close()
+	_, _ = wi.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-i1", TaskID: "t-open", Phase: protocol.PhaseIntentRecorded, WorktreeFingerprint: scan.Fingerprint})
+	_, _ = wi.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-i1", TaskID: "t-open", Phase: protocol.PhaseDispatchStarted, WorktreeFingerprint: scan.Fingerprint})
+	rcptInter, interErr := rollbackSessionContextWithHook(ContextRollbackInput{
+		SessionID: "rb-i1", WALPath: walInter, WALKey: key, ExpectedMinGen: 3, WorktreeDir: ws, UserConfirmed: true,
+	}, func() {
+		// Concurrent writer seals t-open at seq N+1=4 before post-commit re-eval runs!
+		_, _ = wi.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-i1", TaskID: "t-open", Phase: protocol.PhaseReceiptSealed, WorktreeFingerprint: scan.Fingerprint})
+	})
+	if !errors.Is(interErr, ErrRollbackPostCommitEvent) || !rcptInter.WALCommitted || rcptInter.Seq != 3 || rcptInter.Event.Kind != "" {
+		t.Fatalf("interleaved concurrent append must fail closed with WALCommitted=true and empty event, got rcpt=%+v err=%v", rcptInter, interErr)
+	}
+	repInter := ReplayRecoveryWALForSession(walInter, key, "rb-i1", 3)
+	if repInter.LastSeq != 4 || !repInter.RolledBack {
+		t.Fatalf("expected exactly 4 WAL records without duplicate rollback, got lastSeq=%d rolledBack=%t", repInter.LastSeq, repInter.RolledBack)
+	}
 }

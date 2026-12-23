@@ -353,6 +353,10 @@ type ContextRollbackReceipt struct {
 // RollbackSessionContext appends a durable PhaseSessionRollback record after verifying
 // confirmation and read-only/Halted guards. It NEVER modifies workspace files on disk.
 func RollbackSessionContext(in ContextRollbackInput) (ContextRollbackReceipt, error) {
+	return rollbackSessionContextWithHook(in, nil)
+}
+
+func rollbackSessionContextWithHook(in ContextRollbackInput, afterAppend func()) (ContextRollbackReceipt, error) {
 	if !in.UserConfirmed {
 		return ContextRollbackReceipt{}, ErrRollbackConfirmRequired
 	}
@@ -412,6 +416,9 @@ func RollbackSessionContext(in ContextRollbackInput) (ContextRollbackReceipt, er
 		DiskTouched:         false,
 		ExternalCallsUndone: false,
 	}
+	if afterAppend != nil {
+		afterAppend()
+	}
 	postEval, pErr := EvaluateSessionRecovery(RecoveryEvalInput{
 		SessionID:          in.SessionID,
 		WALPath:            in.WALPath,
@@ -425,6 +432,9 @@ func RollbackSessionContext(in ContextRollbackInput) (ContextRollbackReceipt, er
 	})
 	if pErr != nil {
 		return rcpt, fmt.Errorf("%w: %v", ErrRollbackPostCommitEvent, pErr)
+	}
+	if postEval.WAL.LastSeq != rec.Seq {
+		return rcpt, fmt.Errorf("%w: concurrent WAL append advanced last_seq from %d to %d", ErrRollbackPostCommitEvent, rec.Seq, postEval.WAL.LastSeq)
 	}
 	nowFn := in.Now
 	if nowFn == nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -128,6 +129,13 @@ func runSessionRollbackCmd(args []string) int {
 		UserConfirmed:      *confirm,
 	})
 	if err != nil {
+		if errors.Is(err, transcript.ErrRollbackPostCommitEvent) && rcpt.WALCommitted {
+			if *asJSON {
+				_ = json.NewEncoder(os.Stdout).Encode(rcpt)
+			}
+			fmt.Fprintf(os.Stderr, "tongtou session rollback: wal_committed=true seq=%d (do not retry rollback): %v\n", rcpt.Seq, err)
+			return 1
+		}
 		fmt.Fprintf(os.Stderr, "tongtou session rollback: %v\n", err)
 		return 1
 	}

@@ -70,7 +70,9 @@ const declaredSourceChoices = [
   ['deepseek', 'DeepSeek'],
   ['qwen', 'Qwen (通义千问)'],
   ['kimi', 'Kimi (Moonshot)'],
-  ['doubao', 'Doubao (豆包)']
+  ['doubao', 'Doubao (豆包)'],
+  ['glm', 'GLM (智谱清言)'],
+  ['minimax', 'MiniMax']
 ];
 
 function outboundSection(request, signal) {

@@ -47,6 +47,8 @@ var briefProviders = [...]briefProvider{
 	{"deepseek", "DeepSeek", "https://chat.deepseek.com/", true},
 	{"qwen", "通义千问 / Qwen", "https://chat.qwen.ai/", false},
 	{"doubao", "豆包 / Doubao", "https://www.doubao.com/", false},
+	{"glm", "智谱清言 / GLM", "https://chatglm.cn/", false},
+	{"minimax", "MiniMax", "https://www.minimaxi.com/", false},
 }
 
 func validBriefStoreID(id string) bool {

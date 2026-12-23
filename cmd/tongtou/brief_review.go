@@ -24,7 +24,7 @@ const (
 
 func validBriefSourceProvider(sp string) bool {
 	switch sp {
-	case "", "google", "openai", "anthropic", "xai", "deepseek", "qwen", "kimi", "doubao":
+	case "", "google", "openai", "anthropic", "xai", "deepseek", "qwen", "kimi", "doubao", "glm", "minimax":
 		return true
 	}
 	return false

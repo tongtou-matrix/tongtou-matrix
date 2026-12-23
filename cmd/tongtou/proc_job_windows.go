@@ -5,12 +5,18 @@ package main
 import (
 	"errors"
 	"os"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+const stillActive uint32 = 259
+
+var assignDenialConfirmed atomic.Uint32
 
 type winTree struct {
 	pid     int
@@ -24,6 +30,7 @@ type winTree struct {
 	extra   []*os.File
 	mu      sync.Mutex
 	once    sync.Once
+	waitErr error
 	done    chan struct{}
 }
 
@@ -42,14 +49,15 @@ func LaunchManagedTree(name string, args []string, opt TreeOptions) (*ManagedPro
 		}
 		return nil, err
 	}
-	if err := applyKillOnJobClose(job); err != nil {
+	enforced, err := applyJobLimits(job)
+	if err != nil {
 		_ = windows.CloseHandle(job)
 		if isAccessDenied(err) {
 			return startWinFallback(name, args, opt)
 		}
 		return nil, err
 	}
-	child, err := spawnIntoJob(job, name, args, opt)
+	child, err := spawnIntoJob(job, name, args, opt, enforced)
 	if err != nil {
 		_ = windows.CloseHandle(job)
 		if err == errJobPolicyDenied {
@@ -72,16 +80,28 @@ func startWinFallback(name string, args []string, opt TreeOptions) (*ManagedProc
 	return newManaged(child, JobDeniedDiagnostic, opt.Grace), nil
 }
 
-func spawnIntoJob(job windows.Handle, name string, args []string, opt TreeOptions) (*winTree, error) {
+func spawnIntoJob(job windows.Handle, name string, args []string, opt TreeOptions, limits bool) (*winTree, error) {
+	if assignDeniedNow() {
+		child, err := createProcess(name, args, opt, processSpec{suspended: true})
+		if err != nil {
+			return nil, err
+		}
+		if err := confirmTerminated(child); err != nil {
+			return nil, err
+		}
+		return nil, errJobPolicyDenied
+	}
 	child, err := createProcess(name, args, opt, processSpec{job: job, jobList: true, suspended: true})
 	if err != nil {
 		child, err = createProcess(name, args, opt, processSpec{suspended: true})
 		if err != nil {
 			return nil, err
 		}
-		if aerr := windows.AssignProcessToJobObject(job, child.process); aerr != nil {
-			_ = windows.TerminateProcess(child.process, 1)
-			child.Release()
+		aerr := windows.AssignProcessToJobObject(job, child.process)
+		if aerr != nil {
+			if terr := confirmTerminated(child); terr != nil {
+				return nil, terr
+			}
 			if isAccessDenied(aerr) {
 				return nil, errJobPolicyDenied
 			}
@@ -89,27 +109,80 @@ func spawnIntoJob(job windows.Handle, name string, args []string, opt TreeOption
 		}
 	}
 	if _, rerr := windows.ResumeThread(child.thread); rerr != nil {
-		_ = windows.TerminateProcess(child.process, 1)
-		child.Release()
+		if terr := confirmTerminated(child); terr != nil {
+			return nil, terr
+		}
 		return nil, rerr
 	}
 	child.mode = modeJob
-	child.limits = true
+	child.limits = limits
 	child.captureBorn()
 	child.armWaiter()
 	return child, nil
 }
 
-func applyKillOnJobClose(job windows.Handle) error {
+func confirmTerminated(child *winTree) error {
+	if child == nil || child.process == 0 {
+		return errString("suspended child termination unconfirmed")
+	}
+	if err := windows.TerminateProcess(child.process, 1); err != nil {
+		child.Release()
+		return err
+	}
+	ev, werr := windows.WaitForSingleObject(child.process, 2000)
+	child.Release()
+	if werr != nil || ev != windows.WAIT_OBJECT_0 {
+		return errString("suspended child termination unconfirmed")
+	}
+	assignDenialConfirmed.Add(1)
+	return nil
+}
+
+func applyJobLimits(job windows.Handle) (bool, error) {
+	both := uint32(windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+	if err := setJobLimit(job, both, 64); err != nil {
+		if err2 := setJobLimit(job, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0); err2 != nil {
+			return false, err2
+		}
+		return false, nil
+	}
+	return jobLimitsConfirmed(job), nil
+}
+
+func setJobLimit(job windows.Handle, flags, active uint32) error {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	info.BasicLimitInformation.LimitFlags = flags
+	info.BasicLimitInformation.ActiveProcessLimit = active
 	_, err := windows.SetInformationJobObject(
 		job,
 		windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&info)),
 		uint32(unsafe.Sizeof(info)),
 	)
+	runtime.KeepAlive(&info)
 	return err
+}
+
+func jobLimitsConfirmed(job windows.Handle) bool {
+	var got windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	err := windows.QueryInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&got)),
+		uint32(unsafe.Sizeof(got)),
+		nil,
+	)
+	runtime.KeepAlive(&got)
+	if err != nil {
+		return false
+	}
+	want := uint32(windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+	flags := got.BasicLimitInformation.LimitFlags
+	return flags&want == want && got.BasicLimitInformation.ActiveProcessLimit == 64
+}
+
+func disarmJob(job windows.Handle) error {
+	return setJobLimit(job, 0, 0)
 }
 
 func isAccessDenied(err error) bool {
@@ -132,12 +205,39 @@ func (w *winTree) armWaiter() {
 		w.done = make(chan struct{})
 	}
 	proc := w.process
-	go func() {
-		if proc != 0 {
-			_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
+	watch := proc
+	if proc != 0 {
+		var dup windows.Handle
+		err := windows.DuplicateHandle(windows.CurrentProcess(), proc, windows.CurrentProcess(), &dup, 0, false, windows.DUPLICATE_SAME_ACCESS)
+		if err == nil {
+			watch = dup
 		}
+	}
+	go func() {
+		var exitErr error
+		if watch != 0 {
+			_, _ = windows.WaitForSingleObject(watch, windows.INFINITE)
+			var code uint32
+			if err := windows.GetExitCodeProcess(watch, &code); err != nil {
+				exitErr = err
+			} else if code != 0 {
+				exitErr = exitStatusError{code: int(code)}
+			}
+			if watch != proc {
+				_ = windows.CloseHandle(watch)
+			}
+		}
+		w.mu.Lock()
+		w.waitErr = exitErr
+		w.mu.Unlock()
 		w.once.Do(func() { close(w.done) })
 	}()
+}
+
+func (w *winTree) ExitError() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.waitErr
 }
 
 func (w *winTree) Direct() ProcIdentity {
@@ -194,11 +294,15 @@ func (w *winTree) exited() bool {
 }
 
 func (w *winTree) SignalGraceful() error {
-	if w.pid <= 4 {
+	id := w.Direct()
+	live, ok := creationOf(w.process)
+	if w.process == 0 || !ok {
+		live, ok = lookupProcessCreateTime(id.PID)
+	}
+	if id.PID <= 4 || !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
 		return errPIDReused
 	}
-	// Ctrl-break needs a console. Failure is non-fatal; force follows.
-	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(w.pid))
+	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(id.PID))
 }
 
 func (w *winTree) ForceDirect() error {
@@ -207,16 +311,26 @@ func (w *winTree) ForceDirect() error {
 
 func (w *winTree) ForceGroup() error {
 	if w.mode == modeFallback || w.job == 0 {
+		if w.exited() {
+			return nil
+		}
 		return w.ForceDirect()
 	}
-	born, ok := creationOf(w.process)
-	if !ok || born != w.Direct().CreateTimeUnixNano {
+	if !w.identityMatches(w.Direct()) {
 		return errPIDReused
 	}
 	err := windows.TerminateJobObject(w.job, 1)
 	_ = windows.CloseHandle(w.job)
 	w.job = 0
 	return err
+}
+
+func (w *winTree) identityMatches(id ProcIdentity) bool {
+	if id.PID <= 4 || id.CreateTimeUnixNano == 0 || w.process == 0 {
+		return false
+	}
+	born, ok := creationOf(w.process)
+	return ok && born == id.CreateTimeUnixNano
 }
 
 func (w *winTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {
@@ -229,7 +343,15 @@ func (w *winTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {
 
 func (w *winTree) Release() {
 	if w.job != 0 {
-		_ = windows.CloseHandle(w.job)
+		closeJob := true
+		if !w.identityMatches(w.Direct()) {
+			if err := disarmJob(w.job); err != nil {
+				closeJob = false
+			}
+		}
+		if closeJob {
+			_ = windows.CloseHandle(w.job)
+		}
 		w.job = 0
 	}
 	if w.thread != 0 {
@@ -271,10 +393,14 @@ func processAlive(pid int) bool {
 	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return err == windows.ERROR_ACCESS_DENIED
+		return isAccessDenied(err)
 	}
-	_ = windows.CloseHandle(h)
-	return true
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return true
+	}
+	return code == stillActive
 }
 
 func lookupProcessCreateTime(pid int) (int64, bool) {

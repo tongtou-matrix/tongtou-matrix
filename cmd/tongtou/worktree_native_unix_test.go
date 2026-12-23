@@ -11,6 +11,18 @@ import (
 	"testing"
 )
 
+func plantManagedGitdir(t *testing.T, repo, target, name string) {
+	t.Helper()
+	admin := filepath.Join(repo, ".git", "worktrees", name)
+	if err := os.MkdirAll(admin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "gitdir: " + admin + "\n"
+	if err := os.WriteFile(filepath.Join(target, ".git"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeFakeGit(t *testing.T, versionLine string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -87,6 +99,7 @@ func TestWorktreeNativeAddAndCleanup(t *testing.T) {
 	if err := NativeWorktreeAdd(bin, repo, target); err != nil {
 		t.Fatal(err)
 	}
+	plantManagedGitdir(t, repo, target, "co")
 	if err := NativeWorktreeCleanup(bin, repo, target); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +143,9 @@ func TestWorktreeUnlinkLeavesExternalSentinel(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin, _ := writeFakeGit(t, "git version 2.54.0.windows.1")
-	if err := NativeWorktreeCleanup(bin, t.TempDir(), wt); err != nil {
+	repo := t.TempDir()
+	plantManagedGitdir(t, repo, wt, "wt")
+	if err := NativeWorktreeCleanup(bin, repo, wt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
@@ -190,9 +205,69 @@ func TestWorktreeCheckCLI(t *testing.T) {
 	if !payload.Enabled || payload.Diagnostic != "" || !strings.Contains(payload.Version, "2.54.0") {
 		t.Fatalf("payload %+v", payload)
 	}
+	var flags struct {
+		VersionEligible bool   `json:"versionEligible"`
+		FeatureEnabled  bool   `json:"featureEnabled"`
+		EvidenceGap     string `json:"evidenceGap"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &flags); err != nil {
+		t.Fatal(err)
+	}
+	if !flags.VersionEligible || !flags.FeatureEnabled || flags.EvidenceGap != "" {
+		t.Fatalf("flags %+v", flags)
+	}
+	code, stdout, _ = captureRun(t, "worktree", "check", "--git-bin", low, "--json")
+	if err := json.Unmarshal([]byte(stdout), &flags); err != nil {
+		t.Fatal(err)
+	}
+	if flags.VersionEligible || flags.FeatureEnabled || flags.EvidenceGap != "" {
+		t.Fatalf("low flags %+v", flags)
+	}
 	missing := filepath.Join(t.TempDir(), "missing-git")
 	code, _, stderr = captureRun(t, "worktree", "check", "--git-bin", missing)
 	if code != 1 || stderr != wantErr {
 		t.Fatalf("missing %d %q", code, stderr)
+	}
+}
+
+func TestWorktreeSymlinkRootIsRejected(t *testing.T) {
+	ext := t.TempDir()
+	sentinel := filepath.Join(ext, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(ext, link); err != nil {
+		t.Fatal(err)
+	}
+	bin, _ := writeFakeGit(t, "git version 2.54.0")
+	err := NativeWorktreeCleanup(bin, t.TempDir(), link)
+	if err == nil {
+		t.Fatal("symlink root accepted")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("external %q %v", got, err)
+	}
+}
+
+func TestWorktreeArbitraryDirIsRejected(t *testing.T) {
+	bin, _ := writeFakeGit(t, "git version 2.54.0")
+	repo := t.TempDir()
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(kept, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := NativeWorktreeCleanup(bin, repo, dir)
+	if err == nil {
+		t.Fatal("arbitrary directory accepted")
+	}
+	got, err := os.ReadFile(kept)
+	if err != nil || string(got) != "keep" {
+		t.Fatalf("file %q %v", got, err)
 	}
 }

@@ -72,12 +72,17 @@ func TestWorktreeParseGitVersion(t *testing.T) {
 	}{
 		{"git version 2.54.0", true, 2, 54, 0, true},
 		{"git version 2.54.0.windows.1", true, 2, 54, 0, true},
+		{"git version 2.54.0.vfs.0.0", true, 2, 54, 0, true},
 		{"git version 2.54.1 (Apple Git-155)", true, 2, 54, 1, true},
-		{"git version 2.54", true, 2, 54, 0, true},
+		{"git version 2.54", false, 0, 0, 0, false},
 		{"git version 2.53.9", true, 2, 53, 9, false},
 		{"git version 2.50.1 (Apple Git-155)", true, 2, 50, 1, false},
 		{"git version 3.0.0", true, 3, 0, 0, true},
-		{"git version 1.9", true, 1, 9, 0, false},
+		{"git version 1.9", false, 0, 0, 0, false},
+		{"git version 2.54.0-rc0", false, 0, 0, 0, false},
+		{"git version 2.54.0.rc1", false, 0, 0, 0, false},
+		{"git version 2.54.invalid", false, 0, 0, 0, false},
+		{"git version 2.54.0-beta1", false, 0, 0, 0, false},
 		{"not a version", false, 0, 0, 0, false},
 	}
 	for _, tc := range cases {
@@ -94,6 +99,42 @@ func TestWorktreeParseGitVersion(t *testing.T) {
 		if gitVersionAtLeast(v, 2, 54, 0) != tc.pass {
 			t.Fatalf("%q pass %v", tc.line, tc.pass)
 		}
+	}
+}
+
+func TestWorktreeFeatureEnabledSplitsEvidence(t *testing.T) {
+	if nativeFeatureEnabled("windows", true) || nativeFeatureEnabled("darwin", false) {
+		t.Fatal("feature gate")
+	}
+	if !nativeFeatureEnabled("darwin", true) || !nativeFeatureEnabled("linux", true) {
+		t.Fatal("unix feature")
+	}
+}
+
+func TestLinuxStatField22(t *testing.T) {
+	stat := []byte("7 (we)ird) S 42 1 1 0 -1 0 0 0 0 0 0 0 0 20 0 1 0 0 99")
+	ppid, ok := linuxPPIDFromStat(stat)
+	if !ok || ppid != 42 {
+		t.Fatalf("ppid %d %v", ppid, ok)
+	}
+	ticks, ok := linuxStartTicks(stat)
+	if !ok || ticks != 99 {
+		t.Fatalf("ticks %d %v", ticks, ok)
+	}
+	if _, ok := linuxStartTicks([]byte("1 (short) S 1")); ok {
+		t.Fatal("short stat")
+	}
+}
+
+func TestGracefulBudgetReservesForceWindow(t *testing.T) {
+	if gracefulBudget(3*time.Second) != 2*time.Second {
+		t.Fatalf("budget %s", gracefulBudget(3*time.Second))
+	}
+	if scopeClean(nil) || scopeClean([]directOutcome{{Outcome: outcomeUnknown}}) || scopeClean([]directOutcome{{Outcome: outcomeAlive}}) {
+		t.Fatal("unclean scope accepted")
+	}
+	if !scopeClean([]directOutcome{{Outcome: outcomeSkippedReuse}}) {
+		t.Fatal("verified reuse")
 	}
 }
 

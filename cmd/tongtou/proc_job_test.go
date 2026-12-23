@@ -39,6 +39,10 @@ func TestProcJobHelper(t *testing.T) {
 	case "sleep":
 		helperReady()
 		time.Sleep(30 * time.Second)
+	case "leaderexit":
+		spawnGrand(false)
+		helperReady()
+		os.Exit(0)
 	default:
 		os.Exit(2)
 	}
@@ -68,7 +72,12 @@ func spawnGrand(setsid bool) {
 	}
 	pidfile := os.Getenv("TONGTOU_PROC_PIDFILE")
 	if pidfile != "" {
-		_ = os.WriteFile(pidfile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+		born := waitCreateTime(cmd.Process.Pid)
+		text := strconv.Itoa(cmd.Process.Pid)
+		if born != 0 {
+			text += " " + strconv.FormatInt(born, 10)
+		}
+		_ = os.WriteFile(pidfile, []byte(text), 0o644)
 	}
 }
 
@@ -89,14 +98,13 @@ func launchHelper(t *testing.T, mode string, opt TreeOptions) (*ManagedProcessTr
 		t.Fatal(err)
 	}
 	waitFile(t, ready, 8*time.Second)
+	captured := tree.Direct().CreateTimeUnixNano
 	t.Cleanup(func() {
 		_, _ = tree.Shutdown()
 		reapPIDFile(pidfile)
 		id := tree.Direct()
-		if id.PID > 1 {
-			if born, ok := lookupProcessCreateTime(id.PID); ok {
-				_ = terminatePID(id.PID, born)
-			}
+		if captured != 0 && id.PID > 1 {
+			_ = terminatePID(id.PID, captured)
 		}
 	})
 	return tree, pidfile
@@ -117,31 +125,42 @@ func waitFile(t *testing.T, path string, d time.Duration) {
 func pollPIDFile(t *testing.T, path string) int {
 	t.Helper()
 	waitFile(t, path, 8*time.Second)
+	pid, born := readPIDFile(path)
+	if pid <= 1 {
+		t.Fatalf("pidfile %d", pid)
+	}
+	if born == 0 {
+		t.Fatal("pidfile missing create time")
+	}
+	return pid
+}
+
+func readPIDFile(path string) (int, int64) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		return 0, 0
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || n <= 1 {
-		t.Fatalf("pidfile %q", b)
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 {
+		return 0, 0
 	}
-	return n
+	pid, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, 0
+	}
+	var born int64
+	if len(fields) > 1 {
+		born, _ = strconv.ParseInt(fields[1], 10, 64)
+	}
+	return pid, born
 }
 
 func reapPIDFile(path string) {
-	b, err := os.ReadFile(path)
-	if err != nil {
+	pid, born := readPIDFile(path)
+	if pid <= 1 || born == 0 {
 		return
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || n <= 1 {
-		return
-	}
-	born, ok := lookupProcessCreateTime(n)
-	if !ok {
-		return
-	}
-	_ = terminatePID(n, born)
+	_ = terminatePID(pid, born)
 }
 
 func waitDead(t *testing.T, pid int) {
@@ -182,7 +201,7 @@ func TestProcJobIgnoreTermThenForce(t *testing.T) {
 	start := time.Now()
 	app, _ := tree.Shutdown()
 	elapsed := time.Since(start)
-	if elapsed < 2500*time.Millisecond || elapsed > 8*time.Second {
+	if elapsed < 1500*time.Millisecond || elapsed > directChildShutdown+500*time.Millisecond {
 		t.Fatalf("elapsed %s outcome %s", elapsed, app.Direct[0].Outcome)
 	}
 	if app.Direct[0].Outcome != outcomeKilled {
@@ -236,6 +255,39 @@ func TestProcJobDeniedEscapeAuditsResidual(t *testing.T) {
 		t.Fatalf("direct %+v alive %v", app.Direct, processAlive(tree.Direct().PID))
 	}
 	_ = gpid
+}
+
+func TestProcJobLeaderExitReapsSameGroupGrandchild(t *testing.T) {
+	tree, pidfile := launchHelper(t, "leaderexit", TreeOptions{Grace: time.Second})
+	gpid := pollPIDFile(t, pidfile)
+	app, _ := tree.Shutdown()
+	if app.Mode != modeProcessGroup {
+		t.Fatalf("mode %s", app.Mode)
+	}
+	if !app.ZeroOrphansInScope {
+		t.Fatalf("direct %+v grands %+v", app.Direct, app.EnumeratedGrandchildren)
+	}
+	waitDead(t, gpid)
+}
+
+func TestProcJobMissingBirthIsNotClean(t *testing.T) {
+	tree, _ := launchHelper(t, "sleep", TreeOptions{DenyJob: true, Grace: 300 * time.Millisecond})
+	id := tree.Direct()
+	real := id.CreateTimeUnixNano
+	if real == 0 {
+		t.Fatal("missing create time")
+	}
+	t.Cleanup(func() {
+		_ = terminatePID(id.PID, real)
+	})
+	tree.StampCreateTime(0)
+	app, _ := tree.Shutdown()
+	if !processAlive(id.PID) {
+		t.Fatal("unverified leader was signaled")
+	}
+	if app.Direct[0].Outcome != outcomeUnknown || app.ZeroOrphansInScope {
+		t.Fatalf("outcome %s clean %v", app.Direct[0].Outcome, app.ZeroOrphansInScope)
+	}
 }
 
 func TestProcJobPIDReuseSkipsKill(t *testing.T) {

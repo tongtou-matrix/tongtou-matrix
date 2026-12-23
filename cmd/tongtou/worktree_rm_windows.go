@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -60,10 +61,14 @@ func DiagnoseFileLocks(paths []string) ([]FileLockHolder, error) {
 		0,
 		uintptr(unsafe.Pointer(&key[0])),
 	)
+	runtime.KeepAlive(key)
 	if r != 0 {
 		return nil, rmErrno(r)
 	}
-	defer rmEndProc.Call(uintptr(handle))
+	defer func() {
+		_, _, _ = rmEndProc.Call(uintptr(handle))
+		runtime.KeepAlive(key)
+	}()
 
 	ptrs := make([]*uint16, len(paths))
 	bufs := make([][]uint16, len(paths))
@@ -84,6 +89,8 @@ func DiagnoseFileLocks(paths []string) ([]FileLockHolder, error) {
 		0,
 		0,
 	)
+	runtime.KeepAlive(bufs)
+	runtime.KeepAlive(ptrs)
 	if r != 0 {
 		return nil, rmErrno(r)
 	}
@@ -95,10 +102,11 @@ func DiagnoseFileLocks(paths []string) ([]FileLockHolder, error) {
 		0,
 		uintptr(unsafe.Pointer(&reason)),
 	)
-	if r == 0 || needed == 0 {
+	runtime.KeepAlive(key)
+	if r == 0 {
 		return nil, nil
 	}
-	if r != 234 {
+	if r != 234 || needed == 0 {
 		return nil, rmErrno(r)
 	}
 	infos := make([]rmProcessInfo, needed)
@@ -110,6 +118,8 @@ func DiagnoseFileLocks(paths []string) ([]FileLockHolder, error) {
 		uintptr(unsafe.Pointer(&infos[0])),
 		uintptr(unsafe.Pointer(&reason)),
 	)
+	runtime.KeepAlive(infos)
+	runtime.KeepAlive(key)
 	if r != 0 {
 		return nil, rmErrno(r)
 	}

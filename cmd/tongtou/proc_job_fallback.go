@@ -30,6 +30,9 @@ const (
 	outcomeKilled       = "killed"
 	outcomeSkippedReuse = "skipped_reuse"
 	outcomeAlive        = "alive"
+	outcomeUnknown      = "unknown"
+
+	residualTerminateFailed = "terminate_failed"
 )
 
 var (
@@ -106,6 +109,7 @@ type treeRuntime interface {
 	ForceGroup() error
 	Enumerate() (grand []ProcIdentity, consoles []ProcIdentity)
 	Release()
+	ExitError() error
 }
 
 // ManagedProcessTree is the shared Job / process-group / fallback handle.
@@ -137,11 +141,31 @@ func jobDeniedNow(opt TreeOptions) bool {
 	if opt.DenyJob {
 		return true
 	}
-	v := jobDenialHook.Load()
-	if v == nil {
+	return hookTrue(&jobDenialHook)
+}
+
+var assignDenialHook atomic.Value
+
+// SetAssignDenialHook forces the Windows AssignProcessToJobObject path to fail.
+// A nil hook clears it. Tests must not run this in parallel with a launch.
+func SetAssignDenialHook(fn func() bool) {
+	if fn == nil {
+		assignDenialHook.Store(func() bool { return false })
+		return
+	}
+	assignDenialHook.Store(fn)
+}
+
+func assignDeniedNow() bool {
+	return hookTrue(&assignDenialHook)
+}
+
+func hookTrue(v *atomic.Value) bool {
+	loaded := v.Load()
+	if loaded == nil {
 		return false
 	}
-	fn, ok := v.(func() bool)
+	fn, ok := loaded.(func() bool)
 	return ok && fn != nil && fn()
 }
 
@@ -193,154 +217,6 @@ func (t *ManagedProcessTree) Shutdown() (AppJobReport, ConsoleJobReport) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.app, t.con
-}
-
-func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []ProcIdentity) (AppJobReport, ConsoleJobReport) {
-	mode := t.rt.Mode()
-	leader := t.rt.Direct()
-	deadline := time.Now().Add(grace)
-	_ = t.rt.CloseStdin()
-	poll := 50 * time.Millisecond
-	if poll > grace {
-		poll = grace / 4
-		if poll < 0 {
-			poll = 0
-		}
-	}
-	exited := t.rt.WaitFor(poll) == nil
-	if !exited {
-		_ = t.rt.SignalGraceful()
-		remain := time.Until(deadline)
-		if remain < 0 {
-			remain = 0
-		}
-		exited = t.rt.WaitFor(remain) == nil
-	}
-	forced := false
-	if !exited {
-		var err error
-		if mode == modeFallback {
-			err = t.rt.ForceDirect()
-		} else {
-			err = t.rt.ForceGroup()
-		}
-		forced = err == nil
-		_ = t.rt.WaitFor(2 * time.Second)
-	}
-
-	grands, consoles := t.rt.Enumerate()
-	if mode == modeFallback {
-		for _, g := range grands {
-			_ = terminatePID(g.PID, g.CreateTimeUnixNano)
-		}
-	}
-	for _, extra := range extras {
-		if extra.PID == leader.PID {
-			continue
-		}
-		live, ok := lookupProcessCreateTime(extra.PID)
-		if mayTerminate(extra.PID, extra.CreateTimeUnixNano, live, ok) {
-			_ = terminatePID(extra.PID, extra.CreateTimeUnixNano)
-		}
-	}
-
-	direct := []directOutcome{{Identity: leader, Outcome: leaderOutcome(leader, forced)}}
-	for _, extra := range extras {
-		if extra.PID == leader.PID {
-			continue
-		}
-		direct = append(direct, directOutcome{Identity: extra, Outcome: extraOutcome(extra)})
-	}
-
-	app := AppJobReport{
-		Code:                    reportApp,
-		Mode:                    mode,
-		Diagnostic:              diag,
-		ResourceLimitsEnforced:  t.rt.Limits() && mode == modeJob,
-		Direct:                  direct,
-		EnumeratedGrandchildren: grands,
-		ZeroOrphansInScope:      scopeClean(direct),
-	}
-	if mode == modeFallback {
-		app.AuditResiduals = append(app.AuditResiduals, AuditResidual{
-			Kind:   residualUnenumerated,
-			Detail: residualNotGuaranteed,
-		})
-	}
-	for _, d := range direct {
-		if d.Outcome == outcomeSkippedReuse {
-			app.AuditResiduals = append(app.AuditResiduals, AuditResidual{
-				Kind:     residualPIDReuse,
-				Detail:   residualNotGuaranteed,
-				Identity: d.Identity,
-			})
-		}
-	}
-
-	consoleDetail := residualClaimWithdrawn
-	if mode == modeFallback {
-		consoleDetail = residualNotGuaranteed
-	}
-	con := ConsoleJobReport{
-		Code:                      reportConsole,
-		Mode:                      mode,
-		Diagnostic:                diag,
-		ExternalConsoleGuaranteed: false,
-		Observed:                  consoles,
-		AuditResiduals: []AuditResidual{{
-			Kind:   residualExternalConsole,
-			Detail: consoleDetail,
-		}},
-	}
-	t.rt.Release()
-	return app, con
-}
-
-func leaderOutcome(id ProcIdentity, forced bool) string {
-	live, ok := lookupProcessCreateTime(id.PID)
-	alive := processAlive(id.PID)
-	if alive && !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
-		return outcomeSkippedReuse
-	}
-	if alive {
-		return outcomeAlive
-	}
-	if forced {
-		return outcomeKilled
-	}
-	return outcomeExited
-}
-
-func extraOutcome(id ProcIdentity) string {
-	live, ok := lookupProcessCreateTime(id.PID)
-	alive := processAlive(id.PID)
-	if alive && !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
-		return outcomeSkippedReuse
-	}
-	if alive {
-		return outcomeAlive
-	}
-	if mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
-		return outcomeExited
-	}
-	if !alive {
-		return outcomeExited
-	}
-	return outcomeAlive
-}
-
-func scopeClean(direct []directOutcome) bool {
-	if len(direct) == 0 {
-		return false
-	}
-	for _, d := range direct {
-		switch d.Outcome {
-		case outcomeExited, outcomeKilled, outcomeSkippedReuse:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // mayTerminate is true only when the live creation time matches the registered one.

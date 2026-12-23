@@ -137,30 +137,37 @@ func createProcess(name string, args []string, opt TreeOptions, spec processSpec
 }
 
 func createPlain(app, cmdLine, dir, env *uint16, flags uint32, stdio *stdioSet, pi *windows.ProcessInformation) error {
-	var si windows.StartupInfo
-	si.Cb = uint32(unsafe.Sizeof(si))
-	fillStd(&si, stdio)
-	handles := stdio.inheritHandles()
-	runtime.KeepAlive(handles)
-	return windows.CreateProcess(app, cmdLine, nil, nil, true, flags, env, dir, &si, pi)
+	return createAttributed(app, cmdLine, dir, env, flags, stdio, 0, false, pi)
 }
 
 func createWithJobList(app, cmdLine, dir, env *uint16, flags uint32, job windows.Handle, stdio *stdioSet, pi *windows.ProcessInformation) error {
-	al, err := windows.NewProcThreadAttributeList(2)
+	return createAttributed(app, cmdLine, dir, env, flags, stdio, job, true, pi)
+}
+
+func createAttributed(app, cmdLine, dir, env *uint16, flags uint32, stdio *stdioSet, job windows.Handle, withJob bool, pi *windows.ProcessInformation) error {
+	nAttr := uint32(1)
+	if withJob {
+		nAttr = 2
+	}
+	al, err := windows.NewProcThreadAttributeList(nAttr)
 	if err != nil {
 		return err
 	}
 	defer al.Delete()
-	jobs := []windows.Handle{job}
-	if err := al.Update(procThreadAttributeJobList, unsafe.Pointer(&jobs[0]), unsafe.Sizeof(jobs[0])); err != nil {
-		return err
-	}
-	handles := stdio.inheritHandles()
-	if len(handles) > 0 {
-		err = al.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0]))
-		if err != nil {
+	var jobs []windows.Handle
+	if withJob {
+		jobs = []windows.Handle{job}
+		if err = al.Update(procThreadAttributeJobList, unsafe.Pointer(&jobs[0]), unsafe.Sizeof(jobs[0])); err != nil {
 			return err
 		}
+	}
+	handles := stdio.inheritHandles()
+	if len(handles) == 0 {
+		return errString("no inherited handles")
+	}
+	err = al.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0]))
+	if err != nil {
+		return err
 	}
 	var si windows.StartupInfoEx
 	si.Cb = uint32(unsafe.Sizeof(si))

@@ -12,11 +12,11 @@ func lookupProcessCreateTime(pid int) (int64, bool) {
 	if pid <= 1 {
 		return 0, false
 	}
-	fi, err := os.Lstat("/proc/" + strconv.Itoa(pid))
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return 0, false
 	}
-	return fi.ModTime().UnixNano(), true
+	return linuxStartTicks(b)
 }
 
 func enumerateChildren(parent int) ([]childProc, error) {
@@ -34,8 +34,7 @@ func enumerateChildren(parent int) ([]childProc, error) {
 		if !ok || ppid != parent {
 			continue
 		}
-		image := linuxComm(pid)
-		out = append(out, childProc{PID: pid, Image: image})
+		out = append(out, childProc{PID: pid, Image: linuxComm(pid)})
 	}
 	return out, nil
 }
@@ -45,25 +44,7 @@ func linuxPPID(pid int) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	n := -1
-	for i := len(b) - 1; i >= 0; i-- {
-		if b[i] == ')' {
-			n = i
-			break
-		}
-	}
-	if n < 0 || n+2 >= len(b) {
-		return 0, false
-	}
-	fields := strings.Fields(string(b[n+2:]))
-	if len(fields) < 2 {
-		return 0, false
-	}
-	ppid, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return 0, false
-	}
-	return ppid, true
+	return linuxPPIDFromStat(b)
 }
 
 func linuxComm(pid int) string {

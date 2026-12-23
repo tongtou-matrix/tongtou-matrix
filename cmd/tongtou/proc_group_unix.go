@@ -11,13 +11,14 @@ import (
 )
 
 type unixTree struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	pid   int
-	born  int64
-	mode  string
-	mu    sync.Mutex
-	done  chan struct{}
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	pid     int
+	born    int64
+	mode    string
+	mu      sync.Mutex
+	waitErr error
+	done    chan struct{}
 }
 
 var _ treeRuntime = (*unixTree)(nil)
@@ -71,8 +72,17 @@ func LaunchManagedTree(name string, args []string, opt TreeOptions) (*ManagedPro
 }
 
 func (u *unixTree) wait() {
-	_ = u.cmd.Wait()
+	err := u.cmd.Wait()
+	u.mu.Lock()
+	u.waitErr = err
+	u.mu.Unlock()
 	close(u.done)
+}
+
+func (u *unixTree) ExitError() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.waitErr
 }
 
 func (u *unixTree) Direct() ProcIdentity {
@@ -147,8 +157,15 @@ func (u *unixTree) ForceGroup() error {
 
 func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 	id := u.Direct()
+	if id.PID <= 1 || id.CreateTimeUnixNano == 0 {
+		return errPIDReused
+	}
 	live, ok := lookupProcessCreateTime(id.PID)
-	if !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
+	if processAlive(id.PID) {
+		if !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
+			return errPIDReused
+		}
+	} else if ok && live != id.CreateTimeUnixNano {
 		return errPIDReused
 	}
 	pid := id.PID
@@ -157,7 +174,7 @@ func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 	}
 	err := syscall.Kill(pid, sig)
 	if err == syscall.ESRCH {
-		return errAlreadyExited
+		return nil
 	}
 	return err
 }

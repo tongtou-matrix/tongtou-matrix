@@ -29,6 +29,9 @@ var (
 	ErrRollbackBlockedReadOnly = errors.New("context rollback blocked: read-only / Halted guard active")
 	// ErrForbiddenRecoveryCopy signals a §6.4 forbidden assurance phrase in user-facing copy.
 	ErrForbiddenRecoveryCopy = errors.New("recovery copy violates §6.4 forbidden assurance rules")
+	// ErrRollbackPostCommitEvent signals the WAL rollback record was durably committed,
+	// while post-commit re-evaluation or event validation failed (do not blindly retry append).
+	ErrRollbackPostCommitEvent = errors.New("context rollback committed to WAL but post-commit event validation failed")
 )
 
 // RouteResumeEntry records whether a single model route has passed EG-05 native
@@ -168,26 +171,35 @@ type AutoResumePlan struct {
 	SameDiskNote         string                      `json:"same_disk_note"`
 }
 
-// ValidateRecoveryCopy enforces the §6.4 forbidden assurance rules on user-facing text.
+// ValidateRecoveryCopy enforces §6.4 forbidden assurance rules for a single primary state.
 func ValidateRecoveryCopy(primary protocol.RecoveryState, texts ...string) error {
+	return ValidateRecoveryCopyForStates([]protocol.RecoveryState{primary}, texts...)
+}
+
+// ValidateRecoveryCopyForStates enforces §6.4 forbidden assurance rules across ALL hit states
+// (both primary and secondary states in a composite recovery decision).
+func ValidateRecoveryCopyForStates(hitStates []protocol.RecoveryState, texts ...string) error {
 	joined := strings.Join(texts, "\n")
-	if primary != protocol.RecoveryPending {
+	strictPendingOnly := len(hitStates) == 1 && hitStates[0] == protocol.RecoveryPending
+	if !strictPendingOnly {
 		for _, banned := range []string{"未外呼", "未扣费", "未产生外部调用"} {
 			if strings.Contains(joined, banned) {
-				return fmt.Errorf("%w: state %s must not claim %q", ErrForbiddenRecoveryCopy, primary, banned)
+				return fmt.Errorf("%w: states %v must not claim %q", ErrForbiddenRecoveryCopy, hitStates, banned)
 			}
 		}
 	}
-	switch primary {
-	case protocol.RecoveryUnknown, protocol.RecoveryDrift, protocol.RecoveryDriftUnverified:
-		for _, banned := range []string{"文件未改", "未扣费", "从未发生"} {
-			if strings.Contains(joined, banned) {
-				return fmt.Errorf("%w: state %s must not claim %q", ErrForbiddenRecoveryCopy, primary, banned)
+	for _, st := range hitStates {
+		switch st {
+		case protocol.RecoveryUnknown, protocol.RecoveryDrift, protocol.RecoveryDriftUnverified:
+			for _, banned := range []string{"文件未改", "未扣费", "从未发生"} {
+				if strings.Contains(joined, banned) {
+					return fmt.Errorf("%w: hit state %s must not claim %q", ErrForbiddenRecoveryCopy, st, banned)
+				}
 			}
 		}
-	}
-	if primary == protocol.RecoveryDriftUnverified && strings.Contains(joined, "已检测到变化") {
-		return fmt.Errorf("%w: drift_unverified must not claim 已检测到变化", ErrForbiddenRecoveryCopy)
+		if st == protocol.RecoveryDriftUnverified && strings.Contains(joined, "已检测到变化") {
+			return fmt.Errorf("%w: hit state drift_unverified must not claim 已检测到变化", ErrForbiddenRecoveryCopy)
+		}
 	}
 	return nil
 }
@@ -201,6 +213,7 @@ func PlanAutoResume(eval RecoveryEvalResult, routeID string, policy RouteResumeP
 	prohibs := eval.Decision.Prohibitions
 	has := func(t protocol.ProhibitionToken) bool { return slices.Contains(prohibs, t) }
 
+	readOnly := eval.ReadOnlySelfGuard || has(protocol.ProhibNoWrite) || has(protocol.ProhibNoAutoWrite)
 	plan := AutoResumePlan{
 		RouteID:              strings.TrimSpace(routeID),
 		PrimaryState:         eval.Decision.PrimaryState,
@@ -210,8 +223,8 @@ func PlanAutoResume(eval RecoveryEvalResult, routeID string, policy RouteResumeP
 		AllowNativeResume:    !has(protocol.ProhibNoResume) && !has(protocol.ProhibNoDispatch) && !has(protocol.ProhibNoWrite),
 		AllowAutoContinue:    !has(protocol.ProhibNoAutoContinue) && !has(protocol.ProhibNoDispatch) && !has(protocol.ProhibNoWrite),
 		AllowAutoResend:      !has(protocol.ProhibNoAutoResend) && !has(protocol.ProhibNoDispatch) && !has(protocol.ProhibNoWrite),
-		AllowAutoWrite:       !has(protocol.ProhibNoAutoWrite) && !has(protocol.ProhibNoWrite),
-		ReadOnlySelfGuard:    eval.ReadOnlySelfGuard || has(protocol.ProhibNoWrite) || has(protocol.ProhibNoAutoWrite),
+		AllowAutoWrite:       !readOnly,
+		ReadOnlySelfGuard:    readOnly,
 		VerifiedRoutes:       verifiedRoutes,
 		DisabledRoutes:       disabledRoutes,
 		DriftUnverifiedGuide: append([]string(nil), eval.Decision.DriftUnverifiedGuide...),
@@ -233,6 +246,7 @@ func PlanAutoResume(eval RecoveryEvalResult, routeID string, policy RouteResumeP
 	case eval.Decision.PrimaryState == protocol.RecoveryPending && plan.AllowAutoContinue:
 		plan.Action = ActionPromptPendingConfirm
 		plan.AllowNativeResume = false
+		plan.AllowAutoContinue = false
 		plan.AllowAutoResend = false
 		plan.ActionNoteZH = "检测到尚未进入外部派发边界的已记录意图，须由用户显式确认后再派发。"
 
@@ -290,7 +304,15 @@ func PlanAutoResume(eval RecoveryEvalResult, routeID string, policy RouteResumeP
 		}
 	}
 
-	if err := ValidateRecoveryCopy(plan.PrimaryState, plan.HeadlineZH, plan.ActionNoteZH); err != nil {
+	copyTexts := []string{plan.HeadlineZH, plan.ActionNoteZH}
+	if plan.ResumePacket != nil && plan.ResumePacket.Summary != "" {
+		copyTexts = append(copyTexts, plan.ResumePacket.Summary)
+	}
+	hitStates := plan.HitStates
+	if len(hitStates) == 0 {
+		hitStates = []protocol.RecoveryState{plan.PrimaryState}
+	}
+	if err := ValidateRecoveryCopyForStates(hitStates, copyTexts...); err != nil {
 		return AutoResumePlan{}, err
 	}
 	return plan, nil
@@ -314,15 +336,18 @@ type ContextRollbackInput struct {
 
 // ContextRollbackReceipt proves rollback touched only WAL context and never workspace disk files.
 type ContextRollbackReceipt struct {
-	SessionID           string                 `json:"session_id"`
-	Seq                 uint64                 `json:"seq"`
-	Generation          uint64                 `json:"generation"`
-	ClearEpoch          uint64                 `json:"clear_epoch"`
-	PrimaryState        protocol.RecoveryState `json:"primary_state"`
-	HeadlineZH          string                 `json:"headline_zh"`
-	DiskTouched         bool                   `json:"disk_touched"`
-	ExternalCallsUndone bool                   `json:"external_calls_undone"`
-	Event               ipc.EventEnvelope      `json:"event"`
+	SessionID           string                      `json:"session_id"`
+	Seq                 uint64                      `json:"seq"`
+	Generation          uint64                      `json:"generation"`
+	ClearEpoch          uint64                      `json:"clear_epoch"`
+	WALCommitted        bool                        `json:"wal_committed"`
+	PrimaryState        protocol.RecoveryState      `json:"primary_state"`
+	HitStates           []protocol.RecoveryState    `json:"hit_states"`
+	Prohibitions        []protocol.ProhibitionToken `json:"prohibitions"`
+	HeadlineZH          string                      `json:"headline_zh"`
+	DiskTouched         bool                        `json:"disk_touched"`
+	ExternalCallsUndone bool                        `json:"external_calls_undone"`
+	Event               ipc.EventEnvelope           `json:"event"`
 }
 
 // RollbackSessionContext appends a durable PhaseSessionRollback record after verifying
@@ -378,40 +403,53 @@ func RollbackSessionContext(in ContextRollbackInput) (ContextRollbackReceipt, er
 	if err != nil {
 		return ContextRollbackReceipt{}, err
 	}
+	rcpt := ContextRollbackReceipt{
+		SessionID:           in.SessionID,
+		Seq:                 rec.Seq,
+		Generation:          rec.Gen,
+		ClearEpoch:          rec.ClearEpoch,
+		WALCommitted:        true,
+		DiskTouched:         false,
+		ExternalCallsUndone: false,
+	}
+	postEval, pErr := EvaluateSessionRecovery(RecoveryEvalInput{
+		SessionID:          in.SessionID,
+		WALPath:            in.WALPath,
+		WALKey:             in.WALKey,
+		ExpectedMinGen:     in.ExpectedMinGen,
+		WorktreeDir:        in.WorktreeDir,
+		StateMetaPath:      in.StateMetaPath,
+		ExpectedWriterVer:  in.ExpectedWriterVer,
+		MaxSupportedSchema: in.MaxSupportedSchema,
+		Now:                in.Now,
+	})
+	if pErr != nil {
+		return rcpt, fmt.Errorf("%w: %v", ErrRollbackPostCommitEvent, pErr)
+	}
 	nowFn := in.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
-	dec, derr := protocol.ResolveCompositeRecovery([]protocol.RecoveryState{protocol.RecoveryRollback})
-	if derr != nil {
-		return ContextRollbackReceipt{}, derr
-	}
-	headline := dec.HeadlineZH
-	if err := ValidateRecoveryCopy(protocol.RecoveryRollback, headline); err != nil {
-		return ContextRollbackReceipt{}, err
+	rcpt.PrimaryState = postEval.Decision.PrimaryState
+	rcpt.HitStates = append([]protocol.RecoveryState(nil), postEval.Decision.HitStates...)
+	rcpt.Prohibitions = append([]protocol.ProhibitionToken(nil), postEval.Decision.Prohibitions...)
+	rcpt.HeadlineZH = postEval.Decision.HeadlineZH
+	if err := ValidateRecoveryCopyForStates(rcpt.HitStates, rcpt.HeadlineZH); err != nil {
+		return rcpt, fmt.Errorf("%w: %v", ErrRollbackPostCommitEvent, err)
 	}
 	ev := ipc.EventEnvelope{
 		SchemaVersion: ipc.EventSchemaV1,
 		Seq:           rec.Seq,
 		Kind:          ipc.EventRecoveryEvaluated,
 		SessionID:     in.SessionID,
-		PrimaryState:  protocol.RecoveryRollback,
-		Prohibitions:  []protocol.ProhibitionToken{protocol.ProhibNoAutoResend},
-		Summary:       headline,
+		PrimaryState:  rcpt.PrimaryState,
+		Prohibitions:  rcpt.Prohibitions,
+		Summary:       rcpt.HeadlineZH,
 		OccurredAt:    nowFn().UTC(),
 	}
 	if err := ev.Validate(); err != nil {
-		return ContextRollbackReceipt{}, err
+		return rcpt, fmt.Errorf("%w: %v", ErrRollbackPostCommitEvent, err)
 	}
-	return ContextRollbackReceipt{
-		SessionID:           in.SessionID,
-		Seq:                 rec.Seq,
-		Generation:          rec.Gen,
-		ClearEpoch:          rec.ClearEpoch,
-		PrimaryState:        protocol.RecoveryRollback,
-		HeadlineZH:          headline,
-		DiskTouched:         false,
-		ExternalCallsUndone: false,
-		Event:               ev,
-	}, nil
+	rcpt.Event = ev
+	return rcpt, nil
 }

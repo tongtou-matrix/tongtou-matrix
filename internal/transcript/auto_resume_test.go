@@ -65,12 +65,28 @@ func TestPlanAutoResumeEG05PerRouteIsolationAndStateMatrix(t *testing.T) {
 		t.Fatalf("unverified cli:kimi must stay EG-05 disabled, got %+v err=%v", planKimi, err)
 	}
 
-	// Pending state -> prompt user confirm, never auto-resend or native resume.
+	// F4-02: Pending state -> prompt user confirm, MUST forbid auto-continue, auto-resend, and native resume.
 	pendingEval := cleanEval
 	pendingEval.Decision, _ = protocol.ResolveCompositeRecovery([]protocol.RecoveryState{protocol.RecoveryPending})
 	planPending, err := PlanAutoResume(pendingEval, "cli:codex", customPol)
-	if err != nil || planPending.Action != ActionPromptPendingConfirm || planPending.AllowAutoResend || planPending.AllowNativeResume {
+	if err != nil || planPending.Action != ActionPromptPendingConfirm || planPending.AllowAutoContinue || planPending.AllowAutoResend || planPending.AllowNativeResume {
 		t.Fatalf("pending plan failed: %+v err=%v", planPending, err)
+	}
+
+	// F4-02: Standalone ReadOnlySelfGuard=true MUST force AllowAutoWrite=false even without NO_AUTO_WRITE token.
+	roEval := cleanEval
+	roEval.ReadOnlySelfGuard = true
+	planRO, err := PlanAutoResume(roEval, "cli:codex", customPol)
+	if err != nil || !planRO.ReadOnlySelfGuard || planRO.AllowAutoWrite {
+		t.Fatalf("standalone ReadOnlySelfGuard must force AllowAutoWrite=false, got %+v err=%v", planRO, err)
+	}
+
+	// F4-03: Poisoned ResumePacket.Summary MUST be rejected by PlanAutoResume!
+	badPktEval := cleanEval
+	badPktEval.Decision, _ = protocol.ResolveCompositeRecovery([]protocol.RecoveryState{protocol.RecoveryUnknown, protocol.RecoveryDriftUnverified})
+	badPktEval.ResumePacket = &protocol.ResumePacketV1{Summary: "已检测到变化，未扣费"}
+	if _, err := PlanAutoResume(badPktEval, "cli:codex", customPol); !errors.Is(err, ErrForbiddenRecoveryCopy) {
+		t.Fatalf("PlanAutoResume must reject banned phrase in ResumePacket.Summary, got %v", err)
 	}
 
 	// Composite unknown + version_back -> ResumePacket with union prohibitions including NO_AUTO_WRITE.
@@ -110,6 +126,10 @@ func TestValidateRecoveryCopyRejectsSection64BannedPhrases(t *testing.T) {
 	}
 	if err := ValidateRecoveryCopy(protocol.RecoveryPending, "上次任务已记录但尚未发出。未产生外部调用。"); err != nil {
 		t.Fatalf("strict pending may state pre-dispatch status, got %v", err)
+	}
+	// F4-03: Secondary drift_unverified under primary unknown MUST still ban 已检测到变化!
+	if err := ValidateRecoveryCopyForStates([]protocol.RecoveryState{protocol.RecoveryUnknown, protocol.RecoveryDriftUnverified}, "已检测到变化"); !errors.Is(err, ErrForbiddenRecoveryCopy) {
+		t.Fatalf("composite secondary drift_unverified must reject 已检测到变化, got %v", err)
 	}
 }
 
@@ -180,5 +200,35 @@ func TestRollbackSessionContextGuardsAndDiskImmutability(t *testing.T) {
 	})
 	if err != nil || evalAfter.Decision.PrimaryState != protocol.RecoveryRollback || !slices.Contains(evalAfter.Decision.Prohibitions, protocol.ProhibNoAutoResend) {
 		t.Fatalf("post-rollback eval must be rollback with NO_AUTO_RESEND, got %+v err=%v", evalAfter, err)
+	}
+
+	// B1 / F4-01: Context rollback while an unresolved dispatch_started exists MUST keep
+	// PrimaryState == unknown, full composite prohibitions (NO_RESUME + NO_AUTO_CONTINUE + NO_AUTO_RESEND),
+	// and matching EventEnvelope on both receipt and replay!
+	walUnres := filepath.Join(dir, "rb-unresolved.wal.jsonl")
+	wu, err := OpenRecoveryWAL(walUnres, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wu.Close()
+	if _, err := wu.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-u1", TaskID: "t-open", Phase: protocol.PhaseIntentRecorded, WorktreeFingerprint: scan.Fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wu.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-u1", TaskID: "t-open", Phase: protocol.PhaseDispatchStarted, WorktreeFingerprint: scan.Fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	rcptUnres, err := RollbackSessionContext(ContextRollbackInput{
+		SessionID: "rb-u1", WALPath: walUnres, WALKey: key, ExpectedMinGen: 3, WorktreeDir: ws, UserConfirmed: true,
+	})
+	if err != nil || !rcptUnres.WALCommitted || rcptUnres.PrimaryState != protocol.RecoveryUnknown || rcptUnres.Event.PrimaryState != protocol.RecoveryUnknown {
+		t.Fatalf("unresolved rollback must stay PrimaryState=unknown, got %+v err=%v", rcptUnres, err)
+	}
+	if !slices.Contains(rcptUnres.HitStates, protocol.RecoveryUnknown) || !slices.Contains(rcptUnres.HitStates, protocol.RecoveryRollback) {
+		t.Fatalf("expected composite hit states [unknown, rollback], got %v", rcptUnres.HitStates)
+	}
+	for _, want := range []protocol.ProhibitionToken{protocol.ProhibNoResume, protocol.ProhibNoAutoContinue, protocol.ProhibNoAutoResend} {
+		if !slices.Contains(rcptUnres.Prohibitions, want) || !slices.Contains(rcptUnres.Event.Prohibitions, want) {
+			t.Fatalf("missing composite prohibition %s in receipt=%v event=%v", want, rcptUnres.Prohibitions, rcptUnres.Event.Prohibitions)
+		}
 	}
 }

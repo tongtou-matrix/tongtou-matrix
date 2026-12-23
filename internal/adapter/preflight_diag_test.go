@@ -7,9 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 type fakeProbe struct {
@@ -310,5 +313,104 @@ func TestHostReachableHonorsProxyEnv(t *testing.T) {
 	}
 	if seen != "CONNECT gstatic.com:443" {
 		t.Fatalf("proxy saw %q", seen)
+	}
+}
+
+// homeLoginProbe uses the production credential stat and a fixed PATH answer.
+type homeLoginProbe struct {
+	binary string
+}
+
+func (h homeLoginProbe) BinaryFound(_ context.Context, cli string) bool { return cli == h.binary }
+func (h homeLoginProbe) CLILoginPresent(ctx context.Context, id string) bool {
+	return (LiveRouteProber{}).CLILoginPresent(ctx, id)
+}
+func (h homeLoginProbe) APIEnvPresent(ctx context.Context, id string) bool {
+	return (LiveRouteProber{}).APIEnvPresent(ctx, id)
+}
+func (homeLoginProbe) LoopbackStatus(context.Context, string) (int, error) { return 200, nil }
+func (homeLoginProbe) HostReachable(context.Context, string) bool          { return true }
+func (homeLoginProbe) EndpointStatus(context.Context, string) (int, error) { return 200, nil }
+
+func TestCLILoginFileTrace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, name := range authEnv {
+		t.Setenv(name, "")
+	}
+	if err := os.Mkdir(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := homeLoginProbe{binary: "codex"}
+	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
+
+	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("model = \"x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if (LiveRouteProber{}).CLILoginPresent(context.Background(), "cli:claude") {
+		t.Fatal("settings.json must not count as a Claude login")
+	}
+	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
+
+	t.Setenv("OPENAI_API_KEY", "present")
+	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
+
+	auth := filepath.Join(home, ".codex", "auth.json")
+	if err := os.WriteFile(auth, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
+	if err := os.WriteFile(auth, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertCodexLogin(t, p, true, "可用", "local_ready", false)
+}
+
+func assertCodexLogin(t *testing.T, p homeLoginProbe, login bool, label, code string, configEntry bool) {
+	t.Helper()
+	if got := (LiveRouteProber{}).CLILoginPresent(context.Background(), "cli:codex"); got != login {
+		t.Fatalf("login %v", got)
+	}
+	facts := LiveLocalFacts()
+	facts.BinaryFound = func(cli string) bool { return p.BinaryFound(context.Background(), cli) }
+	routes := ProjectLocalReadiness(DefaultCatalog(), facts)
+	var codex CatalogRoute
+	for _, r := range routes {
+		if r.Entry.ID == "cli:codex" {
+			codex = r
+		}
+		if r.Entry.Status == protocol.RouteAvailable && r.Entry.ID != "cli:codex" {
+			t.Fatalf("unexpected available route %s", r.Entry.ID)
+		}
+	}
+	if codex.Entry.LabelZH != label || codex.Entry.Verified || codex.Measured {
+		t.Fatalf("codex %+v", codex.Entry)
+	}
+	view := BuildFirstScreen(routes)
+	if view.ShowDirectConfigEntry != configEntry || (configEntry && (view.ConfigEntryLabelZH == "" || view.ConfigEntryTarget == "")) {
+		t.Fatalf("config entry %+v", view)
+	}
+	if configEntry && len(view.AvailableRoutes) != 0 {
+		t.Fatalf("available %+v", view.AvailableRoutes)
+	}
+	rep, err := RunUserTriggeredConnectivityCheck(context.Background(), CheckRequest{RouteID: "cli:codex", UserInitiated: true, Seq: 1}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Segments) != 3 || rep.Segments[0].Code != code {
+		t.Fatalf("%+v", rep.Segments)
+	}
+	if code == "local_ready" && (!rep.Segments[0].OK || !strings.Contains(rep.Segments[0].DetailZH, "凭据文件") || !strings.Contains(rep.Segments[0].DetailZH, "实测")) {
+		t.Fatalf("detail %q", rep.Segments[0].DetailZH)
+	}
+	if code == "cli_unverified" && rep.Segments[0].OK {
+		t.Fatalf("detail %+v", rep.Segments[0])
 	}
 }

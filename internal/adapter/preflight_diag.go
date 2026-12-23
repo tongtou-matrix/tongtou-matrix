@@ -132,7 +132,7 @@ func probeLocal(ctx context.Context, route CatalogRoute, p RouteProber) SegmentR
 	if route.CLIName == "" && apiEnv {
 		return SegmentReport{Name: "local", OK: true, Code: "api_env_present", DetailZH: "已看到 API 环境变量。这只说明本地有键，端点仍要单独诊断。"}
 	}
-	return SegmentReport{Name: "local", OK: true, Code: "local_ready", DetailZH: "本机命令与 CLI 登录态都已确认。端点仍要单独诊断。"}
+	return SegmentReport{Name: "local", OK: true, Code: "local_ready", DetailZH: "已看到本机命令和本地凭据文件痕迹。会话是否仍然有效，仍须实测。"}
 }
 
 func probeNetwork(ctx context.Context, route CatalogRoute, p RouteProber) (SegmentReport, string) {
@@ -223,13 +223,13 @@ var authEnv = map[string]string{
 	"api:doubao":   "ARK_API_KEY",
 }
 
-var cliLoginDir = map[string]string{
-	"cli:grok":   ".grok",
-	"cli:codex":  ".codex",
-	"cli:claude": ".claude",
-	"cli:gemini": ".gemini",
-	"cli:qwen":   ".qwen",
-	"cli:kimi":   ".kimi",
+// cliCredFiles are regular files that can show a login trace without reading bytes.
+// config.toml, settings.json, an empty directory, and a keychain-only login are absent.
+// gemini, qwen, and kimi have no confirmed separate credential file here, so they stay false.
+var cliCredFiles = map[string][]string{
+	"cli:grok":   {".grok/auth.json"},
+	"cli:codex":  {".codex/auth.json"},
+	"cli:claude": {".claude/.credentials.json"},
 }
 
 // LiveRouteProber is the production prober. Callers must not use it until the user confirms.
@@ -258,18 +258,28 @@ func LiveLocalFacts() LocalFacts {
 	}
 }
 
-// CLILoginPresent reads only a local credential path. It is not the API environment variable.
+// CLILoginPresent is true only when a listed credential file is a non-empty regular file.
+// It does not read the file, and an API environment variable does not count.
 func (LiveRouteProber) CLILoginPresent(_ context.Context, routeID string) bool {
-	name := cliLoginDir[routeID]
-	if name == "" {
+	rels := cliCredFiles[routeID]
+	if len(rels) == 0 {
 		return false
 	}
 	home, err := os.UserHomeDir()
-	if err != nil {
+	if err != nil || home == "" {
 		return false
 	}
-	_, err = os.Stat(filepath.Join(home, name))
-	return err == nil
+	for _, rel := range rels {
+		if nonEmptyRegularFile(filepath.Join(home, rel)) {
+			return true
+		}
+	}
+	return false
+}
+
+func nonEmptyRegularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }
 
 func (LiveRouteProber) LoopbackStatus(ctx context.Context, rawURL string) (int, error) {

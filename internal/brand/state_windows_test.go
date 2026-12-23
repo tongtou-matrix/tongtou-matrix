@@ -15,6 +15,7 @@ import (
 )
 
 func TestWinStateDescriptor(t *testing.T) {
+	t.Run("sandbox group", testSandboxGroupDescriptor)
 	const installer = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -42,6 +43,27 @@ func TestWinStateDescriptor(t *testing.T) {
 	for _, mask := range []uint32{windows.WRITE_DAC, windows.WRITE_OWNER, windows.DELETE,
 		windows.FILE_WRITE_ATTRIBUTES, 0x40, windows.GENERIC_ALL, windows.GENERIC_WRITE} {
 		check(installer, system+fmt.Sprintf("(A;;0x%x;;;BU)", mask), false, false)
+	}
+}
+
+func testSandboxGroupDescriptor(t *testing.T) {
+	// Synthetic CodexSandboxUsers SID with (OI)(CI)(M,DC). No local group is required.
+	const group = "S-1-5-21-12345-23456-34567-1001"
+	const modifyDeleteChild = 0x1301bf | 0x40
+	user, err := windows.StringToSid("S-1-5-21-12345-23456-34567-1000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sddl := fmt.Sprintf("O:SYD:P(A;OICI;0x%x;;;%s)", modifyDeleteChild, group)
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStateDescriptor(sd, user, false); err != ErrStateUnsafeAncestor {
+		t.Fatalf("ancestor with Modify and delete-child: %v", err)
+	}
+	if err := checkStateDescriptor(sd, user, true); err != errUnsafeState {
+		t.Fatalf("private directory with sandbox grant: %v", err)
 	}
 }
 

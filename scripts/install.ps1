@@ -8,7 +8,11 @@ $Arch = if ([Environment]::Is64BitOperatingSystem) {
 }
 
 $Archive = "tongtou_windows_${Arch}.zip"
-$InstallDir = Join-Path $HOME ".tongtou\bin"
+if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+  $InstallDir = Join-Path $HOME "AppData\Local\Programs\TongtouMatrix\bin"
+} else {
+  $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\TongtouMatrix\bin"
+}
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("tongtou-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
@@ -38,6 +42,15 @@ if (-not $Expected -or ($Actual -ne $Expected.ToLower())) {
 Expand-Archive -Force -Path "$TmpDir\$Archive" -DestinationPath $InstallDir
 Remove-Item -Recurse -Force $TmpDir
 Write-Host "Installed Tongtou Matrix to $InstallDir\tongtou.exe"
-Write-Host "In $InstallDir run .\tongtou.exe --version and .\tongtou.exe --help"
-Write-Host "v1.0.0: run .\tongtou.exe web and open the printed URL. Enter the 90-second code. Type pair for a replacement."
+# Escape expandable characters for commands pasted into another PowerShell session.
+$CommandDir = $InstallDir.Replace('`', '``').Replace('$', '`$')
+Write-Host '1. 验证安装 (v1.0.0)'
+Write-Host ('Set-Location -LiteralPath "{0}"; .\tongtou.exe --version; .\tongtou.exe --help' -f $CommandDir)
+Write-Host '2. 请先切换到自己的代码项目目录。不要在安装目录或用户主目录根下运行 .\tongtou.exe web。'
+Write-Host ('& "{0}\tongtou.exe" web --locale zh-CN' -f $CommandDir)
+Write-Host '打开终端显示的网址，在 90 秒内输入配对码。过期后在终端输入 pair 获取新码。'
+Write-Host '可选，仅为当前 PowerShell 会话添加 PATH'
+Write-Host ('$env:Path = "{0};" + $env:Path' -f $CommandDir)
+Write-Host '3. 若其他账户或沙箱组（如 CodexSandboxUsers）可修改用户主目录或删除其中的子项，请在该目录之外指定新的私有状态目录。例如'
+Write-Host ('& "{0}\tongtou.exe" web --locale zh-CN --state-dir C:\TongtouState' -f $CommandDir)
 Write-Host "Use WSL2 for managed worktrees, process-group cleanup and trio."

@@ -11,6 +11,37 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var errState = errors.New("state requires a private Windows directory accessible only to your account, " +
+	"SYSTEM, and Administrators. Rerun with a fresh --state-dir")
+
+type windowsStateDiagnostic string
+
+func (d windowsStateDiagnostic) Error() string { return string(d) }
+func (windowsStateDiagnostic) Unwrap() error   { return errState }
+
+// Extract only the fixed diagnostic, even when a caller wrapped it with a path.
+func stateDirFailure(err error) error {
+	var diagnostic windowsStateDiagnostic
+	if errors.As(err, &diagnostic) {
+		return diagnostic
+	}
+	return errState
+}
+
+func windowsStateError(err error) error {
+	switch {
+	case errors.Is(err, brand.ErrStateUnsafeAncestor):
+		return windowsStateDiagnostic("Unsafe Windows state ancestor directory. " +
+			"Another account or sandbox group (for example CodexSandboxUsers) may have write or delete-child " +
+			"permissions. Choose a state directory outside that tree, for example --state-dir C:\\TongtouState")
+	case errors.Is(err, brand.ErrStateGit):
+		return windowsStateDiagnostic("state directory cannot be inside a Git worktree. " +
+			"Rerun with --state-dir outside Git")
+	default:
+		return errState
+	}
+}
+
 func privateDirectory(root string) error {
 	return checkPrivateDirectory(root, true)
 }
@@ -18,9 +49,12 @@ func privateDirectory(root string) error {
 func checkPrivateDirectory(root string, create bool) error {
 	h, err := brand.OpenStateDir(root, create)
 	if err != nil {
+		return windowsStateError(err)
+	}
+	if err := windows.CloseHandle(h); err != nil {
 		return errState
 	}
-	return windows.CloseHandle(h)
+	return nil
 }
 
 func writePrivateFile(dir, name string, data []byte) error {

@@ -3,11 +3,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 
@@ -15,6 +18,7 @@ import (
 )
 
 func TestWinStateACL(t *testing.T) {
+	t.Run("diagnostics", testWinStateDiagnostics)
 	for _, name := range []string{
 		"parent", "state", "transcript.key", "audit.jsonl",
 		"transcripts", "transcripts/sessions/one.ndjson",
@@ -41,6 +45,59 @@ func TestWinStateACL(t *testing.T) {
 			grantUsersAccess(t, target, perm)
 			if _, err := openState(root); err == nil {
 				t.Fatal("unsafe DACL accepted")
+			}
+		})
+	}
+}
+
+func testWinStateDiagnostics(t *testing.T) {
+	const hidden = `C:\Users\private-user\private-project`
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{brand.ErrStateUnsafeAncestor, "CodexSandboxUsers"},
+		{brand.ErrStateGit, "outside Git"},
+		{os.ErrPermission, "private Windows directory"},
+	} {
+		wrapped := &os.PathError{Op: "open", Path: hidden, Err: tc.cause}
+		diag := windowsStateError(wrapped)
+		got := stateDirFailure(&os.PathError{Op: "open", Path: hidden, Err: diag})
+		if !errors.Is(got, errState) || !strings.Contains(got.Error(), tc.want) ||
+			!strings.Contains(got.Error(), "--state-dir") || strings.Contains(got.Error(), "0700") ||
+			strings.Contains(got.Error(), "private-user") || strings.Contains(got.Error(), "private-project") {
+			t.Fatalf("unexpected diagnostic for %v: %v", tc.cause, got)
+		}
+	}
+}
+
+func TestWinStateCLI(t *testing.T) {
+	for _, tc := range []struct{ target, want string }{
+		{"parent", "delete-child"},
+		{"state", "private Windows directory"},
+		{"git", "outside Git"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			parent := filepath.Join(t.TempDir(), "private-parent")
+			root := filepath.Join(parent, "private-state")
+			if err := privateDirectory(root); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.target {
+			case "parent":
+				grantUsersAccess(t, parent, "0x40")
+			case "state":
+				grantUsersAccess(t, root, "FR")
+			case "git":
+				if err := os.WriteFile(filepath.Join(parent, ".git"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, out, diag := captureRun(t, "web", "--state-dir", root, "--pair-fd", "1")
+			if code != 1 || out != "" || !strings.Contains(diag, tc.want) || !strings.Contains(diag, "--state-dir") ||
+				strings.Contains(diag, "0700") || strings.Contains(diag, "private-parent") ||
+				strings.Contains(diag, "private-state") || strings.Contains(diag, filepath.Dir(parent)) {
+				t.Fatalf("unexpected CLI result: %d %q %q", code, out, diag)
 			}
 		})
 	}

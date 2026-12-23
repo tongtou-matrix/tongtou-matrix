@@ -17,6 +17,10 @@ import (
 // Windows state operations retain a directory handle and resolve only one
 // component per NT open. No junction, symlink, device or alternate stream.
 var ErrStateGit = errors.New("state inside Git worktree")
+
+// ErrStateUnsafeAncestor indicates an untrusted parent owner or ACL.
+var ErrStateUnsafeAncestor = errors.New("unsafe Windows state ancestor")
+
 var errUnsafeState = errors.New("private local Windows state required")
 
 func validLeaf(s string) bool {
@@ -55,24 +59,28 @@ func checkACL(h windows.Handle, private bool) error {
 }
 
 func checkStateDescriptor(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID, private bool) error {
+	unsafeDir := errUnsafeState
+	if !private {
+		unsafeDir = ErrStateUnsafeAncestor
+	}
 	owner, _, err := sd.Owner()
 	if err != nil || !trustedSID(owner, user, private) {
-		return errUnsafeState
+		return unsafeDir
 	}
 	acl, _, err := sd.DACL()
 	if err != nil || acl == nil {
-		return errUnsafeState
+		return unsafeDir
 	}
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if windows.GetAce(acl, i, &ace) != nil {
-			return errUnsafeState
+			return unsafeDir
 		}
 		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			return errUnsafeState
+			return unsafeDir
 		}
 		if trustedSID((*windows.SID)(unsafe.Pointer(&ace.SidStart)), user, private) {
 			continue
@@ -82,7 +90,7 @@ func checkStateDescriptor(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID, pr
 		const fileDeleteChild = 0x40
 		const change = windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE | windows.FILE_WRITE_ATTRIBUTES | fileDeleteChild | windows.GENERIC_ALL | windows.GENERIC_WRITE
 		if private || (ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && ace.Mask&change != 0) {
-			return errUnsafeState
+			return unsafeDir
 		}
 	}
 	return nil

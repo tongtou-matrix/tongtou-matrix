@@ -16,7 +16,6 @@ type localState struct {
 	transcripts *transcript.Store
 }
 
-var errState = errors.New("state requires a private 0700 directory outside Git with safe ancestors")
 var errCipher = errors.New("encrypted history unavailable; check private key permissions and existing data")
 
 func resolveStateDir(dir string) (string, error) {
@@ -44,7 +43,7 @@ func openAuditState(dir string) (*localState, error) {
 		return nil, err
 	}
 	if err = privateDirectory(root); err != nil {
-		return nil, errState
+		return nil, stateDirFailure(err)
 	}
 	store, err := observe.NewFileStore(root)
 	if err != nil {
@@ -60,7 +59,7 @@ func openState(dir string) (*localState, error) {
 	}
 	for _, name := range []string{"transcript", "evidence"} {
 		if err = privateDirectory(filepath.Join(s.dir, name)); err != nil {
-			return nil, errState
+			return nil, stateDirFailure(err)
 		}
 	}
 	key, err := stateKey(s.dir)

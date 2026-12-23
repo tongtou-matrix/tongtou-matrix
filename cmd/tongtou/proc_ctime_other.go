@@ -1,0 +1,11 @@
+//go:build !windows && !darwin && !linux
+
+package main
+
+func lookupProcessCreateTime(pid int) (int64, bool) {
+	return 0, false
+}
+
+func enumerateChildren(parent int) ([]childProc, error) {
+	return nil, nil
+}

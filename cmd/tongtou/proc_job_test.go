@@ -1,0 +1,325 @@
+//go:build !windows
+
+package main
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestProcJobHelper(t *testing.T) {
+	mode := os.Getenv("TONGTOU_PROC_HELPER")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "eof":
+		helperReady()
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "ignore":
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM)
+		helperReady()
+		time.Sleep(30 * time.Second)
+	case "group":
+		spawnGrand(false)
+		helperReady()
+		time.Sleep(30 * time.Second)
+	case "escape":
+		spawnGrand(true)
+		helperReady()
+		time.Sleep(30 * time.Second)
+	case "sleep":
+		helperReady()
+		time.Sleep(30 * time.Second)
+	default:
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func helperReady() {
+	path := os.Getenv("TONGTOU_PROC_READY")
+	if path == "" {
+		return
+	}
+	_ = os.WriteFile(path, []byte("1"), 0o644)
+}
+
+func spawnGrand(setsid bool) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcJobHelper$", "-test.v=false")
+	cmd.Env = setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "sleep")
+	cmd.Env = setEnv(cmd.Env, "TONGTOU_PROC_READY", "")
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	if setsid {
+		cmd.SysProcAttr.Setsid = true
+	}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		os.Exit(3)
+	}
+	pidfile := os.Getenv("TONGTOU_PROC_PIDFILE")
+	if pidfile != "" {
+		_ = os.WriteFile(pidfile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+	}
+}
+
+func launchHelper(t *testing.T, mode string, opt TreeOptions) (*ManagedProcessTree, string) {
+	t.Helper()
+	dir := t.TempDir()
+	pidfile := dir + "/grand.pid"
+	ready := dir + "/ready"
+	env := setEnv(os.Environ(), "TONGTOU_PROC_HELPER", mode)
+	env = setEnv(env, "TONGTOU_PROC_PIDFILE", pidfile)
+	env = setEnv(env, "TONGTOU_PROC_READY", ready)
+	opt.Env = env
+	if opt.Grace == 0 && mode != "ignore" {
+		opt.Grace = 800 * time.Millisecond
+	}
+	tree, err := LaunchManagedTree(os.Args[0], []string{"-test.run=^TestProcJobHelper$", "-test.v=false"}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, ready, 8*time.Second)
+	t.Cleanup(func() {
+		_, _ = tree.Shutdown()
+		reapPIDFile(pidfile)
+		id := tree.Direct()
+		if id.PID > 1 {
+			if born, ok := lookupProcessCreateTime(id.PID); ok {
+				_ = terminatePID(id.PID, born)
+			}
+		}
+	})
+	return tree, pidfile
+}
+
+func waitFile(t *testing.T, path string, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", path)
+}
+
+func pollPIDFile(t *testing.T, path string) int {
+	t.Helper()
+	waitFile(t, path, 8*time.Second)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n <= 1 {
+		t.Fatalf("pidfile %q", b)
+	}
+	return n
+}
+
+func reapPIDFile(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n <= 1 {
+		return
+	}
+	born, ok := lookupProcessCreateTime(n)
+	if !ok {
+		return
+	}
+	_ = terminatePID(n, born)
+}
+
+func waitDead(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("pid %d still alive", pid)
+}
+
+func TestProcJobStdinEOFExits(t *testing.T) {
+	tree, _ := launchHelper(t, "eof", TreeOptions{Grace: time.Second})
+	start := time.Now()
+	app, con := tree.Shutdown()
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("eof shutdown took %s", time.Since(start))
+	}
+	if app.Code != reportApp || con.Code != reportConsole {
+		t.Fatalf("codes %s %s", app.Code, con.Code)
+	}
+	if app.Direct[0].Outcome != outcomeExited {
+		t.Fatalf("outcome %s", app.Direct[0].Outcome)
+	}
+	if !app.ZeroOrphansInScope {
+		t.Fatalf("scope %+v", app.Direct)
+	}
+}
+
+func TestProcJobIgnoreTermThenForce(t *testing.T) {
+	tree, _ := launchHelper(t, "ignore", TreeOptions{})
+	if tree.grace != directChildShutdown {
+		t.Fatalf("grace %s", tree.grace)
+	}
+	start := time.Now()
+	app, _ := tree.Shutdown()
+	elapsed := time.Since(start)
+	if elapsed < 2500*time.Millisecond || elapsed > 8*time.Second {
+		t.Fatalf("elapsed %s outcome %s", elapsed, app.Direct[0].Outcome)
+	}
+	if app.Direct[0].Outcome != outcomeKilled {
+		t.Fatalf("outcome %s", app.Direct[0].Outcome)
+	}
+	if processAlive(tree.Direct().PID) {
+		t.Fatal("leader still alive")
+	}
+}
+
+func TestProcJobAvailableGroupReapsGrandchild(t *testing.T) {
+	tree, pidfile := launchHelper(t, "group", TreeOptions{Grace: 2 * time.Second})
+	gpid := pollPIDFile(t, pidfile)
+	app, con := tree.Shutdown()
+	if app.Mode != modeProcessGroup {
+		t.Fatalf("mode %s", app.Mode)
+	}
+	if app.Diagnostic != "" || con.ExternalConsoleGuaranteed || app.ResourceLimitsEnforced {
+		t.Fatalf("app %+v con %+v", app, con)
+	}
+	if !app.ZeroOrphansInScope {
+		t.Fatalf("direct %+v", app.Direct)
+	}
+	waitDead(t, tree.Direct().PID)
+	waitDead(t, gpid)
+	if con.AuditResiduals[0].Detail != residualClaimWithdrawn {
+		t.Fatal(con.AuditResiduals[0].Detail)
+	}
+}
+
+func TestProcJobDeniedEscapeAuditsResidual(t *testing.T) {
+	tree, pidfile := launchHelper(t, "escape", TreeOptions{DenyJob: true, Grace: time.Second})
+	if tree.UserDiagnostic() != JobDeniedDiagnostic {
+		t.Fatal(tree.UserDiagnostic())
+	}
+	gpid := pollPIDFile(t, pidfile)
+	app, con := tree.Shutdown()
+	if app.Mode != modeFallback || app.Code == con.Code {
+		t.Fatalf("mode %s codes %s %s", app.Mode, app.Code, con.Code)
+	}
+	if app.Diagnostic != JobDeniedDiagnostic || app.ResourceLimitsEnforced || con.ExternalConsoleGuaranteed {
+		t.Fatalf("app %+v con %+v", app, con)
+	}
+	if !hasResidual(app.AuditResiduals, residualUnenumerated, residualNotGuaranteed) {
+		t.Fatalf("residuals %+v", app.AuditResiduals)
+	}
+	if con.AuditResiduals[0].Detail != residualNotGuaranteed {
+		t.Fatal(con.AuditResiduals[0].Detail)
+	}
+	if !app.ZeroOrphansInScope || processAlive(tree.Direct().PID) {
+		t.Fatalf("direct %+v alive %v", app.Direct, processAlive(tree.Direct().PID))
+	}
+	_ = gpid
+}
+
+func TestProcJobPIDReuseSkipsKill(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcJobHelper$", "-test.v=false")
+	cmd.Env = setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "sleep")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	born := waitCreateTime(cmd.Process.Pid)
+	if born == 0 {
+		_ = cmd.Process.Kill()
+		t.Fatal("no create time")
+	}
+	t.Cleanup(func() {
+		_ = terminatePID(cmd.Process.Pid, born)
+		_ = cmd.Wait()
+	})
+	tree, _ := launchHelper(t, "eof", TreeOptions{DenyJob: true, Grace: time.Second})
+	tree.NoteIdentity(ProcIdentity{PID: cmd.Process.Pid, CreateTimeUnixNano: born + 1})
+	app, _ := tree.Shutdown()
+	if !processAlive(cmd.Process.Pid) {
+		t.Fatal("mismatched pid was killed")
+	}
+	found := false
+	for _, d := range app.Direct {
+		if d.Identity.PID == cmd.Process.Pid && d.Outcome == outcomeSkippedReuse {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("direct %+v", app.Direct)
+	}
+}
+
+func TestProcJobStaleLeaderIdentityIsNotSignaled(t *testing.T) {
+	tree, _ := launchHelper(t, "sleep", TreeOptions{DenyJob: true, Grace: 300 * time.Millisecond})
+	id := tree.Direct()
+	real := id.CreateTimeUnixNano
+	if real == 0 {
+		t.Fatal("missing create time")
+	}
+	t.Cleanup(func() {
+		_ = terminatePID(id.PID, real)
+	})
+	tree.StampCreateTime(real + 1)
+	app, _ := tree.Shutdown()
+	if !processAlive(id.PID) {
+		t.Fatal("stale leader was signaled")
+	}
+	if app.Direct[0].Outcome != outcomeSkippedReuse {
+		t.Fatalf("outcome %s", app.Direct[0].Outcome)
+	}
+}
+
+func TestProcJobDenialHookDowngrades(t *testing.T) {
+	SetJobDenialHook(func() bool { return true })
+	t.Cleanup(func() { SetJobDenialHook(nil) })
+	tree, _ := launchHelper(t, "eof", TreeOptions{Grace: time.Second})
+	if tree.UserDiagnostic() != JobDeniedDiagnostic {
+		t.Fatal(tree.UserDiagnostic())
+	}
+	app, con := tree.Shutdown()
+	if app.Mode != modeFallback || con.Mode != modeFallback {
+		t.Fatalf("%s %s", app.Mode, con.Mode)
+	}
+}
+
+func TestProcJobShutdownIdempotent(t *testing.T) {
+	tree, _ := launchHelper(t, "eof", TreeOptions{Grace: time.Second})
+	a1, c1 := tree.Shutdown()
+	a2, c2 := tree.Shutdown()
+	if a1.Direct[0].Outcome != a2.Direct[0].Outcome || c1.Code != c2.Code || a1.Mode != a2.Mode {
+		t.Fatalf("%+v %+v", a1, a2)
+	}
+}
+
+func hasResidual(list []AuditResidual, kind, detail string) bool {
+	for _, r := range list {
+		if r.Kind == kind && r.Detail == detail {
+			return true
+		}
+	}
+	return false
+}

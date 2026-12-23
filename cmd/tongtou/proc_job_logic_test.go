@@ -1,0 +1,137 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestProcJobMayTerminate(t *testing.T) {
+	if mayTerminate(1, 10, 10, true) {
+		t.Fatal("pid 1")
+	}
+	if mayTerminate(0, 10, 10, true) {
+		t.Fatal("pid 0")
+	}
+	if mayTerminate(10, 0, 10, true) {
+		t.Fatal("missing expect")
+	}
+	if mayTerminate(10, 10, 10, false) {
+		t.Fatal("unverified")
+	}
+	if mayTerminate(10, 10, 11, true) {
+		t.Fatal("mismatch")
+	}
+	if !mayTerminate(10, 10, 10, true) {
+		t.Fatal("match")
+	}
+}
+
+func TestProcJobDirectChildShutdownIsThreeSeconds(t *testing.T) {
+	if directChildShutdown != 3*time.Second {
+		t.Fatalf("grace %s", directChildShutdown)
+	}
+}
+
+func TestAJobCodesStaySeparate(t *testing.T) {
+	if reportApp == reportConsole {
+		t.Fatal("codes merged")
+	}
+	if reportApp != "A-JOB-01" || reportConsole != "A-JOB-02" {
+		t.Fatalf("%s %s", reportApp, reportConsole)
+	}
+	if JobDeniedDiagnostic != "受系统策略限制，已切换为兼容回收方式" {
+		t.Fatal(JobDeniedDiagnostic)
+	}
+	if NativeGitDisabledDiagnostic != "检测到 Git 版本低于 2.54.0，原生 Worktree 功能已禁用（不降级至不安全路径）" {
+		t.Fatal(NativeGitDisabledDiagnostic)
+	}
+}
+
+func TestProcJobExternalConsoleNames(t *testing.T) {
+	if !isExternalConsole(`C:\Windows\System32\conhost.exe`) {
+		t.Fatal("conhost")
+	}
+	if !isExternalConsole(`/opt/OpenConsole.exe`) {
+		t.Fatal("openconsole")
+	}
+	if isExternalConsole("tongtou") || isExternalConsole("conhost") {
+		t.Fatal("false positive")
+	}
+}
+
+func TestWorktreeParseGitVersion(t *testing.T) {
+	cases := []struct {
+		line string
+		ok   bool
+		maj  int
+		min  int
+		pat  int
+		pass bool
+	}{
+		{"git version 2.54.0", true, 2, 54, 0, true},
+		{"git version 2.54.0.windows.1", true, 2, 54, 0, true},
+		{"git version 2.54.1 (Apple Git-155)", true, 2, 54, 1, true},
+		{"git version 2.54", true, 2, 54, 0, true},
+		{"git version 2.53.9", true, 2, 53, 9, false},
+		{"git version 2.50.1 (Apple Git-155)", true, 2, 50, 1, false},
+		{"git version 3.0.0", true, 3, 0, 0, true},
+		{"git version 1.9", true, 1, 9, 0, false},
+		{"not a version", false, 0, 0, 0, false},
+	}
+	for _, tc := range cases {
+		v, ok := ParseGitVersion(tc.line)
+		if ok != tc.ok {
+			t.Fatalf("%q ok %v", tc.line, ok)
+		}
+		if !ok {
+			continue
+		}
+		if v.Major != tc.maj || v.Minor != tc.min || v.Patch != tc.pat {
+			t.Fatalf("%q parsed %+v", tc.line, v)
+		}
+		if gitVersionAtLeast(v, 2, 54, 0) != tc.pass {
+			t.Fatalf("%q pass %v", tc.line, tc.pass)
+		}
+	}
+}
+
+func TestWorktreeLongpathsPrefix(t *testing.T) {
+	got := managedWorktreeGitPrefix("windows")
+	if len(got) != 2 || got[0] != "-c" || got[1] != "core.longpaths=true" {
+		t.Fatalf("windows prefix %q", got)
+	}
+	if managedWorktreeGitPrefix("linux") != nil || managedWorktreeGitPrefix("darwin") != nil {
+		t.Fatal("non-windows prefix")
+	}
+}
+
+func TestWorktreeNativeSourceForbidsUnsafeCleanup(t *testing.T) {
+	b, err := os.ReadFile("worktree_native.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "worktree remove") || strings.Contains(string(b), `"remove"`) {
+		t.Fatal("native git file contains a forbidden cleanup token")
+	}
+}
+
+func TestWorktreeRestartManagerSourceIsDiagnosticOnly(t *testing.T) {
+	b, err := os.ReadFile("worktree_rm_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "RmShutdown") {
+		t.Fatal("restart manager file names a destructive entrypoint")
+	}
+	text := string(b)
+	for _, needle := range []string{"RmStartSession", "RmRegisterResources", "RmGetList", "RmEndSession"} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("missing %s", needle)
+		}
+	}
+	if !strings.Contains(text, "unsafe.Sizeof(rmProcessInfo{}) == 668") {
+		t.Fatal("missing size gate")
+	}
+}

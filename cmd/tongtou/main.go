@@ -65,6 +65,8 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
   state <status|recover|migrate>
                             Inspect M0-M5b state root, run §2.4a recovery, or MigrationTxn v1 (--confirm)
   vault recover             Archive prior Vault ciphertext and rebuild or import verified backup (--confirm)
+  worktree check [--git-bin PATH] [--json]
+                            Report the native worktree gate (Git >= 2.54.0)
   help [command], --help, -h
                             Show this usage (or command usage); not a verification pass
   version, --version, -v    Show version (the version subcommand includes the build commit)
@@ -180,6 +182,8 @@ func run(args []string) int {
 		return runStateCmd(args[1:])
 	case "vault":
 		return runVaultCmd(args[1:])
+	case "worktree":
+		err = runWorktreeCmd(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

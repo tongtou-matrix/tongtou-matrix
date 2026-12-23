@@ -93,5 +93,23 @@ func TestDriftScanBoundedCutoffUnscannedAndFullRescan(t *testing.T) {
 		if err != nil || withLink.FilesScanned != 7 {
 			t.Fatalf("interior symlink should be hashed as link only without descending, got %+v err=%v", withLink, err)
 		}
+		// F2-05 / B3: retargeting an interior symlink MUST change the fingerprint!
+		extDir2 := t.TempDir()
+		_ = os.Remove(filepath.Join(ws, "ext-link"))
+		if err := os.Symlink(extDir2, filepath.Join(ws, "ext-link")); err != nil {
+			t.Fatal(err)
+		}
+		retargeted, err := ScanWorkspaceBounded(ws, DriftScanBudget{MaxFiles: 100, MaxBytes: 1024 * 1024})
+		if err != nil || retargeted.Fingerprint == withLink.Fingerprint {
+			t.Fatalf("retargeting interior symlink must change fingerprint: before=%s after=%s err=%v", withLink.Fingerprint, retargeted.Fingerprint, err)
+		}
+		// F2-05: Unix filename containing literal backslash must be scanned without error.
+		if err := os.WriteFile(filepath.Join(ws, `back\slash.txt`), []byte("unix-backslash"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		withBS, err := ScanWorkspaceBounded(ws, DriftScanBudget{MaxFiles: 100, MaxBytes: 1024 * 1024})
+		if err != nil || withBS.FilesScanned != 8 || withBS.Fingerprint == retargeted.Fingerprint {
+			t.Fatalf("Unix backslash filename must be included in scan, got %+v err=%v", withBS, err)
+		}
 	}
 }

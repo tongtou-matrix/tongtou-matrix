@@ -38,6 +38,7 @@ var (
 	ErrWALCorruptOrMissing = errors.New("recovery WAL corrupted or MAC verification failed")
 	ErrWALCapacityExceeded = errors.New("recovery WAL record or file size limit exceeded")
 	ErrWALSessionMismatch  = errors.New("recovery WAL session_id mismatch")
+	ErrWALReadOnly         = errors.New("recovery WAL is read-only under version_back/high-schema self-guard")
 )
 
 var walProcLocks sync.Map // map[string]*sync.Mutex
@@ -173,8 +174,17 @@ func writeDurableHWM(walPath string, key []byte, sessionID string, maxGen, maxSe
 
 // RecoveryWAL manages durable, MAC-chained session dispatch records on disk.
 type RecoveryWAL struct {
-	path string
-	key  []byte
+	path     string
+	key      []byte
+	readOnly bool
+}
+
+// SetReadOnly enforces the §6.2/§6.4 version_back/high-schema self-guard so
+// any subsequent append attempt fails closed with ErrWALReadOnly.
+func (w *RecoveryWAL) SetReadOnly(ro bool) {
+	if w != nil {
+		w.readOnly = ro
+	}
 }
 
 // OpenRecoveryWAL returns a WAL handle bound to path and a 32-byte MAC key.
@@ -206,10 +216,11 @@ func (w *RecoveryWAL) lockSerialized() (func(), error) {
 		pm.Unlock()
 		return nil, err
 	}
-	lf, err := brand.LockExclusiveFile(w.path + ".lock")
+	// F2-02 / Grok B1: NEVER silently fall back when OS file locking fails!
+	lf, err := lockWALFile(w.path + ".lock")
 	if err != nil {
-		// Fallback gracefully if parent dir is a non-0700 test temp dir while keeping proc mutex.
-		return func() { pm.Unlock() }, nil
+		pm.Unlock()
+		return nil, fmt.Errorf("acquire WAL exclusive lock: %w", err)
 	}
 	return func() {
 		_ = lf.Close()
@@ -224,6 +235,9 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 	if w == nil || len(w.key) != 32 {
 		return RecoveryWALRecord{}, ErrWALKeyInvalid
 	}
+	if w.readOnly {
+		return RecoveryWALRecord{}, ErrWALReadOnly
+	}
 	if strings.TrimSpace(rec.SessionID) == "" {
 		return RecoveryWALRecord{}, errors.New("session_id required")
 	}
@@ -236,6 +250,14 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 	}
 	defer unlock()
 
+	// F2-03: verify HWM session binding BEFORE replay/mutation so another session's
+	// HWM can never be overwritten!
+	if hwm, hwmExists, hwmErr := readVerifiedHWM(w.path, w.key); hwmErr != nil {
+		return RecoveryWALRecord{}, fmt.Errorf("%w: %v", ErrWALCorruptOrMissing, hwmErr)
+	} else if hwmExists && hwm != nil && hwm.SessionID != rec.SessionID {
+		return RecoveryWALRecord{}, ErrWALSessionMismatch
+	}
+
 	replay := ReplayRecoveryWAL(w.path, w.key, 0)
 	if replay.AntiRollbackFailed || replay.TailTruncated || replay.State == protocol.RecoveryHalted {
 		return RecoveryWALRecord{}, fmt.Errorf("%w: %s", ErrWALCorruptOrMissing, replay.Diagnostic)
@@ -246,6 +268,13 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 	if rec.ClearEpoch < replay.LastClearEpoch {
 		return RecoveryWALRecord{}, fmt.Errorf("%w: clear_epoch rollback %d < %d", ErrWALOrderViolation, rec.ClearEpoch, replay.LastClearEpoch)
 	}
+	if rec.Gen == 0 {
+		if replay.LastGen == 0 {
+			rec.Gen = 1
+		} else {
+			rec.Gen = replay.LastGen
+		}
+	}
 	if err := validateTaskTransition(replay.Records, rec); err != nil {
 		return RecoveryWALRecord{}, err
 	}
@@ -254,18 +283,11 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 	if len(replay.Records) > 0 {
 		last := replay.Records[len(replay.Records)-1]
 		prevMAC = last.MAC
-		if rec.Gen > 0 && rec.Gen < last.Gen {
+		if rec.Gen < last.Gen {
 			return RecoveryWALRecord{}, fmt.Errorf("%w: got %d < %d", ErrWALGenRollback, rec.Gen, last.Gen)
 		}
 	}
 	rec.Seq = replay.LastSeq + 1
-	if rec.Gen == 0 {
-		if replay.LastGen == 0 {
-			rec.Gen = 1
-		} else {
-			rec.Gen = replay.LastGen
-		}
-	}
 	if rec.RecordedAtUnix == 0 {
 		rec.RecordedAtUnix = time.Now().UTC().Unix()
 	}
@@ -339,11 +361,21 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 	return rec, nil
 }
 
+type taskTrack struct {
+	phase      protocol.DispatchPhase
+	gen        uint64
+	clearEpoch uint64
+}
+
+func isDispatchPhase(p protocol.DispatchPhase) bool {
+	return p == protocol.PhaseIntentRecorded || p == protocol.PhaseDispatchStarted || p == protocol.PhaseReceiptSealed
+}
+
 func validateTaskTransition(prev []RecoveryWALRecord, next RecoveryWALRecord) error {
-	states := make(map[string]protocol.DispatchPhase)
+	states := make(map[string]taskTrack)
 	for _, r := range prev {
-		if r.TaskID != "" {
-			states[r.TaskID] = r.Phase
+		if r.TaskID != "" && isDispatchPhase(r.Phase) {
+			states[r.TaskID] = taskTrack{phase: r.Phase, gen: r.Gen, clearEpoch: r.ClearEpoch}
 		}
 	}
 	switch next.Phase {
@@ -355,14 +387,20 @@ func validateTaskTransition(prev []RecoveryWALRecord, next RecoveryWALRecord) er
 			return ErrWALOrderViolation
 		}
 	case protocol.PhaseDispatchStarted:
-		if strings.TrimSpace(next.TaskID) == "" || states[next.TaskID] != protocol.PhaseIntentRecorded {
+		tr, ok := states[next.TaskID]
+		if strings.TrimSpace(next.TaskID) == "" || !ok || tr.phase != protocol.PhaseIntentRecorded || tr.gen != next.Gen || tr.clearEpoch != next.ClearEpoch {
 			return ErrWALOrderViolation
 		}
 	case protocol.PhaseReceiptSealed:
-		if strings.TrimSpace(next.TaskID) == "" || states[next.TaskID] != protocol.PhaseDispatchStarted {
+		tr, ok := states[next.TaskID]
+		if strings.TrimSpace(next.TaskID) == "" || !ok || tr.phase != protocol.PhaseDispatchStarted || tr.gen != next.Gen || tr.clearEpoch != next.ClearEpoch {
 			return ErrWALOrderViolation
 		}
 	case PhaseSessionCleared, PhaseSessionForked, PhaseSessionRollback:
+		// F2-01: session-level context events must never overwrite a task's dispatch state!
+		if strings.TrimSpace(next.TaskID) != "" {
+			return ErrWALOrderViolation
+		}
 	default:
 		return ErrWALOrderViolation
 	}

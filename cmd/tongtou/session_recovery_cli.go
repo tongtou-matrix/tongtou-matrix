@@ -20,7 +20,7 @@ import (
 )
 
 const sessionUsage = `usage:
-  tongtou session recover --wal PATH --key-fd N --session ID [--worktree DIR] [--expected-gen N] [--rescan] [--unscanned] [--json]
+  tongtou session recover --wal PATH --key-fd N --session ID [--worktree DIR] [--state-meta PATH] [--expected-gen N] [--rescan] [--unscanned] [--json]
 `
 
 func readHexKeyFromFD(fd int) ([]byte, error) {
@@ -31,6 +31,7 @@ func readHexKeyFromFD(fd int) ([]byte, error) {
 	if f == nil {
 		return nil, errors.New("invalid --key-fd")
 	}
+	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, 256))
 	if err != nil {
 		return nil, err
@@ -82,6 +83,7 @@ func runSessionRecoverCmd(args []string) int {
 	keyFD := fs.Int("key-fd", -1, "inherited FD carrying 64-char hex 32-byte WAL MAC key")
 	sessionID := fs.String("session", "", "session identifier")
 	worktree := fs.String("worktree", "", "optional workspace directory for bounded drift scan")
+	stateMeta := fs.String("state-meta", "", "optional state.meta.json for version_back/high-schema check")
 	expectedGen := fs.Uint64("expected-gen", 0, "expected minimum monotonic generation")
 	doRescan := fs.Bool("rescan", false, "explicit user-confirmed full foreground rescan (§6.4 ①)")
 	showUnscanned := fs.Bool("unscanned", false, "show read-only unscanned range beyond budget (§6.4 ③)")
@@ -102,11 +104,14 @@ func runSessionRecoverCmd(args []string) int {
 	defer clear(key)
 
 	res, err := transcript.EvaluateSessionRecovery(transcript.RecoveryEvalInput{
-		SessionID:      *sessionID,
-		WALPath:        *walPath,
-		WALKey:         key,
-		ExpectedMinGen: *expectedGen,
-		WorktreeDir:    *worktree,
+		SessionID:          *sessionID,
+		WALPath:            *walPath,
+		WALKey:             key,
+		ExpectedMinGen:     *expectedGen,
+		WorktreeDir:        *worktree,
+		StateMetaPath:      *stateMeta,
+		ExpectedWriterVer:  "v1.1.0",
+		MaxSupportedSchema: currentStateSchemaVer,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tongtou session recover: %v\n", err)
@@ -120,14 +125,20 @@ func runSessionRecoverCmd(args []string) int {
 			fmt.Fprintln(os.Stderr, "tongtou session recover --unscanned: --worktree is required")
 			return 1
 		}
-		if res.Drift.BudgetExceeded {
-			u, uErr := transcript.InspectUnscannedRange(*worktree, res.Drift.ScannedPaths)
-			if uErr != nil {
-				fmt.Fprintf(os.Stderr, "tongtou session recover --unscanned: %v\n", uErr)
-				return 1
-			}
-			unscanned = &u
+		if res.DriftScanErr != "" {
+			fmt.Fprintf(os.Stderr, "tongtou session recover --unscanned: workspace scan failed: %s\n", res.DriftScanErr)
+			return 1
 		}
+		if !res.Drift.BudgetExceeded {
+			fmt.Fprintln(os.Stderr, "tongtou session recover --unscanned: bounded scan did not hit cutoff")
+			return 1
+		}
+		u, uErr := transcript.InspectUnscannedRange(*worktree, res.Drift.ScannedPaths)
+		if uErr != nil {
+			fmt.Fprintf(os.Stderr, "tongtou session recover --unscanned: %v\n", uErr)
+			return 1
+		}
+		unscanned = &u
 	}
 	// F2-06 / F2-07: handle secondary drift_unverified too, with cancelable context + progress + full rebuild!
 	if *doRescan {

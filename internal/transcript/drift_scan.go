@@ -59,6 +59,12 @@ type UnscannedRangeReport struct {
 	UnscannedFiles int      `json:"unscanned_files"`
 }
 
+func hasUnsafeEntrySep(name string) bool {
+	if strings.ContainsRune(name, '/') {
+		return true
+	}
+	return os.PathSeparator == '\\' && strings.ContainsRune(name, '\\')
+}
 func openPinnedWorkspaceRoot(root string) (*os.Root, error) {
 	before, err := os.Lstat(root)
 	if err != nil {
@@ -142,7 +148,7 @@ func scanWorkspace(ctx context.Context, root string, budget DriftScanBudget, bou
 				return errStop
 			}
 			name := ent.Name()
-			if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			if name == "." || name == ".." || hasUnsafeEntrySep(name) {
 				continue
 			}
 			child := name
@@ -208,11 +214,16 @@ func scanWorkspace(ctx context.Context, root string, budget DriftScanBudget, bou
 			return res, lErr
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			// Confined metadata hash: never open symlink target outside os.Root.
+			// F2-05 / Grok B3: hash confined symlink target text via os.Root.Readlink
+			// without following the symlink so retargeting always triggers drift!
+			target, lErr := pinned.Readlink(rel)
+			if lErr != nil {
+				return res, lErr
+			}
 			h.Write([]byte("L:"))
 			h.Write([]byte(rel))
 			h.Write([]byte{0})
-			h.Write([]byte(info.Mode().String()))
+			h.Write([]byte(target))
 			h.Write([]byte{0})
 			res.FilesScanned++
 			res.ScannedPaths[rel] = true
@@ -325,7 +336,7 @@ func InspectUnscannedRange(root string, scanned map[string]bool) (UnscannedRange
 		}
 		for _, ent := range ents {
 			name := ent.Name()
-			if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			if name == "." || name == ".." || hasUnsafeEntrySep(name) {
 				continue
 			}
 			child := name

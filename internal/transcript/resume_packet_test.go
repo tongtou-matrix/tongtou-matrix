@@ -128,4 +128,25 @@ func TestEvaluateSessionRecoveryTR01ToTR08Matrix(t *testing.T) {
 	if err != nil || tr0708.Decision.PrimaryState != protocol.RecoveryVersionBack || !tr0708.ReadOnlySelfGuard || tr0708.RollbackTouchesDisk {
 		t.Fatalf("T-R-07/08 failed: %+v err=%v", tr0708, err)
 	}
+
+	// B2: real state.meta.json inspection (writer_version mismatch & high schema) + rollback leaves disk untouched.
+	metaPath := filepath.Join(dir, "state.meta.json")
+	if err := os.WriteFile(metaPath, []byte(`{"schema_version":99,"writer_version":"v1.9.0-newer"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeDisk, err := os.ReadFile(filepath.Join(ws, "a.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaRes, err := EvaluateSessionRecovery(RecoveryEvalInput{
+		SessionID: "sess-rb", WALPath: walRB, WALKey: key, ExpectedMinGen: 1,
+		WorktreeDir: ws, StateMetaPath: metaPath, ExpectedWriterVer: "v1.1.0", MaxSupportedSchema: 1,
+	})
+	if err != nil || !slices.Contains(metaRes.Decision.HitStates, protocol.RecoveryVersionBack) || !metaRes.ReadOnlySelfGuard || metaRes.RollbackTouchesDisk {
+		t.Fatalf("real state.meta.json inspection failed: %+v err=%v", metaRes, err)
+	}
+	afterDisk, err := os.ReadFile(filepath.Join(ws, "a.go"))
+	if err != nil || string(afterDisk) != string(beforeDisk) {
+		t.Fatalf("PhaseSessionRollback must leave workspace files byte-identical on disk")
+	}
 }

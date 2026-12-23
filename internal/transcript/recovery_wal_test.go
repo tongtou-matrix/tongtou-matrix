@@ -174,3 +174,84 @@ func TestWALConcurrentHandlesAndCapacityGuard(t *testing.T) {
 		t.Fatalf("expected 24 clean monotonic records, got state=%s len=%d diag=%s", rep.State, len(rep.Records), rep.Diagnostic)
 	}
 }
+
+func TestWALR3GuardsTaskBindingLockFailClosedHWMSessionAndReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "r3.wal.jsonl")
+	key := testWALKey()
+	w, err := OpenRecoveryWAL(walPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	// F2-01: session-level phase carrying non-empty TaskID MUST be rejected.
+	if _, err := w.AppendDurable(RecoveryWALRecord{
+		Gen: 1, SessionID: "s1", TaskID: "t-bad", Phase: PhaseSessionRollback,
+	}); !errors.Is(err, ErrWALOrderViolation) {
+		t.Fatalf("session phase with TaskID must fail order invariant, got %v", err)
+	}
+	// F2-01: task Gen or ClearEpoch mismatch across intent -> dispatch MUST be rejected.
+	if _, err := w.AppendDurable(RecoveryWALRecord{
+		Gen: 1, ClearEpoch: 0, SessionID: "s1", TaskID: "t1", Phase: protocol.PhaseIntentRecorded,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AppendDurable(RecoveryWALRecord{
+		Gen: 2, ClearEpoch: 0, SessionID: "s1", TaskID: "t1", Phase: protocol.PhaseDispatchStarted,
+	}); !errors.Is(err, ErrWALOrderViolation) {
+		t.Fatalf("cross-gen dispatch_started must fail order invariant, got %v", err)
+	}
+	if _, err := w.AppendDurable(RecoveryWALRecord{
+		Gen: 1, ClearEpoch: 1, SessionID: "s1", TaskID: "t1", Phase: protocol.PhaseDispatchStarted,
+	}); !errors.Is(err, ErrWALOrderViolation) {
+		t.Fatalf("cross-epoch dispatch_started must fail order invariant, got %v", err)
+	}
+
+	// F2-03: persisted HWM owned by s1 rejects AppendDurable for s2 even on a fresh WAL handle (e.g. deleted/empty WAL)!
+	if err := os.Remove(walPath); err != nil {
+		t.Fatal(err)
+	}
+	wOther, err := OpenRecoveryWAL(walPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wOther.Close()
+	if _, err := wOther.AppendDurable(RecoveryWALRecord{
+		Gen: 2, SessionID: "s2", TaskID: "t2", Phase: protocol.PhaseIntentRecorded,
+	}); !errors.Is(err, ErrWALSessionMismatch) {
+		t.Fatalf("expected ErrWALSessionMismatch against persisted HWM, got %v", err)
+	}
+	hwm, ok, err := readVerifiedHWM(walPath, key)
+	if err != nil || !ok || hwm.SessionID != "s1" || hwm.MaxGen != 1 {
+		t.Fatalf("persisted HWM must remain untouched for s1/gen=1, got %+v ok=%t err=%v", hwm, ok, err)
+	}
+
+	// B2: SetReadOnly(true) refuses any WAL write with ErrWALReadOnly and 0 external dispatches.
+	wRO, _ := OpenRecoveryWAL(filepath.Join(dir, "ro.wal.jsonl"), key)
+	defer wRO.Close()
+	wRO.SetReadOnly(true)
+	called := false
+	if err := wRO.ExecuteGuardedDispatch("s-ro", "t1", "", "p", 1, 0, func() error {
+		called = true
+		return nil
+	}); !errors.Is(err, ErrWALReadOnly) || called {
+		t.Fatalf("read-only self-guard must refuse writes with ErrWALReadOnly, got err=%v called=%t", err, called)
+	}
+
+	// F2-02 / B1: OS lock failure (lock path obstructed by directory) fails closed with 0 writes.
+	lockDirWAL := filepath.Join(dir, "blocked.wal.jsonl")
+	if err := os.Mkdir(lockDirWAL+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wBlocked, _ := OpenRecoveryWAL(lockDirWAL, key)
+	defer wBlocked.Close()
+	if _, err := wBlocked.AppendDurable(RecoveryWALRecord{
+		Gen: 1, SessionID: "s-blk", TaskID: "t1", Phase: protocol.PhaseIntentRecorded,
+	}); err == nil {
+		t.Fatal("obstructed OS lock file must fail closed")
+	}
+	if _, statErr := os.Stat(lockDirWAL); !os.IsNotExist(statErr) {
+		t.Fatalf("failed lock must not create WAL file, statErr=%v", statErr)
+	}
+}

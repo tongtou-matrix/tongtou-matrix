@@ -1,8 +1,10 @@
 package transcript
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +12,34 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/ipc"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
+
+type persistedStateMeta struct {
+	SchemaVersion int    `json:"schema_version"`
+	WriterVersion string `json:"writer_version"`
+}
+
+// InspectStateMetaForVersionBack reads a persisted state.meta.json to detect
+// real foreign-writer or higher-schema conditions for T-R-07 / T-R-08 (Grok B2).
+func InspectStateMetaForVersionBack(metaPath, currentWriter string, maxSchema int) (versionBack bool, highSchema bool, err error) {
+	if strings.TrimSpace(metaPath) == "" {
+		return false, false, nil
+	}
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return false, false, err
+	}
+	var m persistedStateMeta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return false, false, err
+	}
+	if maxSchema > 0 && m.SchemaVersion > maxSchema {
+		return true, true, nil
+	}
+	if currentWriter != "" && m.WriterVersion != "" && m.WriterVersion != currentWriter {
+		return true, false, nil
+	}
+	return false, false, nil
+}
 
 // RecoveryEvalInput bundles all §6.2/§6.4 recovery inputs for one session.
 type RecoveryEvalInput struct {
@@ -21,6 +51,9 @@ type RecoveryEvalInput struct {
 	DriftBudget          DriftScanBudget
 	ResumeWindow         time.Duration
 	Now                  func() time.Time
+	StateMetaPath        string
+	ExpectedWriterVer    string
+	MaxSupportedSchema   int
 	VersionBackDetected  bool
 	HighSchemaReadOnly   bool
 	ExternalHaltedReason string
@@ -36,6 +69,7 @@ type RecoveryEvalResult struct {
 	Decision            protocol.RecoveryDecision
 	WAL                 WALReplayResult
 	Drift               DriftScanResult
+	DriftScanErr        string
 	ResumePacket        *protocol.ResumePacketV1
 	Event               ipc.EventEnvelope
 	RollbackTouchesDisk bool // ALWAYS false per §6.2/§6.4
@@ -142,7 +176,17 @@ func EvaluateSessionRecovery(in RecoveryEvalInput) (RecoveryEvalResult, error) {
 	if walRes.State != "" && walRes.State != protocol.RecoveryClean {
 		hits = append(hits, walRes.State)
 	}
-	if in.VersionBackDetected || in.HighSchemaReadOnly {
+	metaVB, metaHigh := in.VersionBackDetected, in.HighSchemaReadOnly
+	if in.StateMetaPath != "" {
+		vb, hs, mErr := InspectStateMetaForVersionBack(in.StateMetaPath, in.ExpectedWriterVer, in.MaxSupportedSchema)
+		if mErr != nil {
+			hits = append(hits, protocol.RecoveryHalted)
+		} else {
+			metaVB = metaVB || vb
+			metaHigh = metaHigh || hs
+		}
+	}
+	if metaVB || metaHigh {
 		hits = append(hits, protocol.RecoveryVersionBack)
 	}
 	if walRes.Forked {
@@ -162,16 +206,17 @@ func EvaluateSessionRecovery(in RecoveryEvalInput) (RecoveryEvalResult, error) {
 	}
 
 	var driftRes DriftScanResult
+	var driftErr string
 	if in.WorktreeDir != "" {
 		scan, sErr := ScanWorkspaceBounded(in.WorktreeDir, in.DriftBudget)
 		if sErr != nil {
+			driftErr = sErr.Error()
 			hits = append(hits, protocol.RecoveryDriftUnverified)
 		} else {
 			driftRes = scan
 			if scan.BudgetExceeded {
 				hits = append(hits, protocol.RecoveryDriftUnverified)
 			} else if walRes.LastFingerprint == "" && len(walRes.Records) > 0 {
-				// F2-06: never infer unchanged workspace when baseline fingerprint is absent.
 				hits = append(hits, protocol.RecoveryDriftUnverified)
 			} else if walRes.LastFingerprint != "" && scan.Fingerprint != walRes.LastFingerprint {
 				hits = append(hits, protocol.RecoveryDrift)
@@ -179,7 +224,12 @@ func EvaluateSessionRecovery(in RecoveryEvalInput) (RecoveryEvalResult, error) {
 		}
 	}
 
-	return buildRecoveryEvalResult(in.SessionID, in.SummaryHint, in.HighSchemaReadOnly, in.EventSeq, now, walRes, driftRes, hits)
+	res, err := buildRecoveryEvalResult(in.SessionID, in.SummaryHint, metaHigh, in.EventSeq, now, walRes, driftRes, hits)
+	if err != nil {
+		return RecoveryEvalResult{}, err
+	}
+	res.DriftScanErr = driftErr
+	return res, nil
 }
 
 // ReclassifyAfterFullRescan rebuilds Decision, ResumePacketV1 (nil on clean),

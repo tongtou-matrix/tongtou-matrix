@@ -90,4 +90,38 @@ func TestSessionRecoveryCLIAndArgvKeyGuard(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("expected exit 0 for non-Halted unknown recovery report, got %d", code)
 	}
+
+	// F2-07: --unscanned against nonexistent --worktree MUST return non-zero (never fake exit 0).
+	pr4, pw4, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = pw4.WriteString(hex.EncodeToString(key) + "\n")
+	_ = pw4.Close()
+	code = runSessionCmd([]string{
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr4.Fd()),
+		"--session", "cli-s1", "--worktree", filepath.Join(dir, "no-such-ws"), "--expected-gen", "2", "--unscanned",
+	})
+	_ = pr4.Close()
+	if code == 0 {
+		t.Fatal("F2-07 failed: --unscanned on nonexistent worktree must return non-zero exit")
+	}
+
+	// B2: --state-meta high schema triggers version_back + readonly self-guard without crashing.
+	metaPath := filepath.Join(dir, "state.meta.json")
+	_ = os.WriteFile(metaPath, []byte(`{"schema_version":99,"writer_version":"v2.0.0"}`), 0o600)
+	pr5, pw5, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = pw5.WriteString(hex.EncodeToString(key) + "\n")
+	_ = pw5.Close()
+	code = runSessionCmd([]string{
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr5.Fd()),
+		"--session", "cli-s1", "--state-meta", metaPath, "--expected-gen", "2", "--json",
+	})
+	_ = pr5.Close()
+	if code != 0 {
+		t.Fatalf("expected exit 0 for version_back JSON report, got %d", code)
+	}
 }

@@ -138,7 +138,7 @@ func ReplayRecoveryWALForSession(path string, key []byte, expectedSession string
 			out.LastFingerprint = r.WorktreeFingerprint
 		}
 		out.LastRecordedAtUnix = r.RecordedAtUnix
-		if r.TaskID != "" {
+		if r.TaskID != "" && isDispatchPhase(r.Phase) {
 			taskPhases[r.TaskID] = r.Phase
 		}
 		switch r.Phase {

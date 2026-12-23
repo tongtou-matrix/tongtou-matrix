@@ -53,6 +53,7 @@ type seatExecSpec struct {
 	confirmOllama adapter.OllamaConfirm
 	MeshLine      string
 	PeerChild     bool
+	DirectChat    bool
 	rootBridge    *peerBridgeSession
 	writeLease    *peerBridgeSession
 	ThreadID      string
@@ -179,14 +180,7 @@ func roleSystemPrompt(role, mode, locale string) string {
 
 func buildCLIFullPrompt(spec seatExecSpec) string {
 	if spec.SessionID != "" {
-		marker := "[Read-Only Turn]"
-		if spec.Permission == "workspace" {
-			marker = "[Workspace Writable]"
-		}
-		if spec.MeshLine != "" {
-			return marker + "\n" + spec.MeshLine + "\n" + spec.Prompt
-		}
-		return marker + " " + spec.Prompt
+		return resumeCLIFullPrompt(spec)
 	}
 	var b strings.Builder
 	if spec.System != "" {
@@ -219,7 +213,11 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 	if spec.MeshLine != "" {
 		b.WriteString("[Peer Mesh]\n" + spec.MeshLine + "\n")
 	}
-	b.WriteString("[Task]\n")
+	if spec.DirectChat {
+		b.WriteString("[User Message]\n")
+	} else {
+		b.WriteString("[Task]\n")
+	}
 	b.WriteString(spec.Prompt)
 	return b.String()
 }

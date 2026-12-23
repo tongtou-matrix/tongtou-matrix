@@ -88,15 +88,20 @@ func (a *webApp) streamSpecs(in streamRequest, x streamInputs) []seatExecSpec {
 	if x.thread != nil && x.normWorkDir != "" && x.thread.Worktree != "" && normalizeWorktreeLockKey(x.thread.Worktree) != x.normWorkDir {
 		x.thread = nil
 	}
+	direct := directChatRequest(in)
 	specs := make([]seatExecSpec, len(in.Seats))
 	for i, seat := range in.Seats {
 		m := x.models[seat.Route]
 		perm := capabilityAwarePermission(x.permission, seat.Route, len(in.Seats), i, seat.Role)
 		prompt := a.studio.consumeSwapBrief(x.threadID, seat.Role) + prependLifecycleContext(x.thread, seat.Role, x.prompt)
+		system := roleSystemPromptForSeat(seat.Role, seat.Route, x.mode, perm, x.locale, x.flagship)
+		if direct {
+			system = directChatSystemPrompt(seat.Route, perm, x.locale)
+		}
 		specs[i] = seatExecSpec{
 			ThreadID: x.threadID, Role: seat.Role, Route: seat.Route, Model: normalizeModelChoice(seat.Model, m.ActiveModel),
 			Effort: normalizeModelChoice(seat.Effort, m.DefaultEffort), Permission: perm, WorkDir: x.workDir, Locale: x.locale,
-			System: roleSystemPromptForSeat(seat.Role, seat.Route, x.mode, perm, x.locale, x.flagship),
+			System: system, DirectChat: direct,
 			Prompt: prompt, History: x.history[seat.Role],
 		}
 	}

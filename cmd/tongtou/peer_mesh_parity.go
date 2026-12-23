@@ -60,6 +60,13 @@ func (b *peerBridgeSession) augmentLeadSpec(addr string, spec *seatExecSpec) {
 	if b == nil || spec == nil || spec.Role != b.callerRole || spec.PeerChild {
 		return
 	}
+	// Direct pane chat keeps the bridge tools, but not the write-lock wait
+	// sentence Codex repeats as a workspace handshake.
+	defer func() {
+		if spec.DirectChat {
+			spec.MeshLine = stripDirectChatWait(spec.MeshLine)
+		}
+	}()
 	spec.PeerTool = nil
 	spec.ExtraEnv = nil
 	spec.MeshLine = ""

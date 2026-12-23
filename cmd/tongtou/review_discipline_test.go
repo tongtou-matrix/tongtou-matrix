@@ -64,8 +64,12 @@ func TestDeliveryPermissionAppliesToCurrentTurn(t *testing.T) {
 	}
 	spec.SessionID = "existing-session"
 	spec.Permission, spec.Prompt = "workspace", "implement"
-	if got := buildCLIFullPrompt(spec); got != "[Workspace Writable] implement" {
+	got := buildCLIFullPrompt(spec)
+	if got != "[Workspace Writable]\n[User Message]\nimplement" {
 		t.Fatalf("unexpected resume: %q", got)
+	}
+	if strings.Contains(got, "Native Voice") {
+		t.Fatalf("resume replayed the system prompt: %q", got)
 	}
 }
 

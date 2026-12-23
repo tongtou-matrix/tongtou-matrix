@@ -66,17 +66,21 @@ func stateObservation(s *localState) (observe.Snapshot, observe.AuditReport, err
 }
 
 func runObserve(args []string) error {
+	if err := RejectInsecurePassphraseFlags(args); err != nil {
+		return err
+	}
 	if isHelpArg(args) {
-		fmt.Fprintln(os.Stdout, "usage: tongtou observe [--state-dir DIR] [--demo] [--json]\nVerify the persistent SHA-256 hash-chained audit ledger (~/.tongtou) or run an isolated synthetic check (--demo).")
+		fmt.Fprintln(os.Stdout, "usage: tongtou observe [--state-dir DIR] [--passphrase-fd N] [--demo] [--json]\nVerify the persistent SHA-256 hash-chained audit ledger or run an isolated synthetic check (--demo).")
 		return nil
 	}
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("state-dir", "", "private state directory")
+	passFD := fs.Int("passphrase-fd", -1, "inherited FD carrying Vault passphrase for protected leaf state")
 	demo := fs.Bool("demo", false, "isolated synthetic example")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || len(fs.Args()) != 0 {
-		return errors.New("usage: tongtou observe [--state-dir DIR] [--demo] [--json]")
+		return errors.New("usage: tongtou observe [--state-dir DIR] [--passphrase-fd N] [--demo] [--json]")
 	}
 	var snapshot observe.Snapshot
 	var report observe.AuditReport
@@ -84,6 +88,11 @@ func runObserve(args []string) error {
 	if *demo {
 		snapshot, report, err = collectObservation()
 	} else {
+		cleanup, uErr := unlockProcessVaultForStartup(*passFD)
+		if uErr != nil {
+			return uErr
+		}
+		defer cleanup()
 		state, e := openAuditState(*dir)
 		if e != nil {
 			return e

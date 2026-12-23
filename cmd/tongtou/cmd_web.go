@@ -305,6 +305,9 @@ Use macOS/Linux or WSL2 for process-group cleanup and managed Worktrees (path_id
 ` + webBoundaries
 
 func runWeb(args []string) error {
+	if err := RejectInsecurePassphraseFlags(args); err != nil {
+		return err
+	}
 	if isHelpArg(args) {
 		fmt.Fprintln(os.Stdout, webUsage)
 		return nil
@@ -316,6 +319,7 @@ func runWeb(args []string) error {
 	metered := fs.Bool("allow-metered", false, "allow explicitly priced routes")
 	autoOpen := fs.Bool("open", false, "open in a local browser when interactive")
 	pairFD := fs.Int("pair-fd", -1, "private anonymous pipe for one pairing code")
+	passFD := fs.Int("passphrase-fd", -1, "inherited FD carrying Vault passphrase for protected leaf state")
 	addr := fs.String("addr", defaultWebAddr, "loopback listen address")
 	locale := fs.String("locale", "en", "en or zh-CN")
 	if err := fs.Parse(args); err != nil {
@@ -337,6 +341,11 @@ func runWeb(args []string) error {
 	if err != nil {
 		return err
 	}
+	cleanupVault, err := unlockProcessVaultForStartup(*passFD)
+	if err != nil {
+		return err
+	}
+	defer cleanupVault()
 	app, err := newConfiguredWebApp(*locale, *dir, *worktree, *metered)
 	if err != nil {
 		return err

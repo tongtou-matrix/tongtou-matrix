@@ -7,11 +7,61 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/observe"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 )
+
+var (
+	activeVaultMu  sync.RWMutex
+	activeVaultVRK []byte
+)
+
+func currentActiveVaultVRK() []byte {
+	activeVaultMu.RLock()
+	defer activeVaultMu.RUnlock()
+	if len(activeVaultVRK) != vaultKeyBytes {
+		return nil
+	}
+	cp := make([]byte, len(activeVaultVRK))
+	copy(cp, activeVaultVRK)
+	return cp
+}
+
+// unlockProcessVaultForStartup unlocks the default protected leaf Vault via an
+// inherited passphrase FD and binds the verified VRK for production startup
+// routing (Codex R4 R3-1). Callers MUST defer the returned cleanup.
+func unlockProcessVaultForStartup(passFD int) (func(), error) {
+	if passFD < 0 {
+		return func() {}, nil
+	}
+	leaf, err := brand.DefaultStateLeaf("")
+	if err != nil || leaf == "" {
+		return nil, fmt.Errorf("%w: resolve protected state leaf: %v", ErrMigrationHalted, err)
+	}
+	pass, err := ReadPassphraseFromFD(passFD)
+	if err != nil {
+		return nil, err
+	}
+	vrk, err := UnlockVault(leaf, pass, nil)
+	if err != nil {
+		return nil, err
+	}
+	activeVaultMu.Lock()
+	if len(activeVaultVRK) > 0 {
+		zeroBytes(activeVaultVRK)
+	}
+	activeVaultVRK = vrk
+	activeVaultMu.Unlock()
+	return func() {
+		activeVaultMu.Lock()
+		zeroBytes(activeVaultVRK)
+		activeVaultVRK = nil
+		activeVaultMu.Unlock()
+	}, nil
+}
 
 type localState struct {
 	dir         string
@@ -154,8 +204,8 @@ func gateStartupStateRoot(dir string, vrk []byte, strictExplicit bool) (string, 
 	switch dec.Compat {
 	case CompatM4:
 		integrity := CheckSplitBrainAndVersionBack(leaf, vrk, 1, 1, false)
-		if integrity.PrimaryState == "Halted" {
-			return "", fmt.Errorf("%w: %s", ErrMigrationHalted, integrity.Reason)
+		if integrity.PrimaryState == "Halted" || integrity.ReadOnly {
+			return "", fmt.Errorf("%w: integrity=%s (%s)", ErrMigrationHalted, integrity.PrimaryState, integrity.Reason)
 		}
 		return leafStateDirPath(leaf), nil
 	case CompatM0, CompatM1:
@@ -169,7 +219,9 @@ func gateStartupStateRoot(dir string, vrk []byte, strictExplicit bool) (string, 
 }
 
 func resolveStateDir(dir string) (string, error) {
-	return resolveStateDirWithVRK(dir, nil)
+	vrk := currentActiveVaultVRK()
+	defer zeroBytes(vrk)
+	return resolveStateDirWithVRK(dir, vrk)
 }
 
 func resolveStateDirWithVRK(dir string, vrk []byte) (string, error) {
@@ -186,7 +238,9 @@ func resolveStateDirWithVRK(dir string, vrk []byte) (string, error) {
 
 // Observation and stdio MCP do not need access to the encryption key.
 func openAuditState(dir string) (*localState, error) {
-	return openAuditStateWithVRK(dir, nil)
+	vrk := currentActiveVaultVRK()
+	defer zeroBytes(vrk)
+	return openAuditStateWithVRK(dir, vrk)
 }
 
 func openAuditStateWithVRK(dir string, vrk []byte) (*localState, error) {
@@ -209,7 +263,9 @@ func openAuditStateWithVRK(dir string, vrk []byte) (*localState, error) {
 }
 
 func openState(dir string) (*localState, error) {
-	return openStateWithVRK(dir, nil)
+	vrk := currentActiveVaultVRK()
+	defer zeroBytes(vrk)
+	return openStateWithVRK(dir, vrk)
 }
 
 func openStateWithVRK(dir string, vrk []byte) (*localState, error) {

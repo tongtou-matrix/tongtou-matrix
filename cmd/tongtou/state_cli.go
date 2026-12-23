@@ -92,21 +92,20 @@ func runStateStatusCmd(args []string) int {
 	finalHalted := dec.Halted
 	integrityState := "skipped"
 	integrityReadOnly := false
-	integrityReason := ""
+	finalDiag := dec.Diagnostic
 	if len(vrk) == vaultKeyBytes && dec.Compat == CompatM4 {
 		integrity := CheckSplitBrainAndVersionBack(targetLeaf, vrk, 1, 1, false)
 		integrityState = integrity.PrimaryState
 		integrityReadOnly = integrity.ReadOnly
-		integrityReason = integrity.Reason
+		if integrity.Reason != "" {
+			finalDiag = integrity.Reason
+		}
 		if integrity.PrimaryState == "Halted" {
 			finalHalted = true
 		}
 	}
 	fmt.Fprintf(os.Stdout, "compat=%s row=%s halted=%t locked=%t reinit=%t integrity=%s readonly=%t diag=%s\n",
-		dec.Compat, dec.TableRow, finalHalted, dec.LockedVault, dec.AllowReinit, integrityState, integrityReadOnly, dec.Diagnostic)
-	if integrityReason != "" {
-		fmt.Fprintf(os.Stdout, "integrity_reason=%s\n", integrityReason)
-	}
+		dec.Compat, dec.TableRow, finalHalted, dec.LockedVault, dec.AllowReinit, integrityState, integrityReadOnly, finalDiag)
 	if finalHalted {
 		return 1
 	}

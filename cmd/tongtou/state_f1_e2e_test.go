@@ -329,7 +329,7 @@ func TestF1R3StartupWiringAndSyncFailureMonotonicSeq(t *testing.T) {
 				t.Fatalf("non-interactive M1 openState must Halt, got %v", err)
 			}
 		}
-		// 3. Symlink at <leaf>/state Halts!
+		// 3. Symlink at <leaf>/state Halts; symlinked & case-variant explicit overlap also Halts (Codex R3 #2).
 		leaf, err := brand.DefaultStateLeaf(home)
 		if err != nil {
 			t.Fatal(err)
@@ -347,7 +347,41 @@ func TestF1R3StartupWiringAndSyncFailureMonotonicSeq(t *testing.T) {
 			if _, err := openState(leaf); !errors.Is(err, ErrMigrationHalted) {
 				t.Fatalf("explicit --state-dir overlapping <leaf> must Halt, got %v", err)
 			}
+			// Symlink alias pointing to leaf must also be blocked on BOTH openState and resolveStateDir!
+			alias := filepath.Join(home, "leaf-alias")
+			if err := os.Symlink(leaf, alias); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := openState(alias); !errors.Is(err, ErrMigrationHalted) {
+				t.Fatalf("openState symlink alias overlapping <leaf> must Halt, got %v", err)
+			}
+			if _, err := resolveStateDir(alias); !errors.Is(err, ErrMigrationHalted) {
+				t.Fatalf("resolveStateDir symlink alias overlapping <leaf> must Halt, got %v", err)
+			}
+			if runtime.GOOS == "darwin" {
+				upperLeaf := filepath.Join(filepath.Dir(leaf), strings.ToUpper(filepath.Base(leaf)))
+				if _, err := resolveStateDir(upperLeaf); !errors.Is(err, ErrMigrationHalted) {
+					t.Fatalf("case-variant explicit overlap on darwin must Halt, got %v", err)
+				}
+			}
+			_ = os.Remove(alias)
 			_ = os.Remove(leafStateDirPath(leaf))
+		}
+		// 4. Verified unlocked M4 startup selects <leaf>/state without opening legacy ~/.tongtou (Codex R3 #1)!
+		vrk, err := InitVaultWithState(leaf, "m4-pass", testVaultIter, func() time.Time { return time.Unix(1700020000, 0) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer zeroBytes(vrk)
+		if _, err := RunMigrationTxn(leaf, s.dir, vrk, "", nil); err != nil {
+			t.Fatalf("migrate for M4 routing: %v", err)
+		}
+		m4State, err := openStateWithVRK("", vrk)
+		if err != nil {
+			t.Fatalf("verified unlocked M4 openStateWithVRK failed: %v", err)
+		}
+		if m4State.dir != leafStateDirPath(leaf) {
+			t.Fatalf("M4 startup selected %q, want %q (not legacy %q)", m4State.dir, leafStateDirPath(leaf), s.dir)
 		}
 	})
 
@@ -430,6 +464,34 @@ func TestF1R3StartupWiringAndSyncFailureMonotonicSeq(t *testing.T) {
 					t.Fatalf("%s: retry migration after sync failure rollback failed: %v", mode, err)
 				}
 			})
+		}
+		// Codex R3 #3: pre-existing journal survives Lstat permission fault AND rollback sync failure!
+		if runtime.GOOS != "windows" {
+			leaf, _, vrk := setupMigrationFixture(t)
+			defer zeroBytes(vrk)
+			tid, _ := newTxnID()
+			jp := activeJournalPath(leaf, tid)
+			r1 := MigrateJournalRecord{TxnID: tid, Seq: 1, Step: StepBegin, SrcPathDigest: "a", DstPathDigest: "b", SrcSHA256: "c", Gen: 1}
+			if err := appendJournalRecordDurable(jp, vrk, r1); err != nil {
+				t.Fatalf("seed record 1: %v", err)
+			}
+			// Make migrate dir unsearchable -> Lstat fails with EACCES (not ErrNotExist); must NOT treat as new or delete!
+			mdir := migrateDirPath(leaf)
+			if err := os.Chmod(mdir, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			r2 := r1
+			r2.Seq = 2
+			r2.Step = StepCopied
+			err := appendJournalRecordDurable(jp, vrk, r2)
+			_ = os.Chmod(mdir, 0o700)
+			if err == nil {
+				t.Fatal("expected EACCES on unsearchable migrate dir")
+			}
+			recs, vErr := verifyJournalFile(jp, vrk)
+			if vErr != nil || len(recs) != 1 {
+				t.Fatalf("prior journal must survive Lstat fault intact, got len=%d err=%v", len(recs), vErr)
+			}
 		}
 	})
 }

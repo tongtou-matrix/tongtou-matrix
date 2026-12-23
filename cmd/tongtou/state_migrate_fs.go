@@ -94,36 +94,44 @@ func appendJournalRecordDurable(journalPath string, vrk []byte, rec MigrateJourn
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o700); err != nil {
 		return err
 	}
-	var origSize int64
-	existed := false
-	if st, stErr := os.Lstat(journalPath); stErr == nil {
-		origSize = st.Size()
-		existed = true
+	st, stErr := os.Lstat(journalPath)
+	if stErr != nil && !errors.Is(stErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect migration journal: %w", stErr)
 	}
-	f, err := os.OpenFile(journalPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	created := errors.Is(stErr, os.ErrNotExist)
+	var origSize int64
+	openFlags := os.O_APPEND | os.O_WRONLY
+	if created {
+		openFlags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+	} else {
+		if !st.Mode().IsRegular() {
+			return errors.New("migration journal is not a regular file")
+		}
+		origSize = st.Size()
+	}
+	f, err := os.OpenFile(journalPath, openFlags, 0o600)
 	if err != nil {
 		return err
 	}
+	rollbackAppend := func(cause error) error {
+		var rollErr error
+		if created {
+			rollErr = errors.Join(f.Close(), os.Remove(journalPath))
+		} else {
+			tErr := f.Truncate(origSize)
+			var sErr error
+			if tErr == nil {
+				sErr = f.Sync()
+			}
+			rollErr = errors.Join(tErr, sErr, f.Close())
+		}
+		return errors.Join(cause, rollErr)
+	}
 	if _, err := f.Write(line); err != nil {
-		if existed {
-			_ = f.Truncate(origSize)
-		}
-		_ = f.Close()
-		if !existed {
-			_ = os.Remove(journalPath)
-		}
-		return err
+		return rollbackAppend(err)
 	}
 	if err := brand.SyncFile(f); err != nil {
-		// Roll back unsynced appended line so subsequent rollback never duplicates seq.
-		if existed {
-			_ = f.Truncate(origSize)
-		}
-		_ = f.Close()
-		if !existed {
-			_ = os.Remove(journalPath)
-		}
-		return err
+		return rollbackAppend(err)
 	}
 	if err := f.Close(); err != nil {
 		return err

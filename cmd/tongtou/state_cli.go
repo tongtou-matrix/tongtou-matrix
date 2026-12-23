@@ -89,17 +89,25 @@ func runStateStatusCmd(args []string) int {
 		VRK:                vrk,
 		Interactive:        isTerminalFD(int(os.Stdin.Fd())),
 	})
-	fmt.Fprintf(os.Stdout, "compat=%s row=%s halted=%t locked=%t reinit=%t diag=%s\n",
-		dec.Compat, dec.TableRow, dec.Halted, dec.LockedVault, dec.AllowReinit, dec.Diagnostic)
+	finalHalted := dec.Halted
+	integrityState := "skipped"
+	integrityReadOnly := false
+	integrityReason := ""
 	if len(vrk) == vaultKeyBytes && dec.Compat == CompatM4 {
-		integrity := CheckSplitBrainAndVersionBack(targetLeaf, vrk, 1, 1, dec.Compat == CompatM5a)
-		fmt.Fprintf(os.Stdout, "integrity=%s readonly=%t reason=%s\n",
-			integrity.PrimaryState, integrity.ReadOnly, integrity.Reason)
+		integrity := CheckSplitBrainAndVersionBack(targetLeaf, vrk, 1, 1, false)
+		integrityState = integrity.PrimaryState
+		integrityReadOnly = integrity.ReadOnly
+		integrityReason = integrity.Reason
 		if integrity.PrimaryState == "Halted" {
-			return 1
+			finalHalted = true
 		}
 	}
-	if dec.Halted {
+	fmt.Fprintf(os.Stdout, "compat=%s row=%s halted=%t locked=%t reinit=%t integrity=%s readonly=%t diag=%s\n",
+		dec.Compat, dec.TableRow, finalHalted, dec.LockedVault, dec.AllowReinit, integrityState, integrityReadOnly, dec.Diagnostic)
+	if integrityReason != "" {
+		fmt.Fprintf(os.Stdout, "integrity_reason=%s\n", integrityReason)
+	}
+	if finalHalted {
 		return 1
 	}
 	return 0

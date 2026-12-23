@@ -62,7 +62,8 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
   transcript --demo         Run an isolated AEAD encrypted local transcript export self-test
   mcp [--state-dir DIR] [--worktree DIR]
                             Start the directory-confined read-only stdio MCP server
-  state <status|migrate>    Inspect M0-M5b state root or run MigrationTxn v1 (--abort / --reinit / --confirm)
+  state <status|recover|migrate>
+                            Inspect M0-M5b state root, run §2.4a recovery, or MigrationTxn v1 (--confirm)
   vault recover             Archive prior Vault ciphertext and rebuild or import verified backup (--confirm)
   help [command], --help, -h
                             Show this usage (or command usage); not a verification pass

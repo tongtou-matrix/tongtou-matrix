@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
@@ -20,16 +21,63 @@ type localState struct {
 
 var errCipher = errors.New("encrypted history unavailable; check private key permissions and existing data")
 
+// canonicalIdentity resolves existing path prefix symlinks so overlap and safety
+// checks operate on the exact same directory identity (Codex R3 #2).
+func canonicalIdentity(p string) string {
+	clean := filepath.Clean(p)
+	if eval, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(eval)
+	}
+	// Resolve longest existing ancestor prefix for not-yet-created targets.
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		if eval, err := filepath.EvalSymlinks(parent); err == nil {
+			parts := append([]string{filepath.Clean(eval)}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		cur = parent
+	}
+}
+
+func normPathForCompare(p string) string {
+	clean := filepath.Clean(p)
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func pathOverlaps(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	na := normPathForCompare(a)
+	nb := normPathForCompare(b)
+	sep := string(filepath.Separator)
+	return na == nb || strings.HasPrefix(na+sep, nb+sep) || strings.HasPrefix(nb+sep, na+sep)
+}
+
 func stateDirOverlapsLeaf(abs, leaf string) bool {
 	if abs == "" || leaf == "" {
 		return false
 	}
-	cleanAbs := filepath.Clean(abs)
-	cleanLeaf := filepath.Clean(leaf)
-	sep := string(filepath.Separator)
-	return cleanAbs == cleanLeaf ||
-		strings.HasPrefix(cleanAbs+sep, cleanLeaf+sep) ||
-		strings.HasPrefix(cleanLeaf+sep, cleanAbs+sep)
+	canonAbs := canonicalIdentity(abs)
+	canonLeaf := canonicalIdentity(leaf)
+	if pathOverlaps(abs, leaf) || pathOverlaps(canonAbs, canonLeaf) || pathOverlaps(canonAbs, leaf) || pathOverlaps(abs, canonLeaf) {
+		return true
+	}
+	if aInfo, aErr := os.Stat(canonAbs); aErr == nil {
+		if lInfo, lErr := os.Stat(canonLeaf); lErr == nil && os.SameFile(aInfo, lInfo) {
+			return true
+		}
+	}
+	return false
 }
 
 func probeExplicitDirSafetyForStartup(abs string) bool {
@@ -44,18 +92,36 @@ func probeExplicitDirSafetyForStartup(abs string) bool {
 	return brand.VerifyDirAncestorsNoFollow(filepath.Dir(abs)) == nil
 }
 
-// gateStartupStateRoot routes EVERY production startup (web/run/transcript/
-// observe/mcp/bus/trio/watch) through Plan V3.6 §2.3/§2.4a/§2.5 ResolveStateRoot
-// BEFORE any directory creation or business I/O (F1-01 / B1).
-func gateStartupStateRoot(dir string, strictExplicit bool) (string, error) {
-	leaf, _ := brand.DefaultStateLeaf("")
+// gateStartupStateRoot routes EVERY production startup through Plan V3.6
+// §2.3/§2.4a/§2.5 ResolveStateRoot BEFORE any directory creation or business I/O.
+// Propagates DefaultStateLeaf errors fail-closed and selects <leaf>/state on
+// verified unlocked M4 (Codex R3 #1 & #2).
+func gateStartupStateRoot(dir string, vrk []byte, strictExplicit bool) (string, error) {
+	leaf, lErr := brand.DefaultStateLeaf("")
+	if lErr != nil || leaf == "" {
+		return "", fmt.Errorf("%w: resolve protected state leaf: %v", ErrMigrationHalted, lErr)
+	}
 	if dir != "" {
 		abs, err := packAbsolute(dir)
 		if err != nil || abs == filepath.Dir(abs) {
 			return "", errState
 		}
-		// Never allow --state-dir to bypass Vault/migration protection by targeting <leaf>.
-		if stateDirOverlapsLeaf(abs, leaf) {
+		target := abs
+		if !strictExplicit && runtime.GOOS == "darwin" && strings.HasPrefix(target, "/var/") {
+			if eval, eErr := filepath.EvalSymlinks(target); eErr == nil && strings.HasPrefix(eval, "/private/var/") {
+				target = filepath.Clean(eval)
+			}
+		}
+		safe := probeExplicitDirSafetyForStartup(target)
+		// Non-strict helper callers (watch/guardrail/bus) may pass an existing 0755
+		// directory such as t.TempDir(); still enforce O_NOFOLLOW ancestor & target
+		// verification without allowing symlinks (Codex R3 #2).
+		if !safe && !strictExplicit {
+			if st, stErr := os.Lstat(target); stErr == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+				safe = brand.VerifyDirAncestorsNoFollow(target) == nil
+			}
+		}
+		if stateDirOverlapsLeaf(abs, leaf) || stateDirOverlapsLeaf(target, leaf) {
 			if _, stErr := os.Lstat(leafStateDirPath(leaf)); stErr == nil || !errors.Is(stErr, os.ErrNotExist) {
 				return "", fmt.Errorf("%w: explicit --state-dir overlaps protected leaf; use tongtou state status / migrate", ErrMigrationHalted)
 			}
@@ -63,21 +129,15 @@ func gateStartupStateRoot(dir string, strictExplicit bool) (string, error) {
 				return "", fmt.Errorf("%w: explicit --state-dir overlaps active migration leaf", ErrMigrationHalted)
 			}
 		}
-		safe := probeExplicitDirSafetyForStartup(abs)
-		if !safe && !strictExplicit {
-			if eval, eErr := filepath.EvalSymlinks(abs); eErr == nil {
-				safe = brand.VerifyDirAncestorsNoFollow(eval) == nil
-			}
-		}
 		dec := ResolveStateRoot(RootDetectInput{
-			ExplicitStateDir: abs,
+			ExplicitStateDir: target,
 			ExplicitDirSafe:  safe,
 			LeafDir:          leaf,
 		})
 		if dec.Halted {
 			return "", fmt.Errorf("%w: compat=%s row=%s (%s)", ErrMigrationHalted, dec.Compat, dec.TableRow, dec.Diagnostic)
 		}
-		return abs, nil
+		return target, nil
 	}
 
 	legDir, legSafe := probeLegacyDefaultDir()
@@ -85,19 +145,35 @@ func gateStartupStateRoot(dir string, strictExplicit bool) (string, error) {
 		LeafDir:            leaf,
 		LegacyDefaultDir:   legDir,
 		LegacyAncestorSafe: legSafe,
+		VRK:                vrk,
 		Interactive:        isTerminalFD(int(os.Stdin.Fd())),
 	})
 	if dec.Halted {
 		return "", fmt.Errorf("%w: compat=%s row=%s (%s)", ErrMigrationHalted, dec.Compat, dec.TableRow, dec.Diagnostic)
 	}
-	if legDir == "" {
-		return "", errState
+	switch dec.Compat {
+	case CompatM4:
+		integrity := CheckSplitBrainAndVersionBack(leaf, vrk, 1, 1, false)
+		if integrity.PrimaryState == "Halted" {
+			return "", fmt.Errorf("%w: %s", ErrMigrationHalted, integrity.Reason)
+		}
+		return leafStateDirPath(leaf), nil
+	case CompatM0, CompatM1:
+		if legDir == "" {
+			return "", errState
+		}
+		return legDir, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported startup compat=%s", ErrMigrationHalted, dec.Compat)
 	}
-	return legDir, nil
 }
 
 func resolveStateDir(dir string) (string, error) {
-	root, err := gateStartupStateRoot(dir, false)
+	return resolveStateDirWithVRK(dir, nil)
+}
+
+func resolveStateDirWithVRK(dir string, vrk []byte) (string, error) {
+	root, err := gateStartupStateRoot(dir, vrk, false)
 	if err != nil {
 		return "", err
 	}
@@ -110,7 +186,11 @@ func resolveStateDir(dir string) (string, error) {
 
 // Observation and stdio MCP do not need access to the encryption key.
 func openAuditState(dir string) (*localState, error) {
-	root, err := gateStartupStateRoot(dir, true)
+	return openAuditStateWithVRK(dir, nil)
+}
+
+func openAuditStateWithVRK(dir string, vrk []byte) (*localState, error) {
+	root, err := gateStartupStateRoot(dir, vrk, true)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +209,11 @@ func openAuditState(dir string) (*localState, error) {
 }
 
 func openState(dir string) (*localState, error) {
-	s, err := openAuditState(dir)
+	return openStateWithVRK(dir, nil)
+}
+
+func openStateWithVRK(dir string, vrk []byte) (*localState, error) {
+	s, err := openAuditStateWithVRK(dir, vrk)
 	if err != nil {
 		return nil, err
 	}

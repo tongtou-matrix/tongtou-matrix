@@ -153,7 +153,12 @@ func evalNativeGitGate(raw string, residuals []string, runErr error) (NativeGate
 func checkDefaultGitGate() (NativeGate, error) {
 	wd, err := os.Getwd()
 	if err != nil {
-		return disabledNativeGate(""), err
+		wd = os.TempDir()
+	}
+	if resolved, rerr := filepath.EvalSymlinks(wd); rerr == nil && resolved != "" {
+		wd = resolved
+	} else if resolved, rerr := filepath.EvalSymlinks(os.TempDir()); rerr == nil && resolved != "" {
+		wd = resolved
 	}
 	out, runErr := gitOneShot(context.Background(), wd, nil, "version")
 	return evalNativeGitGate(strings.TrimSpace(string(out)), nil, runErr)

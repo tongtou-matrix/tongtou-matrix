@@ -115,6 +115,7 @@ type treeRuntime interface {
 	ExitError() error
 	JoinOutputs(time.Duration)
 	OutputIncomplete() bool
+	NoteRegistered([]ProcIdentity)
 }
 
 // ManagedProcessTree is the shared Job / process-group / fallback handle.
@@ -298,15 +299,41 @@ type childProc struct {
 	BornOK bool
 }
 
-// memberBelongsToLeader is true when the member started at or after the leader
-// and its parent is the leader, init after reparent, or another such member.
-func memberBelongsToLeader(m childProc, pgid int, leaderBorn int64, group map[int]childProc) bool {
+// memberMatchesSnapshot accepts a pre-shutdown (PID, Born) hit, or a lineage
+// that walks through living members to one. PPID==1 and an unregistered parent
+// are not enough, including when Born is at or after the leader.
+func memberMatchesSnapshot(m childProc, pgid int, leaderBorn int64, known []ProcIdentity, live map[int]childProc) bool {
 	if m.PID <= 1 || m.PID == pgid || !m.BornOK || m.Born == 0 || leaderBorn == 0 || m.Born < leaderBorn {
 		return false
 	}
-	if m.PPID == pgid || m.PPID == 1 {
+	if registeredBirth(known, m.PID) == m.Born {
 		return true
 	}
-	parent, ok := group[m.PPID]
-	return ok && parent.BornOK && parent.Born >= leaderBorn && parent.Born <= m.Born
+	return lineageFromRegistered(m, pgid, leaderBorn, known, live, 0)
+}
+
+func registeredBirth(known []ProcIdentity, pid int) int64 {
+	for _, id := range known {
+		if id.PID == pid && id.CreateTimeUnixNano != 0 {
+			return id.CreateTimeUnixNano
+		}
+	}
+	return 0
+}
+
+func lineageFromRegistered(m childProc, pgid int, leaderBorn int64, known []ProcIdentity, live map[int]childProc, depth int) bool {
+	if depth >= 16 {
+		return false
+	}
+	parent, ok := live[m.PPID]
+	if !ok || parent.PID <= 1 || parent.PID == pgid || !parent.BornOK || parent.Born == 0 {
+		return false
+	}
+	if parent.Born < leaderBorn || parent.Born > m.Born {
+		return false
+	}
+	if registeredBirth(known, parent.PID) == parent.Born {
+		return true
+	}
+	return lineageFromRegistered(parent, pgid, leaderBorn, known, live, depth+1)
 }

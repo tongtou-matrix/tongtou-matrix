@@ -1,8 +1,10 @@
 package main
 
 import (
+	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -131,21 +133,108 @@ func TestLinuxStatField22(t *testing.T) {
 }
 
 func TestMemberBirthMustFollowLeader(t *testing.T) {
+	known := []ProcIdentity{{PID: 20, CreateTimeUnixNano: 12}}
 	older := childProc{PID: 20, PPID: 10, Born: 5, BornOK: true}
-	if memberBelongsToLeader(older, 10, 9, nil) {
+	if memberMatchesSnapshot(older, 10, 9, known, nil) {
 		t.Fatal("birth before leader")
 	}
 	child := childProc{PID: 20, PPID: 10, Born: 12, BornOK: true}
-	if !memberBelongsToLeader(child, 10, 9, nil) {
-		t.Fatal("direct child")
+	if !memberMatchesSnapshot(child, 10, 9, known, nil) {
+		t.Fatal("registered direct child")
 	}
-	child.PPID = 99
-	if memberBelongsToLeader(child, 10, 9, nil) {
-		t.Fatal("unrelated parent")
+	unreg := childProc{PID: 21, PPID: 10, Born: 12, BornOK: true}
+	if memberMatchesSnapshot(unreg, 10, 9, known, nil) {
+		t.Fatal("unregistered direct child")
 	}
-	child.PPID = 1
-	if !memberBelongsToLeader(child, 10, 9, nil) {
-		t.Fatal("reparented descendant")
+	reparented := childProc{PID: 21, PPID: 1, Born: 12, BornOK: true}
+	if memberMatchesSnapshot(reparented, 10, 9, known, nil) {
+		t.Fatal("reparented without snapshot")
+	}
+}
+
+func TestMemberReusedPGIDRefusesUnregisteredInit(t *testing.T) {
+	known := []ProcIdentity{{PID: 20, CreateTimeUnixNano: 120}}
+	live := map[int]childProc{
+		20: {PID: 20, PPID: 1, Born: 120, BornOK: true},
+		30: {PID: 30, PPID: 1, Born: 200, BornOK: true},
+		31: {PID: 31, PPID: 20, Born: 180, BornOK: true},
+	}
+	if memberMatchesSnapshot(live[30], 10, 100, known, live) {
+		t.Fatal("unregistered init child in reused pgid")
+	}
+	if !memberMatchesSnapshot(live[20], 10, 100, known, live) {
+		t.Fatal("registered member")
+	}
+	if !memberMatchesSnapshot(live[31], 10, 100, known, live) {
+		t.Fatal("chain from registered parent")
+	}
+	orphan := map[int]childProc{
+		40: {PID: 40, PPID: 1, Born: 150, BornOK: true},
+		41: {PID: 41, PPID: 40, Born: 160, BornOK: true},
+	}
+	if memberMatchesSnapshot(orphan[40], 10, 100, known, orphan) || memberMatchesSnapshot(orphan[41], 10, 100, known, orphan) {
+		t.Fatal("unregistered parent lineage")
+	}
+}
+
+type blockingWriter struct {
+	release <-chan struct{}
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.release
+	return len(p), nil
+}
+
+func TestManagedDrainStuckWriterReturnsIncomplete(t *testing.T) {
+	if drainWithin(time.Second, func() {}, nil) {
+		t.Fatal("fast wait was cut")
+	}
+	release := make(chan struct{})
+	defer close(release)
+	blocker := &blockingWriter{release: release, entered: make(chan struct{})}
+	var buf lockedBuffer
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(1)
+	go func() {
+		defer readers.Done()
+		for {
+			select {
+			case <-stop:
+				_ = buf.String()
+				return
+			default:
+				_ = buf.String()
+			}
+		}
+	}()
+	limit := 150 * time.Millisecond
+	start := time.Now()
+	cut := drainWithin(limit, func() {
+		_, _ = buf.Write([]byte("partial"))
+		_, _ = io.Copy(blocker, strings.NewReader("stuck-output"))
+	}, nil)
+	elapsed := time.Since(start)
+	close(stop)
+	readers.Wait()
+	if !cut {
+		t.Fatal("stuck writer was waited out")
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("drain blocked %s", elapsed)
+	}
+	failures := appendOutputCut(nil, cut)
+	if len(failures) != 1 || failures[0].Kind != residualIncompleteOutput || failures[0].Detail != residualNotGuaranteed {
+		t.Fatalf("residual %+v", failures)
+	}
+	select {
+	case <-blocker.entered:
+	case <-time.After(time.Second):
+		t.Fatal("writer was not entered")
 	}
 }
 

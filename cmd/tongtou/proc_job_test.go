@@ -313,6 +313,8 @@ func TestManagedTimeoutKeepsThreeSecondShutdown(t *testing.T) {
 func TestProcJobLeaderExitReapsSameGroupGrandchild(t *testing.T) {
 	tree, pidfile := launchHelper(t, "leaderexit", TreeOptions{Grace: time.Second})
 	gpid := pollPIDFile(t, pidfile)
+	_, born := readPIDFile(pidfile)
+	tree.rt.NoteRegistered([]ProcIdentity{{PID: gpid, CreateTimeUnixNano: born}})
 	app, _ := tree.Shutdown()
 	if app.Mode != modeProcessGroup {
 		t.Fatalf("mode %s", app.Mode)

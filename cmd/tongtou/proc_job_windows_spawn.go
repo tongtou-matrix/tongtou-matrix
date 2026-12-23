@@ -342,33 +342,28 @@ func (w *winTree) JoinOutputs(limit time.Duration) {
 	w.joinOnce.Do(func() { w.joinLimited(limit) })
 }
 
+func (w *winTree) NoteRegistered([]ProcIdentity) {}
+
 func (w *winTree) joinLimited(limit time.Duration) {
 	if w.pipes == nil {
 		return
 	}
-	if limit <= 0 {
-		limit = 200 * time.Millisecond
-	}
-	done := make(chan struct{})
-	go func() {
-		w.pipes.Wait()
-		close(done)
-	}()
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case <-done:
+	cut := drainWithin(limit, w.pipes.Wait, w.closePipeReads)
+	if !cut {
 		return
-	case <-timer.C:
-		w.mu.Lock()
-		w.outputCut = true
-		readers := append([]*os.File(nil), w.pipeR...)
-		w.mu.Unlock()
-		for _, f := range readers {
-			if f != nil {
-				_ = f.Close()
-			}
+	}
+	w.mu.Lock()
+	w.outputCut = true
+	w.mu.Unlock()
+}
+
+func (w *winTree) closePipeReads() {
+	w.mu.Lock()
+	readers := append([]*os.File(nil), w.pipeR...)
+	w.mu.Unlock()
+	for _, f := range readers {
+		if f != nil {
+			_ = f.Close()
 		}
-		<-done
 	}
 }

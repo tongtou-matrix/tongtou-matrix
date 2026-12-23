@@ -32,6 +32,7 @@ func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []P
 		graceEnd = deadline
 	}
 	earlyG, earlyC := t.rt.Enumerate()
+	t.rt.NoteRegistered(append(append([]ProcIdentity{}, earlyG...), earlyC...))
 	_ = t.rt.CloseStdin()
 
 	poll := 50 * time.Millisecond
@@ -103,12 +104,7 @@ func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []P
 	}
 	t.rt.Release()
 	t.rt.JoinOutputs(limit)
-	if t.rt.OutputIncomplete() {
-		failures = append(failures, AuditResidual{
-			Kind:   residualIncompleteOutput,
-			Detail: residualNotGuaranteed,
-		})
-	}
+	failures = appendOutputCut(failures, t.rt.OutputIncomplete())
 
 	direct := []directOutcome{{Identity: leader, Outcome: identityOutcome(leader, leaderForced)}}
 	scope := append([]directOutcome(nil), direct...)
@@ -201,6 +197,13 @@ func waitKnownDead(deadline time.Time, leader ProcIdentity, leaderForced bool, g
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func appendOutputCut(failures []AuditResidual, cut bool) []AuditResidual {
+	if !cut {
+		return failures
+	}
+	return append(failures, AuditResidual{Kind: residualIncompleteOutput, Detail: residualNotGuaranteed})
 }
 
 func stillTracked(id ProcIdentity, forced bool) bool {

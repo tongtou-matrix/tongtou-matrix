@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,7 +28,7 @@ func (t *ManagedProcessTree) ExitError() error {
 // ExecTimeout bounds the command itself. Grace is only the stop budget and stays intact.
 // Stream pause/resume stays on startOwned; native git is the production caller.
 func RunManagedCommand(name string, args []string, opt TreeOptions) (string, string, AppJobReport, ConsoleJobReport, error) {
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr lockedBuffer
 	opt.Stdout = &stdout
 	opt.Stderr = &stderr
 	if opt.Grace <= 0 {
@@ -55,6 +56,51 @@ func RunManagedCommand(name string, args []string, opt TreeOptions) (string, str
 		return out, errOut, app, con, errString("in-scope processes remain")
 	}
 	return out, errOut, app, con, nil
+}
+
+// lockedBuffer lets a pump finish writing after JoinOutputs has returned.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// drainWithin bounds an output wait. A stuck destination is not waited out:
+// the timer closes readers and returns so the caller can record incomplete output.
+func drainWithin(limit time.Duration, wait func(), closeReaders func()) bool {
+	if wait == nil {
+		return false
+	}
+	if limit <= 0 {
+		limit = 200 * time.Millisecond
+	}
+	done := make(chan struct{})
+	go func() {
+		wait()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+		if closeReaders != nil {
+			closeReaders()
+		}
+		return true
+	}
 }
 
 func managedFailureText(app AppJobReport, con ConsoleJobReport) string {

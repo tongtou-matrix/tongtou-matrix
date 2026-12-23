@@ -11,14 +11,15 @@ import (
 )
 
 type unixTree struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	pid     int
-	born    int64
-	mode    string
-	mu      sync.Mutex
-	waitErr error
-	done    chan struct{}
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	pid        int
+	born       int64
+	mode       string
+	mu         sync.Mutex
+	waitErr    error
+	done       chan struct{}
+	registered []ProcIdentity
 }
 
 var _ treeRuntime = (*unixTree)(nil)
@@ -172,8 +173,8 @@ func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 		}
 	} else if ok && live != id.CreateTimeUnixNano {
 		return errPIDReused
-	} else if group && !pgidHasVerifiedMember(id.PID, id.CreateTimeUnixNano) {
-		return nil
+	} else if group {
+		return u.signalRegisteredMembers(id.PID, id.CreateTimeUnixNano, sig)
 	}
 	pid := id.PID
 	if group {
@@ -186,25 +187,60 @@ func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 	return err
 }
 
-// pgidHasVerifiedMember requires a living member that started at or after the
-// leader and whose parent is in that generation. Any nonzero birth is not enough.
-func pgidHasVerifiedMember(pgid int, leaderBorn int64) bool {
+func (u *unixTree) NoteRegistered(ids []ProcIdentity) {
+	u.mu.Lock()
+	u.registered = mergeIdentities(u.registered, ids)
+	u.mu.Unlock()
+}
+
+// signalRegisteredMembers signals only living members that hit the pre-shutdown
+// snapshot or a chain from one. A reused PGID member is not signaled.
+func (u *unixTree) signalRegisteredMembers(pgid int, leaderBorn int64, sig syscall.Signal) error {
+	if !u.pgidHasVerifiedMember(pgid, leaderBorn) {
+		return nil
+	}
+	u.mu.Lock()
+	known := append([]ProcIdentity(nil), u.registered...)
+	u.mu.Unlock()
+	members, live := groupMembers(pgid)
+	var first error
+	for _, m := range members {
+		if !memberMatchesSnapshot(m, pgid, leaderBorn, known, live) || !processAlive(m.PID) {
+			continue
+		}
+		err := syscall.Kill(m.PID, sig)
+		if err != nil && err != syscall.ESRCH && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (u *unixTree) pgidHasVerifiedMember(pgid int, leaderBorn int64) bool {
 	if pgid <= 1 || leaderBorn == 0 {
 		return false
 	}
-	members := processesInGroup(pgid)
-	group := make(map[int]childProc, len(members))
+	u.mu.Lock()
+	known := append([]ProcIdentity(nil), u.registered...)
+	u.mu.Unlock()
+	members, live := groupMembers(pgid)
 	for _, m := range members {
-		if m.BornOK && m.Born >= leaderBorn {
-			group[m.PID] = m
-		}
-	}
-	for _, m := range members {
-		if memberBelongsToLeader(m, pgid, leaderBorn, group) && processAlive(m.PID) {
+		if memberMatchesSnapshot(m, pgid, leaderBorn, known, live) && processAlive(m.PID) {
 			return true
 		}
 	}
 	return false
+}
+
+func groupMembers(pgid int) ([]childProc, map[int]childProc) {
+	members := processesInGroup(pgid)
+	live := make(map[int]childProc, len(members))
+	for _, m := range members {
+		if m.BornOK && m.Born != 0 {
+			live[m.PID] = m
+		}
+	}
+	return members, live
 }
 
 func (u *unixTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {

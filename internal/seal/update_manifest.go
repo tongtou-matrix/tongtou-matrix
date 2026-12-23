@@ -43,7 +43,7 @@ var (
 	ErrUpdateArtifactInvalid = errors.New("ERR_UPDATE_ARTIFACT_INVALID: invalid artifact entry")
 )
 
-var semver2Re = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+var semver2Re = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 var sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 // UpdateSignature binds a key_id to an Ed25519 signature over the canonical manifest.
@@ -97,9 +97,12 @@ type TrustKeySet struct {
 	TransitionWindow bool
 }
 
-// Provisioned reports whether a valid release public key anchor is configured (EG-13a).
+// Provisioned reports whether pinned release and root Ed25519 trust anchors are configured (EG-13a).
 func (t TrustKeySet) Provisioned() bool {
-	return strings.TrimSpace(t.CurrentKeyID) != "" && len(t.CurrentPubKey) == ed25519.PublicKeySize
+	return strings.TrimSpace(t.CurrentKeyID) != "" &&
+		len(t.CurrentPubKey) == ed25519.PublicKeySize &&
+		strings.TrimSpace(t.RootKeyID) != "" &&
+		len(t.RootPubKey) == ed25519.PublicKeySize
 }
 
 // UpdateHighWaterState tracks local monotonic anti-downgrade & revocation floors.
@@ -270,6 +273,27 @@ func VerifyUpdateManifestV2(m UpdateManifestV2, trust TrustKeySet, hw UpdateHigh
 		}
 	}
 
+	// Build revocation-carrying partial result immediately once root-signed revocation is verified,
+	// so callers can persist updated revocations even if the manifest's signing key is rejected (F5-04).
+	revList := make([]string, 0, len(mergedRevoked))
+	for k := range mergedRevoked {
+		revList = append(revList, k)
+	}
+	sort.Strings(revList)
+	partial := VerifiedManifestResult{
+		Manifest:            m,
+		NewMaxRevocationSeq: newRevSeq,
+		MergedRevokedKeyIDs: revList,
+	}
+
+	if trust.TransitionWindow {
+		nextID := strings.TrimSpace(trust.NextKeyID)
+		curID := strings.TrimSpace(trust.CurrentKeyID)
+		if nextID == "" || len(trust.NextPubKey) != ed25519.PublicKeySize || nextID == curID || string(trust.NextPubKey) == string(trust.CurrentPubKey) {
+			return partial, fmt.Errorf("%w: transition window requires distinct valid current and next keys", ErrUpdateKeyRejected)
+		}
+	}
+
 	trustedKeys := map[string]ed25519.PublicKey{}
 	if strings.TrimSpace(trust.CurrentKeyID) != "" && len(trust.CurrentPubKey) == ed25519.PublicKeySize {
 		trustedKeys[strings.TrimSpace(trust.CurrentKeyID)] = trust.CurrentPubKey
@@ -284,10 +308,10 @@ func VerifyUpdateManifestV2(m UpdateManifestV2, trust TrustKeySet, hw UpdateHigh
 
 	primaryKey := strings.TrimSpace(m.KeyID)
 	if primaryKey == "" || mergedRevoked[primaryKey] {
-		return VerifiedManifestResult{}, fmt.Errorf("%w: primary key %q revoked or empty", ErrUpdateKeyRejected, primaryKey)
+		return partial, fmt.Errorf("%w: primary key %q revoked or empty", ErrUpdateKeyRejected, primaryKey)
 	}
 	if _, known := trustedKeys[primaryKey]; !known {
-		return VerifiedManifestResult{}, fmt.Errorf("%w: primary key %q untrusted", ErrUpdateKeyRejected, primaryKey)
+		return partial, fmt.Errorf("%w: primary key %q untrusted", ErrUpdateKeyRejected, primaryKey)
 	}
 
 	payload := CanonicalUpdateManifestBytes(m)
@@ -310,11 +334,11 @@ func VerifyUpdateManifestV2(m UpdateManifestV2, trust TrustKeySet, hw UpdateHigh
 		}
 	}
 	if !validSet[primaryKey] {
-		return VerifiedManifestResult{}, fmt.Errorf("%w: primary key %q signature invalid or missing", ErrUpdateKeyRejected, primaryKey)
+		return partial, fmt.Errorf("%w: primary key %q signature invalid or missing", ErrUpdateKeyRejected, primaryKey)
 	}
-	if trust.TransitionWindow && strings.TrimSpace(trust.NextKeyID) != "" && len(trust.NextPubKey) == ed25519.PublicKeySize {
+	if trust.TransitionWindow {
 		if !validSet[strings.TrimSpace(trust.CurrentKeyID)] || !validSet[strings.TrimSpace(trust.NextKeyID)] {
-			return VerifiedManifestResult{}, fmt.Errorf("%w: transition window requires valid dual-sig from current and next keys", ErrUpdateKeyRejected)
+			return partial, fmt.Errorf("%w: transition window requires valid dual-sig from current and next keys", ErrUpdateKeyRejected)
 		}
 	}
 
@@ -323,17 +347,8 @@ func VerifyUpdateManifestV2(m UpdateManifestV2, trust TrustKeySet, hw UpdateHigh
 		validIDs = append(validIDs, k)
 	}
 	sort.Strings(validIDs)
-	revList := make([]string, 0, len(mergedRevoked))
-	for k := range mergedRevoked {
-		revList = append(revList, k)
-	}
-	sort.Strings(revList)
-	return VerifiedManifestResult{
-		Manifest:            m,
-		ValidKeyIDs:         validIDs,
-		NewMaxRevocationSeq: newRevSeq,
-		MergedRevokedKeyIDs: revList,
-	}, nil
+	partial.ValidKeyIDs = validIDs
+	return partial, nil
 }
 
 // LoadUpdateHighWater loads persisted monotonic/revocation floors and enforces EmbeddedBuildMonotonicSeq.

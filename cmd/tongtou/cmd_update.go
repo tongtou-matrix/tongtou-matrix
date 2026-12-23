@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -21,8 +19,16 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
-// ReleasePublicKeyHex is stamped via -ldflags "-X main.ReleasePublicKeyHex=..." on official signed builds.
-var ReleasePublicKeyHex = ""
+// Build-time pinned update trust anchors stamped via -ldflags on official signed releases (EG-13a).
+var (
+	ReleaseKeyID            = ""
+	ReleasePublicKeyHex     = ""
+	ReleaseRootKeyID        = ""
+	ReleaseRootPublicKeyHex = ""
+	ReleaseNextKeyID        = ""
+	ReleaseNextPublicKeyHex = ""
+	ReleaseTransitionWindow = ""
+)
 
 // EmbeddedBuildMonotonicSeq is the built-in anti-downgrade floor (Plan V3.6 §4.7).
 var EmbeddedBuildMonotonicSeq uint64 = 1
@@ -228,10 +234,15 @@ func runUpdate(args []string) error {
 	rollbackOnly := fs.Bool("rollback", false, "restore local .prev executable without network access")
 	source := fs.String("source", "auto", "auto, global, or cn")
 	manifestURL := fs.String("manifest-url", "", "override release manifest URL")
-	pubHex := fs.String("pubkey-hex", "", "override Ed25519 release public key hex")
-	keyID := fs.String("key-id", "", "expected signing key_id for v2 manifest")
-	rootPubHex := fs.String("root-pubkey-hex", "", "root Ed25519 public key hex for v2 revocation checks")
-	hwFile := fs.String("hw-file", "", "optional persistent high-water JSON file for v2 anti-downgrade")
+	pubHex := fs.String("pubkey-hex", "", "override Ed25519 release public key hex (test/explicit)")
+	keyID := fs.String("key-id", "", "pinned signing key_id for v2 manifest")
+	rootKeyID := fs.String("root-key-id", "", "pinned root key_id for v2 revocation")
+	rootPubHex := fs.String("root-pubkey-hex", "", "pinned root Ed25519 public key hex for v2 revocation")
+	nextKeyID := fs.String("next-key-id", "", "next signing key_id during rotation transition window")
+	nextPubHex := fs.String("next-pubkey-hex", "", "next Ed25519 public key hex during rotation transition window")
+	transitionWindow := fs.Bool("transition-window", false, "require current+next dual-signature rotation window")
+	installChannel := fs.String("install-channel", "", "explicit install channel override (cli|deb)")
+	hwFile := fs.String("hw-file", "", "persistent high-water JSON file (defaults alongside target binary)")
 	targetExe := fs.String("target-bin", "", "optional target binary path override for testing")
 	signMode := fs.Bool("sign-manifest", false, "sign a release manifest JSON with Ed25519 private key")
 	inFile := fs.String("in", "", "unsigned manifest JSON path")
@@ -242,20 +253,24 @@ func runUpdate(args []string) error {
 		return errors.New(updateUsage)
 	}
 
+	if *rollbackOnly && (*checkOnly || *signMode) {
+		return errors.New("ERR_UPDATE_CONFLICTING_FLAGS: --rollback 不能与 --check 或 --sign-manifest 同时使用")
+	}
+
 	if *rollbackOnly {
 		dest := strings.TrimSpace(*targetExe)
 		if dest == "" {
 			dest = selfBinaryPath()
 		}
 		if err := provenance.RollbackToLocalPrev(dest, ""); err != nil {
-			return err
+			return fmt.Errorf("本地回滚失败，已保留当前程序：%w", err)
 		}
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{
 				"ok": true, "rolled_back": true, "target": dest, "network_used": false,
 			})
 		}
-		fmt.Fprintf(os.Stdout, "Rolled back %s to local .prev backup (no network download).\n", dest)
+		fmt.Fprintf(os.Stdout, "已从本地已验 .prev 备份恢复 %s（零网络下载）。\n", dest)
 		return nil
 	}
 
@@ -279,92 +294,54 @@ func runUpdate(args []string) error {
 		return os.WriteFile(*outFile, append(signed, '\n'), 0o600)
 	}
 
-	trustPub := strings.TrimSpace(*pubHex)
-	if trustPub == "" {
-		trustPub = strings.TrimSpace(ReleasePublicKeyHex)
+	cfg := updateV2Config{
+		KeyID:            firstUpdateVal(*keyID, ReleaseKeyID),
+		PubHex:           firstUpdateVal(*pubHex, ReleasePublicKeyHex),
+		RootKeyID:        firstUpdateVal(*rootKeyID, ReleaseRootKeyID),
+		RootPubHex:       firstUpdateVal(*rootPubHex, ReleaseRootPublicKeyHex),
+		NextKeyID:        firstUpdateVal(*nextKeyID, ReleaseNextKeyID),
+		NextPubHex:       firstUpdateVal(*nextPubHex, ReleaseNextPublicKeyHex),
+		TransitionWindow: *transitionWindow || strings.EqualFold(strings.TrimSpace(ReleaseTransitionWindow), "true"),
+		HWPath:           strings.TrimSpace(*hwFile),
+		TargetExe:        strings.TrimSpace(*targetExe),
+		InstallChannel:   strings.TrimSpace(*installChannel),
+		CheckOnly:        *checkOnly,
+		AsJSON:           *asJSON,
 	}
-	if trustPub == "" {
-		if *asJSON {
+	// EG-13a: Validate pinned release + root trust anchors BEFORE any network fetch!
+	trust, terr := buildUpdateTrustSet(cfg)
+	if terr != nil {
+		if *asJSON && errors.Is(terr, seal.ErrUpdateDisabledEG13a) {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
 				"update_enabled": false,
 				"evidence_gap":   "EG-13a",
 				"reason":         seal.ErrUpdateDisabledEG13a.Error(),
 			})
 		}
-		return seal.ErrUpdateDisabledEG13a
+		return terr
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	fm, err := raceFetchManifest(ctx, *source, strings.TrimSpace(*manifestURL))
 	if err != nil {
-		return err
+		return fmt.Errorf("获取更新清单失败，已保留原程序：%w", err)
 	}
 	var peek struct {
 		SchemaVer string `json:"schema_ver"`
 	}
-	if json.Unmarshal(fm.raw, &peek) == nil && peek.SchemaVer == seal.UpdateManifestSchemaV2 {
-		preferCN := strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
-		return runUpdateV2Manifest(ctx, fm.raw, fm.origin, trustPub, *keyID, *rootPubHex, strings.TrimSpace(*hwFile), strings.TrimSpace(*targetExe), *checkOnly, preferCN, *asJSON)
+	if json.Unmarshal(fm.raw, &peek) != nil || peek.SchemaVer != seal.UpdateManifestSchemaV2 {
+		return fmt.Errorf("更新清单格式不受支持，已保留原程序：%w (legacy v1 manifests are disabled)", seal.ErrUpdateSchema)
 	}
-	if err := verifyReleaseManifest(fm.manifest, trustPub); err != nil {
-		return err
-	}
+	cfg.Origin = fm.origin
+	cfg.PreferCN = strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
+	return runUpdateV2Manifest(ctx, fm.raw, trust, cfg)
+}
 
-	platKey := runtime.GOOS + "/" + runtime.GOARCH
-	art, ok := fm.manifest.Artifacts[platKey]
-	if !ok {
-		return fmt.Errorf("no release artifact published for platform %s", platKey)
+func firstUpdateVal(a, b string) string {
+	if t := strings.TrimSpace(a); t != "" {
+		return t
 	}
-	upToDate := compareSemVer3(Version, fm.manifest.Version) >= 0
-	if *checkOnly || upToDate {
-		if *asJSON {
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{
-				"current_version": Version, "latest_version": fm.manifest.Version,
-				"up_to_date": upToDate, "origin": fm.origin, "signature_verified": true,
-			})
-		}
-		if upToDate {
-			fmt.Fprintf(os.Stdout, "tongtou %s is already up to date (verified via %s, Ed25519 PASS).\n", Version, fm.origin)
-		} else {
-			fmt.Fprintf(os.Stdout, "Update available: %s -> %s (origin=%s, Ed25519 PASS). Run 'tongtou update' to install.\n",
-				Version, fm.manifest.Version, fm.origin)
-		}
-		return nil
-	}
-
-	preferCN := strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
-	payload, usedURL, err := downloadVerifiedPayload(ctx, art, preferCN)
-	if err != nil {
-		return err
-	}
-	dest := strings.TrimSpace(*targetExe)
-	if dest == "" {
-		dest = selfBinaryPath()
-	}
-	pkg, err := provenance.StageVerifiedPackage(
-		filepath.Dir(dest), "tongtou-update-pkg", "cli", fm.manifest.Version,
-		EmbeddedBuildMonotonicSeq+1, payload, art.SHA256, int64(len(payload)),
-	)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(pkg.PrivateDir)
-
-	if _, err := provenance.AtomicSwapWithPrevAndVerify(
-		dest, pkg,
-		func(raw []byte) ([]byte, error) { return extractBinaryFromArchiveOrRaw(raw, "tongtou") },
-		func(stagedBin string) error { return smokeVerifyUpdateBinary(stagedBin, fm.manifest.Version) },
-	); err != nil {
-		return err
-	}
-	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"ok": true, "previous_version": Version, "installed_version": fm.manifest.Version,
-			"origin": fm.origin, "download_url": usedURL, "signature_verified": true,
-		})
-	}
-	fmt.Fprintf(os.Stdout, "Successfully upgraded tongtou %s -> %s (Ed25519 + SHA-256 verified from %s).\n",
-		Version, fm.manifest.Version, fm.origin)
-	return nil
+	return strings.TrimSpace(b)
 }

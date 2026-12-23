@@ -83,14 +83,30 @@ func TestVerifyUpdateManifestV2TUPD02To05AndEG13a(t *testing.T) {
 		t.Fatalf("T-UPD-03 failed: expected ErrUpdateExpired, got %v", err)
 	}
 
-	// T-UPD-04a: revoked key_id rejected when root-signed revocation includes it.
+	// T-UPD-04a & F5-04: revoked key_id rejected AND returns verified revocation state for persistence!
 	mRev := sampleManifestV2(now, 6, "key-cur")
 	rev := UpdateRevocation{RevokedKeyIDs: []string{"key-cur"}, RevocationSeq: 3}
 	_ = SignUpdateRevocation(&rev, rootPriv)
 	mRev.Revocation = &rev
 	_ = SignUpdateManifestV2(&mRev, "key-cur", curPriv)
-	if _, err := VerifyUpdateManifestV2(mRev, trust, hw, now); !errors.Is(err, ErrUpdateKeyRejected) {
-		t.Fatalf("T-UPD-04 failed: revoked key must be rejected, got %v", err)
+	revRes, err := VerifyUpdateManifestV2(mRev, trust, hw, now)
+	if !errors.Is(err, ErrUpdateKeyRejected) || revRes.NewMaxRevocationSeq != 3 || len(revRes.MergedRevokedKeyIDs) != 1 || revRes.MergedRevokedKeyIDs[0] != "key-cur" {
+		t.Fatalf("T-UPD-04/F5-04 failed: must reject revoked key AND return verified revocation state, got res=%+v err=%v", revRes, err)
+	}
+
+	// F5-05: TransitionWindow=true without distinct valid NextKey must fail closed!
+	badTrans := trust
+	badTrans.TransitionWindow = true
+	if _, err := VerifyUpdateManifestV2(mGood, badTrans, hw, now); !errors.Is(err, ErrUpdateKeyRejected) {
+		t.Fatalf("F5-05 failed: TransitionWindow without NextKey must fail closed, got %v", err)
+	}
+
+	// SemVer 2.0.0 numeric prerelease leading zero must be rejected.
+	mBadVer := sampleManifestV2(now, 6, "key-cur")
+	mBadVer.Version = "1.1.0-01"
+	_ = SignUpdateManifestV2(&mBadVer, "key-cur", curPriv)
+	if _, err := VerifyUpdateManifestV2(mBadVer, trust, hw, now); !errors.Is(err, ErrUpdateVersion) {
+		t.Fatalf("SemVer numeric prerelease leading zero must be rejected, got %v", err)
 	}
 
 	// T-UPD-04b: revocation_seq rollback (< local MaxRevocationSeq=2) rejected.

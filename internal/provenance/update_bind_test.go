@@ -82,12 +82,20 @@ func TestUpdateBindTUPD01PostVerifyTamperDebExclusionAndLocalRollback(t *testing
 		t.Fatalf("expected swapped binary bytes, got %q", cur)
 	}
 
-	// Local .prev rollback restores origBin without network access.
-	if err := RollbackToLocalPrev(targetBin, sha256Of(origBin)); err != nil {
+	// Local .prev rollback using pinned .prev.sha256 sidecar (empty expectedPrevSHA256) restores origBin.
+	if err := RollbackToLocalPrev(targetBin, ""); err != nil {
 		t.Fatalf("RollbackToLocalPrev failed: %v", err)
 	}
 	restored, _ := os.ReadFile(targetBin)
 	if string(restored) != string(origBin) {
 		t.Fatalf("rollback did not restore original binary")
+	}
+
+	// Tampered .prev against pinned .prev.sha256 MUST fail closed with ErrBoundPackageTampered!
+	if err := os.WriteFile(targetBin+".prev", []byte("tampered-prev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackToLocalPrev(targetBin, ""); !errors.Is(err, ErrBoundPackageTampered) {
+		t.Fatalf("tampered .prev must fail with ErrBoundPackageTampered, got %v", err)
 	}
 }

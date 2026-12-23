@@ -186,15 +186,31 @@ func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extr
 	}
 
 	prevPath := targetPath + ".prev"
-	if orig, rerr := os.ReadFile(targetPath); rerr == nil {
+	prevSHAFile := prevPath + ".sha256"
+	hadTarget := false
+	if _, serr := os.Stat(targetPath); serr == nil {
+		hadTarget = true
+		orig, rerr := os.ReadFile(targetPath)
+		if rerr != nil {
+			cleanupTmp()
+			return "", fmt.Errorf("failed to read existing binary for backup before swap: %w", rerr)
+		}
 		if werr := writeAtomicFile(prevPath, orig, 0o755); werr != nil {
 			cleanupTmp()
 			return "", werr
 		}
+		origSum := sha256.Sum256(orig)
+		if werr := writeAtomicFile(prevSHAFile, []byte(hex.EncodeToString(origSum[:])+"\n"), 0o600); werr != nil {
+			cleanupTmp()
+			return "", werr
+		}
+	} else if !os.IsNotExist(serr) {
+		cleanupTmp()
+		return "", fmt.Errorf("failed to stat target binary before swap: %w", serr)
 	}
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(targetPath + ".old")
-		if _, serr := os.Stat(targetPath); serr == nil {
+		if hadTarget {
 			if rerr := os.Rename(targetPath, targetPath+".old"); rerr != nil {
 				cleanupTmp()
 				return "", rerr
@@ -203,7 +219,7 @@ func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extr
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		cleanupTmp()
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && hadTarget {
 			_ = os.Rename(targetPath+".old", targetPath)
 		}
 		return "", err
@@ -213,19 +229,19 @@ func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extr
 	}
 	// Post-swap integrity verification: installed file SHA-256 must match exact staged binary bytes (§4.7).
 	installed, rerr := os.ReadFile(targetPath)
-	if rerr != nil {
-		return prevPath, fmt.Errorf("post-swap read failed: %w", rerr)
-	}
 	wantSum := sha256.Sum256(binBytes)
 	gotSum := sha256.Sum256(installed)
-	if gotSum != wantSum {
-		return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap", ErrBoundPackageTampered)
+	if rerr != nil || gotSum != wantSum {
+		if hadTarget {
+			_ = RollbackToLocalPrev(targetPath, "")
+		}
+		return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap (previous backup restored)", ErrBoundPackageTampered)
 	}
 	return prevPath, nil
 }
 
 // RollbackToLocalPrev restores targetPath strictly from the local .prev backup
-// (never fetches older versions from the network per §4.7).
+// verified against expectedPrevSHA256 or the pinned .prev.sha256 sidecar (never fetches over network).
 func RollbackToLocalPrev(targetPath, expectedPrevSHA256 string) error {
 	prevPath := targetPath + ".prev"
 	lst, err := os.Lstat(prevPath)
@@ -236,11 +252,20 @@ func RollbackToLocalPrev(targetPath, expectedPrevSHA256 string) error {
 	if err != nil || len(raw) == 0 {
 		return ErrUpdateRollbackUnavailable
 	}
-	if want := strings.ToLower(strings.TrimSpace(expectedPrevSHA256)); want != "" {
-		sum := sha256.Sum256(raw)
-		if hex.EncodeToString(sum[:]) != want {
-			return fmt.Errorf("%w: .prev sha256 mismatch", ErrBoundPackageTampered)
+	want := strings.ToLower(strings.TrimSpace(expectedPrevSHA256))
+	if want == "" {
+		pinned, perr := os.ReadFile(prevPath + ".sha256")
+		if perr != nil {
+			return fmt.Errorf("%w: missing pinned .prev.sha256 digest", ErrUpdateRollbackUnavailable)
 		}
+		want = strings.ToLower(strings.TrimSpace(string(pinned)))
+	}
+	if len(want) != 64 {
+		return fmt.Errorf("%w: invalid pinned .prev sha256", ErrBoundPackageTampered)
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != want {
+		return fmt.Errorf("%w: .prev sha256 mismatch", ErrBoundPackageTampered)
 	}
 	return writeAtomicFile(targetPath, raw, 0o755)
 }

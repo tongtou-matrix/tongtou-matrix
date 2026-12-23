@@ -137,94 +137,103 @@ func OpenAndReverifyBoundPackage(pkg BoundUpdatePackage) ([]byte, error) {
 	return raw, nil
 }
 
+// SwapReceipt reports exact pre-swap backup provenance and post-swap digest (F5-06).
+type SwapReceipt struct {
+	PrevPath        string
+	HadPriorTarget  bool
+	PrevSHA256      string
+	InstalledSHA256 string
+}
+
 // AtomicSwapWithPrevAndVerify enforces T-UPD-01 byte-bound CLI replacement:
 // re-verifies the bound read-only file, extracts binary bytes, smoke-tests before swap,
 // preserves previous executable at targetPath+".prev", and atomically swaps into place.
-func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extractFn func([]byte) ([]byte, error), smokeVerifyFn func(stagedBinPath string) error) (string, error) {
+func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extractFn func([]byte) ([]byte, error), smokeVerifyFn func(stagedBinPath string) error) (SwapReceipt, error) {
 	raw, err := OpenAndReverifyBoundPackage(pkg)
 	if err != nil {
-		return "", err
+		return SwapReceipt{}, err
 	}
 	binBytes := raw
 	if extractFn != nil {
 		binBytes, err = extractFn(raw)
 		if err != nil {
-			return "", err
+			return SwapReceipt{}, err
 		}
 	}
 	dir := filepath.Dir(targetPath)
 	tmp, err := os.CreateTemp(dir, ".tongtou-bound-swap-*")
 	if err != nil {
-		return "", err
+		return SwapReceipt{}, err
 	}
 	tmpPath := tmp.Name()
 	cleanupTmp := func() { _ = os.Remove(tmpPath) }
 	if _, err := tmp.Write(binBytes); err != nil {
 		_ = tmp.Close()
 		cleanupTmp()
-		return "", err
+		return SwapReceipt{}, err
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		_ = tmp.Close()
 		cleanupTmp()
-		return "", err
+		return SwapReceipt{}, err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		cleanupTmp()
-		return "", err
+		return SwapReceipt{}, err
 	}
 	if err := tmp.Close(); err != nil {
 		cleanupTmp()
-		return "", err
+		return SwapReceipt{}, err
 	}
 	if smokeVerifyFn != nil {
 		if err := smokeVerifyFn(tmpPath); err != nil {
 			cleanupTmp()
-			return "", err
+			return SwapReceipt{}, err
 		}
 	}
 
 	prevPath := targetPath + ".prev"
 	prevSHAFile := prevPath + ".sha256"
-	hadTarget := false
+	rcpt := SwapReceipt{PrevPath: prevPath}
 	if _, serr := os.Stat(targetPath); serr == nil {
-		hadTarget = true
+		rcpt.HadPriorTarget = true
 		orig, rerr := os.ReadFile(targetPath)
 		if rerr != nil {
 			cleanupTmp()
-			return "", fmt.Errorf("failed to read existing binary for backup before swap: %w", rerr)
+			return SwapReceipt{}, fmt.Errorf("failed to read existing binary for backup before swap: %w", rerr)
 		}
 		if werr := writeAtomicFile(prevPath, orig, 0o755); werr != nil {
 			cleanupTmp()
-			return "", werr
+			return SwapReceipt{}, werr
 		}
 		origSum := sha256.Sum256(orig)
-		if werr := writeAtomicFile(prevSHAFile, []byte(hex.EncodeToString(origSum[:])+"\n"), 0o600); werr != nil {
+		rcpt.PrevSHA256 = hex.EncodeToString(origSum[:])
+		if werr := writeAtomicFile(prevSHAFile, []byte(rcpt.PrevSHA256+"\n"), 0o600); werr != nil {
 			cleanupTmp()
-			return "", werr
+			return SwapReceipt{}, werr
 		}
 	} else if !os.IsNotExist(serr) {
 		cleanupTmp()
-		return "", fmt.Errorf("failed to stat target binary before swap: %w", serr)
+		return SwapReceipt{}, fmt.Errorf("failed to stat target binary before swap: %w", serr)
 	}
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(targetPath + ".old")
-		if hadTarget {
+		if rcpt.HadPriorTarget {
 			if rerr := os.Rename(targetPath, targetPath+".old"); rerr != nil {
 				cleanupTmp()
-				return "", rerr
+				return rcpt, rerr
 			}
 		}
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		cleanupTmp()
-		if runtime.GOOS == "windows" && hadTarget {
+		if runtime.GOOS == "windows" && rcpt.HadPriorTarget {
 			if restErr := os.Rename(targetPath+".old", targetPath); restErr != nil {
-				return prevPath, fmt.Errorf("swap rename failed (%w) AND restore rename failed (%v)", err, restErr)
+				return rcpt, fmt.Errorf("swap rename failed (%w) AND restore rename failed (%v)", err, restErr)
 			}
 		}
-		return prevPath, err
+		return rcpt, err
 	}
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(targetPath + ".old")
@@ -233,16 +242,17 @@ func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extr
 	installed, rerr := os.ReadFile(targetPath)
 	wantSum := sha256.Sum256(binBytes)
 	gotSum := sha256.Sum256(installed)
+	rcpt.InstalledSHA256 = hex.EncodeToString(wantSum[:])
 	if rerr != nil || gotSum != wantSum {
-		if !hadTarget {
-			return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap (no prior binary existed to restore)", ErrBoundPackageTampered)
+		if !rcpt.HadPriorTarget {
+			return rcpt, fmt.Errorf("%w: installed binary sha256 mismatch after swap (no prior binary existed to restore)", ErrBoundPackageTampered)
 		}
-		if rbErr := RollbackToLocalPrev(targetPath, ""); rbErr != nil {
-			return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap AND rollback failed (%v)", ErrBoundPackageTampered, rbErr)
+		if rbErr := RollbackToLocalPrev(targetPath, rcpt.PrevSHA256); rbErr != nil {
+			return rcpt, fmt.Errorf("%w: installed binary sha256 mismatch after swap AND rollback failed (%v)", ErrBoundPackageTampered, rbErr)
 		}
-		return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap (previous backup restored)", ErrBoundPackageTampered)
+		return rcpt, fmt.Errorf("%w: installed binary sha256 mismatch after swap (previous backup restored)", ErrBoundPackageTampered)
 	}
-	return prevPath, nil
+	return rcpt, nil
 }
 
 // RollbackToLocalPrev restores targetPath strictly from the local .prev backup

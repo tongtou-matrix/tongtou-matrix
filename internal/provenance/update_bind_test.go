@@ -72,10 +72,10 @@ func TestUpdateBindTUPD01PostVerifyTamperDebExclusionAndLocalRollback(t *testing
 		t.Fatal("failed smoke check corrupted original binary")
 	}
 
-	// Passing smoke check swaps atomically and saves .prev.
-	prevPath, err := AtomicSwapWithPrevAndVerify(targetBin, pkg2, nil, func(string) error { return nil })
-	if err != nil || prevPath != targetBin+".prev" {
-		t.Fatalf("atomic swap failed: prev=%q err=%v", prevPath, err)
+	// Passing smoke check swaps atomically, saves .prev, and returns exact backup provenance.
+	rcpt, err := AtomicSwapWithPrevAndVerify(targetBin, pkg2, nil, func(string) error { return nil })
+	if err != nil || rcpt.PrevPath != targetBin+".prev" || !rcpt.HadPriorTarget || rcpt.PrevSHA256 != sha256Of(origBin) || rcpt.InstalledSHA256 != wantSHA {
+		t.Fatalf("atomic swap failed: rcpt=%+v err=%v", rcpt, err)
 	}
 	cur, _ = os.ReadFile(targetBin)
 	if string(cur) != string(payload) {

@@ -77,6 +77,16 @@ func TestUpdateF5EG13aBuildPinnedTrustNoArgvOverrideAndRollback(t *testing.T) {
 	if resolveInstallChannel("cli", "/opt/tongtou-matrix/tongtou") != "deb" {
 		t.Fatal("system-managed /opt/tongtou-matrix path must override explicit cli flag")
 	}
+	if resolveInstallChannel("cli", "/opt/tongtou-matrix/../tongtou-matrix/tongtou") != "deb" {
+		t.Fatal("relative traversal to /opt/tongtou-matrix must resolve to deb")
+	}
+	if runtime.GOOS != "windows" {
+		alias := filepath.Join(tmp, "opt-alias")
+		_ = os.Symlink("/opt/tongtou-matrix/tongtou", alias)
+		if resolveInstallChannel("cli", alias) != "deb" {
+			t.Fatal("symlink alias to /opt/tongtou-matrix must resolve to deb")
+		}
+	}
 
 	// Local rollback without pinned .prev.sha256 MUST fail closed; with valid sidecar restores cleanly!
 	_ = os.WriteFile(bin+".prev", []byte("v1.0.0-prev"), 0o755)
@@ -161,12 +171,10 @@ func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.
 		t.Fatalf("default HW replay must fail ERR_UPDATE_DOWNGRADE, got code=%d diag=%q", code, diag)
 	}
 
-	// B1/F5-01: Obstructed HW save after swap MUST auto-rollback target binary to original bytes!
+	// B1/F5-01: Obstructed HW save after swap MUST fail closed with ERR_UPDATE_HW_SAVE and keep original bytes!
 	dir2 := t.TempDir()
 	target2 := filepath.Join(dir2, "tongtou")
 	_ = os.WriteFile(target2, origBin, 0o755)
-	hwDir := filepath.Join(dir2, "hw-is-a-dir")
-	_ = os.Mkdir(hwDir, 0o700) // Load fails or Save fails? Wait: create a non-existent file inside read-only dir!
 	roHWParent := filepath.Join(dir2, "ro-hw")
 	_ = os.Mkdir(roHWParent, 0o500)
 	t.Cleanup(func() { _ = os.Chmod(roHWParent, 0o700) })
@@ -175,10 +183,30 @@ func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.
 		t.Fatalf("failed HW save must return ERR_UPDATE_HW_SAVE, got code=%d diag=%q", code, diag)
 	}
 	if afterFail, _ := os.ReadFile(target2); string(afterFail) != string(origBin) {
-		t.Fatalf("B1 failed: failed HW save left new binary instead of rolling back! got %q", afterFail)
+		t.Fatalf("B1 failed: failed HW save left new binary instead of original! got %q", afterFail)
 	}
 
-	// F5-07: Read-only 0500 install directory on deb channel MUST complete announcement without creating lock file!
+	// F5-01 crash reconciliation: simulate SIGKILL right after swap (new binary on disk + .pending journal, old hw.json=1)!
+	dirCrash := t.TempDir()
+	targetCrash := filepath.Join(dirCrash, "tongtou")
+	_ = os.WriteFile(targetCrash, fakeBin, 0o755)
+	hwCrash := filepath.Join(dirCrash, ".tongtou-update-hw.json")
+	_ = seal.SaveUpdateHighWater(hwCrash, seal.UpdateHighWaterState{PersistedMonotonicSeq: 1, EmbeddedBuildMonotonicSeq: 1})
+	if err := writePendingUpdateCommit(hwCrash, pendingUpdateCommit{
+		TargetPath: targetCrash, ExpectedBinSHA256: goodSHA, MonotonicSeq: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Next run reconciles .pending -> advances hwCrash to 10 AND blocks replaying seq=10 with ERR_UPDATE_DOWNGRADE!
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", targetCrash); code == 0 || !strings.Contains(diag, "ERR_UPDATE_DOWNGRADE") {
+		t.Fatalf("crash reconciliation must advance floor to 10 and block replay, got code=%d diag=%q", code, diag)
+	}
+	reconciledHW, rerr := seal.LoadUpdateHighWater(hwCrash, 1)
+	if rerr != nil || reconciledHW.PersistedMonotonicSeq != 10 {
+		t.Fatalf("crash reconciliation did not persist seq=10, got %+v err=%v", reconciledHW, rerr)
+	}
+
+	// F5-07: Read-only 0500 install directory on deb channel MUST complete announcement AND disclose unwritable HW state!
 	roOptDir := filepath.Join(t.TempDir(), "ro-opt")
 	_ = os.Mkdir(roOptDir, 0o700)
 	roTarget := filepath.Join(roOptDir, "tongtou")
@@ -193,6 +221,12 @@ func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.
 	activeBody, _ = json.Marshal(m11)
 	if code, out, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", roTarget, "--install-channel", "deb", "--hw-file", filepath.Join(t.TempDir(), "user-hw.json"), "--json"); code != 0 || !strings.Contains(out, `"deb_system_managed":true`) {
 		t.Fatalf("F5-07 failed: read-only deb dir announcement failed: code=%d out=%q diag=%q", code, out, diag)
+	}
+	// Unreadable hw-file on deb channel must disclose hw_state_unavailable:true!
+	badDebHW := filepath.Join(dir2, "unreadable-dir-as-hw")
+	_ = os.Mkdir(badDebHW, 0o700)
+	if code, out, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", roTarget, "--install-channel", "deb", "--hw-file", badDebHW, "--json"); code != 0 || !strings.Contains(out, `"hw_state_unavailable":true`) {
+		t.Fatalf("F5-07 failed: deb announcement must disclose hw_state_unavailable, got code=%d out=%q diag=%q", code, out, diag)
 	}
 
 	// F5-05: Transition window via build-pinned next key rejects single-sig and accepts dual-sig!

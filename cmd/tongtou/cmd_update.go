@@ -265,7 +265,7 @@ func runUpdate(args []string) error {
 		}
 		defer unlock()
 		if err := provenance.RollbackToLocalPrev(dest, ""); err != nil {
-			return fmt.Errorf("本地回滚失败，已保留当前程序：%w", err)
+			return fmt.Errorf("本地回滚失败（请核查目标程序当前状态）：%w", err)
 		}
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{

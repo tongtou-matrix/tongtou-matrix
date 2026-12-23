@@ -59,17 +59,23 @@ func runSessionCmd(args []string) int {
 		}
 	}
 	if len(args) == 0 || isHelpArg(args) {
-		fmt.Fprint(os.Stdout, sessionUsage)
+		fmt.Fprint(os.Stdout, sessionF4Usage)
 		if len(args) == 0 {
 			return 1
 		}
 		return 0
 	}
-	if args[0] != "recover" {
-		fmt.Fprint(os.Stderr, sessionUsage)
+	switch args[0] {
+	case "recover":
+		return runSessionRecoverCmd(args[1:])
+	case "resume-plan":
+		return runSessionResumePlanCmd(args[1:])
+	case "rollback":
+		return runSessionRollbackCmd(args[1:])
+	default:
+		fmt.Fprint(os.Stderr, sessionF4Usage)
 		return 1
 	}
-	return runSessionRecoverCmd(args[1:])
 }
 
 func runSessionRecoverCmd(args []string) int {

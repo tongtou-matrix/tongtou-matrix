@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
@@ -176,14 +177,14 @@ func writeDurableHWM(walPath string, key []byte, sessionID string, maxGen, maxSe
 type RecoveryWAL struct {
 	path     string
 	key      []byte
-	readOnly bool
+	readOnly atomic.Bool
 }
 
 // SetReadOnly enforces the §6.2/§6.4 version_back/high-schema self-guard so
 // any subsequent append attempt fails closed with ErrWALReadOnly.
 func (w *RecoveryWAL) SetReadOnly(ro bool) {
 	if w != nil {
-		w.readOnly = ro
+		w.readOnly.Store(ro)
 	}
 }
 
@@ -235,7 +236,7 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 	if w == nil || len(w.key) != 32 {
 		return RecoveryWALRecord{}, ErrWALKeyInvalid
 	}
-	if w.readOnly {
+	if w.readOnly.Load() {
 		return RecoveryWALRecord{}, ErrWALReadOnly
 	}
 	if strings.TrimSpace(rec.SessionID) == "" {

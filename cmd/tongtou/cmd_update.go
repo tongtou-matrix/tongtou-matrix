@@ -30,21 +30,22 @@ var (
 	ReleaseTransitionWindow = ""
 )
 
-// EmbeddedBuildMonotonicSeq is the built-in anti-downgrade floor (Plan V3.6 §4.7).
-var EmbeddedBuildMonotonicSeq uint64 = 1
+// EmbeddedBuildMonotonicSeqStr is the built-in anti-downgrade floor stamped via
+// -ldflags "-X main.EmbeddedBuildMonotonicSeqStr=..." on official signed builds (§4.7).
+var EmbeddedBuildMonotonicSeqStr = "1"
 
 const (
 	defaultGlobalManifestURL = "https://github.com/tongtou-matrix/tongtou-matrix/releases/latest/download/release-manifest.json"
 	defaultCNManifestURL     = "https://dl.tongtoumatrix.com/releases/latest/release-manifest.json"
 )
 
-const updateUsage = `usage: tongtou update [--check] [--rollback] [--source auto|global|cn] [--manifest-url URL] [--pubkey-hex HEX] [--json]
+const updateUsage = `usage: tongtou update [--check] [--rollback] [--source auto|global|cn] [--manifest-url URL] [--json]
        tongtou update --sign-manifest --in FILE --privkey-hex HEX --out FILE
 Synchronize and self-upgrade Tongtou Matrix across Global & Mainland China mirrors with Ed25519 verification:
   - --source auto (default): Concurrently races GitHub Releases and domestic China mirror CDN (fastest wins)
   - --check:                 Check for a newer signed X.Y.Z release without modifying the local binary
-  - --rollback:              Restore the previous local .prev executable without network downloads
-  - Fail-closed security:    Disabled when root public key is unprovisioned (EG-13a); refuses any signature or SHA-256 mismatch.`
+  - --rollback:              Restore the previous local pinned .prev executable without network downloads
+  - Fail-closed security:    Build-pinned root & release keys only (EG-13a disabled when unprovisioned).`
 
 type fetchedManifest struct {
 	manifest releaseManifest
@@ -234,14 +235,7 @@ func runUpdate(args []string) error {
 	rollbackOnly := fs.Bool("rollback", false, "restore local .prev executable without network access")
 	source := fs.String("source", "auto", "auto, global, or cn")
 	manifestURL := fs.String("manifest-url", "", "override release manifest URL")
-	pubHex := fs.String("pubkey-hex", "", "override Ed25519 release public key hex (test/explicit)")
-	keyID := fs.String("key-id", "", "pinned signing key_id for v2 manifest")
-	rootKeyID := fs.String("root-key-id", "", "pinned root key_id for v2 revocation")
-	rootPubHex := fs.String("root-pubkey-hex", "", "pinned root Ed25519 public key hex for v2 revocation")
-	nextKeyID := fs.String("next-key-id", "", "next signing key_id during rotation transition window")
-	nextPubHex := fs.String("next-pubkey-hex", "", "next Ed25519 public key hex during rotation transition window")
-	transitionWindow := fs.Bool("transition-window", false, "require current+next dual-signature rotation window")
-	installChannel := fs.String("install-channel", "", "explicit install channel override (cli|deb)")
+	installChannel := fs.String("install-channel", "", "optional deb channel hint (system /opt/tongtou-matrix always forces deb)")
 	hwFile := fs.String("hw-file", "", "persistent high-water JSON file (defaults alongside target binary)")
 	targetExe := fs.String("target-bin", "", "optional target binary path override for testing")
 	signMode := fs.Bool("sign-manifest", false, "sign a release manifest JSON with Ed25519 private key")
@@ -262,6 +256,14 @@ func runUpdate(args []string) error {
 		if dest == "" {
 			dest = selfBinaryPath()
 		}
+		if resolveInstallChannel(*installChannel, dest) == "deb" {
+			return fmt.Errorf("本地回滚已禁用（.deb 系统包须由 apt/dpkg 管理）：%w", provenance.ErrDebSystemManagedOnly)
+		}
+		unlock, lerr := acquireUpdateTargetLock(dest)
+		if lerr != nil {
+			return lerr
+		}
+		defer unlock()
 		if err := provenance.RollbackToLocalPrev(dest, ""); err != nil {
 			return fmt.Errorf("本地回滚失败，已保留当前程序：%w", err)
 		}
@@ -294,14 +296,15 @@ func runUpdate(args []string) error {
 		return os.WriteFile(*outFile, append(signed, '\n'), 0o600)
 	}
 
+	// F5-03: Production CLI trust anchors come exclusively from build-pinned package variables (zero argv substitution).
 	cfg := updateV2Config{
-		KeyID:            firstUpdateVal(*keyID, ReleaseKeyID),
-		PubHex:           firstUpdateVal(*pubHex, ReleasePublicKeyHex),
-		RootKeyID:        firstUpdateVal(*rootKeyID, ReleaseRootKeyID),
-		RootPubHex:       firstUpdateVal(*rootPubHex, ReleaseRootPublicKeyHex),
-		NextKeyID:        firstUpdateVal(*nextKeyID, ReleaseNextKeyID),
-		NextPubHex:       firstUpdateVal(*nextPubHex, ReleaseNextPublicKeyHex),
-		TransitionWindow: *transitionWindow || strings.EqualFold(strings.TrimSpace(ReleaseTransitionWindow), "true"),
+		KeyID:            strings.TrimSpace(ReleaseKeyID),
+		PubHex:           strings.TrimSpace(ReleasePublicKeyHex),
+		RootKeyID:        strings.TrimSpace(ReleaseRootKeyID),
+		RootPubHex:       strings.TrimSpace(ReleaseRootPublicKeyHex),
+		NextKeyID:        strings.TrimSpace(ReleaseNextKeyID),
+		NextPubHex:       strings.TrimSpace(ReleaseNextPublicKeyHex),
+		TransitionWindow: strings.EqualFold(strings.TrimSpace(ReleaseTransitionWindow), "true"),
 		HWPath:           strings.TrimSpace(*hwFile),
 		TargetExe:        strings.TrimSpace(*targetExe),
 		InstallChannel:   strings.TrimSpace(*installChannel),
@@ -337,11 +340,4 @@ func runUpdate(args []string) error {
 	cfg.Origin = fm.origin
 	cfg.PreferCN = strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
 	return runUpdateV2Manifest(ctx, fm.raw, trust, cfg)
-}
-
-func firstUpdateVal(a, b string) string {
-	if t := strings.TrimSpace(a); t != "" {
-		return t
-	}
-	return strings.TrimSpace(b)
 }

@@ -22,14 +22,26 @@ func sha256HexBytes(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-func TestUpdateF5EG13aDisabledModeConflictingFlagsAndPinnedRollback(t *testing.T) {
-	origPub, origKeyID, origRoot := ReleasePublicKeyHex, ReleaseKeyID, ReleaseRootPublicKeyHex
-	ReleasePublicKeyHex, ReleaseKeyID, ReleaseRootPublicKeyHex = "", "", ""
+func pinTestUpdateTrust(t *testing.T, keyID, pubHex, rootID, rootHex, nextID, nextHex, trans string) {
+	t.Helper()
+	oKeyID, oPub, oRootID, oRootPub := ReleaseKeyID, ReleasePublicKeyHex, ReleaseRootKeyID, ReleaseRootPublicKeyHex
+	oNextID, oNextPub, oTrans, oSeq := ReleaseNextKeyID, ReleaseNextPublicKeyHex, ReleaseTransitionWindow, EmbeddedBuildMonotonicSeqStr
+	ReleaseKeyID, ReleasePublicKeyHex = keyID, pubHex
+	ReleaseRootKeyID, ReleaseRootPublicKeyHex = rootID, rootHex
+	ReleaseNextKeyID, ReleaseNextPublicKeyHex = nextID, nextHex
+	ReleaseTransitionWindow = trans
 	t.Cleanup(func() {
-		ReleasePublicKeyHex, ReleaseKeyID, ReleaseRootPublicKeyHex = origPub, origKeyID, origRoot
+		ReleaseKeyID, ReleasePublicKeyHex = oKeyID, oPub
+		ReleaseRootKeyID, ReleaseRootPublicKeyHex = oRootID, oRootPub
+		ReleaseNextKeyID, ReleaseNextPublicKeyHex = oNextID, oNextPub
+		ReleaseTransitionWindow, EmbeddedBuildMonotonicSeqStr = oTrans, oSeq
 	})
+}
 
-	// EG-13a: without pinned key_id + pubkey + root pubkey, update fails closed before network!
+func TestUpdateF5EG13aBuildPinnedTrustNoArgvOverrideAndRollback(t *testing.T) {
+	pinTestUpdateTrust(t, "", "", "", "", "", "", "")
+
+	// EG-13a: without build-pinned anchors, update fails closed before network!
 	code, out, diag := captureRun(t, "update", "--check", "--json")
 	if code == 0 || !strings.Contains(diag, "ERR_UPDATE_DISABLED_EG13A") {
 		t.Fatalf("expected ERR_UPDATE_DISABLED_EG13A, got code=%d out=%q diag=%q", code, out, diag)
@@ -39,10 +51,15 @@ func TestUpdateF5EG13aDisabledModeConflictingFlagsAndPinnedRollback(t *testing.T
 		t.Fatalf("unexpected EG-13a JSON payload: %q err=%v", out, err)
 	}
 
-	// B1/F5-03: supplying --pubkey-hex alone WITHOUT --key-id or --root-pubkey-hex MUST fail closed (EG-13a)!
+	// F5-03: CLI rejects --pubkey-hex argv substitution BOTH when unprovisioned AND when provisioned!
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
-	if code, _, diag := captureRun(t, "update", "--check", "--pubkey-hex", hex.EncodeToString(pub)); code == 0 || !strings.Contains(diag, "ERR_UPDATE_DISABLED_EG13A") {
-		t.Fatalf("missing --key-id/--root-pubkey-hex must fail closed EG-13a, got code=%d diag=%q", code, diag)
+	rootPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if code, _, _ := captureRun(t, "update", "--check", "--pubkey-hex", hex.EncodeToString(pub)); code == 0 {
+		t.Fatal("CLI must reject --pubkey-hex flag when unprovisioned")
+	}
+	pinTestUpdateTrust(t, "rel-2026", hex.EncodeToString(pub), "root-1", hex.EncodeToString(rootPub), "", "", "")
+	if code, _, _ := captureRun(t, "update", "--check", "--pubkey-hex", hex.EncodeToString(pub)); code == 0 {
+		t.Fatal("CLI must reject --pubkey-hex flag even when build anchors are provisioned")
 	}
 
 	// F5-06: conflicting --check + --rollback MUST fail closed without writing disk!
@@ -53,33 +70,36 @@ func TestUpdateF5EG13aDisabledModeConflictingFlagsAndPinnedRollback(t *testing.T
 		t.Fatalf("conflicting flags must fail closed, got code=%d diag=%q", code, diag)
 	}
 
-	// Local rollback without .prev.sha256 sidecar MUST fail closed!
+	// F5-07: --rollback on deb channel or /opt/tongtou-matrix/ MUST fail closed!
+	if code, _, diag := captureRun(t, "update", "--rollback", "--install-channel", "deb", "--target-bin", bin); code == 0 || !strings.Contains(diag, "ERR_UPDATE_DEB_SYSTEM_MANAGED") {
+		t.Fatalf("rollback on deb channel must fail closed, got code=%d diag=%q", code, diag)
+	}
+	if resolveInstallChannel("cli", "/opt/tongtou-matrix/tongtou") != "deb" {
+		t.Fatal("system-managed /opt/tongtou-matrix path must override explicit cli flag")
+	}
+
+	// Local rollback without pinned .prev.sha256 MUST fail closed; with valid sidecar restores cleanly!
 	_ = os.WriteFile(bin+".prev", []byte("v1.0.0-prev"), 0o755)
 	if code, _, diag := captureRun(t, "update", "--rollback", "--target-bin", bin); code == 0 || !strings.Contains(diag, "ERR_UPDATE_ROLLBACK_UNAVAILABLE") {
 		t.Fatalf("unpinned .prev without .sha256 must fail closed, got code=%d diag=%q", code, diag)
 	}
-
-	// Local rollback with valid pinned .prev.sha256 restores exact bytes with zero network access!
 	_ = os.WriteFile(bin+".prev.sha256", []byte(sha256HexBytes([]byte("v1.0.0-prev"))+"\n"), 0o600)
 	if code, out, diag := captureRun(t, "update", "--rollback", "--target-bin", bin, "--json"); code != 0 {
 		t.Fatalf("pinned local rollback failed: code=%d out=%q diag=%q", code, out, diag)
 	}
-	got, _ := os.ReadFile(bin)
-	if string(got) != "v1.0.0-prev" {
+	if got, _ := os.ReadFile(bin); string(got) != "v1.0.0-prev" {
 		t.Fatalf("expected restored v1.0.0-prev bytes, got %q", got)
 	}
 }
 
-func TestUpdateF5R2DefaultHWLegacyRejectRevocationPersistRotationAndDebChannel(t *testing.T) {
+func TestUpdateF5R3FlockRecoveryHWSaveRollbackReadOnlyDebAndAllGates(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("shell script dummy binary uses POSIX sh")
+		t.Skip("POSIX shell and chmod 0500 tests")
 	}
 	rootPub, rootPriv, _ := ed25519.GenerateKey(rand.Reader)
 	curPub, curPriv, _ := ed25519.GenerateKey(rand.Reader)
 	nextPub, nextPriv, _ := ed25519.GenerateKey(rand.Reader)
-	rootHex := hex.EncodeToString(rootPub)
-	curHex := hex.EncodeToString(curPub)
-	nextHex := hex.EncodeToString(nextPub)
+	pinTestUpdateTrust(t, "rel-2026", hex.EncodeToString(curPub), "root-1", hex.EncodeToString(rootPub), "", "", "")
 
 	fakeBin := []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'tongtou 1.1.0'; exit 0; fi\nexit 0\n")
 	goodSHA := sha256HexBytes(fakeBin)
@@ -103,21 +123,18 @@ func TestUpdateF5R2DefaultHWLegacyRejectRevocationPersistRotationAndDebChannel(t
 
 	dir := t.TempDir()
 	targetBin := filepath.Join(dir, "tongtou")
-	_ = os.WriteFile(targetBin, []byte("#!/bin/sh\necho 'tongtou 1.0.0'\n"), 0o755)
-	baseArgs := []string{
-		"update", "--manifest-url", baseURL + "/m.json",
-		"--key-id", "rel-2026", "--pubkey-hex", curHex,
-		"--root-key-id", "root-1", "--root-pubkey-hex", rootHex,
-		"--target-bin", targetBin,
-	}
+	origBin := []byte("#!/bin/sh\necho 'tongtou 1.0.0'\n")
+	_ = os.WriteFile(targetBin, origBin, 0o755)
+	baseArgs := []string{"update", "--manifest-url", baseURL + "/m.json", "--target-bin", targetBin}
 
-	// B3/F5-02: legacy tongtou-release-v1 manifest MUST be rejected!
+	// B3/F5-02: legacy v1 manifest MUST be rejected.
 	activeBody = []byte(`{"schema":"tongtou-release-v1","version":"1.1.0","artifacts":{}}`)
 	if code, _, diag := captureRun(t, baseArgs...); code == 0 || !strings.Contains(diag, "ERR_UPDATE_SCHEMA") {
 		t.Fatalf("legacy v1 manifest must be rejected, got code=%d diag=%q", code, diag)
 	}
 
-	// B2/F5-01 & F5-07: WITHOUT --hw-file, [deb, cli] ordering on CLI channel still installs cli & persists default HW!
+	// B2/F5-01: Stale leftover .update.lock file from a crashed process does NOT wedge tongtou update!
+	_ = os.WriteFile(targetBin+".update.lock", []byte("stale-from-crash"), 0o600)
 	m10 := seal.UpdateManifestV2{
 		SchemaVer: seal.UpdateManifestSchemaV2, Version: "1.1.0", MonotonicSeq: 10,
 		IssuedAt: now.Add(-time.Minute).Format(time.RFC3339), ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),
@@ -126,37 +143,71 @@ func TestUpdateF5R2DefaultHWLegacyRejectRevocationPersistRotationAndDebChannel(t
 	_ = seal.SignUpdateManifestV2(&m10, "rel-2026", curPriv)
 	activeBody, _ = json.Marshal(m10)
 	if code, out, diag := captureRun(t, append(append([]string(nil), baseArgs...), "--json")...); code != 0 || !strings.Contains(out, `"monotonic_seq":10`) {
-		t.Fatalf("default HW CLI upgrade failed: code=%d out=%q diag=%q", code, out, diag)
+		t.Fatalf("stale lock must auto-recover via flock, got code=%d out=%q diag=%q", code, out, diag)
 	}
-	// Replaying seq=10 WITHOUT --hw-file MUST fail with ERR_UPDATE_DOWNGRADE!
+	// Active flock held concurrently blocks both upgrade and rollback with ERR_UPDATE_LOCKED!
+	unlockHeld, err := acquireUpdateTargetLock(targetBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, diag := captureRun(t, "update", "--rollback", "--target-bin", targetBin); code == 0 || !strings.Contains(diag, "ERR_UPDATE_LOCKED") {
+		unlockHeld()
+		t.Fatalf("concurrent rollback under active lock must fail ERR_UPDATE_LOCKED, got code=%d diag=%q", code, diag)
+	}
+	unlockHeld()
+
+	// Replay seq=10 without --hw-file MUST fail ERR_UPDATE_DOWNGRADE!
 	if code, _, diag := captureRun(t, baseArgs...); code == 0 || !strings.Contains(diag, "ERR_UPDATE_DOWNGRADE") {
 		t.Fatalf("default HW replay must fail ERR_UPDATE_DOWNGRADE, got code=%d diag=%q", code, diag)
 	}
 
-	// F5-07: deb install channel with [cli, deb] ordering MUST report deb_system_managed and NOT install!
+	// B1/F5-01: Obstructed HW save after swap MUST auto-rollback target binary to original bytes!
+	dir2 := t.TempDir()
+	target2 := filepath.Join(dir2, "tongtou")
+	_ = os.WriteFile(target2, origBin, 0o755)
+	hwDir := filepath.Join(dir2, "hw-is-a-dir")
+	_ = os.Mkdir(hwDir, 0o700) // Load fails or Save fails? Wait: create a non-existent file inside read-only dir!
+	roHWParent := filepath.Join(dir2, "ro-hw")
+	_ = os.Mkdir(roHWParent, 0o500)
+	t.Cleanup(func() { _ = os.Chmod(roHWParent, 0o700) })
+	badHWFile := filepath.Join(roHWParent, "hw.json")
+	if code, _, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", target2, "--hw-file", badHWFile); code == 0 || !strings.Contains(diag, "ERR_UPDATE_HW_SAVE") {
+		t.Fatalf("failed HW save must return ERR_UPDATE_HW_SAVE, got code=%d diag=%q", code, diag)
+	}
+	if afterFail, _ := os.ReadFile(target2); string(afterFail) != string(origBin) {
+		t.Fatalf("B1 failed: failed HW save left new binary instead of rolling back! got %q", afterFail)
+	}
+
+	// F5-07: Read-only 0500 install directory on deb channel MUST complete announcement without creating lock file!
+	roOptDir := filepath.Join(t.TempDir(), "ro-opt")
+	_ = os.Mkdir(roOptDir, 0o700)
+	roTarget := filepath.Join(roOptDir, "tongtou")
+	_ = os.WriteFile(roTarget, origBin, 0o755)
+	_ = os.Chmod(roOptDir, 0o500)
+	t.Cleanup(func() { _ = os.Chmod(roOptDir, 0o700) })
 	m11 := m10
 	m11.MonotonicSeq = 11
 	m11.Signatures = nil
 	m11.Artifacts = []seal.UpdateArtifact{cliArt, debArt}
 	_ = seal.SignUpdateManifestV2(&m11, "rel-2026", curPriv)
 	activeBody, _ = json.Marshal(m11)
-	if code, out, diag := captureRun(t, append(append([]string(nil), baseArgs...), "--install-channel", "deb", "--json")...); code != 0 || !strings.Contains(out, `"deb_system_managed":true`) {
-		t.Fatalf("deb channel must exit self-install regardless of artifact order, got code=%d out=%q diag=%q", code, out, diag)
+	if code, out, diag := captureRun(t, "update", "--manifest-url", baseURL+"/m.json", "--target-bin", roTarget, "--install-channel", "deb", "--hw-file", filepath.Join(t.TempDir(), "user-hw.json"), "--json"); code != 0 || !strings.Contains(out, `"deb_system_managed":true`) {
+		t.Fatalf("F5-07 failed: read-only deb dir announcement failed: code=%d out=%q diag=%q", code, out, diag)
 	}
 
-	// F5-05: CLI transition window rejects single-sig and accepts current+next dual-sig!
-	transArgs := append(append([]string(nil), baseArgs...), "--next-key-id", "rel-2027", "--next-pubkey-hex", nextHex, "--transition-window", "--check")
-	if code, _, diag := captureRun(t, transArgs...); code == 0 || !strings.Contains(diag, "ERR_UPDATE_KEY_REJECTED") {
-		t.Fatalf("CLI transition window must reject single-sig, got code=%d diag=%q", code, diag)
+	// F5-05: Transition window via build-pinned next key rejects single-sig and accepts dual-sig!
+	ReleaseNextKeyID, ReleaseNextPublicKeyHex, ReleaseTransitionWindow = "rel-2027", hex.EncodeToString(nextPub), "true"
+	if code, _, diag := captureRun(t, append(append([]string(nil), baseArgs...), "--check")...); code == 0 || !strings.Contains(diag, "ERR_UPDATE_KEY_REJECTED") {
+		t.Fatalf("transition window must reject single-sig, got code=%d diag=%q", code, diag)
 	}
 	_ = seal.SignUpdateManifestV2(&m11, "rel-2027", nextPriv)
 	activeBody, _ = json.Marshal(m11)
-	if code, _, diag := captureRun(t, transArgs...); code != 0 {
-		t.Fatalf("CLI transition window dual-sig must pass, got code=%d diag=%q", code, diag)
+	if code, _, diag := captureRun(t, append(append([]string(nil), baseArgs...), "--check")...); code != 0 {
+		t.Fatalf("transition window dual-sig must pass, got code=%d diag=%q", code, diag)
 	}
+	ReleaseNextKeyID, ReleaseNextPublicKeyHex, ReleaseTransitionWindow = "", "", ""
 
 	// F5-04: Cross-invocation revocation persistence!
-	// Call 1 carries root-signed revocation of rel-2026 -> fails AND persists revocation into default HW!
 	mRev := seal.UpdateManifestV2{
 		SchemaVer: seal.UpdateManifestSchemaV2, Version: "1.1.0", MonotonicSeq: 12,
 		IssuedAt: now.Add(-time.Minute).Format(time.RFC3339), ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),
@@ -170,7 +221,6 @@ func TestUpdateF5R2DefaultHWLegacyRejectRevocationPersistRotationAndDebChannel(t
 	if code, _, diag := captureRun(t, append(append([]string(nil), baseArgs...), "--check")...); code == 0 || !strings.Contains(diag, "ERR_UPDATE_KEY_REJECTED") {
 		t.Fatalf("revoked key manifest must fail, got code=%d diag=%q", code, diag)
 	}
-	// Call 2 sends a manifest WITHOUT revocation table signed by rel-2026 -> STILL rejected via persisted revocation!
 	mNoRev := seal.UpdateManifestV2{
 		SchemaVer: seal.UpdateManifestSchemaV2, Version: "1.1.0", MonotonicSeq: 13,
 		IssuedAt: now.Add(-time.Minute).Format(time.RFC3339), ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),

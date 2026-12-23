@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,10 +30,19 @@ type updateV2Config struct {
 	TransitionWindow bool
 	HWPath           string
 	TargetExe        string
-	InstallChannel   string // "", "cli", or "deb"
+	InstallChannel   string
 	CheckOnly        bool
 	PreferCN         bool
 	AsJSON           bool
+}
+
+// embeddedBuildMonotonicSeq parses the build-time -ldflags string EmbeddedBuildMonotonicSeqStr.
+func embeddedBuildMonotonicSeq() (uint64, error) {
+	v, err := strconv.ParseUint(strings.TrimSpace(EmbeddedBuildMonotonicSeqStr), 10, 64)
+	if err != nil || v == 0 {
+		return 0, fmt.Errorf("ERR_UPDATE_BUILD_SEQ: invalid EmbeddedBuildMonotonicSeqStr %q", EmbeddedBuildMonotonicSeqStr)
+	}
+	return v, nil
 }
 
 func buildUpdateTrustSet(cfg updateV2Config) (seal.TrustKeySet, error) {
@@ -69,13 +79,14 @@ func buildUpdateTrustSet(cfg updateV2Config) (seal.TrustKeySet, error) {
 	return trust, nil
 }
 
+// resolveInstallChannel enforces that system-managed paths (/opt/tongtou-matrix/...)
+// ALWAYS resolve to "deb" regardless of any explicit CLI flag (F5-07).
 func resolveInstallChannel(explicit, destPath string) string {
-	ch := strings.ToLower(strings.TrimSpace(explicit))
-	if ch == "deb" || ch == "cli" {
-		return ch
-	}
 	clean := filepath.Clean(destPath)
 	if strings.HasPrefix(clean, "/opt/tongtou-matrix/") || clean == "/opt/tongtou-matrix" {
+		return "deb"
+	}
+	if strings.EqualFold(strings.TrimSpace(explicit), "deb") {
 		return "deb"
 	}
 	return "cli"
@@ -111,17 +122,14 @@ func selectV2Artifact(arts []seal.UpdateArtifact, channel string) (*seal.UpdateA
 	return nil, false
 }
 
-func acquireUpdateLock(hwPath string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(hwPath), 0o700); err != nil {
-		return nil, err
+func defaultDebHWPath(explicit string) string {
+	if t := strings.TrimSpace(explicit); t != "" {
+		return t
 	}
-	lockPath := hwPath + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("ERR_UPDATE_LOCKED: 另一更新进程正在运行，请稍后重试 (%v)", err)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".tongtou", "update-hw.json")
 	}
-	_ = f.Close()
-	return func() { _ = os.Remove(lockPath) }, nil
+	return ""
 }
 
 func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.TrustKeySet, cfg updateV2Config) error {
@@ -129,30 +137,49 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 	if err := json.Unmarshal(rawManifest, &m); err != nil {
 		return fmt.Errorf("ERR_UPDATE_SCHEMA: 更新清单 JSON 解析失败 (%w)", err)
 	}
+	buildSeq, err := embeddedBuildMonotonicSeq()
+	if err != nil {
+		return err
+	}
 	dest := strings.TrimSpace(cfg.TargetExe)
 	if dest == "" {
 		dest = selfBinaryPath()
 	}
-	hwPath := strings.TrimSpace(cfg.HWPath)
-	if hwPath == "" {
-		hwPath = filepath.Join(filepath.Dir(dest), ".tongtou-update-hw.json")
-	}
-	unlock, err := acquireUpdateLock(hwPath)
-	if err != nil {
-		return err
-	}
-	defer unlock()
+	channel := resolveInstallChannel(cfg.InstallChannel, dest)
 
-	hw, err := seal.LoadUpdateHighWater(hwPath, EmbeddedBuildMonotonicSeq)
-	if err != nil {
-		return fmt.Errorf("ERR_UPDATE_HW_LOAD: 本地更新高水位读取失败 (%w)", err)
+	// F5-07: System-managed .deb channel NEVER creates lock files in read-only install dirs (e.g. /opt/tongtou-matrix).
+	var hwPath string
+	if channel == "deb" {
+		hwPath = defaultDebHWPath(cfg.HWPath)
+	} else {
+		hwPath = strings.TrimSpace(cfg.HWPath)
+		if hwPath == "" {
+			hwPath = filepath.Join(filepath.Dir(dest), ".tongtou-update-hw.json")
+		}
+		unlock, lerr := acquireUpdateTargetLock(dest)
+		if lerr != nil {
+			return lerr
+		}
+		defer unlock()
 	}
+
+	hw := seal.UpdateHighWaterState{EmbeddedBuildMonotonicSeq: buildSeq}
+	if hwPath != "" {
+		loaded, lerr := seal.LoadUpdateHighWater(hwPath, buildSeq)
+		if lerr != nil && !(channel == "deb" && os.IsPermission(lerr)) {
+			return fmt.Errorf("ERR_UPDATE_HW_LOAD: 本地更新高水位读取失败 (%w)", lerr)
+		}
+		if lerr == nil {
+			hw = loaded
+		}
+	}
+
 	verified, verr := seal.VerifyUpdateManifestV2(m, trust, hw, time.Now().UTC())
 	// F5-04: Persist verified root-signed revocation state EVEN WHEN the manifest's signing key is rejected!
-	if verified.NewMaxRevocationSeq > hw.MaxRevocationSeq || len(verified.MergedRevokedKeyIDs) > len(hw.RevokedKeyIDs) {
+	if hwPath != "" && (verified.NewMaxRevocationSeq > hw.MaxRevocationSeq || len(verified.MergedRevokedKeyIDs) > len(hw.RevokedKeyIDs)) {
 		hw.MaxRevocationSeq = verified.NewMaxRevocationSeq
 		hw.RevokedKeyIDs = verified.MergedRevokedKeyIDs
-		if serr := seal.SaveUpdateHighWater(hwPath, hw); serr != nil {
+		if serr := seal.SaveUpdateHighWater(hwPath, hw); serr != nil && channel != "deb" {
 			return fmt.Errorf("ERR_UPDATE_HW_SAVE: 吊销状态持久化失败 (%w)", serr)
 		}
 	}
@@ -160,7 +187,6 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 		return fmt.Errorf("更新校验失败，已保留原程序：%w", verr)
 	}
 
-	channel := resolveInstallChannel(cfg.InstallChannel, dest)
 	chosen, isDebManaged := selectV2Artifact(m.Artifacts, channel)
 	if chosen == nil {
 		return fmt.Errorf("ERR_UPDATE_NO_ARTIFACT: 当前平台 %s/%s 无发布包", runtime.GOOS, runtime.GOARCH)
@@ -205,14 +231,18 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 		func(raw []byte) ([]byte, error) { return extractBinaryFromArchiveOrRaw(raw, "tongtou") },
 		func(stagedBin string) error { return smokeVerifyUpdateBinary(stagedBin, m.Version) },
 	); err != nil {
-		return fmt.Errorf("更新安装或自检失败，已保留原程序：%w", err)
+		return fmt.Errorf("更新安装或自检失败：%w", err)
 	}
 	// Advance local monotonic_seq high-water ONLY after installation + smoke verification pass (§4.7).
+	// B1/F5-01: If saving the new high-water fails, roll back immediately to .prev so new binary + old floor never coexist!
 	hw.PersistedMonotonicSeq = m.MonotonicSeq
 	hw.MaxRevocationSeq = verified.NewMaxRevocationSeq
 	hw.RevokedKeyIDs = verified.MergedRevokedKeyIDs
 	if serr := seal.SaveUpdateHighWater(hwPath, hw); serr != nil {
-		return fmt.Errorf("ERR_UPDATE_HW_SAVE: 安装完成但更新高水位落盘失败 (%w)", serr)
+		if rbErr := provenance.RollbackToLocalPrev(dest, ""); rbErr != nil {
+			return fmt.Errorf("ERR_UPDATE_HW_SAVE_ROLLBACK_FAILED: 更新高水位落盘失败 (%w) 且自动回滚失败 (%v)", serr, rbErr)
+		}
+		return fmt.Errorf("ERR_UPDATE_HW_SAVE: 更新高水位落盘失败，已自动回滚至原程序 (%w)", serr)
 	}
 	if cfg.AsJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
@@ -236,12 +266,8 @@ func smokeVerifyUpdateBinary(stagedBin, expectedVersion string) error {
 		return errors.New("ERR_UPDATE_SMOKE_VERSION_MISMATCH: missing expected version")
 	}
 	fields := strings.Fields(strings.TrimSpace(string(out)))
-	matched := false
-	if len(fields) >= 2 && fields[0] == "tongtou" && fields[1] == want {
-		matched = true
-	} else if len(fields) == 1 && fields[0] == want {
-		matched = true
-	}
+	matched := (len(fields) == 2 && fields[0] == "tongtou" && fields[1] == want) ||
+		(len(fields) == 1 && fields[0] == want)
 	if !matched {
 		return fmt.Errorf("ERR_UPDATE_SMOKE_VERSION_MISMATCH: got %q, expected exact version %q", strings.TrimSpace(string(out)), want)
 	}

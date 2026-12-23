@@ -122,10 +122,16 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	origKeyID, origPub, origRootID, origRootPub := ReleaseKeyID, ReleasePublicKeyHex, ReleaseRootKeyID, ReleaseRootPublicKeyHex
+	ReleaseKeyID, ReleasePublicKeyHex = "rel-v2", pubHex
+	ReleaseRootKeyID, ReleaseRootPublicKeyHex = "root-1", rootPubHex
+	t.Cleanup(func() {
+		ReleaseKeyID, ReleasePublicKeyHex = origKeyID, origPub
+		ReleaseRootKeyID, ReleaseRootPublicKeyHex = origRootID, origRootPub
+	})
+
 	commonFlags := []string{
 		"update", "--manifest-url", baseURL + "/manifest.json",
-		"--key-id", "rel-v2", "--pubkey-hex", pubHex,
-		"--root-key-id", "root-1", "--root-pubkey-hex", rootPubHex,
 		"--target-bin", targetBin,
 	}
 

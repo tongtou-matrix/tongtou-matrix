@@ -220,9 +220,11 @@ func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extr
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		cleanupTmp()
 		if runtime.GOOS == "windows" && hadTarget {
-			_ = os.Rename(targetPath+".old", targetPath)
+			if restErr := os.Rename(targetPath+".old", targetPath); restErr != nil {
+				return prevPath, fmt.Errorf("swap rename failed (%w) AND restore rename failed (%v)", err, restErr)
+			}
 		}
-		return "", err
+		return prevPath, err
 	}
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(targetPath + ".old")
@@ -232,8 +234,11 @@ func AtomicSwapWithPrevAndVerify(targetPath string, pkg BoundUpdatePackage, extr
 	wantSum := sha256.Sum256(binBytes)
 	gotSum := sha256.Sum256(installed)
 	if rerr != nil || gotSum != wantSum {
-		if hadTarget {
-			_ = RollbackToLocalPrev(targetPath, "")
+		if !hadTarget {
+			return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap (no prior binary existed to restore)", ErrBoundPackageTampered)
+		}
+		if rbErr := RollbackToLocalPrev(targetPath, ""); rbErr != nil {
+			return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap AND rollback failed (%v)", ErrBoundPackageTampered, rbErr)
 		}
 		return prevPath, fmt.Errorf("%w: installed binary sha256 mismatch after swap (previous backup restored)", ErrBoundPackageTampered)
 	}

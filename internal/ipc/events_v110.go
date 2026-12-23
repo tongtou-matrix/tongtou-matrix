@@ -3,6 +3,7 @@ package ipc
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -35,6 +36,7 @@ type EventEnvelope struct {
 	Prohibitions  []protocol.ProhibitionToken `json:"prohibitions,omitempty"`
 	RouteID       string                      `json:"route_id,omitempty"`
 	RouteStatus   protocol.RouteAvailability  `json:"route_status,omitempty"`
+	UserInitiated bool                        `json:"user_initiated,omitempty"`
 	Summary       string                      `json:"summary"`
 	OccurredAt    time.Time                   `json:"occurred_at"`
 }
@@ -48,19 +50,14 @@ func hasControlRune(s string) bool {
 	return false
 }
 
-// Validate enforces structural and fail-closed invariants on an IPC EventEnvelope.
+// Validate enforces structural, per-kind, and prohibition-token invariants on
+// an IPC EventEnvelope (B-03 / B2).
 func (e EventEnvelope) Validate() error {
 	if e.SchemaVersion != EventSchemaV1 {
 		return fmt.Errorf("unsupported ipc event schema %q", e.SchemaVersion)
 	}
 	if e.Seq == 0 {
 		return errors.New("event seq must be positive")
-	}
-	switch e.Kind {
-	case EventRecoveryEvaluated, EventDispatchIntent, EventDispatchStarted,
-		EventResumePacketIssued, EventRouteStatusUpdated, EventConnectivityChecked:
-	default:
-		return fmt.Errorf("invalid ipc event kind %q", e.Kind)
 	}
 	for _, s := range []string{e.SessionID, e.RouteID, e.Summary} {
 		if hasControlRune(s) {
@@ -70,21 +67,64 @@ func (e EventEnvelope) Validate() error {
 	if len(e.Summary) > protocol.MaxSummaryBytes {
 		return fmt.Errorf("event summary exceeds %d bytes", protocol.MaxSummaryBytes)
 	}
-	if e.PrimaryState != "" && !protocol.ValidRecoveryState(e.PrimaryState) {
-		return fmt.Errorf("invalid recovery state %q", e.PrimaryState)
+	seenTok := make(map[protocol.ProhibitionToken]bool, len(e.Prohibitions))
+	for _, tok := range e.Prohibitions {
+		if !protocol.ValidProhibitionToken(tok) {
+			return fmt.Errorf("invalid prohibition token %q", tok)
+		}
+		if seenTok[tok] {
+			return fmt.Errorf("duplicate prohibition token %q", tok)
+		}
+		seenTok[tok] = true
 	}
-	if e.RouteStatus != "" {
-		switch e.RouteStatus {
-		case protocol.RouteAvailable, protocol.RouteNeedsConfig, protocol.RouteUnavailable:
-		default:
-			return fmt.Errorf("invalid route status %q", e.RouteStatus)
+	if e.PrimaryState != "" {
+		req, ok := protocol.RequiredProhibitions(e.PrimaryState)
+		if !ok {
+			return fmt.Errorf("invalid recovery state %q", e.PrimaryState)
+		}
+		for _, want := range req {
+			if !slices.Contains(e.Prohibitions, want) {
+				return fmt.Errorf("event missing mandatory prohibition %q for state %q", want, e.PrimaryState)
+			}
 		}
 	}
-	if (e.Kind == EventRouteStatusUpdated || e.Kind == EventConnectivityChecked) && strings.TrimSpace(e.RouteID) == "" {
-		return errors.New("route_id required for route/preflight events")
+	if e.RouteStatus != "" && !validRouteAvailability(e.RouteStatus) {
+		return fmt.Errorf("invalid route status %q", e.RouteStatus)
+	}
+	switch e.Kind {
+	case EventRecoveryEvaluated, EventResumePacketIssued:
+		if strings.TrimSpace(e.SessionID) == "" {
+			return errors.New("session_id required for recovery/resume events")
+		}
+		if e.PrimaryState == "" {
+			return errors.New("primary_state required for recovery/resume events")
+		}
+	case EventDispatchIntent, EventDispatchStarted:
+		if strings.TrimSpace(e.SessionID) == "" {
+			return errors.New("session_id required for dispatch events")
+		}
+	case EventRouteStatusUpdated:
+		if strings.TrimSpace(e.RouteID) == "" || !validRouteAvailability(e.RouteStatus) {
+			return errors.New("route_id and valid route_status required for route.status_updated")
+		}
+	case EventConnectivityChecked:
+		if strings.TrimSpace(e.RouteID) == "" || !e.UserInitiated {
+			return errors.New("route_id and user_initiated=true required for preflight.connectivity_checked")
+		}
+	default:
+		return fmt.Errorf("invalid ipc event kind %q", e.Kind)
 	}
 	if e.OccurredAt.IsZero() {
 		return errors.New("occurred_at required")
 	}
 	return nil
+}
+
+func validRouteAvailability(s protocol.RouteAvailability) bool {
+	switch s {
+	case protocol.RouteAvailable, protocol.RouteNeedsConfig, protocol.RouteUnavailable:
+		return true
+	default:
+		return false
+	}
 }

@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,10 @@ import (
 
 // ResumePacketSchemaV1 is the frozen schema identifier for ResumePacket v1 (§6.2).
 const ResumePacketSchemaV1 = "resume_packet.v1"
+
+// ErrInvalidRecoveryHits is returned when recovery classification receives an
+// empty or unclassifiable state set instead of applying the Halted headline.
+var ErrInvalidRecoveryHits = errors.New("recovery hits must be non-empty and contain only frozen §6.2 states")
 
 // RecoveryState enumerates the 11 crash/restart recovery states (Plan V3.6 §6.2).
 type RecoveryState string
@@ -81,11 +86,18 @@ type ResumePacketV1 struct {
 	CreatedAt           time.Time          `json:"created_at"`
 }
 
-// RouteDisclosure captures the mandatory pre-click disclosures (§7.1).
+// RouteDisclosure captures the mandatory explicit pre-click disclosures (§7.1).
+// Pointer booleans distinguish omitted/null JSON fields from explicit false.
 type RouteDisclosure struct {
-	ReadsLocalFiles bool `json:"reads_local_files"`
-	SendsExternal   bool `json:"sends_external"`
-	MayBill         bool `json:"may_bill"`
+	ReadsLocalFiles *bool `json:"reads_local_files"`
+	SendsExternal   *bool `json:"sends_external"`
+	MayBill         *bool `json:"may_bill"`
+}
+
+// NewRouteDisclosure builds an explicit three-field RouteDisclosure.
+func NewRouteDisclosure(readsLocal, sendsExternal, mayBill bool) RouteDisclosure {
+	r, e, b := readsLocal, sendsExternal, mayBill
+	return RouteDisclosure{ReadsLocalFiles: &r, SendsExternal: &e, MayBill: &b}
 }
 
 // RouteEntry describes one registered model access route (§7.1 / §7.2).
@@ -143,10 +155,25 @@ var recoveryProhibitions = map[RecoveryState][]ProhibitionToken{
 	RecoveryHalted:          {ProhibNoWrite, ProhibNoDispatch, ProhibNoResume, ProhibNoAutoContinue, ProhibNoAutoResend, ProhibNoAutoWrite},
 }
 
+var validProhibitions = map[ProhibitionToken]bool{
+	ProhibNoResume:       true,
+	ProhibNoAutoContinue: true,
+	ProhibNoAutoResend:   true,
+	ProhibNoAutoWrite:    true,
+	ProhibNoWrite:        true,
+	ProhibNoDispatch:     true,
+}
+
 var driftUnverifiedOptions = []string{
 	"完整重新扫描",
 	"以摘要方式重新开始",
 	"查看未扫描范围",
+}
+
+var routeStatusLabelsZH = map[RouteAvailability]string{
+	RouteAvailable:   "可用",
+	RouteNeedsConfig: "需配置",
+	RouteUnavailable: "不可用",
 }
 
 // ValidRecoveryState reports whether s is one of the 11 frozen states.
@@ -155,18 +182,34 @@ func ValidRecoveryState(s RecoveryState) bool {
 	return ok
 }
 
+// ValidProhibitionToken reports whether t is one of the 6 frozen §6.4 tokens.
+func ValidProhibitionToken(t ProhibitionToken) bool {
+	return validProhibitions[t]
+}
+
+// RequiredProhibitions returns a sorted copy of the mandatory prohibition tokens
+// for a single frozen RecoveryState.
+func RequiredProhibitions(s RecoveryState) ([]ProhibitionToken, bool) {
+	if !ValidRecoveryState(s) {
+		return nil, false
+	}
+	out := append([]ProhibitionToken(nil), recoveryProhibitions[s]...)
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, true
+}
+
 // ResolveCompositeRecovery picks the highest-priority title per §6.2 and merges
-// the union of all hit prohibitions per §6.4. Empty or unknown inputs fail closed
-// to Halted.
-func ResolveCompositeRecovery(hits []RecoveryState) RecoveryDecision {
+// the union of all hit prohibitions per §6.4. Empty or unclassifiable inputs
+// return ErrInvalidRecoveryHits without fabricating a Halted headline.
+func ResolveCompositeRecovery(hits []RecoveryState) (RecoveryDecision, error) {
 	if len(hits) == 0 {
-		return singleHaltedDecision()
+		return RecoveryDecision{}, ErrInvalidRecoveryHits
 	}
 	seen := make(map[RecoveryState]bool, len(hits))
 	uniq := make([]RecoveryState, 0, len(hits))
 	for _, h := range hits {
 		if !ValidRecoveryState(h) {
-			return singleHaltedDecision()
+			return RecoveryDecision{}, fmt.Errorf("%w: %q", ErrInvalidRecoveryHits, h)
 		}
 		if !seen[h] {
 			seen[h] = true
@@ -198,21 +241,11 @@ func ResolveCompositeRecovery(hits []RecoveryState) RecoveryDecision {
 		Prohibitions:         prohibs,
 		HeadlineZH:           recoveryHeadlinesZH[primary],
 		DriftUnverifiedGuide: guide,
-	}
+	}, nil
 }
 
-func singleHaltedDecision() RecoveryDecision {
-	prohibs := append([]ProhibitionToken(nil), recoveryProhibitions[RecoveryHalted]...)
-	sort.Slice(prohibs, func(i, j int) bool { return prohibs[i] < prohibs[j] })
-	return RecoveryDecision{
-		PrimaryState: RecoveryHalted,
-		HitStates:    []RecoveryState{RecoveryHalted},
-		Prohibitions: prohibs,
-		HeadlineZH:   recoveryHeadlinesZH[RecoveryHalted],
-	}
-}
-
-// Validate checks ResumePacketV1 structural and safety invariants.
+// Validate checks ResumePacketV1 structural, hit-set, canonical primary, and
+// prohibition-union invariants (B-01 / B2).
 func (p ResumePacketV1) Validate() error {
 	if p.SchemaVersion != ResumePacketSchemaV1 {
 		return fmt.Errorf("unsupported resume packet schema %q", p.SchemaVersion)
@@ -220,8 +253,28 @@ func (p ResumePacketV1) Validate() error {
 	if strings.TrimSpace(p.SessionID) == "" || hasControl(p.SessionID) {
 		return errors.New("invalid session_id")
 	}
-	if !ValidRecoveryState(p.PrimaryState) {
-		return fmt.Errorf("invalid primary_state %q", p.PrimaryState)
+	dec, err := ResolveCompositeRecovery(p.HitStates)
+	if err != nil {
+		return fmt.Errorf("invalid hit_states: %w", err)
+	}
+	if p.PrimaryState != dec.PrimaryState {
+		return fmt.Errorf("primary_state %q does not match canonical composite %q", p.PrimaryState, dec.PrimaryState)
+	}
+	seenTok := make(map[ProhibitionToken]bool, len(p.Prohibitions))
+	got := make([]ProhibitionToken, 0, len(p.Prohibitions))
+	for _, tok := range p.Prohibitions {
+		if !ValidProhibitionToken(tok) {
+			return fmt.Errorf("invalid prohibition token %q", tok)
+		}
+		if seenTok[tok] {
+			return fmt.Errorf("duplicate prohibition token %q", tok)
+		}
+		seenTok[tok] = true
+		got = append(got, tok)
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	if !slices.Equal(got, dec.Prohibitions) {
+		return fmt.Errorf("prohibitions %v do not match canonical union %v", got, dec.Prohibitions)
 	}
 	if hasControl(p.Summary) || len(p.Summary) > MaxSummaryBytes {
 		return errors.New("invalid or oversized resume summary")
@@ -235,7 +288,8 @@ func (p ResumePacketV1) Validate() error {
 	return nil
 }
 
-// Validate checks RouteEntry required fields and three-state availability invariants.
+// Validate checks RouteEntry required fields, explicit pre-click disclosures,
+// and three-state availability/label invariants (B-02).
 func (r RouteEntry) Validate() error {
 	for _, s := range []string{r.ID, r.Vendor, r.Channel, r.Icon, r.LabelZH, r.EvidenceGap} {
 		if hasControl(s) {
@@ -245,13 +299,18 @@ func (r RouteEntry) Validate() error {
 	if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.Vendor) == "" || strings.TrimSpace(r.Channel) == "" {
 		return errors.New("route id, vendor, and channel required")
 	}
-	if strings.TrimSpace(r.Icon) == "" || strings.TrimSpace(r.LabelZH) == "" {
-		return errors.New("route requires non-color icon and Chinese label")
+	if strings.TrimSpace(r.Icon) == "" {
+		return errors.New("route requires non-color icon")
 	}
-	switch r.Status {
-	case RouteAvailable, RouteNeedsConfig, RouteUnavailable:
-	default:
+	wantLabel, ok := routeStatusLabelsZH[r.Status]
+	if !ok {
 		return fmt.Errorf("invalid route status %q", r.Status)
+	}
+	if r.LabelZH != wantLabel {
+		return fmt.Errorf("route label_zh %q does not match status %q (%q)", r.LabelZH, r.Status, wantLabel)
+	}
+	if r.Disclosure.ReadsLocalFiles == nil || r.Disclosure.SendsExternal == nil || r.Disclosure.MayBill == nil {
+		return errors.New("explicit pre-click disclosure booleans (reads_local_files, sends_external, may_bill) required")
 	}
 	return nil
 }

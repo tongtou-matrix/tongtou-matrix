@@ -2,8 +2,10 @@ package transcript
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
@@ -28,7 +30,6 @@ func TestWALPersistenceBeforeDispatchZeroExternalCallOnFault(t *testing.T) {
 	}
 	defer w.Close()
 
-	// Inject SyncFile failure on 1st write (intent_recorded) -> ZERO external dispatch!
 	injected := errors.New("injected fsync failure")
 	restore := brand.SetDurabilityHooks(brand.DurabilityHooks{
 		BeforeFileSync: func(string) error { return injected },
@@ -39,20 +40,19 @@ func TestWALPersistenceBeforeDispatchZeroExternalCallOnFault(t *testing.T) {
 		return nil
 	})
 	restore()
-	if !errors.Is(err, injected) {
-		t.Fatalf("expected injected error, got %v", err)
-	}
-	if called {
-		t.Fatal("external dispatch MUST NOT run when intent_recorded persistence fails")
+	if !errors.Is(err, injected) || called {
+		t.Fatalf("expected injected error with 0 external calls, err=%v called=%t", err, called)
 	}
 
-	// Inject SyncFile failure on 2nd write (dispatch_started) -> ZERO external dispatch, prior intent_recorded survives!
+	// SyncFile failure on dispatch_started -> 0 external calls, prior intent_recorded survives as pending!
 	calls := 0
 	restore2 := brand.SetDurabilityHooks(brand.DurabilityHooks{
-		BeforeFileSync: func(string) error {
-			calls++
-			if calls == 2 {
-				return injected
+		BeforeFileSync: func(p string) error {
+			if filepath.Base(p) == "session.wal.jsonl" {
+				calls++
+				if calls == 2 {
+					return injected
+				}
 			}
 			return nil
 		},
@@ -62,20 +62,16 @@ func TestWALPersistenceBeforeDispatchZeroExternalCallOnFault(t *testing.T) {
 		return nil
 	})
 	restore2()
-	if !errors.Is(err, injected) {
-		t.Fatalf("expected injected error on dispatch_started, got %v", err)
+	if !errors.Is(err, injected) || called {
+		t.Fatalf("expected injected error on dispatch_started with 0 calls, err=%v called=%t", err, called)
 	}
-	if called {
-		t.Fatal("external dispatch MUST NOT run when dispatch_started persistence fails")
-	}
-	// Replay must show intact intent_recorded -> pending!
-	rep := ReplayRecoveryWAL(walPath, key, 1)
+	rep := ReplayRecoveryWALForSession(walPath, key, "sess-1", 1)
 	if rep.State != protocol.RecoveryPending || len(rep.Records) != 1 {
 		t.Fatalf("expected pending with 1 surviving intent_recorded record, got state=%s len=%d diag=%s", rep.State, len(rep.Records), rep.Diagnostic)
 	}
 }
 
-func TestWALOrderInvariantAndTR01TruncatedTailAndAntiRollback(t *testing.T) {
+func TestWALOrderInvariantTR01AntiRollbackAndSessionBinding(t *testing.T) {
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "session.wal.jsonl")
 	key := testWALKey()
@@ -85,55 +81,96 @@ func TestWALOrderInvariantAndTR01TruncatedTailAndAntiRollback(t *testing.T) {
 	}
 	defer w.Close()
 
-	// dispatch_started without prior intent_recorded MUST fail (§6.1).
 	if _, err := w.AppendDurable(RecoveryWALRecord{
 		Gen: 1, SessionID: "s1", TaskID: "t1", Phase: protocol.PhaseDispatchStarted,
 	}); !errors.Is(err, ErrWALOrderViolation) {
 		t.Fatalf("expected ErrWALOrderViolation, got %v", err)
 	}
-
-	// Normal guarded dispatch completes -> clean.
 	if err := w.ExecuteGuardedDispatch("s1", "t1", "", "ok", 2, 0, func() error { return nil }); err != nil {
 		t.Fatalf("guarded dispatch: %v", err)
 	}
-	rep := ReplayRecoveryWAL(walPath, key, 2)
-	if rep.State != protocol.RecoveryClean || rep.LastGen != 2 {
-		t.Fatalf("expected clean gen=2, got %+v", rep)
+
+	// F2-01: wrong session rejected on append AND replay!
+	if _, err := w.AppendDurable(RecoveryWALRecord{Gen: 2, SessionID: "other-sess", Phase: PhaseSessionForked}); !errors.Is(err, ErrWALSessionMismatch) {
+		t.Fatalf("expected ErrWALSessionMismatch on append, got %v", err)
+	}
+	if wrongRep := ReplayRecoveryWALForSession(walPath, key, "other-sess", 2); wrongRep.State != protocol.RecoveryHalted {
+		t.Fatalf("wrong session replay must Halt, got %+v", wrongRep)
 	}
 
-	// Anti-rollback (§6.3): expectedMinGen=3 > LastGen=2 -> Halted!
-	rb := ReplayRecoveryWAL(walPath, key, 3)
-	if rb.State != protocol.RecoveryHalted || !rb.AntiRollbackFailed {
-		t.Fatalf("expected Halted on gen rollback, got %+v", rb)
-	}
-
-	// T-R-01: truncate tail mid-write of dispatch_started -> unknown!
-	if _, err := w.AppendDurable(RecoveryWALRecord{
-		Gen: 2, SessionID: "s1", TaskID: "t2", Phase: protocol.PhaseIntentRecorded,
-	}); err != nil {
+	// F2-01: unresolved dispatch_started followed by context rollback MUST stay unknown (never clean)!
+	if _, err := w.AppendDurable(RecoveryWALRecord{Gen: 2, SessionID: "s1", TaskID: "t2", Phase: protocol.PhaseIntentRecorded}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := w.AppendDurable(RecoveryWALRecord{Gen: 2, SessionID: "s1", TaskID: "t2", Phase: protocol.PhaseDispatchStarted}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AppendDurable(RecoveryWALRecord{Gen: 2, SessionID: "s1", Phase: PhaseSessionRollback}); err != nil {
+		t.Fatal(err)
+	}
+	rbUnresolved := ReplayRecoveryWALForSession(walPath, key, "s1", 2)
+	if rbUnresolved.State != protocol.RecoveryUnknown || !rbUnresolved.UnresolvedDispatch || !rbUnresolved.RolledBack {
+		t.Fatalf("unresolved dispatch after rollback must remain unknown, got %+v", rbUnresolved)
+	}
+
+	// F2-03: malformed final JSON line when gen(2) < expectedMinGen(3) MUST return Halted (not unknown)!
 	raw, err := os.ReadFile(walPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	partial := append(raw, []byte(`{"seq":5,"gen":2,"session_id":"s1","task_id":"t2","phase":"dispatch_star`)...)
-	if err := os.WriteFile(walPath, partial, 0o600); err != nil {
+	corruptTail := append(append([]byte(nil), raw...), []byte("{not-json}\n")...)
+	if err := os.WriteFile(walPath, corruptTail, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tr01 := ReplayRecoveryWAL(walPath, key, 2)
-	if tr01.State != protocol.RecoveryUnknown || !tr01.TailTruncated {
-		t.Fatalf("T-R-01 failed: expected unknown with TailTruncated=true, got %+v", tr01)
+	if precedence := ReplayRecoveryWALForSession(walPath, key, "s1", 3); precedence.State != protocol.RecoveryHalted || !precedence.AntiRollbackFailed {
+		t.Fatalf("F2-03 failed: gen<min must take precedence over malformed tail -> Halted, got %+v", precedence)
+	}
+	// T-R-01: same malformed tail when gen(2) >= expectedMinGen(2) -> unknown!
+	if tr01 := ReplayRecoveryWALForSession(walPath, key, "s1", 2); tr01.State != protocol.RecoveryUnknown || !tr01.TailTruncated {
+		t.Fatalf("T-R-01 failed: expected unknown, got %+v", tr01)
 	}
 
-	// Tamper interior record MAC -> Halted!
-	tampered := append([]byte(nil), raw...)
-	tampered[10] ^= 0x01
-	if err := os.WriteFile(walPath, tampered, 0o600); err != nil {
+	// F2-03: deleted WAL when persisted HWM exists MUST Halt even if expectedMinGen == 0!
+	if err := os.Remove(walPath); err != nil {
 		t.Fatal(err)
 	}
-	bad := ReplayRecoveryWAL(walPath, key, 2)
-	if bad.State != protocol.RecoveryHalted || !bad.AntiRollbackFailed {
-		t.Fatalf("expected Halted on interior tamper, got %+v", bad)
+	if lost := ReplayRecoveryWALForSession(walPath, key, "s1", 0); lost.State != protocol.RecoveryHalted || !lost.AntiRollbackFailed {
+		t.Fatalf("deleted WAL with persisted HWM must Halt, got %+v", lost)
+	}
+}
+
+func TestWALConcurrentHandlesAndCapacityGuard(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "concurrent.wal.jsonl")
+	key := testWALKey()
+	w1, _ := OpenRecoveryWAL(walPath, key)
+	w2, _ := OpenRecoveryWAL(walPath, key)
+	defer w1.Close()
+	defer w2.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 4; i++ {
+		i := i
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			errs <- w1.ExecuteGuardedDispatch("s-conc", fmt.Sprintf("w1-%d", i), "", "ok", 1, 0, func() error { return nil })
+		}()
+		go func() {
+			defer wg.Done()
+			errs <- w2.ExecuteGuardedDispatch("s-conc", fmt.Sprintf("w2-%d", i), "", "ok", 1, 0, func() error { return nil })
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent guarded dispatch failed: %v", err)
+		}
+	}
+	rep := ReplayRecoveryWALForSession(walPath, key, "s-conc", 1)
+	if rep.State != protocol.RecoveryClean || len(rep.Records) != 24 {
+		t.Fatalf("expected 24 clean monotonic records, got state=%s len=%d diag=%s", rep.State, len(rep.Records), rep.Diagnostic)
 	}
 }

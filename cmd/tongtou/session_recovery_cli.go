@@ -9,7 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
@@ -109,51 +113,82 @@ func runSessionRecoverCmd(args []string) int {
 		return 1
 	}
 
+	hasDriftUnverified := slices.Contains(res.Decision.HitStates, protocol.RecoveryDriftUnverified)
 	var unscanned *transcript.UnscannedRangeReport
-	if *showUnscanned && *worktree != "" && res.Drift.BudgetExceeded {
-		if u, uErr := transcript.InspectUnscannedRange(*worktree, res.Drift.ScannedPaths); uErr == nil {
+	if *showUnscanned {
+		if *worktree == "" {
+			fmt.Fprintln(os.Stderr, "tongtou session recover --unscanned: --worktree is required")
+			return 1
+		}
+		if res.Drift.BudgetExceeded {
+			u, uErr := transcript.InspectUnscannedRange(*worktree, res.Drift.ScannedPaths)
+			if uErr != nil {
+				fmt.Fprintf(os.Stderr, "tongtou session recover --unscanned: %v\n", uErr)
+				return 1
+			}
 			unscanned = &u
 		}
 	}
-	if *doRescan && *worktree != "" && res.Decision.PrimaryState == protocol.RecoveryDriftUnverified {
-		full, fErr := transcript.ScanWorkspaceFullCancelable(context.Background(), *worktree, nil)
-		if fErr != nil {
-			fmt.Fprintf(os.Stderr, "tongtou session recover --rescan: %v\n", fErr)
+	// F2-06 / F2-07: handle secondary drift_unverified too, with cancelable context + progress + full rebuild!
+	if *doRescan {
+		if *worktree == "" {
+			fmt.Fprintln(os.Stderr, "tongtou session recover --rescan: --worktree is required")
 			return 1
 		}
-		dec, rErr := transcript.ReclassifyAfterFullRescan(res, full)
-		if rErr != nil {
-			fmt.Fprintf(os.Stderr, "tongtou session recover --rescan: %v\n", rErr)
-			return 1
+		if hasDriftUnverified {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			full, fErr := transcript.ScanWorkspaceFullCancelable(ctx, *worktree, func(files int, bytes int64) {
+				if !*asJSON && files%100 == 0 {
+					fmt.Fprintf(os.Stderr, "rescan progress: files=%d bytes=%d\n", files, bytes)
+				}
+			})
+			if fErr != nil {
+				fmt.Fprintf(os.Stderr, "tongtou session recover --rescan: %v\n", fErr)
+				return 1
+			}
+			rebuilt, rErr := transcript.ReclassifyAfterFullRescan(res, full, time.Now().UTC())
+			if rErr != nil {
+				fmt.Fprintf(os.Stderr, "tongtou session recover --rescan: %v\n", rErr)
+				return 1
+			}
+			res = rebuilt
 		}
-		res.Decision = dec
-		res.Drift = full
 	}
 
 	if *asJSON {
 		out := struct {
-			PrimaryState protocol.RecoveryState           `json:"primary_state"`
-			HitStates    []protocol.RecoveryState         `json:"hit_states"`
-			Prohibitions []protocol.ProhibitionToken      `json:"prohibitions"`
-			HeadlineZH   string                           `json:"headline_zh"`
-			Guide        []string                         `json:"guide,omitempty"`
-			ResumePacket *protocol.ResumePacketV1         `json:"resume_packet,omitempty"`
-			Unscanned    *transcript.UnscannedRangeReport `json:"unscanned,omitempty"`
-			SameDiskNote string                           `json:"same_disk_note"`
+			PrimaryState  protocol.RecoveryState           `json:"primary_state"`
+			HitStates     []protocol.RecoveryState         `json:"hit_states"`
+			Prohibitions  []protocol.ProhibitionToken      `json:"prohibitions"`
+			HeadlineZH    string                           `json:"headline_zh"`
+			Guide         []string                         `json:"guide,omitempty"`
+			ResumePacket  *protocol.ResumePacketV1         `json:"resume_packet,omitempty"`
+			Unscanned     *transcript.UnscannedRangeReport `json:"unscanned,omitempty"`
+			ReadOnlyGuard bool                             `json:"readonly_self_guard"`
+			SameDiskNote  string                           `json:"same_disk_note"`
 		}{
-			PrimaryState: res.Decision.PrimaryState,
-			HitStates:    res.Decision.HitStates,
-			Prohibitions: res.Decision.Prohibitions,
-			HeadlineZH:   res.Decision.HeadlineZH,
-			Guide:        res.Decision.DriftUnverifiedGuide,
-			ResumePacket: res.ResumePacket,
-			Unscanned:    unscanned,
-			SameDiskNote: res.SameDiskNote,
+			PrimaryState:  res.Decision.PrimaryState,
+			HitStates:     res.Decision.HitStates,
+			Prohibitions:  res.Decision.Prohibitions,
+			HeadlineZH:    res.Decision.HeadlineZH,
+			Guide:         res.Decision.DriftUnverifiedGuide,
+			ResumePacket:  res.ResumePacket,
+			Unscanned:     unscanned,
+			ReadOnlyGuard: res.ReadOnlySelfGuard,
+			SameDiskNote:  res.SameDiskNote,
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(out)
 	} else {
-		fmt.Fprintf(os.Stdout, "state=%s prohibitions=%v headline=%s\n",
-			res.Decision.PrimaryState, res.Decision.Prohibitions, res.Decision.HeadlineZH)
+		fmt.Fprintf(os.Stdout, "state=%s hits=%v prohibitions=%v readonly=%t headline=%s\n",
+			res.Decision.PrimaryState, res.Decision.HitStates, res.Decision.Prohibitions, res.ReadOnlySelfGuard, res.Decision.HeadlineZH)
+		if len(res.Decision.DriftUnverifiedGuide) > 0 {
+			fmt.Fprintf(os.Stdout, "guide=%s\n", strings.Join(res.Decision.DriftUnverifiedGuide, " | "))
+		}
+		if unscanned != nil {
+			fmt.Fprintf(os.Stdout, "unscanned_files=%d unscanned_dirs=%v\n", unscanned.UnscannedFiles, unscanned.UnscannedDirs)
+		}
+		fmt.Fprintf(os.Stdout, "same_disk_note=%s\n", res.SameDiskNote)
 	}
 	if res.Decision.PrimaryState == protocol.RecoveryHalted {
 		return 1

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestDriftScanBoundedCutoffUnscannedAndFullRescan(t *testing.T) {
@@ -20,27 +21,25 @@ func TestDriftScanBoundedCutoffUnscannedAndFullRescan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// .git directory must be ignored by drift scanner.
-	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
-		t.Fatal(err)
+	_ = os.MkdirAll(filepath.Join(ws, ".git"), 0o700)
+	_ = os.WriteFile(filepath.Join(ws, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600)
+
+	// F2-04: normalizeBudget clamps excessive overrides to frozen §6.2 caps.
+	clamped := normalizeBudget(DriftScanBudget{MaxDuration: time.Hour, MaxFiles: 99999, MaxBytes: 1 << 40})
+	if clamped.MaxDuration != DefaultDriftMaxDuration || clamped.MaxFiles != DefaultDriftMaxFiles || clamped.MaxBytes != DefaultDriftMaxBytes {
+		t.Fatalf("budget clamp failed: %+v", clamped)
 	}
 
-	// 1. Full bounded scan succeeds.
 	full, err := ScanWorkspaceBounded(ws, DriftScanBudget{MaxFiles: 100, MaxBytes: 1024 * 1024})
 	if err != nil || full.BudgetExceeded || full.FilesScanned != 6 || len(full.Fingerprint) != 64 {
 		t.Fatalf("full bounded scan failed: %+v err=%v", full, err)
 	}
 
-	// 2. T-R-02 file-count budget cutoff -> BudgetExceeded=true.
 	cutFiles, err := ScanWorkspaceBounded(ws, DriftScanBudget{MaxFiles: 3, MaxBytes: 1024 * 1024})
 	if err != nil || !cutFiles.BudgetExceeded || cutFiles.ExceededReason != "file_count_budget_exceeded" {
 		t.Fatalf("expected file-count cutoff, got %+v err=%v", cutFiles, err)
 	}
 
-	// 3. T-R-02 byte budget cutoff -> BudgetExceeded=true + read-only InspectUnscannedRange.
 	cutBytes, err := ScanWorkspaceBounded(ws, DriftScanBudget{MaxFiles: 100, MaxBytes: 25})
 	if err != nil || !cutBytes.BudgetExceeded || cutBytes.ExceededReason != "byte_budget_exceeded" {
 		t.Fatalf("expected byte cutoff, got %+v err=%v", cutBytes, err)
@@ -50,19 +49,30 @@ func TestDriftScanBoundedCutoffUnscannedAndFullRescan(t *testing.T) {
 		t.Fatalf("expected non-empty read-only unscanned range, got %+v err=%v", unscanned, err)
 	}
 
-	// 4. Cancelable unbounded full rescan respects context cancellation and reports progress.
-	cancelCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := ScanWorkspaceFullCancelable(cancelCtx, ws, nil); err == nil {
-		t.Fatal("expected canceled context to stop full rescan")
-	}
-	progCalls := 0
-	rescanned, err := ScanWorkspaceFullCancelable(context.Background(), ws, func(int, int64) { progCalls++ })
-	if err != nil || rescanned.Fingerprint != full.Fingerprint || progCalls != 6 {
-		t.Fatalf("full rescan mismatch: got fp=%s want=%s prog=%d err=%v", rescanned.Fingerprint, full.Fingerprint, progCalls, err)
+	// F2-04: tiny duration budget (1ns) must NOT publish a complete fingerprint.
+	cutDur, err := ScanWorkspaceBounded(ws, DriftScanBudget{MaxDuration: time.Nanosecond})
+	if err != nil || !cutDur.BudgetExceeded || cutDur.Fingerprint != "" {
+		t.Fatalf("tiny duration budget must fail cutoff without fingerprint, got %+v err=%v", cutDur, err)
 	}
 
-	// 5. Symlink root rejected; interior symlink does not escape into external dir.
+	// F2-04: canceling inside final onProgress callback MUST return context.Canceled!
+	ctx, cancel := context.WithCancel(context.Background())
+	progCalls := 0
+	if _, err := ScanWorkspaceFullCancelable(ctx, ws, func(files int, _ int64) {
+		progCalls = files
+		if files == 6 {
+			cancel()
+		}
+	}); err == nil {
+		t.Fatalf("cancellation on final progress callback must be honored (progCalls=%d)", progCalls)
+	}
+
+	rescanned, err := ScanWorkspaceFullCancelable(context.Background(), ws, nil)
+	if err != nil || rescanned.Fingerprint != full.Fingerprint {
+		t.Fatalf("full rescan mismatch: got fp=%s want=%s err=%v", rescanned.Fingerprint, full.Fingerprint, err)
+	}
+
+	// F2-05: symlink root rejected; interior symlink hashed as metadata without descending.
 	if runtime.GOOS != "windows" {
 		extDir := t.TempDir()
 		_ = os.WriteFile(filepath.Join(extDir, "secret.txt"), []byte("external"), 0o600)
@@ -72,6 +82,9 @@ func TestDriftScanBoundedCutoffUnscannedAndFullRescan(t *testing.T) {
 		}
 		if _, err := ScanWorkspaceBounded(linkRoot, DriftScanBudget{}); err == nil {
 			t.Fatal("symlink workspace root must be rejected")
+		}
+		if _, err := InspectUnscannedRange(linkRoot, nil); err == nil {
+			t.Fatal("InspectUnscannedRange must reject symlink workspace root")
 		}
 		if err := os.Symlink(extDir, filepath.Join(ws, "ext-link")); err != nil {
 			t.Fatal(err)

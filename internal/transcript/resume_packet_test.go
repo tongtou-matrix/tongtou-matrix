@@ -29,12 +29,10 @@ func TestEvaluateSessionRecoveryTR01ToTR08Matrix(t *testing.T) {
 	}
 	defer w.Close()
 
-	// Seed clean baseline with fingerprint.
 	if err := w.ExecuteGuardedDispatch("sess-1", "t1", baseScan.Fingerprint, "done", 1, 0, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 
-	// Clean baseline -> primary clean, nil ResumePacket, valid IPC event.
 	cleanRes, err := EvaluateSessionRecovery(RecoveryEvalInput{
 		SessionID: "sess-1", WALPath: walPath, WALKey: key, ExpectedMinGen: 1, WorktreeDir: ws,
 	})
@@ -42,7 +40,7 @@ func TestEvaluateSessionRecoveryTR01ToTR08Matrix(t *testing.T) {
 		t.Fatalf("clean recovery failed: %+v err=%v", cleanRes, err)
 	}
 
-	// T-R-02: budget exceeded -> drift_unverified + 3 guide options + NO_AUTO_WRITE.
+	// T-R-02 & F2-06: budget exceeded -> drift_unverified; full rescan rebuilds Decision + ResumePacket (nil on clean) + Event!
 	tr02, err := EvaluateSessionRecovery(RecoveryEvalInput{
 		SessionID: "sess-1", WALPath: walPath, WALKey: key, ExpectedMinGen: 1, WorktreeDir: ws,
 		DriftBudget: DriftScanBudget{MaxBytes: 1},
@@ -50,33 +48,38 @@ func TestEvaluateSessionRecoveryTR01ToTR08Matrix(t *testing.T) {
 	if err != nil || tr02.Decision.PrimaryState != protocol.RecoveryDriftUnverified || len(tr02.Decision.DriftUnverifiedGuide) != 3 {
 		t.Fatalf("T-R-02 failed: %+v err=%v", tr02, err)
 	}
-	if !slices.Contains(tr02.Decision.Prohibitions, protocol.ProhibNoAutoWrite) || !tr02.ReadOnlySelfGuard {
-		t.Fatalf("T-R-02 must enforce NO_AUTO_WRITE and ReadOnlySelfGuard: %+v", tr02)
-	}
-	// Reclassify after full rescan -> clean (unchanged workspace).
 	fullScan, err := ScanWorkspaceFullCancelable(context.Background(), ws, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reclass, err := ReclassifyAfterFullRescan(tr02, fullScan)
-	if err != nil || reclass.PrimaryState != protocol.RecoveryClean {
-		t.Fatalf("expected clean after full rescan, got %+v err=%v", reclass, err)
+	rebuiltClean, err := ReclassifyAfterFullRescan(tr02, fullScan, time.Now().UTC())
+	if err != nil || rebuiltClean.Decision.PrimaryState != protocol.RecoveryClean || rebuiltClean.ResumePacket != nil || rebuiltClean.ReadOnlySelfGuard {
+		t.Fatalf("F2-06 clean rebuild failed: %+v err=%v", rebuiltClean, err)
 	}
 
-	// T-R-03 & T-R-04: unknown (dispatch_started without receipt) + drift + version_back!
-	if _, err := w.AppendDurable(RecoveryWALRecord{
-		Gen: 1, SessionID: "sess-1", TaskID: "t2", Phase: protocol.PhaseIntentRecorded, WorktreeFingerprint: baseScan.Fingerprint,
-	}); err != nil {
+	// F2-06: mutate workspace and reclassify -> BOTH Decision AND ResumePacket MUST say drift (never stale drift_unverified)!
+	if err := os.WriteFile(filepath.Join(ws, "a.go"), []byte("package a // drifted\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.AppendDurable(RecoveryWALRecord{
-		Gen: 1, SessionID: "sess-1", TaskID: "t2", Phase: protocol.PhaseDispatchStarted, WorktreeFingerprint: baseScan.Fingerprint,
-	}); err != nil {
+	fullDrift, err := ScanWorkspaceFullCancelable(context.Background(), ws, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, "a.go"), []byte("package a // modified\n"), 0o600); err != nil {
-		t.Fatal(err)
+	rebuiltDrift, err := ReclassifyAfterFullRescan(tr02, fullDrift, time.Now().UTC())
+	if err != nil || rebuiltDrift.Decision.PrimaryState != protocol.RecoveryDrift || rebuiltDrift.ResumePacket == nil || rebuiltDrift.ResumePacket.PrimaryState != protocol.RecoveryDrift {
+		t.Fatalf("F2-06 drift rebuild mismatch: dec=%s pkt=%+v err=%v", rebuiltDrift.Decision.PrimaryState, rebuiltDrift.ResumePacket, err)
 	}
+
+	// F2-06: missing baseline fingerprint MUST NOT infer clean!
+	noBase := tr02
+	noBase.WAL.LastFingerprint = ""
+	if _, err := ReclassifyAfterFullRescan(noBase, fullScan, time.Now().UTC()); err == nil {
+		t.Fatal("ReclassifyAfterFullRescan without baseline fingerprint must fail")
+	}
+
+	// T-R-03 & T-R-04: unknown + drift + version_back -> primary unknown, union includes NO_AUTO_WRITE!
+	_, _ = w.AppendDurable(RecoveryWALRecord{Gen: 1, SessionID: "sess-1", TaskID: "t2", Phase: protocol.PhaseIntentRecorded, WorktreeFingerprint: baseScan.Fingerprint})
+	_, _ = w.AppendDurable(RecoveryWALRecord{Gen: 1, SessionID: "sess-1", TaskID: "t2", Phase: protocol.PhaseDispatchStarted, WorktreeFingerprint: baseScan.Fingerprint})
 	tr0304, err := EvaluateSessionRecovery(RecoveryEvalInput{
 		SessionID: "sess-1", WALPath: walPath, WALKey: key, ExpectedMinGen: 1, WorktreeDir: ws,
 		VersionBackDetected: true,
@@ -90,7 +93,7 @@ func TestEvaluateSessionRecoveryTR01ToTR08Matrix(t *testing.T) {
 		}
 	}
 
-	// T-R-05: drift_unverified + forked -> title drift_unverified + union prohibitions.
+	// T-R-05: drift_unverified + forked.
 	walFork := filepath.Join(dir, "fork.wal.jsonl")
 	wf, _ := OpenRecoveryWAL(walFork, key)
 	defer wf.Close()

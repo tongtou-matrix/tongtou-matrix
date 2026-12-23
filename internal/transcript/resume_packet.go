@@ -30,6 +30,9 @@ type RecoveryEvalInput struct {
 
 // RecoveryEvalResult is the complete, validated output of §6.2/§6.4 recovery.
 type RecoveryEvalResult struct {
+	SessionID           string
+	SummaryHint         string
+	HighSchemaReadOnly  bool
 	Decision            protocol.RecoveryDecision
 	WAL                 WALReplayResult
 	Drift               DriftScanResult
@@ -40,9 +43,87 @@ type RecoveryEvalResult struct {
 	SameDiskNote        string
 }
 
-// EvaluateSessionRecovery replays the WAL, executes bounded drift scanning,
-// composes all hit states using frozen Baseline B contracts, and produces a
-// validated ResumePacketV1 + IPC EventEnvelope (Plan V3.6 §6.1–§6.5).
+func buildRecoveryEvalResult(sessionID, summaryHint string, highSchema bool, eventSeq uint64, now time.Time, walRes WALReplayResult, driftRes DriftScanResult, hits []protocol.RecoveryState) (RecoveryEvalResult, error) {
+	if len(hits) == 0 {
+		hits = []protocol.RecoveryState{protocol.RecoveryClean}
+	}
+	dec, err := protocol.ResolveCompositeRecovery(hits)
+	if err != nil {
+		return RecoveryEvalResult{}, err
+	}
+	summary := strings.TrimSpace(summaryHint)
+	if summary == "" {
+		summary = dec.HeadlineZH
+	}
+	if len(summary) > protocol.MaxSummaryBytes {
+		summary = summary[:protocol.MaxSummaryBytes]
+	}
+
+	var pkt *protocol.ResumePacketV1
+	if dec.PrimaryState != protocol.RecoveryClean {
+		fp := driftRes.Fingerprint
+		if fp == "" {
+			fp = walRes.LastFingerprint
+		}
+		candidate := protocol.ResumePacketV1{
+			SchemaVersion:       protocol.ResumePacketSchemaV1,
+			SessionID:           sessionID,
+			Generation:          walRes.LastGen,
+			ClearEpoch:          walRes.LastClearEpoch,
+			PrimaryState:        dec.PrimaryState,
+			HitStates:           dec.HitStates,
+			Prohibitions:        dec.Prohibitions,
+			Summary:             summary,
+			WorktreeFingerprint: fp,
+			CreatedAt:           now,
+		}
+		if err := candidate.Validate(); err != nil {
+			return RecoveryEvalResult{}, fmt.Errorf("build ResumePacket v1: %w", err)
+		}
+		pkt = &candidate
+	}
+
+	seq := eventSeq
+	if seq == 0 {
+		seq = 1
+	}
+	ev := ipc.EventEnvelope{
+		SchemaVersion: ipc.EventSchemaV1,
+		Seq:           seq,
+		Kind:          ipc.EventRecoveryEvaluated,
+		SessionID:     sessionID,
+		PrimaryState:  dec.PrimaryState,
+		Prohibitions:  dec.Prohibitions,
+		Summary:       dec.HeadlineZH,
+		OccurredAt:    now,
+	}
+	if err := ev.Validate(); err != nil {
+		return RecoveryEvalResult{}, fmt.Errorf("build IPC recovery event: %w", err)
+	}
+
+	readOnly := dec.PrimaryState == protocol.RecoveryHalted ||
+		slices.Contains(dec.Prohibitions, protocol.ProhibNoAutoWrite) ||
+		slices.Contains(dec.Prohibitions, protocol.ProhibNoWrite) ||
+		highSchema
+
+	return RecoveryEvalResult{
+		SessionID:           sessionID,
+		SummaryHint:         summaryHint,
+		HighSchemaReadOnly:  highSchema,
+		Decision:            dec,
+		WAL:                 walRes,
+		Drift:               driftRes,
+		ResumePacket:        pkt,
+		Event:               ev,
+		RollbackTouchesDisk: false,
+		ReadOnlySelfGuard:   readOnly,
+		SameDiskNote:        SameDiskRollbackNote,
+	}, nil
+}
+
+// EvaluateSessionRecovery replays the WAL (bound to SessionID), executes bounded
+// drift scanning inside os.Root, composes all hit states using Baseline B, and
+// builds a validated ResumePacketV1 + IPC EventEnvelope.
 func EvaluateSessionRecovery(in RecoveryEvalInput) (RecoveryEvalResult, error) {
 	if strings.TrimSpace(in.SessionID) == "" {
 		return RecoveryEvalResult{}, errors.New("session_id required")
@@ -53,7 +134,7 @@ func EvaluateSessionRecovery(in RecoveryEvalInput) (RecoveryEvalResult, error) {
 	}
 	now := nowFn().UTC()
 
-	walRes := ReplayRecoveryWAL(in.WALPath, in.WALKey, in.ExpectedMinGen)
+	walRes := ReplayRecoveryWALForSession(in.WALPath, in.WALKey, in.SessionID, in.ExpectedMinGen)
 	var hits []protocol.RecoveryState
 	if in.ExternalHaltedReason != "" {
 		hits = append(hits, protocol.RecoveryHalted)
@@ -89,94 +170,30 @@ func EvaluateSessionRecovery(in RecoveryEvalInput) (RecoveryEvalResult, error) {
 			driftRes = scan
 			if scan.BudgetExceeded {
 				hits = append(hits, protocol.RecoveryDriftUnverified)
+			} else if walRes.LastFingerprint == "" && len(walRes.Records) > 0 {
+				// F2-06: never infer unchanged workspace when baseline fingerprint is absent.
+				hits = append(hits, protocol.RecoveryDriftUnverified)
 			} else if walRes.LastFingerprint != "" && scan.Fingerprint != walRes.LastFingerprint {
 				hits = append(hits, protocol.RecoveryDrift)
 			}
 		}
 	}
 
-	if len(hits) == 0 {
-		hits = []protocol.RecoveryState{protocol.RecoveryClean}
-	}
-
-	dec, err := protocol.ResolveCompositeRecovery(hits)
-	if err != nil {
-		return RecoveryEvalResult{}, err
-	}
-
-	summary := strings.TrimSpace(in.SummaryHint)
-	if summary == "" {
-		summary = dec.HeadlineZH
-	}
-	if len(summary) > protocol.MaxSummaryBytes {
-		summary = summary[:protocol.MaxSummaryBytes]
-	}
-
-	var pkt *protocol.ResumePacketV1
-	if dec.PrimaryState != protocol.RecoveryClean {
-		fp := driftRes.Fingerprint
-		if fp == "" {
-			fp = walRes.LastFingerprint
-		}
-		candidate := protocol.ResumePacketV1{
-			SchemaVersion:       protocol.ResumePacketSchemaV1,
-			SessionID:           in.SessionID,
-			Generation:          walRes.LastGen,
-			ClearEpoch:          walRes.LastClearEpoch,
-			PrimaryState:        dec.PrimaryState,
-			HitStates:           dec.HitStates,
-			Prohibitions:        dec.Prohibitions,
-			Summary:             summary,
-			WorktreeFingerprint: fp,
-			CreatedAt:           now,
-		}
-		if err := candidate.Validate(); err != nil {
-			return RecoveryEvalResult{}, fmt.Errorf("build ResumePacket v1: %w", err)
-		}
-		pkt = &candidate
-	}
-
-	seq := in.EventSeq
-	if seq == 0 {
-		seq = 1
-	}
-	ev := ipc.EventEnvelope{
-		SchemaVersion: ipc.EventSchemaV1,
-		Seq:           seq,
-		Kind:          ipc.EventRecoveryEvaluated,
-		SessionID:     in.SessionID,
-		PrimaryState:  dec.PrimaryState,
-		Prohibitions:  dec.Prohibitions,
-		Summary:       dec.HeadlineZH,
-		OccurredAt:    now,
-	}
-	if err := ev.Validate(); err != nil {
-		return RecoveryEvalResult{}, fmt.Errorf("build IPC recovery event: %w", err)
-	}
-
-	readOnly := dec.PrimaryState == protocol.RecoveryHalted ||
-		slices.Contains(dec.Prohibitions, protocol.ProhibNoAutoWrite) ||
-		slices.Contains(dec.Prohibitions, protocol.ProhibNoWrite) ||
-		in.HighSchemaReadOnly
-
-	return RecoveryEvalResult{
-		Decision:            dec,
-		WAL:                 walRes,
-		Drift:               driftRes,
-		ResumePacket:        pkt,
-		Event:               ev,
-		RollbackTouchesDisk: false,
-		ReadOnlySelfGuard:   readOnly,
-		SameDiskNote:        SameDiskRollbackNote,
-	}, nil
+	return buildRecoveryEvalResult(in.SessionID, in.SummaryHint, in.HighSchemaReadOnly, in.EventSeq, now, walRes, driftRes, hits)
 }
 
-// ReclassifyAfterFullRescan re-evaluates workspace drift after the user
-// explicitly selects §6.4 ① ("完整重新扫描") and only reclassifies drift into
-// clean or drift without clearing orthogonal prohibitions.
-func ReclassifyAfterFullRescan(prev RecoveryEvalResult, fullScan DriftScanResult) (protocol.RecoveryDecision, error) {
+// ReclassifyAfterFullRescan rebuilds Decision, ResumePacketV1 (nil on clean),
+// IPC EventEnvelope, and ReadOnlySelfGuard together after §6.4 ① full rescan
+// without clearing orthogonal prohibitions or inferring clean without a baseline (F2-06).
+func ReclassifyAfterFullRescan(prev RecoveryEvalResult, fullScan DriftScanResult, now time.Time) (RecoveryEvalResult, error) {
 	if fullScan.BudgetExceeded || fullScan.Fingerprint == "" {
-		return protocol.RecoveryDecision{}, errors.New("full rescan did not produce a complete fingerprint")
+		return RecoveryEvalResult{}, errors.New("full rescan did not produce a complete fingerprint")
+	}
+	if prev.WAL.LastFingerprint == "" {
+		return RecoveryEvalResult{}, errors.New("cannot classify workspace drift without a persisted baseline fingerprint")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 	var hits []protocol.RecoveryState
 	for _, h := range prev.Decision.HitStates {
@@ -185,11 +202,9 @@ func ReclassifyAfterFullRescan(prev RecoveryEvalResult, fullScan DriftScanResult
 		}
 		hits = append(hits, h)
 	}
-	if prev.WAL.LastFingerprint != "" && fullScan.Fingerprint != prev.WAL.LastFingerprint {
+	if fullScan.Fingerprint != prev.WAL.LastFingerprint {
 		hits = append(hits, protocol.RecoveryDrift)
 	}
-	if len(hits) == 0 {
-		hits = []protocol.RecoveryState{protocol.RecoveryClean}
-	}
-	return protocol.ResolveCompositeRecovery(hits)
+	nextSeq := prev.Event.Seq + 1
+	return buildRecoveryEvalResult(prev.SessionID, prev.SummaryHint, prev.HighSchemaReadOnly, nextSeq, now.UTC(), prev.WAL, fullScan, hits)
 }

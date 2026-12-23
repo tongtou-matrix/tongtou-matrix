@@ -363,11 +363,20 @@ func TestCLILoginFileTrace(t *testing.T) {
 	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
 
 	auth := filepath.Join(home, ".codex", "auth.json")
-	if err := os.WriteFile(auth, nil, 0o600); err != nil {
-		t.Fatal(err)
+	for _, body := range []string{
+		"",
+		"x",
+		"{}",
+		`{"access_token":"","refresh_token":"","api_key":""}`,
+		`{"tokens":{}}`,
+	} {
+		if err := os.WriteFile(auth, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
 	}
-	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
-	if err := os.WriteFile(auth, []byte("x"), 0o600); err != nil {
+	const synthetic = `{"tokens":{"access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}`
+	if err := os.WriteFile(auth, []byte(synthetic), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	assertCodexLogin(t, p, true, "可用", "local_ready", false)

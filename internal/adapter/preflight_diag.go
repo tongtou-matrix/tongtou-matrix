@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -223,7 +224,7 @@ var authEnv = map[string]string{
 	"api:doubao":   "ARK_API_KEY",
 }
 
-// cliCredFiles are regular files that can show a login trace without reading bytes.
+// cliCredFiles are regular JSON files that can show a login trace.
 // config.toml, settings.json, an empty directory, and a keychain-only login are absent.
 // gemini, qwen, and kimi have no confirmed separate credential file here, so they stay false.
 var cliCredFiles = map[string][]string{
@@ -258,8 +259,8 @@ func LiveLocalFacts() LocalFacts {
 	}
 }
 
-// CLILoginPresent is true only when a listed credential file is a non-empty regular file.
-// It does not read the file, and an API environment variable does not count.
+// CLILoginPresent is true only when a listed file is JSON with a non-empty login field.
+// The read is capped and cleared. An API environment variable does not count.
 func (LiveRouteProber) CLILoginPresent(_ context.Context, routeID string) bool {
 	rels := cliCredFiles[routeID]
 	if len(rels) == 0 {
@@ -270,16 +271,79 @@ func (LiveRouteProber) CLILoginPresent(_ context.Context, routeID string) bool {
 		return false
 	}
 	for _, rel := range rels {
-		if nonEmptyRegularFile(filepath.Join(home, rel)) {
+		if credentialFileHasLogin(filepath.Join(home, rel)) {
 			return true
 		}
 	}
 	return false
 }
 
-func nonEmptyRegularFile(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && st.Mode().IsRegular() && st.Size() > 0
+func credentialFileHasLogin(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 {
+		return false
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	defer clear(buf)
+	if err != nil || len(buf) == 0 {
+		return false
+	}
+	return jsonHasLoginTrace(buf)
+}
+
+func jsonHasLoginTrace(buf []byte) bool {
+	var v any
+	if err := json.Unmarshal(buf, &v); err != nil {
+		return false
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	return valueHasLogin(obj, 0)
+}
+
+func valueHasLogin(v any, depth int) bool {
+	if depth > 4 {
+		return false
+	}
+	switch n := v.(type) {
+	case map[string]any:
+		for key, child := range n {
+			if loginLeaf(key) && nonEmptyLoginString(child) {
+				return true
+			}
+			if valueHasLogin(child, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range n {
+			if valueHasLogin(child, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func loginLeaf(key string) bool {
+	switch key {
+	case "access_token", "refresh_token", "id_token", "api_key", "accessToken", "refreshToken", "apiKey":
+		return true
+	default:
+		return false
+	}
+}
+
+func nonEmptyLoginString(v any) bool {
+	s, ok := v.(string)
+	return ok && strings.TrimSpace(s) != ""
 }
 
 func (LiveRouteProber) LoopbackStatus(ctx context.Context, rawURL string) (int, error) {

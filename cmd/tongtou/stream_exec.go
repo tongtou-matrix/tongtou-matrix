@@ -55,6 +55,7 @@ type seatExecSpec struct {
 	PeerChild     bool
 	DirectChat    bool
 	replayRules   bool
+	leadAlone     bool
 	rootBridge    *peerBridgeSession
 	writeLease    *peerBridgeSession
 	ThreadID      string
@@ -227,6 +228,18 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	var rulesGen sessionGeneration
+	trackRules := false
+	noteRules := func() {
+		if !trackRules || err != nil {
+			return
+		}
+		id := spec.SessionID
+		if id == "" {
+			id = a.studio.getCLISessionForWorkDir(spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission)
+		}
+		a.studio.noteCollabRulesDelivered(spec.ThreadID, spec.Role, id, rulesGen)
+	}
 	if currentExecution(ctx) == nil {
 		var stop context.CancelFunc
 		ctx, stop = a.directSeat(ctx, spec)
@@ -235,7 +248,10 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			if !a.endSeat(ctx, err) {
 				err = context.Canceled
 			}
+			noteRules()
 		}()
+	} else {
+		defer noteRules()
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -252,7 +268,8 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		}
 	}
 	if spec.ThreadID != "" && strings.HasPrefix(spec.Route, "cli:") {
-		a.studio.bindMeshSession(&spec)
+		rulesGen = a.studio.bindMeshSession(&spec)
+		trackRules = !spec.DirectChat && !spec.PeerChild
 	}
 	if a.execSeatHook != nil {
 		return a.execSeatHook(ctx, spec, emit)

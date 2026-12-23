@@ -143,6 +143,12 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 			}
 			if status == http.StatusBadRequest && allowTools && round == 0 && textOut == "" && reasonOut == "" && len(toolCalls) == 0 && looksLikeUnsupportedTools400(err) {
 				allowTools = false
+				if spec.leadAlone {
+					spec.DirectChat = true
+					spec.PeerTool = nil
+					spec.MeshLine = ""
+					spec.System = directChatSystemPrompt(spec.Route, spec.Permission, spec.Locale)
+				}
 				emit("○ [Provider rejected native tools; retrying as plain completion]\n", true)
 				round--
 				continue

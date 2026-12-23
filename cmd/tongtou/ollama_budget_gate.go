@@ -103,7 +103,7 @@ func (a *webApp) streamSpecs(in streamRequest, x streamInputs) []seatExecSpec {
 		specs[i] = seatExecSpec{
 			ThreadID: x.threadID, Role: seat.Role, Route: seat.Route, Model: normalizeModelChoice(seat.Model, m.ActiveModel),
 			Effort: normalizeModelChoice(seat.Effort, m.DefaultEffort), Permission: perm, WorkDir: x.workDir, Locale: x.locale,
-			System: system, DirectChat: direct,
+			System: system, DirectChat: direct, leadAlone: len(in.Seats) == 1 && seat.Role == "lead",
 			Prompt: prompt, History: x.history[seat.Role],
 		}
 	}

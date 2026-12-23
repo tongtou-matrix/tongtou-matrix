@@ -43,6 +43,16 @@ func rememberSession(t *testing.T, spec *seatExecSpec, id string) {
 	spec.OnSession(id)
 }
 
+func succeedBoundTurn(t *testing.T, app *webApp, spec seatExecSpec) {
+	t.Helper()
+	prev := app.execSeatHook
+	app.execSeatHook = func(context.Context, seatExecSpec, deltaFunc) error { return nil }
+	t.Cleanup(func() { app.execSeatHook = prev })
+	if err := app.execSeatStream(context.Background(), spec, func(string, bool) {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func messageText(msgs []map[string]any) string {
 	var b strings.Builder
 	for _, msg := range msgs {
@@ -69,8 +79,8 @@ func TestDirectToCollabReplaysRoleRulesOnce(t *testing.T) {
 	}
 	bindFresh(t, app, &cold)
 	rememberSession(t, &cold, sid)
-	if !app.studio.sessionWasDirect(tid, sid) {
-		t.Fatal("direct turn was not marked")
+	if app.studio.rulesAlreadyDelivered(tid, sid) {
+		t.Fatal("direct turn consumed the collaboration replay")
 	}
 
 	child := cold
@@ -79,7 +89,7 @@ func TestDirectToCollabReplaysRoleRulesOnce(t *testing.T) {
 	child.SessionID = ""
 	bindFresh(t, app, &child)
 	child.OnSession("sess-peer-child1")
-	if !app.studio.sessionWasDirect(tid, sid) || child.SessionID != "" {
+	if app.studio.rulesAlreadyDelivered(tid, sid) || child.SessionID != "" {
 		t.Fatalf("peer child disturbed the root session: id=%q", child.SessionID)
 	}
 
@@ -122,6 +132,13 @@ func TestDirectToCollabReplaysRoleRulesOnce(t *testing.T) {
 	if strings.Contains(full, directChatWaitLine) || strings.Contains(full, "当前窗格直聊") {
 		t.Fatalf("bridge-less collab resume grew a mesh or stayed direct: %q", full)
 	}
+	held := collab
+	held.SessionID = ""
+	bindFresh(t, app, &held)
+	if held.SessionID != sid || !held.replayRules {
+		t.Fatalf("replay consumed before a successful collab turn: id=%q replay=%v", held.SessionID, held.replayRules)
+	}
+	succeedBoundTurn(t, app, held)
 
 	next := collab
 	next.SessionID = ""
@@ -178,6 +195,13 @@ func TestLeadDirectToDispatchReplaysRulesOnce(t *testing.T) {
 			t.Fatalf("missing %q in %q", want, full)
 		}
 	}
+	held := next
+	held.SessionID = ""
+	bindFresh(t, app, &held)
+	if !held.replayRules {
+		t.Fatal("lead replay consumed before a successful dispatch turn")
+	}
+	succeedBoundTurn(t, app, held)
 	third := next
 	third.SessionID = ""
 	bindFresh(t, app, &third)

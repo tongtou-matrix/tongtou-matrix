@@ -22,26 +22,26 @@ type sessionCred struct {
 }
 
 type studioState struct {
-	worktreePaths    sync.Map // path_id -> canonical directory
-	mu               sync.RWMutex
-	runMu            sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
-	stateDir         string
-	workspace        string
-	creds            map[string]sessionCred
-	usage            map[string]providerRuntimeUsage
-	vault            keyVaultBackend
-	threads          []*studioThread
-	pendingSessions  map[string]string
-	directSessions   map[string]bool // thread|session last bound as direct chat
-	sessionEpoch     map[string]uint64
-	streamSem        chan struct{}
-	seatCancels      map[string]context.CancelFunc
-	activeThreadRuns map[string]int
-	swapBriefs       map[string]string
-	peerBridges      map[string]*peerBridgeSession
-	threadClearSeq   map[string]map[string]uint64
-	busySeats        map[string]string
-	busyWorktrees    map[string]string
+	worktreePaths        sync.Map // path_id -> canonical directory
+	mu                   sync.RWMutex
+	runMu                sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
+	stateDir             string
+	workspace            string
+	creds                map[string]sessionCred
+	usage                map[string]providerRuntimeUsage
+	vault                keyVaultBackend
+	threads              []*studioThread
+	pendingSessions      map[string]string
+	collabRulesDelivered map[string]bool // thread|session; missing replays role rules once
+	sessionEpoch         map[string]uint64
+	streamSem            chan struct{}
+	seatCancels          map[string]context.CancelFunc
+	activeThreadRuns     map[string]int
+	swapBriefs           map[string]string
+	peerBridges          map[string]*peerBridgeSession
+	threadClearSeq       map[string]map[string]uint64
+	busySeats            map[string]string
+	busyWorktrees        map[string]string
 }
 
 func newStudioState(worktree, stateDir string) *studioState {

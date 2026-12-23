@@ -3,10 +3,9 @@ package main
 import "strings"
 
 // singleSeatDirectChat is one pane talking to the user. Multi-seat review is
-// never direct chat. A lead seat is direct chat unless this turn's filtered
-// bridge can start collaboration. A non-CLI lead keeps its native peer tool
-// on a read-only turn. A CLI lead can dispatch only with the write lock and
-// workspace permission.
+// never direct chat. A lead seat is direct chat unless this route can dispatch
+// on the filtered bridge. A fixed chat-only custom gateway cannot. A CLI lead
+// can dispatch only with the write lock and workspace permission.
 func singleSeatDirectChat(in streamRequest, b *peerBridgeSession, route, perm string) bool {
 	if len(in.Seats) != 1 {
 		return false
@@ -20,7 +19,18 @@ func singleSeatDirectChat(in streamRequest, b *peerBridgeSession, route, perm st
 	if strings.HasPrefix(route, "cli:") {
 		return !(b.callerOwnsWriteLock && perm == "workspace")
 	}
-	return false
+	return !nonCLILeadCanDispatch(b, route)
+}
+
+func nonCLILeadCanDispatch(b *peerBridgeSession, route string) bool {
+	if strings.HasPrefix(route, "api:") || strings.HasPrefix(route, "sub:") || strings.HasPrefix(route, "local:") {
+		return true
+	}
+	if b == nil || b.app == nil || b.app.studio == nil || !strings.HasPrefix(route, "custom:") {
+		return false
+	}
+	g, _, ok := b.app.studio.customGateway(route)
+	return ok && g.Protocol == gatewayOpenAI
 }
 
 // bridgeEffectivePermission applies the CLI downgrade augmentLeadSpec applies
@@ -91,9 +101,9 @@ func directChatResumeCue(locale, perm string) string {
 }
 
 // resumeCLIFullPrompt keeps workspace metadata off the user body for every
-// continued CLI turn. Direct chat adds a one-line answer cue. The first
-// resume that leaves direct chat for collaboration replays that role's
-// current-turn rules once. Later same-mode resumes do not replay System.
+// continued CLI turn. Direct chat adds a one-line answer cue. A collaboration
+// resume replays that role's rules until one non-direct turn of the current
+// generation completes. Later same-mode resumes do not replay System.
 func resumeCLIFullPrompt(spec seatExecSpec) string {
 	marker := "[Read-Only Turn]"
 	if spec.Permission == "workspace" {

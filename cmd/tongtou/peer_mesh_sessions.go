@@ -12,7 +12,7 @@ func pendingRoleSession(key, tid, role string) bool {
 	return strings.HasPrefix(key, prefix+"|") || strings.HasPrefix(key, prefix+"#peer|")
 }
 
-func (s *studioState) bindMeshSession(spec *seatExecSpec) {
+func (s *studioState) bindMeshSession(spec *seatExecSpec) sessionGeneration {
 	tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission
 	s.mu.RLock()
 	gen := s.sessionGenerationLocked(tid, role)
@@ -27,62 +27,54 @@ func (s *studioState) bindMeshSession(spec *seatExecSpec) {
 			spec.SessionID = s.getCLISessionForWorkDir(tid, wd, role, route, "read_only")
 		}
 	}
-	// First collaboration resume of a session whose last bound turn was
-	// direct chat carries the role rules once. The slot key stays unchanged,
-	// so a later direct turn still finds the same CLI session.
-	if spec.SessionID != "" && !spec.DirectChat && !spec.PeerChild && s.sessionWasDirect(tid, spec.SessionID) {
+	// A missing mark means the role rules were not delivered. Replay them on
+	// this collaboration resume. Completion of the current generation records
+	// the mark; binding and a late callback do not.
+	if spec.SessionID != "" && !spec.DirectChat && !spec.PeerChild && !s.rulesAlreadyDelivered(tid, spec.SessionID) {
 		spec.replayRules = true
 	}
 	if spec.OnSession == nil {
 		spec.OnSession = func(id string) { s.setCLISessionForWorkDir(tid, wd, role, route, perm, id, gen) }
 	}
-	store := spec.OnSession
-	direct, peer := spec.DirectChat, spec.PeerChild
-	spec.OnSession = func(id string) {
-		store(id)
-		if !peer {
-			s.noteSessionDialogue(tid, id, direct)
-		}
-	}
-	if spec.SessionID != "" && !peer {
-		s.noteSessionDialogue(tid, spec.SessionID, direct)
-	}
+	return gen
 }
 
 func sessionDialogueKey(threadID, sessionID string) string {
 	return threadID + "|" + sessionID
 }
 
-func (s *studioState) sessionWasDirect(threadID, sessionID string) bool {
+func (s *studioState) rulesAlreadyDelivered(threadID, sessionID string) bool {
 	if threadID == "" || sessionID == "" {
 		return false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.directSessions[sessionDialogueKey(threadID, sessionID)]
+	return s.collabRulesDelivered[sessionDialogueKey(threadID, sessionID)]
 }
 
-func (s *studioState) noteSessionDialogue(threadID, sessionID string, direct bool) {
+func (s *studioState) noteCollabRulesDelivered(threadID, role, sessionID string, gen sessionGeneration) {
 	if threadID == "" || sessionID == "" {
 		return
 	}
 	key := sessionDialogueKey(threadID, sessionID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !direct {
-		delete(s.directSessions, key)
+	if gen != s.sessionGenerationLocked(threadID, strings.TrimSuffix(role, "#peer")) {
 		return
 	}
-	if s.directSessions == nil {
-		s.directSessions = make(map[string]bool)
+	if s.collabRulesDelivered[key] {
+		return
 	}
-	if _, ok := s.directSessions[key]; !ok && len(s.directSessions) >= 256 {
-		for old := range s.directSessions {
-			delete(s.directSessions, old)
+	if s.collabRulesDelivered == nil {
+		s.collabRulesDelivered = make(map[string]bool)
+	}
+	if len(s.collabRulesDelivered) >= 256 {
+		for old := range s.collabRulesDelivered {
+			delete(s.collabRulesDelivered, old)
 			break
 		}
 	}
-	s.directSessions[key] = true
+	s.collabRulesDelivered[key] = true
 }
 
 func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {

@@ -33,7 +33,8 @@ const (
 	outcomeAlive        = "alive"
 	outcomeUnknown      = "unknown"
 
-	residualTerminateFailed = "terminate_failed"
+	residualTerminateFailed  = "terminate_failed"
+	residualIncompleteOutput = "incomplete_output"
 )
 
 var (
@@ -112,7 +113,8 @@ type treeRuntime interface {
 	Enumerate() (grand []ProcIdentity, consoles []ProcIdentity)
 	Release()
 	ExitError() error
-	JoinOutputs()
+	JoinOutputs(time.Duration)
+	OutputIncomplete() bool
 }
 
 // ManagedProcessTree is the shared Job / process-group / fallback handle.
@@ -290,7 +292,21 @@ func splitEnumerated(parent int, kids []childProc) (grand, consoles []ProcIdenti
 
 type childProc struct {
 	PID    int
+	PPID   int
 	Image  string
 	Born   int64
 	BornOK bool
+}
+
+// memberBelongsToLeader is true when the member started at or after the leader
+// and its parent is the leader, init after reparent, or another such member.
+func memberBelongsToLeader(m childProc, pgid int, leaderBorn int64, group map[int]childProc) bool {
+	if m.PID <= 1 || m.PID == pgid || !m.BornOK || m.Born == 0 || leaderBorn == 0 || m.Born < leaderBorn {
+		return false
+	}
+	if m.PPID == pgid || m.PPID == 1 {
+		return true
+	}
+	parent, ok := group[m.PPID]
+	return ok && parent.BornOK && parent.Born >= leaderBorn && parent.Born <= m.Born
 }

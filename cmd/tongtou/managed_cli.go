@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type exitStatusError struct {
@@ -40,10 +41,13 @@ func RunManagedCommand(name string, args []string, opt TreeOptions) (string, str
 	if err != nil {
 		return "", "", AppJobReport{}, ConsoleJobReport{}, err
 	}
-	_ = tree.rt.WaitFor(budget)
+	waitErr := tree.rt.WaitFor(budget)
 	app, con := tree.Shutdown()
-	tree.rt.JoinOutputs()
+	tree.rt.JoinOutputs(200 * time.Millisecond)
 	out, errOut := stdout.String(), stderr.String()
+	if waitErr != nil {
+		return out, errOut, app, con, errWaitTimeout
+	}
 	if exitErr := tree.ExitError(); exitErr != nil {
 		return out, errOut, app, con, exitErr
 	}

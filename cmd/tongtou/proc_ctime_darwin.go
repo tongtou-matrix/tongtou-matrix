@@ -55,7 +55,9 @@ func processesInGroup(pgid int) []childProc {
 		}
 		pid := int(k.Proc.P_pid)
 		born := darwinStart(k.Proc.P_starttime)
-		out = append(out, childProc{PID: pid, Born: born, BornOK: born != 0})
+		out = append(out, childProc{
+			PID: pid, PPID: int(k.Eproc.Ppid), Born: born, BornOK: born != 0,
+		})
 	}
 	return out
 }

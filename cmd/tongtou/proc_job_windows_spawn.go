@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -112,8 +113,10 @@ func createProcess(name string, args []string, opt TreeOptions, spec processSpec
 	}
 	stdio.closeChildEnds()
 	extra := make([]*os.File, 0, 2)
+	pipeR := make([]*os.File, 0, 2)
 	pipes := &sync.WaitGroup{}
 	startPump := func(w io.Writer, f *os.File) {
+		pipeR = append(pipeR, f)
 		pipes.Add(1)
 		go func() {
 			defer pipes.Done()
@@ -138,6 +141,7 @@ func createProcess(name string, args []string, opt TreeOptions, spec processSpec
 		thread:  pi.Thread,
 		stdinW:  stdio.inW,
 		extra:   extra,
+		pipeR:   pipeR,
 		pipes:   pipes,
 		done:    make(chan struct{}),
 	}
@@ -311,4 +315,60 @@ func createEnvBlock(env []string) ([]uint16, error) {
 func pump(w io.Writer, f *os.File) {
 	_, _ = io.Copy(w, f)
 	_ = f.Close()
+}
+
+func toolhelpParentIs(pid, parent int) bool {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(snap)
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := windows.Process32First(snap, &pe); err != nil {
+		return false
+	}
+	for {
+		if int(pe.ProcessID) == pid {
+			return int(pe.ParentProcessID) == parent
+		}
+		if err := windows.Process32Next(snap, &pe); err != nil {
+			return false
+		}
+	}
+}
+
+func (w *winTree) JoinOutputs(limit time.Duration) {
+	w.joinOnce.Do(func() { w.joinLimited(limit) })
+}
+
+func (w *winTree) joinLimited(limit time.Duration) {
+	if w.pipes == nil {
+		return
+	}
+	if limit <= 0 {
+		limit = 200 * time.Millisecond
+	}
+	done := make(chan struct{})
+	go func() {
+		w.pipes.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return
+	case <-timer.C:
+		w.mu.Lock()
+		w.outputCut = true
+		readers := append([]*os.File(nil), w.pipeR...)
+		w.mu.Unlock()
+		for _, f := range readers {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
+		<-done
+	}
 }

@@ -97,7 +97,18 @@ func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []P
 	}
 	waitKnownDead(deadline, leader, leaderForced, grands, grandForced, extraIDs, extraForced)
 
+	limit := time.Until(deadline)
+	if limit < 200*time.Millisecond {
+		limit = 200 * time.Millisecond
+	}
 	t.rt.Release()
+	t.rt.JoinOutputs(limit)
+	if t.rt.OutputIncomplete() {
+		failures = append(failures, AuditResidual{
+			Kind:   residualIncompleteOutput,
+			Detail: residualNotGuaranteed,
+		})
+	}
 
 	direct := []directOutcome{{Identity: leader, Outcome: identityOutcome(leader, leaderForced)}}
 	scope := append([]directOutcome(nil), direct...)

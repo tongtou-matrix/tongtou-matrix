@@ -19,20 +19,23 @@ const stillActive uint32 = 259
 var assignDenialConfirmed atomic.Uint32
 
 type winTree struct {
-	pid     int
-	born    int64
-	mode    string
-	limits  bool
-	process windows.Handle
-	thread  windows.Handle
-	job     windows.Handle
-	stdinW  *os.File
-	extra   []*os.File
-	pipes   *sync.WaitGroup
-	mu      sync.Mutex
-	once    sync.Once
-	waitErr error
-	done    chan struct{}
+	pid       int
+	born      int64
+	mode      string
+	limits    bool
+	process   windows.Handle
+	thread    windows.Handle
+	job       windows.Handle
+	stdinW    *os.File
+	extra     []*os.File
+	pipeR     []*os.File
+	pipes     *sync.WaitGroup
+	joinOnce  sync.Once
+	outputCut bool
+	mu        sync.Mutex
+	once      sync.Once
+	waitErr   error
+	done      chan struct{}
 }
 
 var _ treeRuntime = (*winTree)(nil)
@@ -335,13 +338,21 @@ func (w *winTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {
 	if err != nil {
 		return nil, nil
 	}
-	return splitEnumerated(w.pid, kids)
+	leaderBorn := w.Direct().CreateTimeUnixNano
+	kept := make([]childProc, 0, len(kids))
+	for _, k := range kids {
+		if leaderBorn == 0 || !k.BornOK || k.Born < leaderBorn {
+			continue
+		}
+		kept = append(kept, k)
+	}
+	return splitEnumerated(w.pid, kept)
 }
 
-func (w *winTree) JoinOutputs() {
-	if w.pipes != nil {
-		w.pipes.Wait()
-	}
+func (w *winTree) OutputIncomplete() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.outputCut
 }
 
 func (w *winTree) Release() {
@@ -364,7 +375,6 @@ func (w *winTree) Release() {
 		}
 	}
 	w.extra = nil
-	w.JoinOutputs()
 }
 
 func terminatePID(pid int, expect int64) error {
@@ -448,20 +458,23 @@ func enumerateChildren(parent int) ([]childProc, error) {
 
 func childFromSnapshot(pe windows.ProcessEntry32, parent int) (childProc, bool) {
 	pid := int(pe.ProcessID)
-	ppid := int(pe.ParentProcessID)
-	if pid <= 4 || ppid != parent {
+	if pid <= 4 || int(pe.ParentProcessID) != parent {
 		return childProc{}, false
 	}
-	child := childProc{PID: pid, Image: windows.UTF16ToString(pe.ExeFile[:])}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pe.ProcessID)
 	if err != nil {
-		return child, true
+		return childProc{}, false
 	}
 	born, ok := creationOf(h)
 	_ = windows.CloseHandle(h)
-	if ok {
-		child.Born = born
-		child.BornOK = true
+	if !ok || !toolhelpParentIs(pid, parent) {
+		return childProc{}, false
 	}
-	return child, true
+	return childProc{
+		PID:    pid,
+		PPID:   parent,
+		Image:  windows.UTF16ToString(pe.ExeFile[:]),
+		Born:   born,
+		BornOK: true,
+	}, true
 }

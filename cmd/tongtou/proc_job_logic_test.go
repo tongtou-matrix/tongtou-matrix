@@ -130,6 +130,25 @@ func TestLinuxStatField22(t *testing.T) {
 	}
 }
 
+func TestMemberBirthMustFollowLeader(t *testing.T) {
+	older := childProc{PID: 20, PPID: 10, Born: 5, BornOK: true}
+	if memberBelongsToLeader(older, 10, 9, nil) {
+		t.Fatal("birth before leader")
+	}
+	child := childProc{PID: 20, PPID: 10, Born: 12, BornOK: true}
+	if !memberBelongsToLeader(child, 10, 9, nil) {
+		t.Fatal("direct child")
+	}
+	child.PPID = 99
+	if memberBelongsToLeader(child, 10, 9, nil) {
+		t.Fatal("unrelated parent")
+	}
+	child.PPID = 1
+	if !memberBelongsToLeader(child, 10, 9, nil) {
+		t.Fatal("reparented descendant")
+	}
+}
+
 func TestSplitEnumeratedKeepsSnapshotBirth(t *testing.T) {
 	grand, _ := splitEnumerated(10, []childProc{{PID: 20, Image: "child", Born: 42, BornOK: true}})
 	if len(grand) != 1 || grand[0].CreateTimeUnixNano != 42 {

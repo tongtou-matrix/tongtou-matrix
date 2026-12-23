@@ -55,11 +55,11 @@ func processesInGroup(pgid int) []childProc {
 		if err != nil || pid <= 1 {
 			continue
 		}
-		_, group, ticks, _, ticksOK := linuxStatIdentity(pid)
+		ppid, group, ticks, _, ticksOK := linuxStatIdentity(pid)
 		if group != pgid || !ticksOK {
 			continue
 		}
-		out = append(out, childProc{PID: pid, Born: ticks, BornOK: true})
+		out = append(out, childProc{PID: pid, PPID: ppid, Born: ticks, BornOK: true})
 	}
 	return out
 }

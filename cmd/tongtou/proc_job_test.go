@@ -260,6 +260,17 @@ func TestProcJobDeniedEscapeAuditsResidual(t *testing.T) {
 	_ = gpid
 }
 
+func TestManagedTimeoutSurvivesCleanEOF(t *testing.T) {
+	env := setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "eof")
+	_, _, _, _, err := RunManagedCommand(os.Args[0], []string{"-test.run=^TestProcJobHelper$", "-test.v=false"}, TreeOptions{
+		Env:         env,
+		ExecTimeout: 150 * time.Millisecond,
+	})
+	if err != errWaitTimeout {
+		t.Fatalf("timeout swallowed: %v", err)
+	}
+}
+
 func TestManagedSlowCommandIsNotKilledAtThreeSeconds(t *testing.T) {
 	env := setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "pace")
 	start := time.Now()

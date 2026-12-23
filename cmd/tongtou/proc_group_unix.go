@@ -155,7 +155,9 @@ func (u *unixTree) ForceGroup() error {
 	return u.signal(syscall.SIGKILL, true)
 }
 
-func (u *unixTree) JoinOutputs() {}
+func (u *unixTree) JoinOutputs(time.Duration) {}
+
+func (u *unixTree) OutputIncomplete() bool { return false }
 
 func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 	id := u.Direct()
@@ -170,7 +172,7 @@ func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 		}
 	} else if ok && live != id.CreateTimeUnixNano {
 		return errPIDReused
-	} else if group && !pgidHasVerifiedMember(id.PID) {
+	} else if group && !pgidHasVerifiedMember(id.PID, id.CreateTimeUnixNano) {
 		return nil
 	}
 	pid := id.PID
@@ -184,18 +186,21 @@ func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 	return err
 }
 
-// pgidHasVerifiedMember is true only when this snapshot shows a living process
-// whose process-group id and start time were read together. A vanished leader
-// does not authorize a blind signal to a recycled group id.
-func pgidHasVerifiedMember(pgid int) bool {
-	if pgid <= 1 {
+// pgidHasVerifiedMember requires a living member that started at or after the
+// leader and whose parent is in that generation. Any nonzero birth is not enough.
+func pgidHasVerifiedMember(pgid int, leaderBorn int64) bool {
+	if pgid <= 1 || leaderBorn == 0 {
 		return false
 	}
-	for _, m := range processesInGroup(pgid) {
-		if m.PID <= 1 || m.PID == pgid || !m.BornOK || m.Born == 0 {
-			continue
+	members := processesInGroup(pgid)
+	group := make(map[int]childProc, len(members))
+	for _, m := range members {
+		if m.BornOK && m.Born >= leaderBorn {
+			group[m.PID] = m
 		}
-		if processAlive(m.PID) {
+	}
+	for _, m := range members {
+		if memberBelongsToLeader(m, pgid, leaderBorn, group) && processAlive(m.PID) {
 			return true
 		}
 	}

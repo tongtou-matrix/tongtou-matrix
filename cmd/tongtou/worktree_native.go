@@ -46,6 +46,7 @@ type NativeGate struct {
 	Version         string
 	Longpaths       bool
 	EvidenceGap     string
+	Residuals       []string
 }
 
 // ParseGitVersion accepts only "git version X.Y.Z" plus a known vendor suffix.
@@ -105,17 +106,24 @@ func CheckNativeWorktreeGate(gitBin string) (NativeGate, error) {
 	if gitBin == "" || strings.ContainsRune(gitBin, 0) {
 		return disabledNativeGate(""), errors.New(NativeGitDisabledDiagnostic)
 	}
-	stdout, stderr, app, _, err := RunManagedCommand(gitBin, []string{"version"}, TreeOptions{Env: nativeGitEnv()})
+	stdout, stderr, app, con, err := RunManagedCommand(gitBin, []string{"version"}, TreeOptions{Env: nativeGitEnv()})
 	raw := strings.TrimSpace(stdout)
 	if raw == "" {
 		raw = strings.TrimSpace(stderr)
 	}
-	if err != nil && raw == "" {
-		return disabledNativeGate(raw), err
-	}
+	residuals := reportResiduals(app, con)
 	ver, ok := ParseGitVersion(raw)
-	if !ok || !gitVersionAtLeast(ver, 2, 54, 0) {
-		return disabledNativeGate(raw), nil
+	eligible := ok && gitVersionAtLeast(ver, 2, 54, 0)
+	if err != nil || !eligible {
+		gate := disabledNativeGate(raw)
+		gate.VersionEligible = eligible
+		gate.Enabled = false
+		gate.FeatureEnabled = false
+		gate.Residuals = residuals
+		if eligible {
+			gate.Diagnostic = NativeGitUnverifiedDiagnostic
+		}
+		return gate, err
 	}
 	enabled := nativeFeatureEnabled(runtime.GOOS, true)
 	gate := NativeGate{
@@ -124,6 +132,7 @@ func CheckNativeWorktreeGate(gitBin string) (NativeGate, error) {
 		FeatureEnabled:  enabled,
 		Version:         raw,
 		Longpaths:       runtime.GOOS == "windows",
+		Residuals:       residuals,
 	}
 	if !enabled {
 		gate.Diagnostic = NativeGitUnverifiedDiagnostic
@@ -131,7 +140,7 @@ func CheckNativeWorktreeGate(gitBin string) (NativeGate, error) {
 	} else if app.Diagnostic != "" {
 		gate.Diagnostic = app.Diagnostic
 	}
-	return gate, err
+	return gate, nil
 }
 
 func disabledNativeGate(raw string) NativeGate {
@@ -192,16 +201,16 @@ func runNativeGit(gitBin, dir string, args ...string) error {
 		return err
 	}
 	argv := append(managedWorktreeGitPrefix(runtime.GOOS), args...)
-	stdout, stderr, app, _, err := RunManagedCommand(gitBin, argv, TreeOptions{Dir: dir, Env: nativeGitEnv()})
+	stdout, stderr, app, con, err := RunManagedCommand(gitBin, argv, TreeOptions{Dir: dir, Env: nativeGitEnv()})
 	if err == nil {
 		return nil
 	}
 	msg := strings.TrimSpace(stdout + "\n" + stderr)
-	if app.Diagnostic != "" {
+	if extra := managedFailureText(app, con); extra != "" {
 		if msg == "" {
-			msg = app.Diagnostic
+			msg = extra
 		} else {
-			msg = msg + "\n" + app.Diagnostic
+			msg = msg + "\n" + extra
 		}
 	}
 	if msg == "" {
@@ -267,16 +276,17 @@ func runWorktreeCmd(args []string) error {
 	gate, err := CheckNativeWorktreeGate(bin)
 	if *asJSON {
 		payload := struct {
-			Enabled         bool   `json:"enabled"`
-			Diagnostic      string `json:"diagnostic"`
-			Version         string `json:"version"`
-			Longpaths       bool   `json:"longpaths"`
-			VersionEligible bool   `json:"versionEligible"`
-			FeatureEnabled  bool   `json:"featureEnabled"`
-			EvidenceGap     string `json:"evidenceGap"`
+			Enabled         bool     `json:"enabled"`
+			Diagnostic      string   `json:"diagnostic"`
+			Version         string   `json:"version"`
+			Longpaths       bool     `json:"longpaths"`
+			VersionEligible bool     `json:"versionEligible"`
+			FeatureEnabled  bool     `json:"featureEnabled"`
+			EvidenceGap     string   `json:"evidenceGap"`
+			Residuals       []string `json:"residuals"`
 		}{
 			gate.Enabled, gate.Diagnostic, gate.Version, gate.Longpaths,
-			gate.VersionEligible, gate.FeatureEnabled, gate.EvidenceGap,
+			gate.VersionEligible, gate.FeatureEnabled, gate.EvidenceGap, gate.Residuals,
 		}
 		if jerr := json.NewEncoder(os.Stdout).Encode(payload); jerr != nil {
 			return jerr

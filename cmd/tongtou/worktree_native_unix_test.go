@@ -17,18 +17,27 @@ func plantManagedGitdir(t *testing.T, repo, target, name string) {
 	if err := os.MkdirAll(admin, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	gitFile := filepath.Join(target, ".git")
 	body := "gitdir: " + admin + "\n"
-	if err := os.WriteFile(filepath.Join(target, ".git"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(gitFile, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(gitFile+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func writeFakeGit(t *testing.T, versionLine string) (string, string) {
 	t.Helper()
+	return writeFakeGitExit(t, versionLine, 0)
+}
+
+func writeFakeGitExit(t *testing.T, versionLine string, code int) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "args.log")
 	bin := filepath.Join(dir, "git")
-	script := "#!/bin/sh\nlog=" + strconv.Quote(logPath) + "\nfor a in \"$@\"; do\n  if [ \"$a\" = version ]; then\n    echo " + strconv.Quote(versionLine) + "\n    exit 0\n  fi\ndone\nprintf '%s\\n' \"$@\" >> \"$log\"\nexit 0\n"
+	script := "#!/bin/sh\nlog=" + strconv.Quote(logPath) + "\nfor a in \"$@\"; do\n  if [ \"$a\" = version ]; then\n    echo " + strconv.Quote(versionLine) + "\n    exit " + strconv.Itoa(code) + "\n  fi\ndone\nprintf '%s\\n' \"$@\" >> \"$log\"\nexit 0\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +236,44 @@ func TestWorktreeCheckCLI(t *testing.T) {
 	code, _, stderr = captureRun(t, "worktree", "check", "--git-bin", missing)
 	if code != 1 || stderr != wantErr {
 		t.Fatalf("missing %d %q", code, stderr)
+	}
+}
+
+func TestWorktreeNonZeroVersionDisablesGate(t *testing.T) {
+	bin, _ := writeFakeGitExit(t, "git version 2.54.0", 1)
+	gate, err := CheckNativeWorktreeGate(bin)
+	if err == nil {
+		t.Fatal("nonzero git version was accepted")
+	}
+	if gate.Enabled || gate.FeatureEnabled {
+		t.Fatalf("%+v", gate)
+	}
+	if !strings.Contains(gate.Version, "2.54.0") {
+		t.Fatalf("version output dropped: %+v", gate)
+	}
+}
+
+func TestWorktreeMissingBacklinkIsRejected(t *testing.T) {
+	bin, _ := writeFakeGit(t, "git version 2.54.0")
+	repo := t.TempDir()
+	wt := t.TempDir()
+	admin := filepath.Join(repo, ".git", "worktrees", "wt")
+	if err := os.MkdirAll(admin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+admin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(wt, "keep.txt")
+	if err := os.WriteFile(kept, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := NativeWorktreeCleanup(bin, repo, wt); err == nil {
+		t.Fatal("missing backlink accepted")
+	}
+	got, err := os.ReadFile(kept)
+	if err != nil || string(got) != "keep" {
+		t.Fatalf("file %q %v", got, err)
 	}
 }
 

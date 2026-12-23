@@ -155,18 +155,23 @@ func (u *unixTree) ForceGroup() error {
 	return u.signal(syscall.SIGKILL, true)
 }
 
+func (u *unixTree) JoinOutputs() {}
+
 func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 	id := u.Direct()
 	if id.PID <= 1 || id.CreateTimeUnixNano == 0 {
 		return errPIDReused
 	}
 	live, ok := lookupProcessCreateTime(id.PID)
-	if processAlive(id.PID) {
+	alive := processAlive(id.PID)
+	if alive {
 		if !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
 			return errPIDReused
 		}
 	} else if ok && live != id.CreateTimeUnixNano {
 		return errPIDReused
+	} else if group && !pgidHasVerifiedMember(id.PID) {
+		return nil
 	}
 	pid := id.PID
 	if group {
@@ -177,6 +182,24 @@ func (u *unixTree) signal(sig syscall.Signal, group bool) error {
 		return nil
 	}
 	return err
+}
+
+// pgidHasVerifiedMember is true only when this snapshot shows a living process
+// whose process-group id and start time were read together. A vanished leader
+// does not authorize a blind signal to a recycled group id.
+func pgidHasVerifiedMember(pgid int) bool {
+	if pgid <= 1 {
+		return false
+	}
+	for _, m := range processesInGroup(pgid) {
+		if m.PID <= 1 || m.PID == pgid || !m.BornOK || m.Born == 0 {
+			continue
+		}
+		if processAlive(m.PID) {
+			return true
+		}
+	}
+	return false
 }
 
 func (u *unixTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {

@@ -35,13 +35,34 @@ func linuxPPIDFromStat(stat []byte) (int, bool) {
 
 // linuxStartTicks reads field 22 (starttime, ticks since boot). Zero is not an identity.
 func linuxStartTicks(stat []byte) (int64, bool) {
-	fields := linuxStatTail(stat)
-	if len(fields) < 20 {
-		return 0, false
-	}
-	ticks, err := strconv.ParseInt(fields[19], 10, 64)
-	if err != nil || ticks <= 0 {
+	_, _, ticks, _, ok := linuxIDsFromStat(stat)
+	if !ok {
 		return 0, false
 	}
 	return ticks, true
+}
+
+// linuxIDsFromStat reads ppid (field 4), pgrp (field 5) and starttime (field 22) from one stat image.
+func linuxIDsFromStat(stat []byte) (ppid, pgrp int, ticks int64, ppidOK, ticksOK bool) {
+	fields := linuxStatTail(stat)
+	if len(fields) < 3 {
+		return 0, 0, 0, false, false
+	}
+	var err error
+	ppid, err = strconv.Atoi(fields[1])
+	if err != nil || ppid <= 0 {
+		return 0, 0, 0, false, false
+	}
+	pgrp, err = strconv.Atoi(fields[2])
+	if err != nil || pgrp <= 0 {
+		return ppid, 0, 0, true, false
+	}
+	if len(fields) < 20 {
+		return ppid, pgrp, 0, true, false
+	}
+	ticks, err = strconv.ParseInt(fields[19], 10, 64)
+	if err != nil || ticks <= 0 {
+		return ppid, pgrp, 0, true, false
+	}
+	return ppid, pgrp, ticks, true, true
 }

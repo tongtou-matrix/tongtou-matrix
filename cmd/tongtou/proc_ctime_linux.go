@@ -30,21 +30,46 @@ func enumerateChildren(parent int) ([]childProc, error) {
 		if err != nil || pid <= 1 {
 			continue
 		}
-		ppid, ok := linuxPPID(pid)
-		if !ok || ppid != parent {
+		ppid, _, ticks, ppidOK, ticksOK := linuxStatIdentity(pid)
+		if !ppidOK || ppid != parent {
 			continue
 		}
-		out = append(out, childProc{PID: pid, Image: linuxComm(pid)})
+		out = append(out, childProc{
+			PID:    pid,
+			Image:  linuxComm(pid),
+			Born:   ticks,
+			BornOK: ticksOK,
+		})
 	}
 	return out, nil
 }
 
-func linuxPPID(pid int) (int, bool) {
+func processesInGroup(pgid int) []childProc {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var out []childProc
+	for _, ent := range entries {
+		pid, err := strconv.Atoi(ent.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		_, group, ticks, _, ticksOK := linuxStatIdentity(pid)
+		if group != pgid || !ticksOK {
+			continue
+		}
+		out = append(out, childProc{PID: pid, Born: ticks, BornOK: true})
+	}
+	return out
+}
+
+func linuxStatIdentity(pid int) (ppid, pgrp int, ticks int64, ppidOK, ticksOK bool) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, false
+		return 0, 0, 0, false, false
 	}
-	return linuxPPIDFromStat(b)
+	return linuxIDsFromStat(b)
 }
 
 func linuxComm(pid int) string {

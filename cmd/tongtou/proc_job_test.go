@@ -43,6 +43,9 @@ func TestProcJobHelper(t *testing.T) {
 		spawnGrand(false)
 		helperReady()
 		os.Exit(0)
+	case "pace":
+		helperReady()
+		time.Sleep(4 * time.Second)
 	default:
 		os.Exit(2)
 	}
@@ -255,6 +258,45 @@ func TestProcJobDeniedEscapeAuditsResidual(t *testing.T) {
 		t.Fatalf("direct %+v alive %v", app.Direct, processAlive(tree.Direct().PID))
 	}
 	_ = gpid
+}
+
+func TestManagedSlowCommandIsNotKilledAtThreeSeconds(t *testing.T) {
+	env := setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "pace")
+	start := time.Now()
+	_, _, app, con, err := RunManagedCommand(os.Args[0], []string{"-test.run=^TestProcJobHelper$", "-test.v=false"}, TreeOptions{Env: env})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("slow command: %v diag %s residuals %s elapsed %s", err, app.Diagnostic, managedFailureText(app, con), elapsed)
+	}
+	if elapsed < 4*time.Second || elapsed > 8*time.Second {
+		t.Fatalf("elapsed %s", elapsed)
+	}
+	if len(app.Direct) == 0 || app.Direct[0].Outcome != outcomeExited {
+		t.Fatalf("outcome %+v", app.Direct)
+	}
+}
+
+func TestManagedTimeoutKeepsThreeSecondShutdown(t *testing.T) {
+	env := setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "ignore")
+	opt := TreeOptions{Env: env, ExecTimeout: 300 * time.Millisecond, Grace: directChildShutdown}
+	start := time.Now()
+	_, _, app, con, err := RunManagedCommand(os.Args[0], []string{"-test.run=^TestProcJobHelper$", "-test.v=false"}, opt)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("timed out command succeeded")
+	}
+	if elapsed < opt.ExecTimeout+time.Second {
+		t.Fatalf("shutdown budget collapsed: %s failure %s", elapsed, managedFailureText(app, con))
+	}
+	if elapsed > opt.ExecTimeout+directChildShutdown+500*time.Millisecond {
+		t.Fatalf("shutdown exceeded grace: %s", elapsed)
+	}
+	if len(app.Direct) == 0 || app.Direct[0].Outcome != outcomeKilled {
+		t.Fatalf("outcome %+v", app.Direct)
+	}
+	if managedFailureText(app, con) == "" && len(reportResiduals(app, con)) == 0 && app.Diagnostic == "" && con.Diagnostic == "" {
+		t.Fatal("teardown report was dropped")
+	}
 }
 
 func TestProcJobLeaderExitReapsSameGroupGrandchild(t *testing.T) {

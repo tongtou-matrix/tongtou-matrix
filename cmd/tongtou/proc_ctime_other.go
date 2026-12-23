@@ -9,3 +9,7 @@ func lookupProcessCreateTime(pid int) (int64, bool) {
 func enumerateChildren(parent int) ([]childProc, error) {
 	return nil, nil
 }
+
+func processesInGroup(pgid int) []childProc {
+	return nil
+}

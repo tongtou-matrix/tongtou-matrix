@@ -28,6 +28,7 @@ type winTree struct {
 	job     windows.Handle
 	stdinW  *os.File
 	extra   []*os.File
+	pipes   *sync.WaitGroup
 	mu      sync.Mutex
 	once    sync.Once
 	waitErr error
@@ -179,10 +180,6 @@ func jobLimitsConfirmed(job windows.Handle) bool {
 	want := uint32(windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
 	flags := got.BasicLimitInformation.LimitFlags
 	return flags&want == want && got.BasicLimitInformation.ActiveProcessLimit == 64
-}
-
-func disarmJob(job windows.Handle) error {
-	return setJobLimit(job, 0, 0)
 }
 
 func isAccessDenied(err error) bool {
@@ -341,17 +338,15 @@ func (w *winTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {
 	return splitEnumerated(w.pid, kids)
 }
 
+func (w *winTree) JoinOutputs() {
+	if w.pipes != nil {
+		w.pipes.Wait()
+	}
+}
+
 func (w *winTree) Release() {
 	if w.job != 0 {
-		closeJob := true
-		if !w.identityMatches(w.Direct()) {
-			if err := disarmJob(w.job); err != nil {
-				closeJob = false
-			}
-		}
-		if closeJob {
-			_ = windows.CloseHandle(w.job)
-		}
+		_ = windows.CloseHandle(w.job)
 		w.job = 0
 	}
 	if w.thread != 0 {
@@ -369,6 +364,7 @@ func (w *winTree) Release() {
 		}
 	}
 	w.extra = nil
+	w.JoinOutputs()
 }
 
 func terminatePID(pid int, expect int64) error {
@@ -440,15 +436,32 @@ func enumerateChildren(parent int) ([]childProc, error) {
 	}
 	var out []childProc
 	for {
-		if int(pe.ParentProcessID) == parent && int(pe.ProcessID) > 4 {
-			out = append(out, childProc{
-				PID:   int(pe.ProcessID),
-				Image: windows.UTF16ToString(pe.ExeFile[:]),
-			})
+		if child, ok := childFromSnapshot(pe, parent); ok {
+			out = append(out, child)
 		}
 		if err := windows.Process32Next(snap, &pe); err != nil {
 			break
 		}
 	}
 	return out, nil
+}
+
+func childFromSnapshot(pe windows.ProcessEntry32, parent int) (childProc, bool) {
+	pid := int(pe.ProcessID)
+	ppid := int(pe.ParentProcessID)
+	if pid <= 4 || ppid != parent {
+		return childProc{}, false
+	}
+	child := childProc{PID: pid, Image: windows.UTF16ToString(pe.ExeFile[:])}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pe.ProcessID)
+	if err != nil {
+		return child, true
+	}
+	born, ok := creationOf(h)
+	_ = windows.CloseHandle(h)
+	if ok {
+		child.Born = born
+		child.BornOK = true
+	}
+	return child, true
 }

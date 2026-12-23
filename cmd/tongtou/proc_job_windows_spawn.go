@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -111,14 +112,22 @@ func createProcess(name string, args []string, opt TreeOptions, spec processSpec
 	}
 	stdio.closeChildEnds()
 	extra := make([]*os.File, 0, 2)
+	pipes := &sync.WaitGroup{}
+	startPump := func(w io.Writer, f *os.File) {
+		pipes.Add(1)
+		go func() {
+			defer pipes.Done()
+			pump(w, f)
+		}()
+	}
 	if opt.Stdout != nil && stdio.outR != nil {
-		go pump(opt.Stdout, stdio.outR)
+		startPump(opt.Stdout, stdio.outR)
 	} else if stdio.outR != nil {
 		extra = append(extra, stdio.outR)
 	}
 	stdio.outR = nil
 	if opt.Stderr != nil && stdio.errR != nil {
-		go pump(opt.Stderr, stdio.errR)
+		startPump(opt.Stderr, stdio.errR)
 	} else if stdio.errR != nil {
 		extra = append(extra, stdio.errR)
 	}
@@ -129,6 +138,7 @@ func createProcess(name string, args []string, opt TreeOptions, spec processSpec
 		thread:  pi.Thread,
 		stdinW:  stdio.inW,
 		extra:   extra,
+		pipes:   pipes,
 		done:    make(chan struct{}),
 	}
 	stdio.inW = nil

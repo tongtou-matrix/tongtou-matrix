@@ -121,8 +121,23 @@ func TestLinuxStatField22(t *testing.T) {
 	if !ok || ticks != 99 {
 		t.Fatalf("ticks %d %v", ticks, ok)
 	}
+	_, pgrp, start, ppidOK, ticksOK := linuxIDsFromStat(stat)
+	if !ppidOK || !ticksOK || pgrp != 1 || start != 99 {
+		t.Fatalf("identity ppidOK %v pgrp %d start %d ticksOK %v", ppidOK, pgrp, start, ticksOK)
+	}
 	if _, ok := linuxStartTicks([]byte("1 (short) S 1")); ok {
 		t.Fatal("short stat")
+	}
+}
+
+func TestSplitEnumeratedKeepsSnapshotBirth(t *testing.T) {
+	grand, _ := splitEnumerated(10, []childProc{{PID: 20, Image: "child", Born: 42, BornOK: true}})
+	if len(grand) != 1 || grand[0].CreateTimeUnixNano != 42 {
+		t.Fatalf("%+v", grand)
+	}
+	grand, _ = splitEnumerated(10, []childProc{{PID: 21, Image: "child"}})
+	if len(grand) != 1 || grand[0].CreateTimeUnixNano != 0 {
+		t.Fatalf("fresh stamp %+v", grand)
 	}
 }
 

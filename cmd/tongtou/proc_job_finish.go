@@ -95,7 +95,7 @@ func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []P
 		}
 		extraForced = append(extraForced, forced)
 	}
-	waitKnownDead(deadline, leader, leaderForced, grands, grandForced)
+	waitKnownDead(deadline, leader, leaderForced, grands, grandForced, extraIDs, extraForced)
 
 	t.rt.Release()
 
@@ -183,9 +183,9 @@ func terminateStored(id ProcIdentity, failures []AuditResidual) (bool, []AuditRe
 	return false, failures
 }
 
-func waitKnownDead(deadline time.Time, leader ProcIdentity, leaderForced bool, grands []ProcIdentity, grandForced []bool) {
+func waitKnownDead(deadline time.Time, leader ProcIdentity, leaderForced bool, grands []ProcIdentity, grandForced []bool, extras []ProcIdentity, extraForced []bool) {
 	for time.Now().Before(deadline) {
-		if !stillTracked(leader, leaderForced) && !grandsPending(grands, grandForced) {
+		if !stillTracked(leader, leaderForced) && !idsPending(grands, grandForced) && !idsPending(extras, extraForced) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -200,9 +200,9 @@ func stillTracked(id ProcIdentity, forced bool) bool {
 	return ok && live == id.CreateTimeUnixNano
 }
 
-func grandsPending(grands []ProcIdentity, forced []bool) bool {
-	for i, g := range grands {
-		if stillTracked(g, forced[i]) {
+func idsPending(ids []ProcIdentity, forced []bool) bool {
+	for i, id := range ids {
+		if i < len(forced) && stillTracked(id, forced[i]) {
 			return true
 		}
 	}

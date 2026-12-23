@@ -201,6 +201,37 @@ func TestAJob01DenyJobPreservesMismatchedPID(t *testing.T) {
 	}
 }
 
+func TestAJob01DenyJobReapsMatchedDescendant(t *testing.T) {
+	tree, pidfile := launchWin(t, "group", TreeOptions{DenyJob: true, Grace: directChildShutdown})
+	gpid, gborn := winPIDFile(pidfile)
+	if gpid <= 4 || gborn == 0 {
+		t.Fatalf("grandchild %d %d", gpid, gborn)
+	}
+	tree.NoteIdentity(ProcIdentity{PID: gpid, CreateTimeUnixNano: gborn})
+	start := time.Now()
+	app, _ := tree.Shutdown()
+	elapsed := time.Since(start)
+	if elapsed < time.Second || elapsed > directChildShutdown+500*time.Millisecond {
+		t.Fatalf("elapsed %s", elapsed)
+	}
+	if app.Mode != modeFallback || app.Diagnostic != JobDeniedDiagnostic {
+		t.Fatalf("mode %s diag %s", app.Mode, app.Diagnostic)
+	}
+	found := false
+	for _, row := range app.Direct {
+		if row.Identity.PID != gpid {
+			continue
+		}
+		found = true
+		if row.Outcome != outcomeKilled && row.Outcome != outcomeExited {
+			t.Fatalf("descendant outcome %s", row.Outcome)
+		}
+	}
+	if !found || processAlive(gpid) || processAlive(tree.Direct().PID) {
+		t.Fatalf("matched descendant still tracked %+v alive %v", app.Direct, processAlive(gpid))
+	}
+}
+
 func TestAJob01AssignDenialConfirmsTermination(t *testing.T) {
 	SetAssignDenialHook(func() bool { return true })
 	t.Cleanup(func() { SetAssignDenialHook(nil) })

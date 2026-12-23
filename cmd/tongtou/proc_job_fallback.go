@@ -19,6 +19,7 @@ const (
 	JobDeniedDiagnostic = "受系统策略限制，已切换为兼容回收方式"
 
 	directChildShutdown = 3 * time.Second
+	managedExecTimeout  = 30 * time.Second
 
 	residualUnenumerated    = "unenumerated_grandchild"
 	residualExternalConsole = "external_console"
@@ -89,12 +90,13 @@ type ConsoleJobReport struct {
 
 // TreeOptions configures one managed launch.
 type TreeOptions struct {
-	DenyJob bool
-	Grace   time.Duration
-	Dir     string
-	Env     []string
-	Stdout  io.Writer
-	Stderr  io.Writer
+	DenyJob     bool
+	Grace       time.Duration
+	ExecTimeout time.Duration
+	Dir         string
+	Env         []string
+	Stdout      io.Writer
+	Stderr      io.Writer
 }
 
 type treeRuntime interface {
@@ -110,6 +112,7 @@ type treeRuntime interface {
 	Enumerate() (grand []ProcIdentity, consoles []ProcIdentity)
 	Release()
 	ExitError() error
+	JoinOutputs()
 }
 
 // ManagedProcessTree is the shared Job / process-group / fallback handle.
@@ -272,10 +275,9 @@ func splitEnumerated(parent int, kids []childProc) (grand, consoles []ProcIdenti
 		if k.PID <= 1 || k.PID == parent {
 			continue
 		}
-		born, ok := lookupProcessCreateTime(k.PID)
 		id := ProcIdentity{PID: k.PID, Image: k.Image}
-		if ok {
-			id.CreateTimeUnixNano = born
+		if k.BornOK && k.Born != 0 {
+			id.CreateTimeUnixNano = k.Born
 		}
 		if isExternalConsole(k.Image) {
 			consoles = append(consoles, id)
@@ -287,6 +289,8 @@ func splitEnumerated(parent int, kids []childProc) (grand, consoles []ProcIdenti
 }
 
 type childProc struct {
-	PID   int
-	Image string
+	PID    int
+	Image  string
+	Born   int64
+	BornOK bool
 }

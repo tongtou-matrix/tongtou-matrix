@@ -22,6 +22,11 @@ func cleanupManagedWorktree(repo, target string) error {
 	if err != nil {
 		return err
 	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, opened) {
+		_ = root.Close()
+		return errors.New("operation disabled")
+	}
 	if _, err := unlinkInside(root, "."); err != nil {
 		_ = root.Close()
 		return err
@@ -81,6 +86,33 @@ func proveManagedWorktree(repo, target string) error {
 	}
 	info, err := os.Lstat(gitdir)
 	if err != nil || !isRealDirectory(info) {
+		return errors.New("operation disabled")
+	}
+	return proveWorktreeBacklink(gitdir, gitPath)
+}
+
+func proveWorktreeBacklink(admin, gitFile string) error {
+	backPath := filepath.Join(admin, "gitdir")
+	st, err := os.Lstat(backPath)
+	if err != nil || st.Mode()&os.ModeType != 0 || isLinkNode(st) || st.Size() > 4096 {
+		return errors.New("operation disabled")
+	}
+	b, err := os.ReadFile(backPath)
+	if err != nil {
+		return errors.New("operation disabled")
+	}
+	raw := strings.TrimSpace(string(b))
+	const prefix = "gitdir:"
+	if strings.HasPrefix(raw, prefix) {
+		raw = strings.TrimSpace(raw[len(prefix):])
+	}
+	if raw == "" || strings.ContainsAny(raw, "\x00\r\n") {
+		return errors.New("operation disabled")
+	}
+	if !filepath.IsAbs(raw) {
+		raw = filepath.Join(admin, raw)
+	}
+	if filepath.Clean(raw) != filepath.Clean(gitFile) {
 		return errors.New("operation disabled")
 	}
 	return nil
@@ -153,11 +185,22 @@ func deleteRemaining(root *os.Root) error {
 // SafeUnlinkWorktreeReparsePoints deletes symlink and reparse nodes inside rootDir.
 // It stats with Lstat and does not descend into a link.
 func SafeUnlinkWorktreeReparsePoints(rootDir string) ([]string, error) {
+	info, err := os.Lstat(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	if !isRealDirectory(info) {
+		return nil, errors.New("operation disabled")
+	}
 	root, err := os.OpenRoot(rootDir)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("operation disabled")
+	}
 	return unlinkInside(root, ".")
 }
 

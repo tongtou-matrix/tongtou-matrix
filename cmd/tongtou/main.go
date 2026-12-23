@@ -173,6 +173,10 @@ func run(args []string) int {
 		err = runPeerCLI(args[1:])
 	case "update":
 		err = runUpdate(args[1:])
+	case "state":
+		return runStateCmd(args[1:])
+	case "vault":
+		return runVaultCmd(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

@@ -27,6 +27,8 @@ func allowedGitCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
+	case "version":
+		return len(args) == 1
 	case "rev-parse", "status", "ls-files", "ls-tree", "check-attr", "merge-base":
 		return true
 	case "cat-file":

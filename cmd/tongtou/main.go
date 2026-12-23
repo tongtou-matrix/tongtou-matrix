@@ -67,6 +67,10 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
   vault recover             Archive prior Vault ciphertext and rebuild or import verified backup (--confirm)
   worktree check [--git-bin PATH] [--json]
                             Report the native worktree gate (Git >= 2.54.0)
+  session recover --wal PATH --key-fd N --session ID [--worktree DIR] [--state-meta PATH] [--json]
+                            Run F2 WAL replay, bounded drift scan, and ResumePacket v1 recovery
+  preflight [--json] [--check-route ID --user-confirm]
+                            Inspect 11-family zero-egress readiness or run a user-confirmed 3-segment probe
   help [command], --help, -h
                             Show this usage (or command usage); not a verification pass
   version, --version, -v    Show version (the version subcommand includes the build commit)
@@ -184,6 +188,10 @@ func run(args []string) int {
 		return runVaultCmd(args[1:])
 	case "worktree":
 		err = runWorktreeCmd(args[1:])
+	case "session":
+		return runSessionCmd(args[1:])
+	case "preflight":
+		err = runPreflightCmd(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

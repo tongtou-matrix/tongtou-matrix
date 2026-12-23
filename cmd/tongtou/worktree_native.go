@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -112,9 +113,17 @@ func CheckNativeWorktreeGate(gitBin string) (NativeGate, error) {
 		raw = strings.TrimSpace(stderr)
 	}
 	residuals := reportResiduals(app, con)
+	gate, gerr := evalNativeGitGate(raw, residuals, err)
+	if gerr == nil && gate.Enabled && app.Diagnostic != "" {
+		gate.Diagnostic = app.Diagnostic
+	}
+	return gate, gerr
+}
+
+func evalNativeGitGate(raw string, residuals []string, runErr error) (NativeGate, error) {
 	ver, ok := ParseGitVersion(raw)
 	eligible := ok && gitVersionAtLeast(ver, 2, 54, 0)
-	if err != nil || !eligible {
+	if runErr != nil || !eligible {
 		gate := disabledNativeGate(raw)
 		gate.VersionEligible = eligible
 		gate.Enabled = false
@@ -123,7 +132,7 @@ func CheckNativeWorktreeGate(gitBin string) (NativeGate, error) {
 		if eligible {
 			gate.Diagnostic = NativeGitUnverifiedDiagnostic
 		}
-		return gate, err
+		return gate, runErr
 	}
 	enabled := nativeFeatureEnabled(runtime.GOOS, true)
 	gate := NativeGate{
@@ -137,10 +146,17 @@ func CheckNativeWorktreeGate(gitBin string) (NativeGate, error) {
 	if !enabled {
 		gate.Diagnostic = NativeGitUnverifiedDiagnostic
 		gate.EvidenceGap = nativeGitEvidenceGap
-	} else if app.Diagnostic != "" {
-		gate.Diagnostic = app.Diagnostic
 	}
 	return gate, nil
+}
+
+func checkDefaultGitGate() (NativeGate, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return disabledNativeGate(""), err
+	}
+	out, runErr := gitOneShot(context.Background(), wd, nil, "version")
+	return evalNativeGitGate(strings.TrimSpace(string(out)), nil, runErr)
 }
 
 func disabledNativeGate(raw string) NativeGate {
@@ -270,10 +286,13 @@ func runWorktreeCmd(args []string) error {
 		return errors.New("usage: tongtou worktree check [--git-bin PATH] [--json]")
 	}
 	bin := strings.TrimSpace(*gitBin)
+	var gate NativeGate
+	var err error
 	if bin == "" {
-		bin = "git"
+		gate, err = checkDefaultGitGate()
+	} else {
+		gate, err = CheckNativeWorktreeGate(bin)
 	}
-	gate, err := CheckNativeWorktreeGate(bin)
 	if *asJSON {
 		payload := struct {
 			Enabled         bool     `json:"enabled"`

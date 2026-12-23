@@ -2,6 +2,7 @@ import { ensurePaired } from './auth.js';
 import { api, el, icon, isExplicitNewTab, localize, notify, setLanguage, t } from './api.js';
 import { createDrawerController } from './drawers.js';
 import { createCommandPalette } from './palette.js';
+import { modelBadge, modelHealth } from './pane_helpers.js';
 import { initProcessBar } from './process_bar.js';
 import { createWorkbench } from './workbench.js';
 import { heroSrcForTheme } from './welcome.js';
@@ -191,12 +192,20 @@ async function start() {
   drawerCtrl = ctx.drawer;
 
   function updateRailBadges() {
-    const cliReady = ctx.models.filter(m => m.group === 'cli' && m.ready).length;
+    const clis = ctx.models.filter(m => m.group === 'cli');
+    const cliReady = clis.filter(m => modelHealth(m) === 'ready').length;
+    const pending = clis.filter(m => modelHealth(m) === 'needs_auth').length;
+    const missing = clis.length - cliReady - pending;
     const total = ctx.models.filter(m => m.group !== 'simulated').length;
+    const badge = el('span', 'rail-count', `CLI ●${cliReady} ▲${pending} ○${missing}`);
+    localize(badge, 'title', [
+      `${cliReady} 就绪 · ${pending} 需登录 · ${missing} 未安装（共 ${total} 个模型通道）`,
+      `${cliReady} ready · ${pending} need sign-in · ${missing} not installed (${total} model channels)`
+    ]);
     find('open-models').replaceChildren(
       icon('sliders'),
       el('span', 'rail-link-text', ['模型与密钥', 'Models & Keys']),
-      el('span', 'rail-count', `${cliReady} CLI · ${total}`));
+      badge);
   }
 
   find('new-thread').replaceChildren(icon('plus'), el('span', '', ['新建协作会话', 'New Thread']));
@@ -243,7 +252,7 @@ async function start() {
       icon: m.group === 'cli' ? 'zap' : 'key',
       label: [`左席主写切换为：${m.label}`, `Set Lead Seat to: ${m.label}`],
       keywords: `model lead ${m.name} ${m.vendor} ${m.route}`,
-      badge: m.ready ? 'Ready' : 'Setup',
+      badge: modelBadge(m).text,
       run: () => wb.setLeadRoute(m.route)
     }))
   ]);

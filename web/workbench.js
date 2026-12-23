@@ -4,6 +4,7 @@ import { createLifecycleController } from './lifecycle.js';
 import { createLineupController } from './lineup.js';
 import { buildSeatPane, renderPaneCacheChip, renderPaneQuotaForRole } from './pane_card.js';
 import {
+  canSubmitModel,
   computeClientGrade,
   createFilePickerController,
   defaultVariantFor,
@@ -610,7 +611,7 @@ export function createWorkbench(ctx) {
       onRevert: old => { state.seatConfig.lead = old; state.paneUI.lead.syncControls(); updateLamp(); },
       onEnvelope: env => { state.currentEnvelopes.push(env); syncBusToCtx(); }
     });
-    if (ok && !m.ready) ctx.drawer.open('models', m.name);
+    if (ok && !canSubmitModel(m)) ctx.drawer.open('models', m.route);
   }
 
   syncProjectTitle();

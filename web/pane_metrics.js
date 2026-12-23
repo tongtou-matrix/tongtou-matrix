@@ -73,7 +73,9 @@ export function renderPaneQuotaForRole({ role, state }) {
     '主写席当前会话上下文用量（于分步收口时压缩，或由宿主客户端自动压缩）',
     'Lead session context usage (compacts on slice close, or via host client auto-compact)'
   );
-  if (!q) {
+  // Older Grok meters labelled unknown usage as Ready. Only the model
+  // health indicator may claim readiness, including after a quota refresh.
+  if (!q || q.usage_source === 'unknown') {
     if (role === 'lead' && leadKnown) {
       const srcHint = leadSrc === 'measured' ? t('实测', 'measured') : t('估算', 'est.');
       ui.paneQuota.className = 'pane-quota-pill' + (state.leadCtxPct >= 55 ? ' is-warn' : '');
@@ -82,7 +84,7 @@ export function renderPaneQuotaForRole({ role, state }) {
       return;
     }
     ui.paneQuota.className = 'pane-quota-pill';
-    ui.paneQuota.textContent = t('│ 用量未知 │ 席位就绪', '│ Usage unknown │ Ready');
+    ui.paneQuota.textContent = t('│ 用量未知', '│ Usage unknown');
     ui.paneQuota.title = t(
       '尚未采集到实测用量；Web /clear 为单席软清屏（保留滚屏），Web /new 为新建整条会话',
       'Usage not yet observed; Web /clear soft-clears this seat (scrollback kept), Web /new resets the full thread'

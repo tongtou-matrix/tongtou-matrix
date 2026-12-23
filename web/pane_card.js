@@ -1,8 +1,10 @@
 import { cancelProcess } from './process_bar.js';
 import { el, icon, localize, notify, t } from './api.js';
 import {
+  canSubmitModel,
   defaultVariantFor,
   isClearCommandText,
+  modelBadge,
   populateSelect,
   populateVariantsAndEfforts
 } from './pane_helpers.js';
@@ -35,7 +37,7 @@ export function buildSeatPane(spec, deps) {
   localize(routeSel, 'aria-label', ['模型来源', 'Model provider']);
   localize(modelSel, 'aria-label', ['模型版本', 'Model variant']);
   localize(effortSel, 'aria-label', ['推理强度', 'Reasoning effort']);
-  const setupBtn = el('button', 'btn-setup-key', icon('key'), el('span', '', ['安装/配Key', 'Setup']));
+  const setupBtn = el('button', 'btn-setup-key', icon('key'), el('span', '', ['配置指引', 'Setup']));
   setupBtn.type = 'button';
   setupBtn.hidden = true;
 
@@ -63,7 +65,8 @@ export function buildSeatPane(spec, deps) {
   const attachRow = el('div', 'attached-bar pane-attached-bar');
   attachRow.hidden = true;
 
-  const paneStatusDot = el('span', 'pane-status-dot', '●');
+  const paneStatusDot = el('span', 'pane-status-dot');
+  const paneHealthText = el('span', 'pane-health-text');
   const paneQuota = el('span', 'pane-quota-pill');
   const paneClearBadge = el('span', 'pane-clear-badge');
   paneClearBadge.hidden = true;
@@ -71,7 +74,7 @@ export function buildSeatPane(spec, deps) {
   paneCacheChip.hidden = true;
   const paneModeTag = el('span', 'pane-mode-tag');
   const paneStatusLine = el('div', 'pane-status-line',
-    el('div', 'pane-status-left', paneStatusDot, paneQuota, paneClearBadge, paneCacheChip),
+    el('div', 'pane-status-left', paneStatusDot, paneHealthText, paneQuota, paneClearBadge, paneCacheChip),
     paneModeTag);
 
   const panePromptGlyph = el('span', 'pane-prompt-glyph', '❯');
@@ -170,8 +173,12 @@ export function buildSeatPane(spec, deps) {
     cur.model = synced.model;
     cur.effort = synced.effort;
     const m = ctx.models.find(x => x.route === cur.route);
-    setupBtn.hidden = !m || m.ready;
-    setupBtn.onclick = () => ctx.drawer.open('models', m?.name || '');
+    const health = modelBadge(m);
+    paneStatusDot.textContent = health.mark;
+    paneStatusDot.className = 'pane-status-dot is-' + health.state;
+    localize(paneHealthText, '', health.text);
+    setupBtn.hidden = !m || health.state === 'ready';
+    setupBtn.onclick = () => ctx.drawer.open('models', m?.route || '');
     updatePaneModeTag();
     renderPaneQuotaForRole({ role: spec.role, state });
     lineup.syncButtonLabel();
@@ -372,10 +379,10 @@ export function buildSeatPane(spec, deps) {
     }
     const seatCfg = state.seatConfig[spec.role];
     const m = ctx.models.find(x => x.route === seatCfg.route);
-    if (m && !m.ready) {
+    if (m && !canSubmitModel(m)) {
       if (queued) uiState.pendingQueue.shift();
       notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
-      ctx.drawer.open('models', m.name);
+      ctx.drawer.open('models', m.route);
       return;
     }
     const originWs = queued ? queued.originWs : (ctx.workspace?.path_id || '');

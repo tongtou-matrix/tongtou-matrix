@@ -46,6 +46,8 @@ type studioModel struct {
 	KeyConfigured       bool                 `json:"key_configured"`
 	KeySource           string               `json:"key_source,omitempty"`
 	Ready               bool                 `json:"ready"`
+	HealthState         string               `json:"health_state,omitempty"`
+	HealthHint          string               `json:"health_hint,omitempty"`
 	HasLocalTools       bool                 `json:"has_local_tools"`
 	RecommendedRoles    []string             `json:"recommended_roles,omitempty"`
 	RoleTagZH           string               `json:"role_tag_zh,omitempty"`
@@ -369,7 +371,6 @@ func (s *studioState) models() []studioModel {
 			continue
 		}
 		c := cliCatalog[name]
-		src := map[bool]string{true: "cli"}[st.Installed]
 		prov := st.Provider
 		if provOverride != "" {
 			prov = provOverride
@@ -379,28 +380,19 @@ func (s *studioState) models() []studioModel {
 			defModel = c.variants[0].ID
 			defEffort = c.variants[0].DefaultEffort
 		}
-		ready := st.Installed
 		subChan := "official_cli_subscription"
-		provTrust := ""
 		if name == "agy-claude" {
 			subChan = "agy_builtin_claude"
-			ready = ready && agyStatus() == "agy_builtin"
 		} else if name == "claude" {
 			subChan = "standalone_claude_cli"
-			status := standaloneStatus("")
-			ready = ready && status == "verified"
-			if status == "unapproved_relay" {
-				provTrust = provenance.ProviderTrustUnverifiedRelay
-			}
 		}
 		out = append(out, studioModel{
 			Route: "cli:" + name, Name: name, Label: c.label, Group: "cli",
-			Provider: prov, ProviderTrust: provTrust, Vendor: c.vendor,
+			Provider: prov, Vendor: c.vendor,
 			SubscriptionChannel: subChan, BillingMode: "subscription_quota",
 			DefaultModel: defModel, ActiveModel: defModel, DefaultEffort: defEffort,
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
-			Installed: st.Installed, KeyConfigured: ready, KeySource: src,
-			Ready: ready, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
+			Installed: st.Installed, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
 		})
 	}
 	for _, dc := range domesticCLISpecs {
@@ -411,10 +403,6 @@ func (s *studioState) models() []studioModel {
 				installed = true
 			}
 		}
-		src := ""
-		if installed {
-			src = "cli"
-		}
 		defModel := c.variants[0].ID
 		out = append(out, studioModel{
 			Route: "cli:" + dc.name, Name: dc.name, Label: c.label, Group: "cli",
@@ -422,8 +410,7 @@ func (s *studioState) models() []studioModel {
 			SubscriptionChannel: "official_cli_subscription", BillingMode: "subscription_quota",
 			DefaultModel: defModel, ActiveModel: defModel, DefaultEffort: c.variants[0].DefaultEffort,
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
-			Installed: installed, KeyConfigured: installed, KeySource: src,
-			Ready: installed, InstallCommand: dc.command, InstallURL: dc.url,
+			Installed: installed, InstallCommand: dc.command, InstallURL: dc.url,
 		})
 	}
 	for _, sp := range subscriptionSpecs {
@@ -493,7 +480,10 @@ func (s *studioState) models() []studioModel {
 			KeyConfigured: key != "", KeySource: src, Ready: key != "" || g.AllowLocalHTTP,
 		})
 	}
+	home, _ := os.UserHomeDir()
+	probe := studioCLIProbe{homeDir: home, getenv: os.Getenv}
 	for i := range out {
+		probe.annotate(&out[i])
 		annotateModelCapabilities(&out[i])
 	}
 	return out

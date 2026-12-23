@@ -299,7 +299,7 @@ func looksLikeStaleSessionErr(err error) bool {
 	return false
 }
 
-func filteredCLIEnv(cliName string) []string {
+func filteredCLIEnv(cliName string, extra ...string) []string {
 	allowedKey := map[string]string{
 		"claude": "ANTHROPIC_API_KEY",
 		"codex":  "OPENAI_API_KEY",
@@ -316,12 +316,15 @@ func filteredCLIEnv(cliName string) []string {
 		}
 	}
 	rawEnv := os.Environ()
-	out := make([]string, 0, len(rawEnv)+4)
-	for _, kv := range rawEnv {
+	out := make([]string, 0, len(rawEnv)+len(extra)+4)
+	// Apply the same filtering to per-seat additions, except for the
+	// explicitly generated peer bridge. Never inherit the parent's bridge.
+	for i, kv := range append(rawEnv, extra...) {
 		eq := strings.IndexByte(kv, '=')
 		if eq > 0 {
 			k := strings.ToUpper(kv[:eq])
-			if blocked[k] || isHostTerminalSessionEnv(k) {
+			peer := i >= len(rawEnv) && (k == "TONGTOU_PEER_CAP" || k == "TONGTOU_PEER_URL")
+			if blocked[k] || (!peer && isHostTerminalSessionEnv(k)) || (cliName != "grok" && grokCredentialEnv(k)) {
 				continue
 			}
 		}
@@ -337,14 +340,27 @@ func filteredCLIEnv(cliName string) []string {
 	return out
 }
 
+func grokCredentialEnv(key string) bool {
+	if key == "XAI_API_KEY" || key == "GROK_API_KEY" {
+		return true
+	}
+	return strings.HasPrefix(key, "GROK_") && (strings.HasSuffix(key, "_TOKEN") ||
+		strings.HasSuffix(key, "_KEY") || strings.HasSuffix(key, "_SECRET") || strings.HasSuffix(key, "_PASSWORD"))
+}
+
 func isHostTerminalSessionEnv(upperKey string) bool {
 	switch upperKey {
 	case "TONGTOU_BUS_SESSION", "TONGTOU_SEAT", "TERM_SESSION_ID", "TMUX", "TMUX_PANE":
 		return true
+	case "GROK_WINDOW_TASK", "GROK_LAYOUT_INNER":
+		return true
 	}
 	return strings.HasPrefix(upperKey, "ITERM_") ||
 		strings.HasPrefix(upperKey, "ITERM2_") ||
-		strings.HasPrefix(upperKey, "GROK_") ||
+		strings.HasPrefix(upperKey, "GROK_TRIO_") ||
+		strings.HasPrefix(upperKey, "GROK_TMUX_") ||
+		strings.HasPrefix(upperKey, "GROK_PANE_") ||
+		strings.HasPrefix(upperKey, "GROK_SESSION_") ||
 		strings.HasPrefix(upperKey, "TRIO_") ||
 		strings.HasPrefix(upperKey, "TT_TRIO_") ||
 		strings.HasPrefix(upperKey, "TONGTOU_PEER_")

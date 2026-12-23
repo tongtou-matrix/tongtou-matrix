@@ -1,4 +1,5 @@
 import { action, api, copy, el, field, icon, localize, notify } from './api.js';
+import { modelBadge, modelHealth } from './pane_helpers.js';
 
 function renderSecurityAuditCard(ctx, container, focusProvider) {
   const auditOut = el('div', 'stack-xs');
@@ -64,7 +65,7 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
 
 function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false) {
   const isOllama = m.group === 'local';
-  const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''));
+  const card = el('div', 'model-card' + (focusProvider === m.route ? ' is-focused' : ''));
   const statusText = isOllama
     ? ['本地零 Key', 'Local · No Key']
     : (m.ready
@@ -158,7 +159,7 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
       card.append(kcRow);
     }
     card.append(el('span', 'muted xs', `直连锁定: https://${m.host || ''} · Env: ${m.api_key_env}`));
-    if (focusProvider === m.name) {
+    if (focusProvider === m.route) {
       setTimeout(() => keyInput.focus(), 40);
     }
   }
@@ -249,27 +250,32 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
     const res = await api('/models');
     ctx.updateModels(res.models || []);
-    notify(['已刷新本机模型安装状态', 'Refreshed local CLI detection']);
+    notify(['已刷新本机 CLI 状态', 'Refreshed local CLI status']);
     renderModelsDrawer(container, ctx, focusProvider);
   }, 'btn-ghost btn-sm', 'refresh');
 
   // 1. Official Local CLIs (Global + Domestic)
   const cliSection = el('div', 'drawer-section',
     el('div', 'row spread',
-      el('h3', '', ['① 本机官方 CLI（国内外直连 · 直接复用登录订阅，压根不碰 Key）', '① Official Local CLIs (Zero Key Contact)']),
+      el('h3', '', ['① 本机官方 CLI', '① Official Local CLIs']),
       el('div', 'row-sm',
-        el('span', 'badge-pill good', `${clis.filter(c => c.installed).length}/${clis.length}`),
-        rescanBtn)));
+        el('span', 'badge-pill', `${clis.filter(c => modelHealth(c) === 'ready').length}/${clis.length} `, ['就绪', 'ready']),
+        rescanBtn)),
+    el('p', 'muted small no-margin', [
+      '仅检查本机安装和凭据迹象，不联网验证登录或额度。系统钥匙串中的登录可能无法识别。',
+      'Local installation and credential checks only. Sign-in and quota are not verified online. OS keychain credentials may be undetected.'
+    ]));
 
   const cliGrid = el('div', 'stack-sm');
   for (const m of clis) {
-    const badge = m.installed
-      ? el('span', 'status-pill is-ready', el('span', 'dot'), ['已安装 · 直接可用', 'Installed · Ready'])
-      : el('span', 'status-pill', el('span', 'dot'), ['未安装 · 可一键装', 'Not installed']);
+    const { state, mark, text } = modelBadge(m);
+    const label = state === 'needs_auth' ? ['已安装 · 需先登录', 'Installed · Sign in needed']
+      : state === 'ready' ? ['已就绪', 'Ready'] : text;
+    const badge = el('span', 'status-pill is-' + state, mark + ' ', label);
     const chanLabel = m.name === 'agy-claude'
       ? 'Anthropic · AGY'
       : (m.name === 'claude' ? 'Anthropic · CLI' : m.vendor);
-    const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''),
+    const card = el('div', 'model-card' + (focusProvider === m.route ? ' is-focused' : ''),
       el('div', 'row spread',
         el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', chanLabel)),
         badge),
@@ -285,7 +291,13 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         'Channel: Anthropic · CLI (cli:claude) — uses your standalone Anthropic Claude Code CLI subscription (billed separately from AGY; provider=anthropic).'
       ]));
     }
-    if (!m.installed && m.install_command) {
+    if (state === 'needs_auth') {
+      card.append(el('p', 'muted xs no-margin', [
+        '请在终端打开该 CLI 完成登录，再点“重新检测本机 CLI”。已登录的用户可直接尝试发送。',
+        'Sign in through the CLI in your terminal, then re-scan. Already signed in? You can try sending now.'
+      ]));
+    }
+    if (state === 'missing' && m.install_command) {
       const link = (m.install_url && m.install_url.startsWith('https://'))
         ? Object.assign(el('a', 'btn-ghost btn-sm ext-link', icon('external'), ['官方文档', 'Docs']), {
             href: m.install_url, target: '_blank', rel: 'noopener noreferrer'
@@ -293,7 +305,7 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         : null;
       card.append(
         el('p', 'muted xs no-margin', [
-          '在终端运行下方官方安装命令并完成登录，回来点右上角“重新检测本机 CLI”即可点亮：',
+          '在终端运行下方官方安装命令并完成登录，再点“重新检测本机 CLI”。',
           'Run the official install command in your terminal, sign in, then click Re-scan above:'
         ]),
         el('div', 'install-row',
@@ -339,4 +351,5 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   apiSection.append(apiGrid);
 
   container.replaceChildren(securityCard, gatewayCard(ctx, container, focusProvider), cliSection, subSection, apiSection);
+  if (focusProvider) container.querySelector('.model-card.is-focused')?.scrollIntoView({ block: 'nearest' });
 }

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
@@ -192,7 +190,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.Permission != "workspace" && noReadOnlyCLI(name) {
 		return readOnlyCLIRefusal(name)
 	}
-	execEnv := append(filteredCLIEnv(name), spec.ExtraEnv...)
+	execEnv := filteredCLIEnv(name, spec.ExtraEnv...)
 	if name == "claude" {
 		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
@@ -245,6 +243,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	emittedText := false
 	emittedAny := false
 	emittedThought := false
+	var diagnostics cliDiagnostics
 	wrapEmit := func(chunk string, reasoning bool) {
 		if chunk == "" || runCtx.Err() != nil {
 			return
@@ -263,10 +262,13 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if jsonMode {
 			return readBoundedNDJSONLines(stdout, func(line string) {
 				if line[0] != '{' {
+					diagnostics.notePlain(line)
 					return
 				}
 				progress.toolFrame(line)
-				parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
+				if failure := parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit); failure != "" {
+					diagnostics.frame = failure
+				}
 			}, func() {
 				wrapEmit("○ [Skipped oversized CLI JSON frame >4 MiB]\n", true)
 			})
@@ -308,20 +310,18 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if idleTimedOut() || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("%s idle timed out after %s with no output: %w", name, idleDur, context.DeadlineExceeded)
 		}
-		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
+		msg := diagnostics.detail(stderrText)
 		if msg == "" && waitErr != nil {
-			msg = waitErr.Error()
+			msg = cliDiagnosticText(waitErr.Error(), maxCLIDetail)
 		}
 		if msg == "" && readErr != nil {
-			msg = readErr.Error()
+			msg = cliDiagnosticText(readErr.Error(), maxCLIDetail)
 		}
-		msg = truncateUTF8(msg, 320)
 		return fmt.Errorf("%s exited with error: %s", name, msg)
 	}
 	if !emittedText {
-		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
-		if msg != "" {
-			return fmt.Errorf("%s produced no final answer text: %s", name, truncateUTF8(msg, 320))
+		if msg := diagnostics.detail(stderrText); msg != "" {
+			return fmt.Errorf("%s produced no final answer text: %s", name, msg)
 		}
 		if !emittedAny {
 			return fmt.Errorf("%s returned empty output", name)

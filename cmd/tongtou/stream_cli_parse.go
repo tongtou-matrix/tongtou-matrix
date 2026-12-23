@@ -162,7 +162,8 @@ func parseAGYUsageRaw(raw json.RawMessage) (seatUsage, int, bool) {
 	}, thinkTok, true
 }
 
-func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), onUsage func(seatUsage), emit deltaFunc) {
+// Keep failure details separate from model text and tool output.
+func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), onUsage func(seatUsage), emit deltaFunc) (failure string) {
 	noteSession := func(id string) {
 		if onSession != nil && cliSessionIDRe.MatchString(id) {
 			onSession(id)
@@ -206,6 +207,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteSession(ev.StepUpdate.ConversationID)
 		} else if ev.Result.ConversationID != "" {
 			noteSession(ev.Result.ConversationID)
+		}
+		if ev.Event == "error" || ev.Event == "failed" {
+			return cliFailureFrame(line)
 		}
 		if ev.Event == "step_update" {
 			u, thinkTok, ok := parseAGYUsageRaw(ev.StepUpdate.Usage)
@@ -251,7 +255,12 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			SessionID string          `json:"sessionId"`
 			Usage     json.RawMessage `json:"usage"`
 		}
-		if json.Unmarshal([]byte(line), &ev) != nil {
+		err := json.Unmarshal([]byte(line), &ev)
+		// Failure frames can use an object for data instead of text.
+		if ev.Type == "error" || ev.Type == "failed" {
+			return cliFailureFrame(line)
+		}
+		if err != nil {
 			return
 		}
 		if ev.SessionID != "" {
@@ -401,7 +410,8 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		}
 		if ev.Type == "error" || ev.Type == "turn.failed" {
 			if msg := firstNonEmpty(ev.Message, ev.Error.Message); msg != "" {
-				emit("⚠ "+truncateUTF8(strings.ReplaceAll(msg, "\n", " "), 200)+"\n", true)
+				failure = cliDiagnosticText(msg, maxCLIDetail)
+				emit("⚠ "+strings.ReplaceAll(failure, "\n", " ")+"\n", true)
 			}
 		}
 		if ev.Type == "item.started" {
@@ -460,9 +470,11 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				}
 			case "error":
 				if msg := firstNonEmpty(ev.Item.Message, ev.Item.Text); msg != "" {
-					emit("⚠ "+truncateUTF8(strings.ReplaceAll(msg, "\n", " "), 200)+"\n", true)
+					failure = cliDiagnosticText(msg, maxCLIDetail)
+					emit("⚠ "+strings.ReplaceAll(failure, "\n", " ")+"\n", true)
 				}
 			}
 		}
 	}
+	return failure
 }

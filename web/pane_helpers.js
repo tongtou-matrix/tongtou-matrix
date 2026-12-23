@@ -52,23 +52,49 @@ export function defaultVariantFor(modelObj) {
   };
 }
 
+// A local scan can miss credentials kept in an OS keychain. Keep health
+// separate from permission to try an installed CLI.
+export function modelHealth(m) {
+  if (m?.group === 'cli' && m.installed === false) return 'missing';
+  if (['ready', 'needs_auth', 'missing'].includes(m?.health_state)) return m.health_state;
+  if (m?.ready) return 'ready';
+  return !m || (m.group === 'cli' && !m.installed) ? 'missing' : 'needs_auth';
+}
+
+export function canSubmitModel(m) {
+  if (m.group !== 'cli' && m.route !== 'local:ollama') return Boolean(m.ready);
+  return modelHealth(m) !== 'missing' && Boolean(m.installed || m.ready);
+}
+
+export function modelBadge(m) {
+  const state = modelHealth(m);
+  if (state === 'ready') return { state, mark: '●', text: ['席位就绪', 'Ready'] };
+  if (state === 'missing') return { state, mark: '○', text: ['未安装', 'Not installed'] };
+  const text = m.group === 'cli' ? ['需先登录', 'Sign in needed']
+    : m.route === 'local:ollama' ? ['待验证', 'Unverified'] : ['需配置密钥', 'Key needed'];
+  return { state, mark: '▲', text };
+}
+
 export function pickDefaults(models) {
-  const ready = route => models.find(m => m.route === route && m.ready);
-  const firstReady = (excludeProviders = []) =>
-    models.find(m => m.ready && m.group !== 'simulated' && !excludeProviders.includes(m.provider));
+  // Preserve the local lineup for keychain users. Never replace an installed
+  // preferred CLI with a metered API solely because its credentials are hidden.
+  const eligible = m => canSubmitModel(m) && (m.ready ||
+    (m.group === 'cli' && m.route !== 'cli:claude' && m.route !== 'cli:agy-claude'));
+  const firstEligible = (excludeProviders = []) =>
+    models.find(m => eligible(m) && m.group !== 'simulated' && !excludeProviders.includes(m.provider));
 
   const chosen = {};
   const usedProviders = [];
   const assign = (role, preferred) => {
     for (const r of preferred) {
-      const m = ready(r);
+      const m = models.find(item => item.route === r && eligible(item));
       if (m && !usedProviders.includes(m.provider)) {
         chosen[role] = { route: m.route, ...defaultVariantFor(m) };
         usedProviders.push(m.provider);
         return;
       }
     }
-    const fb = firstReady(usedProviders) || firstReady([]);
+    const fb = firstEligible(usedProviders) || firstEligible([]);
     if (fb) {
       chosen[role] = { route: fb.route, ...defaultVariantFor(fb) };
       usedProviders.push(fb.provider);
@@ -183,18 +209,20 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
     for (const m of items) {
       const opt = document.createElement('option');
       opt.value = m.route;
-      const mark = m.ready ? '● ' : '○ ';
+      const { state, mark } = modelBadge(m);
       const fit = roleFitBadge(m, role);
       const chanVendor = effectiveClientVendor(m, m.active_model || m.default_model);
       const chanTag = (m.route === 'cli:agy-claude' || m.route === 'cli:claude') && chanVendor
         ? ` [${chanVendor}]`
         : '';
-      const note = m.ready
-        ? ''
-        : (m.group === 'cli'
-          ? t(' (未安装)', ' (install)')
-          : (m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)')));
-      opt.textContent = `${mark}${m.label}${chanTag}${fit}${note}`;
+      let note = '';
+      if (state === 'missing') note = t(' (未安装)', ' (install)');
+      if (state === 'needs_auth') {
+        if (m.group === 'cli') note = t(' (需登录)', ' (sign in)');
+        else if (m.group === 'local') note = t(' (待验证)', ' (verify)');
+        else note = m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)');
+      }
+      opt.textContent = `${mark} ${m.label}${chanTag}${fit}${note}`;
       opt.title = `${m.route} · provider=${effectiveClientProvider(m, m.active_model || m.default_model)} · channel=${chanVendor || m.group} · model=${m.active_model || m.default_model || 'default'}`;
       if (m.route === currentRoute) opt.selected = true;
       og.append(opt);

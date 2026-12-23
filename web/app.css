@@ -335,8 +335,8 @@ html, body {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 10.5px;
-  color: var(--good);
-  background: var(--good-bg);
+  color: var(--text-soft);
+  background: var(--bg-elev);
   padding: 1px 6px;
   border-radius: 99px;
 }
@@ -1607,6 +1607,7 @@ html, body {
 .status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
 .status-pill.is-ready { background: var(--good-bg); color: var(--good); }
 .status-pill.is-ready .dot { background: var(--good); }
+.status-pill.is-needs_auth { background: var(--warn-bg); color: var(--warn); }
 .status-pill.is-bad { background: var(--bad-bg); color: var(--bad); }
 .status-pill.is-bad .dot { background: var(--bad); }
 .badge-pill {
@@ -1974,12 +1975,17 @@ html, body {
   min-width: 0;
   overflow: hidden;
 }
-.pane-status-dot {
-  color: var(--good);
-  font-size: 0.82em;
-  line-height: 1;
+.pane-status-dot, .pane-health-text {
+  color: var(--text-muted);
+  white-space: nowrap;
   flex-shrink: 0;
 }
+.pane-status-dot {
+  font-size: 0.82em;
+  line-height: 1;
+}
+.pane-status-dot.is-ready, .pane-status-dot.is-ready + .pane-health-text { color: var(--good); }
+.pane-status-dot.is-needs_auth, .pane-status-dot.is-needs_auth + .pane-health-text { color: var(--warn); }
 .pane-quota-pill {
   min-width: 0;
   color: var(--text-muted);
@@ -1987,7 +1993,7 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pane-quota-pill.is-good { color: var(--good); }
+.pane-status-dot.is-ready ~ .pane-quota-pill.is-good { color: var(--good); }
 .pane-quota-pill.is-warn { color: var(--warn); }
 .pane-quota-pill.is-bad  { color: var(--bad); }
 .pane-clear-badge,

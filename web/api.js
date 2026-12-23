@@ -74,7 +74,7 @@ export async function apiStream(path, body, handlers, signal) {
   }
   if (!reply.ok) {
     const detail = await reply.text().catch(() => '');
-    throw makeError(reply.status, detail.slice(0, 220));
+    throw makeError(reply.status, formatErrorDetail(detail));
   }
   if (!reply.body) throw Error(t('浏览器不支持流式响应。', 'Browser does not support streaming body.'));
   const reader = reply.body.getReader();

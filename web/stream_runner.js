@@ -2,7 +2,7 @@ import { api, apiStream, el, localize, notify, receipt, t } from './api.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
 import { reviewSynthesisLabel } from './pane_metrics.js';
-import { applyThreadPanes, downloadMarkdownReport, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
+import { applyThreadPanes, canSubmitModel, downloadMarkdownReport, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
 export function createStreamRunner(deps) {
@@ -247,12 +247,12 @@ export function createStreamRunner(deps) {
       return;
     }
 
-    const unready = seats.find(s => { const m = ctx.models.find(x => x.route === s.route); return m && !m.ready; });
+    const unready = seats.find(s => { const m = ctx.models.find(x => x.route === s.route); return m && !canSubmitModel(m); });
     if (unready) {
       const m = ctx.models.find(x => x.route === unready.route);
       opts.restoreOnEarlyFail?.();
       notify([`${m.label} 尚未安装或配置密钥，已为你打开引导面板`, `${m.label} needs setup — opening Models & Keys`], true);
-      ctx.drawer.open('models', m.name);
+      ctx.drawer.open('models', m.route);
       return;
     }
 

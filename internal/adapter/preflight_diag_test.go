@@ -3,6 +3,10 @@ package adapter
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +39,12 @@ func (f *fakeProbe) BinaryFound(context.Context, string) bool {
 	return false
 }
 
-func (f *fakeProbe) AuthPresent(context.Context, string) bool {
+func (f *fakeProbe) CLILoginPresent(context.Context, string) bool {
+	f.note()
+	return false
+}
+
+func (f *fakeProbe) APIEnvPresent(context.Context, string) bool {
 	f.note()
 	return false
 }
@@ -58,7 +67,8 @@ func (f *fakeProbe) EndpointStatus(context.Context, string) (int, error) {
 type scriptProbe struct {
 	fakeProbe
 	found map[string]bool
-	cred  map[string]bool
+	login map[string]bool
+	api   map[string]bool
 	loop  map[string]int
 	host  map[string]bool
 	code  map[string]int
@@ -70,9 +80,14 @@ func (s *scriptProbe) BinaryFound(_ context.Context, cli string) bool {
 	return s.found[cli]
 }
 
-func (s *scriptProbe) AuthPresent(_ context.Context, id string) bool {
+func (s *scriptProbe) CLILoginPresent(_ context.Context, id string) bool {
 	s.note()
-	return s.cred[id]
+	return s.login[id]
+}
+
+func (s *scriptProbe) APIEnvPresent(_ context.Context, id string) bool {
+	s.note()
+	return s.api[id]
 }
 
 func (s *scriptProbe) LoopbackStatus(_ context.Context, rawURL string) (int, error) {
@@ -127,7 +142,7 @@ func TestPreflightLookPathIsNotEnough(t *testing.T) {
 func TestPreflightGstaticEnvironment(t *testing.T) {
 	p := &scriptProbe{
 		found: map[string]bool{"gemini": true},
-		cred:  map[string]bool{"cli:gemini": true},
+		login: map[string]bool{"cli:gemini": true},
 		host:  map[string]bool{"gstatic.com": false, "generativelanguage.googleapis.com": true},
 	}
 	rep, err := RunUserTriggeredConnectivityCheck(context.Background(), CheckRequest{RouteID: "cli:gemini", UserInitiated: true, Seq: 2}, p)
@@ -159,11 +174,11 @@ func TestPreflightDomesticStatus(t *testing.T) {
 		code   string
 		part   string
 	}{
-		{401, "coding_plan_mismatch", "Coding Plan"},
-		{404, "endpoint_product_mismatch", "普通按量端点"},
-		{403, "regional_key_isolation", "区域密钥"},
+		{401, "coding_plan_mismatch", "可能原因："},
+		{404, "endpoint_product_mismatch", "可能原因："},
+		{403, "regional_key_isolation", "可能原因："},
 	} {
-		p := &scriptProbe{cred: map[string]bool{"cli:qwen": true}, found: map[string]bool{"qwen": true}, host: map[string]bool{"dashscope.aliyuncs.com": true}, code: map[string]int{"cli:qwen": tc.status}}
+		p := &scriptProbe{login: map[string]bool{"cli:qwen": true}, found: map[string]bool{"qwen": true}, host: map[string]bool{"dashscope.aliyuncs.com": true}, code: map[string]int{"cli:qwen": tc.status}}
 		rep, err := RunUserTriggeredConnectivityCheck(context.Background(), CheckRequest{RouteID: "cli:qwen", UserInitiated: true, Seq: 3}, p)
 		if err != nil {
 			t.Fatal(err)
@@ -191,5 +206,109 @@ func TestPreflightOllamaUsesNumericLoopback(t *testing.T) {
 	defer p.mu.Unlock()
 	if len(p.urls) != 1 || p.urls[0] != raw || strings.Contains(p.urls[0], "localhost") {
 		t.Fatal(p.urls)
+	}
+}
+
+func TestPreflightClaudeIgnoresGstatic(t *testing.T) {
+	claude, ok := FindRoute("cli:claude")
+	if !ok || claude.ProbeGstatic {
+		t.Fatal("claude must not probe gstatic")
+	}
+	gemini, ok := FindRoute("cli:gemini")
+	if !ok || !gemini.ProbeGstatic {
+		t.Fatal("gemini must probe gstatic")
+	}
+	p := &scriptProbe{
+		found: map[string]bool{"claude": true},
+		login: map[string]bool{"cli:claude": true},
+		host:  map[string]bool{"gstatic.com": false, "api.anthropic.com": true},
+		code:  map[string]int{"cli:claude": 200},
+	}
+	rep, err := RunUserTriggeredConnectivityCheck(context.Background(), CheckRequest{RouteID: "cli:claude", UserInitiated: true, Seq: 5}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Segments[1].Code == "gstatic_environment" || rep.Segments[1].Code != "route_reachable" || rep.Segments[2].Code != "endpoint_ok" {
+		t.Fatalf("%+v", rep.Segments)
+	}
+}
+
+func TestPreflightAPIEnvIsNotCLILogin(t *testing.T) {
+	p := &scriptProbe{
+		found: map[string]bool{"grok": true},
+		api:   map[string]bool{"cli:grok": true},
+		host:  map[string]bool{"api.x.ai": true},
+		code:  map[string]int{"cli:grok": 200},
+	}
+	rep, err := RunUserTriggeredConnectivityCheck(context.Background(), CheckRequest{RouteID: "cli:grok", UserInitiated: true, Seq: 6}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Segments[0].OK || rep.Segments[0].Code != "cli_unverified" {
+		t.Fatalf("%+v", rep.Segments[0])
+	}
+}
+
+func TestPreflightHTTPDoesNotFollowRedirect(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, "https://example.com/off-loopback", http.StatusFound)
+	}))
+	defer srv.Close()
+	status, err := doStatus(context.Background(), srv.URL+"/api/ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusFound || hits != 1 {
+		t.Fatalf("status %d hits %d", status, hits)
+	}
+	if _, err := (LiveRouteProber{}).LoopbackStatus(context.Background(), "http://localhost:11434/api/ps"); err == nil {
+		t.Fatal("localhost loopback must fail")
+	}
+}
+
+func TestHostReachableHonorsProxyEnv(t *testing.T) {
+	if os.Getenv("TONGTOU_PROXY_CHILD") == "1" {
+		if ok := (LiveRouteProber{}).HostReachable(context.Background(), "gstatic.com"); ok {
+			t.Fatal("closed proxy tunnel must not look reachable")
+		}
+		return
+	}
+	var seen string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Method + " " + r.Host
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		_ = conn.Close()
+	}))
+	defer proxy.Close()
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, item := range os.Environ() {
+		switch {
+		case strings.HasPrefix(item, "HTTP_PROXY="), strings.HasPrefix(item, "HTTPS_PROXY="), strings.HasPrefix(item, "ALL_PROXY="), strings.HasPrefix(item, "NO_PROXY="),
+			strings.HasPrefix(item, "http_proxy="), strings.HasPrefix(item, "https_proxy="), strings.HasPrefix(item, "all_proxy="), strings.HasPrefix(item, "no_proxy="):
+			continue
+		default:
+			env = append(env, item)
+		}
+	}
+	env = append(env, "TONGTOU_PROXY_CHILD=1", "HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL, "NO_PROXY=")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHostReachableHonorsProxyEnv$", "-test.v=false")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if seen != "CONNECT gstatic.com:443" {
+		t.Fatalf("proxy saw %q", seen)
 	}
 }

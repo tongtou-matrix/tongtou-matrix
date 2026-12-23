@@ -50,26 +50,68 @@ func TestRouteOllamaLoopback(t *testing.T) {
 }
 
 func TestRouteHeadlineAndFirstScreen(t *testing.T) {
-	if got := OpenAccessHeadline(0); got != "多厂商开放接入，已实核 0 条路线" || strings.Contains(got, "11 家已认证供应商") {
+	unknown := OpenAccessHeadline(false, 0)
+	if unknown != "多厂商开放接入（路线核验待执行）" || strings.ContainsAny(unknown, "0123456789") || strings.Contains(unknown, "11 家已认证供应商") {
+		t.Fatal(unknown)
+	}
+	if got := OpenAccessHeadline(true, 0); got != "多厂商开放接入，已实核 0 条路线" {
 		t.Fatal(got)
 	}
 	view := BuildFirstScreen(DefaultCatalog())
-	if len(view.AvailableRoutes) != 0 || len(view.CollapsedRoutes) != 11 || !view.ShowDirectConfigEntry || view.ConfigEntryLabelZH != "立即配置路线" {
+	if view.HeadlineZH != unknown || len(view.AvailableRoutes) != 0 || len(view.CollapsedRoutes) != 11 || !view.ShowDirectConfigEntry {
 		t.Fatalf("%+v", view)
 	}
-	if strings.Contains(view.HeadlineZH, "11 家已认证供应商") || strings.Contains(view.HeadlineZH, "代理拓扑") {
-		t.Fatal(view.HeadlineZH)
+	if view.ConfigEntryLabelZH != "立即配置路线" || view.ConfigEntryTarget != "tongtou seats / settings:routes" {
+		t.Fatalf("entry %+v", view)
 	}
 	routes := DefaultCatalog()
 	routes[0].Entry.Status = protocol.RouteAvailable
 	routes[0].Entry.LabelZH = "可用"
 	routes[0].Entry.Verified = true
 	view = BuildFirstScreen(routes)
-	if len(view.AvailableRoutes) != 1 || view.AvailableRoutes[0].ID != "cli:grok" || len(view.CollapsedRoutes) != 10 || view.ShowDirectConfigEntry {
+	if len(view.AvailableRoutes) != 1 || view.ShowDirectConfigEntry || view.HeadlineZH != "多厂商开放接入，已实核 1 条路线" {
 		t.Fatalf("filter %+v", view)
 	}
-	if view.HeadlineZH != "多厂商开放接入，已实核 1 条路线" {
+	measuredZero := DefaultCatalog()
+	measuredZero[0].Measured = true
+	view = BuildFirstScreen(measuredZero)
+	if view.HeadlineZH != "多厂商开放接入，已实核 0 条路线" {
 		t.Fatal(view.HeadlineZH)
+	}
+}
+
+func TestRouteLocalProjectionIsThreeState(t *testing.T) {
+	facts := LocalFacts{
+		BinaryFound: func(cli string) bool { return cli == "grok" || cli == "qwen" },
+		CLILogin:    func(id string) bool { return id == "cli:grok" },
+		APIEnv:      func(id string) bool { return id == "api:deepseek" || id == "cli:qwen" },
+	}
+	got := ProjectLocalReadiness(DefaultCatalog(), facts)
+	byID := map[string]CatalogRoute{}
+	for _, r := range got {
+		byID[r.Entry.ID] = r
+		if r.Entry.Verified || r.Measured {
+			t.Fatalf("local projection is not vendor verification: %+v", r.Entry)
+		}
+		if err := r.Entry.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if byID["cli:grok"].Entry.Status != protocol.RouteAvailable {
+		t.Fatal(byID["cli:grok"].Entry.Status)
+	}
+	if byID["cli:qwen"].Entry.Status != protocol.RouteNeedsConfig {
+		t.Fatal("api env must not complete a CLI login")
+	}
+	if byID["api:deepseek"].Entry.Status != protocol.RouteAvailable {
+		t.Fatal(byID["api:deepseek"].Entry.Status)
+	}
+	if byID["cli:codex"].Entry.Status != protocol.RouteUnavailable || byID["local:ollama"].Entry.Status != protocol.RouteNeedsConfig {
+		t.Fatalf("codex %s ollama %s", byID["cli:codex"].Entry.Status, byID["local:ollama"].Entry.Status)
+	}
+	grok, _ := FindRoute("cli:grok")
+	if grok.EndpointURL == "" || strings.HasSuffix(grok.EndpointURL, "api.x.ai/") || !strings.Contains(grok.EndpointURL, "/v1/") {
+		t.Fatal(grok.EndpointURL)
 	}
 }
 

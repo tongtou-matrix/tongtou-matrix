@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,7 +52,8 @@ type DiagReport struct {
 // RouteProber is the injectable local and network probe. Tests use a fake. Production uses LiveRouteProber.
 type RouteProber interface {
 	BinaryFound(ctx context.Context, cli string) bool
-	AuthPresent(ctx context.Context, routeID string) bool
+	CLILoginPresent(ctx context.Context, routeID string) bool
+	APIEnvPresent(ctx context.Context, routeID string) bool
 	LoopbackStatus(ctx context.Context, rawURL string) (int, error)
 	HostReachable(ctx context.Context, host string) bool
 	EndpointStatus(ctx context.Context, routeID string) (int, error)
@@ -114,17 +115,24 @@ func probeLocal(ctx context.Context, route CatalogRoute, p RouteProber) SegmentR
 	if route.CLIName != "" {
 		found = p.BinaryFound(ctx, route.CLIName)
 	}
-	auth := p.AuthPresent(ctx, route.Entry.ID)
-	if route.CLIName != "" && found && !auth {
-		return SegmentReport{Name: "local", OK: false, Code: "cli_unverified", DetailZH: "已发现本机命令，但未确认登录态。不能仅凭命令存在判定可用。"}
+	login := p.CLILoginPresent(ctx, route.Entry.ID)
+	apiEnv := p.APIEnvPresent(ctx, route.Entry.ID)
+	if route.CLIName != "" && found && !login {
+		return SegmentReport{Name: "local", OK: false, Code: "cli_unverified", DetailZH: "已发现本机命令，但未确认 CLI 登录态。API 环境变量不能代替登录态，也不能仅凭命令存在判定可用。"}
 	}
-	if !found && !auth {
-		return SegmentReport{Name: "local", OK: false, Code: "local_missing", DetailZH: "未确认本机命令或登录态。"}
+	if route.CLIName != "" && !found && apiEnv && !login {
+		return SegmentReport{Name: "local", OK: false, Code: "api_env_only", DetailZH: "只看到 API 环境变量，未确认 CLI 登录态。"}
+	}
+	if !found && !login && !apiEnv {
+		return SegmentReport{Name: "local", OK: false, Code: "local_missing", DetailZH: "未确认本机命令、CLI 登录态或 API 环境变量。"}
 	}
 	if route.CLIName != "" && !found {
-		return SegmentReport{Name: "local", OK: false, Code: "cli_missing", DetailZH: "已看到凭据环境，但未发现本机命令。"}
+		return SegmentReport{Name: "local", OK: false, Code: "cli_missing", DetailZH: "已看到 CLI 登录痕迹，但未发现本机命令。"}
 	}
-	return SegmentReport{Name: "local", OK: true, Code: "local_ready", DetailZH: "本机前提已确认。端点仍要单独诊断。"}
+	if route.CLIName == "" && apiEnv {
+		return SegmentReport{Name: "local", OK: true, Code: "api_env_present", DetailZH: "已看到 API 环境变量。这只说明本地有键，端点仍要单独诊断。"}
+	}
+	return SegmentReport{Name: "local", OK: true, Code: "local_ready", DetailZH: "本机命令与 CLI 登录态都已确认。端点仍要单独诊断。"}
 }
 
 func probeNetwork(ctx context.Context, route CatalogRoute, p RouteProber) (SegmentReport, string) {
@@ -161,7 +169,7 @@ func probeEndpoint(ctx context.Context, route CatalogRoute, p RouteProber, netwo
 		return SegmentReport{Name: "endpoint", OK: true, Code: "endpoint_ok", DetailZH: "端点已应答。"}
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return SegmentReport{Name: "endpoint", OK: false, Code: "auth_rejected", DetailZH: "端点拒绝了凭据。费用与资格均未核实。"}
+		return SegmentReport{Name: "endpoint", OK: false, Code: "auth_rejected", DetailZH: fmt.Sprintf("HTTP %d。可能原因：凭据未被接受。未鉴权探测不能单独证实资格或费用。", status)}
 	}
 	return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_http", DetailZH: fmt.Sprintf("端点返回 HTTP %d。", status)}
 }
@@ -169,11 +177,11 @@ func probeEndpoint(ctx context.Context, route CatalogRoute, p RouteProber, netwo
 func classifyDomestic(status int) SegmentReport {
 	switch status {
 	case http.StatusUnauthorized:
-		return SegmentReport{Name: "endpoint", OK: false, Code: "coding_plan_mismatch", DetailZH: "HTTP 401：凭据被拒绝。请分开核对普通按量端点与 Coding Plan 专属端点，不要混用密钥。"}
+		return SegmentReport{Name: "endpoint", OK: false, Code: "coding_plan_mismatch", DetailZH: "HTTP 401。可能原因：普通按量端点与 Coding Plan 专属端点的密钥不一致。未鉴权探测不能单独证实凭据或套餐错误。"}
 	case http.StatusForbidden:
-		return SegmentReport{Name: "endpoint", OK: false, Code: "regional_key_isolation", DetailZH: "HTTP 403：访问被拒绝。国内外区域密钥必须与端点区域一致，不能混用。"}
+		return SegmentReport{Name: "endpoint", OK: false, Code: "regional_key_isolation", DetailZH: "HTTP 403。可能原因：国内外区域密钥与端点区域不一致。这是条件性诊断，不是已证实的套餐错误。"}
 	case http.StatusNotFound:
-		return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_product_mismatch", DetailZH: "HTTP 404：地址不存在。普通按量端点与 Coding Plan 专属端点不是同一条路径。"}
+		return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_product_mismatch", DetailZH: "HTTP 404。可能原因：普通按量端点与 Coding Plan 专属端点不是同一条路径。未鉴权探测不能单独证实套餐错误。"}
 	default:
 		if status >= 200 && status < 300 {
 			return SegmentReport{Name: "endpoint", OK: true, Code: "endpoint_ok", DetailZH: "端点已应答。产品线是否匹配仍须人工核对。"}
@@ -191,7 +199,16 @@ func diagSummary(rep DiagReport) string {
 	return "用户已确认的连通诊断已完成"
 }
 
-var preflightHTTP = &http.Client{Timeout: 3 * time.Second}
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// preflightHTTP never follows redirects and uses the process proxy environment as-is.
+var preflightHTTP = &http.Client{
+	Timeout:       3 * time.Second,
+	CheckRedirect: refuseRedirect,
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+	},
+}
 
 var authEnv = map[string]string{
 	"cli:grok":     "XAI_API_KEY",
@@ -206,6 +223,15 @@ var authEnv = map[string]string{
 	"api:doubao":   "ARK_API_KEY",
 }
 
+var cliLoginDir = map[string]string{
+	"cli:grok":   ".grok",
+	"cli:codex":  ".codex",
+	"cli:claude": ".claude",
+	"cli:gemini": ".gemini",
+	"cli:qwen":   ".qwen",
+	"cli:kimi":   ".kimi",
+}
+
 // LiveRouteProber is the production prober. Callers must not use it until the user confirms.
 type LiveRouteProber struct{}
 
@@ -217,9 +243,33 @@ func (LiveRouteProber) BinaryFound(_ context.Context, cli string) bool {
 	return err == nil
 }
 
-func (p LiveRouteProber) AuthPresent(_ context.Context, routeID string) bool {
+func (LiveRouteProber) APIEnvPresent(_ context.Context, routeID string) bool {
 	name := authEnv[routeID]
 	return name != "" && strings.TrimSpace(os.Getenv(name)) != ""
+}
+
+// LiveLocalFacts reads commands, login files, and environment variables. It does not dial.
+func LiveLocalFacts() LocalFacts {
+	p := LiveRouteProber{}
+	return LocalFacts{
+		BinaryFound: func(cli string) bool { return p.BinaryFound(context.Background(), cli) },
+		CLILogin:    func(id string) bool { return p.CLILoginPresent(context.Background(), id) },
+		APIEnv:      func(id string) bool { return p.APIEnvPresent(context.Background(), id) },
+	}
+}
+
+// CLILoginPresent reads only a local credential path. It is not the API environment variable.
+func (LiveRouteProber) CLILoginPresent(_ context.Context, routeID string) bool {
+	name := cliLoginDir[routeID]
+	if name == "" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(home, name))
+	return err == nil
 }
 
 func (LiveRouteProber) LoopbackStatus(ctx context.Context, rawURL string) (int, error) {
@@ -231,29 +281,23 @@ func (LiveRouteProber) LoopbackStatus(ctx context.Context, rawURL string) (int, 
 }
 
 func (LiveRouteProber) HostReachable(ctx context.Context, host string) bool {
-	if host == "" || strings.EqualFold(host, "localhost") {
+	if host == "" || strings.Contains(host, "/") || strings.EqualFold(host, "localhost") {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		return false
-	}
-	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
+	status, err := doStatus(ctx, "https://"+host+"/")
+	return err == nil && status > 0
 }
 
 func (LiveRouteProber) EndpointStatus(ctx context.Context, routeID string) (int, error) {
 	route, ok := FindRoute(routeID)
-	if !ok || route.ProbeHost == "" || strings.EqualFold(route.ProbeHost, "localhost") {
-		return 0, errors.New("route has no external probe host")
+	if !ok || route.EndpointURL == "" {
+		return 0, errors.New("route has no endpoint path")
 	}
-	return doStatus(ctx, "https://"+route.ProbeHost+"/")
+	u, err := url.Parse(route.EndpointURL)
+	if err != nil || u.Hostname() == "" || strings.EqualFold(u.Hostname(), "localhost") || u.Path == "" || u.Path == "/" {
+		return 0, errors.New("endpoint must name a non-root path")
+	}
+	return doStatus(ctx, route.EndpointURL)
 }
 
 func doStatus(ctx context.Context, rawURL string) (int, error) {

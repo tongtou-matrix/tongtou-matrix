@@ -1,0 +1,271 @@
+package adapter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/ipc"
+)
+
+var (
+	// ErrUserConfirmationRequired rejects any connectivity probe that was not explicitly requested.
+	ErrUserConfirmationRequired = errors.New("connectivity check requires user confirmation")
+	// ErrUnknownPreflightRoute means the id is not one of the 11 catalog routes.
+	ErrUnknownPreflightRoute = errors.New("unknown preflight route")
+	// ErrPreflightProberMissing means the caller confirmed a check without a prober.
+	ErrPreflightProberMissing = errors.New("preflight prober is missing")
+)
+
+// CheckRequest is one user-visible connectivity check.
+type CheckRequest struct {
+	RouteID       string
+	UserInitiated bool
+	Seq           uint64
+}
+
+// SegmentReport is one of the three diagnosis segments.
+type SegmentReport struct {
+	Name     string `json:"name"`
+	OK       bool   `json:"ok"`
+	Code     string `json:"code"`
+	DetailZH string `json:"detail_zh"`
+}
+
+// DiagReport is the user-triggered three-segment result. SoftwareFault stays false for network findings.
+type DiagReport struct {
+	RouteID          string            `json:"route_id"`
+	Segments         []SegmentReport   `json:"segments"`
+	AdvancedDetailZH string            `json:"advanced_detail_zh,omitempty"`
+	SoftwareFault    bool              `json:"software_fault"`
+	Event            ipc.EventEnvelope `json:"event"`
+}
+
+// RouteProber is the injectable local and network probe. Tests use a fake. Production uses LiveRouteProber.
+type RouteProber interface {
+	BinaryFound(ctx context.Context, cli string) bool
+	AuthPresent(ctx context.Context, routeID string) bool
+	LoopbackStatus(ctx context.Context, rawURL string) (int, error)
+	HostReachable(ctx context.Context, host string) bool
+	EndpointStatus(ctx context.Context, routeID string) (int, error)
+}
+
+// RunUserTriggeredConnectivityCheck refuses to probe unless the user confirmed this call.
+func RunUserTriggeredConnectivityCheck(ctx context.Context, req CheckRequest, p RouteProber) (DiagReport, error) {
+	if !req.UserInitiated {
+		return DiagReport{}, ErrUserConfirmationRequired
+	}
+	if p == nil {
+		return DiagReport{}, ErrPreflightProberMissing
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	route, ok := FindRoute(req.RouteID)
+	if !ok {
+		return DiagReport{}, ErrUnknownPreflightRoute
+	}
+	local := probeLocal(ctx, route, p)
+	network, advanced := probeNetwork(ctx, route, p)
+	endpoint := probeEndpoint(ctx, route, p, network.OK, local)
+	rep := DiagReport{
+		RouteID:          route.Entry.ID,
+		Segments:         []SegmentReport{local, network, endpoint},
+		AdvancedDetailZH: advanced,
+		SoftwareFault:    false,
+	}
+	seq := req.Seq
+	if seq == 0 {
+		seq = 1
+	}
+	rep.Event = ipc.EventEnvelope{
+		SchemaVersion: ipc.EventSchemaV1,
+		Seq:           seq,
+		Kind:          ipc.EventConnectivityChecked,
+		RouteID:       route.Entry.ID,
+		UserInitiated: true,
+		Summary:       diagSummary(rep),
+		OccurredAt:    time.Now().UTC(),
+	}
+	if err := rep.Event.Validate(); err != nil {
+		return DiagReport{}, err
+	}
+	return rep, nil
+}
+
+func probeLocal(ctx context.Context, route CatalogRoute, p RouteProber) SegmentReport {
+	if route.LoopbackURL != "" {
+		raw := route.LoopbackURL + "/api/ps"
+		status, err := p.LoopbackStatus(ctx, raw)
+		if err != nil || status != http.StatusOK {
+			return SegmentReport{Name: "local", OK: false, Code: "ollama_unconfirmed", DetailZH: "尚未确认 127.0.0.1:11434/api/ps。"}
+		}
+		return SegmentReport{Name: "local", OK: true, Code: "ollama_ps", DetailZH: "已读到 127.0.0.1:11434/api/ps。"}
+	}
+	found := false
+	if route.CLIName != "" {
+		found = p.BinaryFound(ctx, route.CLIName)
+	}
+	auth := p.AuthPresent(ctx, route.Entry.ID)
+	if route.CLIName != "" && found && !auth {
+		return SegmentReport{Name: "local", OK: false, Code: "cli_unverified", DetailZH: "已发现本机命令，但未确认登录态。不能仅凭命令存在判定可用。"}
+	}
+	if !found && !auth {
+		return SegmentReport{Name: "local", OK: false, Code: "local_missing", DetailZH: "未确认本机命令或登录态。"}
+	}
+	if route.CLIName != "" && !found {
+		return SegmentReport{Name: "local", OK: false, Code: "cli_missing", DetailZH: "已看到凭据环境，但未发现本机命令。"}
+	}
+	return SegmentReport{Name: "local", OK: true, Code: "local_ready", DetailZH: "本机前提已确认。端点仍要单独诊断。"}
+}
+
+func probeNetwork(ctx context.Context, route CatalogRoute, p RouteProber) (SegmentReport, string) {
+	if route.LoopbackURL != "" {
+		return SegmentReport{Name: "network", OK: true, Code: "loopback_only", DetailZH: "该路线只访问 127.0.0.1，不外发。"}, ""
+	}
+	if route.ProbeGstatic && !p.HostReachable(ctx, "gstatic.com") {
+		return SegmentReport{
+			Name: "network", OK: false, Code: "gstatic_environment",
+			DetailZH: "gstatic.com 不可达。这是网络、代理或 DoH 环境问题，不要归因到本程序。",
+		}, "高级诊断：检查系统代理、DNS over HTTPS，以及到 gstatic.com 的连通性。首屏不写代理拓扑。"
+	}
+	if route.ProbeHost == "" || !p.HostReachable(ctx, route.ProbeHost) {
+		return SegmentReport{Name: "network", OK: false, Code: "route_network", DetailZH: "所选路线的端点主机不可达。先核对网络与代理，再重试。"}, "高级诊断：只诊断当前这条路线的主机。首屏不写代理拓扑。"
+	}
+	return SegmentReport{Name: "network", OK: true, Code: "route_reachable", DetailZH: "所选路线的端点主机可达。"}, ""
+}
+
+func probeEndpoint(ctx context.Context, route CatalogRoute, p RouteProber, networkOK bool, local SegmentReport) SegmentReport {
+	if route.LoopbackURL != "" {
+		return SegmentReport{Name: "endpoint", OK: local.OK, Code: local.Code, DetailZH: local.DetailZH}
+	}
+	if !networkOK {
+		return SegmentReport{Name: "endpoint", OK: false, Code: "skipped", DetailZH: "网络段未通过，未探测业务端点。"}
+	}
+	status, err := p.EndpointStatus(ctx, route.Entry.ID)
+	if err != nil {
+		return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_unreachable", DetailZH: "端点没有返回 HTTP 状态。"}
+	}
+	if route.DomesticSplit {
+		return classifyDomestic(status)
+	}
+	if status >= 200 && status < 300 {
+		return SegmentReport{Name: "endpoint", OK: true, Code: "endpoint_ok", DetailZH: "端点已应答。"}
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return SegmentReport{Name: "endpoint", OK: false, Code: "auth_rejected", DetailZH: "端点拒绝了凭据。费用与资格均未核实。"}
+	}
+	return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_http", DetailZH: fmt.Sprintf("端点返回 HTTP %d。", status)}
+}
+
+func classifyDomestic(status int) SegmentReport {
+	switch status {
+	case http.StatusUnauthorized:
+		return SegmentReport{Name: "endpoint", OK: false, Code: "coding_plan_mismatch", DetailZH: "HTTP 401：凭据被拒绝。请分开核对普通按量端点与 Coding Plan 专属端点，不要混用密钥。"}
+	case http.StatusForbidden:
+		return SegmentReport{Name: "endpoint", OK: false, Code: "regional_key_isolation", DetailZH: "HTTP 403：访问被拒绝。国内外区域密钥必须与端点区域一致，不能混用。"}
+	case http.StatusNotFound:
+		return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_product_mismatch", DetailZH: "HTTP 404：地址不存在。普通按量端点与 Coding Plan 专属端点不是同一条路径。"}
+	default:
+		if status >= 200 && status < 300 {
+			return SegmentReport{Name: "endpoint", OK: true, Code: "endpoint_ok", DetailZH: "端点已应答。产品线是否匹配仍须人工核对。"}
+		}
+		return SegmentReport{Name: "endpoint", OK: false, Code: "endpoint_http", DetailZH: fmt.Sprintf("端点返回 HTTP %d。", status)}
+	}
+}
+
+func diagSummary(rep DiagReport) string {
+	for _, seg := range rep.Segments {
+		if seg.Code == "gstatic_environment" {
+			return "用户已确认的连通诊断：gstatic.com 不可达，属于网络、代理或 DoH 环境"
+		}
+	}
+	return "用户已确认的连通诊断已完成"
+}
+
+var preflightHTTP = &http.Client{Timeout: 3 * time.Second}
+
+var authEnv = map[string]string{
+	"cli:grok":     "XAI_API_KEY",
+	"cli:codex":    "OPENAI_API_KEY",
+	"cli:claude":   "ANTHROPIC_API_KEY",
+	"cli:gemini":   "GEMINI_API_KEY",
+	"api:deepseek": "DEEPSEEK_API_KEY",
+	"cli:qwen":     "DASHSCOPE_API_KEY",
+	"cli:kimi":     "MOONSHOT_API_KEY",
+	"api:glm":      "ZHIPU_API_KEY",
+	"api:minimax":  "MINIMAX_API_KEY",
+	"api:doubao":   "ARK_API_KEY",
+}
+
+// LiveRouteProber is the production prober. Callers must not use it until the user confirms.
+type LiveRouteProber struct{}
+
+func (LiveRouteProber) BinaryFound(_ context.Context, cli string) bool {
+	if cli == "" {
+		return false
+	}
+	_, err := exec.LookPath(cli)
+	return err == nil
+}
+
+func (p LiveRouteProber) AuthPresent(_ context.Context, routeID string) bool {
+	name := authEnv[routeID]
+	return name != "" && strings.TrimSpace(os.Getenv(name)) != ""
+}
+
+func (LiveRouteProber) LoopbackStatus(ctx context.Context, rawURL string) (int, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() != "127.0.0.1" || strings.Contains(strings.ToLower(rawURL), "localhost") {
+		return 0, errors.New("loopback probe only allows 127.0.0.1")
+	}
+	return doStatus(ctx, rawURL)
+}
+
+func (LiveRouteProber) HostReachable(ctx context.Context, host string) bool {
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func (LiveRouteProber) EndpointStatus(ctx context.Context, routeID string) (int, error) {
+	route, ok := FindRoute(routeID)
+	if !ok || route.ProbeHost == "" || strings.EqualFold(route.ProbeHost, "localhost") {
+		return 0, errors.New("route has no external probe host")
+	}
+	return doStatus(ctx, "https://"+route.ProbeHost+"/")
+}
+
+func doStatus(ctx context.Context, rawURL string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := preflightHTTP.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	return resp.StatusCode, nil
+}

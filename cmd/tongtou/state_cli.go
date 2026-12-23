@@ -10,6 +10,7 @@ import (
 
 const stateUsage = `usage:
   tongtou state status [--state-dir DIR] [--leaf DIR] [--passphrase-fd N]
+  tongtou state recover [--leaf DIR] [--passphrase-fd N]
   tongtou state migrate --src DIR [--leaf DIR] [--passphrase-fd N] --confirm
   tongtou state migrate --reinit --src DIR [--leaf DIR] [--passphrase-fd N] --confirm
   tongtou state migrate --abort [--leaf DIR] [--passphrase-fd N] --confirm
@@ -27,12 +28,15 @@ func runStateCmd(args []string) int {
 		}
 		return 0
 	}
-	if len(args) == 2 && (args[0] == "status" || args[0] == "migrate") && isHelpArg(args[1:]) {
+	if len(args) == 2 && (args[0] == "status" || args[0] == "migrate" || args[0] == "recover") && isHelpArg(args[1:]) {
 		fmt.Fprint(os.Stdout, stateUsage)
 		return 0
 	}
 	if args[0] == "status" {
 		return runStateStatusCmd(args[1:])
+	}
+	if args[0] == "recover" {
+		return runStateRecoverCmd(args[1:])
 	}
 	if args[0] == "migrate" {
 		return runStateMigrateCmd(args[1:])
@@ -87,6 +91,59 @@ func runStateStatusCmd(args []string) int {
 	})
 	fmt.Fprintf(os.Stdout, "compat=%s row=%s halted=%t locked=%t reinit=%t diag=%s\n",
 		dec.Compat, dec.TableRow, dec.Halted, dec.LockedVault, dec.AllowReinit, dec.Diagnostic)
+	if len(vrk) == vaultKeyBytes && dec.Compat == CompatM4 {
+		integrity := CheckSplitBrainAndVersionBack(targetLeaf, vrk, 1, 1, dec.Compat == CompatM5a)
+		fmt.Fprintf(os.Stdout, "integrity=%s readonly=%t reason=%s\n",
+			integrity.PrimaryState, integrity.ReadOnly, integrity.Reason)
+		if integrity.PrimaryState == "Halted" {
+			return 1
+		}
+	}
+	if dec.Halted {
+		return 1
+	}
+	return 0
+}
+
+func runStateRecoverCmd(args []string) int {
+	fs := flag.NewFlagSet("state recover", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	leaf := fs.String("leaf", "", "protected state leaf directory")
+	passFD := fs.Int("passphrase-fd", -1, "inherited file descriptor carrying passphrase")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "tongtou state recover: unexpected positional args: %v\n", fs.Args())
+		return 1
+	}
+	targetLeaf := *leaf
+	if targetLeaf == "" {
+		var err error
+		targetLeaf, err = brand.DefaultStateLeaf("")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tongtou state recover: resolve leaf: %v\n", err)
+			return 1
+		}
+	}
+	pass, err := AcquirePassphraseCLI(*passFD, "Vault passphrase: ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tongtou state recover: %v\n", err)
+		return 1
+	}
+	vrk, err := UnlockVault(targetLeaf, pass, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tongtou state recover: %v\n", err)
+		return 1
+	}
+	defer zeroBytes(vrk)
+	assess, err := RecoverMigrationOnRestart(targetLeaf, vrk)
+	fmt.Fprintf(os.Stdout, "row=%d verifiable=%t state_exists=%t reason=%s\n",
+		assess.Row, assess.Verifiable, assess.StateExists, assess.Reason)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tongtou state recover: %v\n", err)
+		return 1
+	}
 	return 0
 }
 

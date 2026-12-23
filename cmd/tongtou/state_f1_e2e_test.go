@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -308,4 +309,127 @@ func captureStatusOutput(t *testing.T, leaf string) string {
 	}
 	_ = r.Close()
 	return buf.String()
+}
+
+func TestF1R3StartupWiringAndSyncFailureMonotonicSeq(t *testing.T) {
+	t.Run("Startup_halts_on_M1_noninteractive_symlink_and_explicit_leaf_overlap", func(t *testing.T) {
+		home := realTempDir(t)
+		t.Setenv("HOME", home)
+		if runtime.GOOS == "windows" {
+			t.Setenv("USERPROFILE", home)
+		}
+		// 1. Fresh M0 succeeds.
+		s, err := openState("")
+		if err != nil {
+			t.Fatalf("fresh M0 openState failed: %v", err)
+		}
+		// 2. Non-interactive M1 (existing ~/.tongtou, no leaf, non-TTY stdin) Halts!
+		if !isTerminalFD(int(os.Stdin.Fd())) {
+			if _, err := openState(""); !errors.Is(err, ErrMigrationHalted) {
+				t.Fatalf("non-interactive M1 openState must Halt, got %v", err)
+			}
+		}
+		// 3. Symlink at <leaf>/state Halts!
+		leaf, err := brand.DefaultStateLeaf(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := brand.EnsureProtectedLeaf(leaf); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Symlink(s.dir, leafStateDirPath(leaf)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := openState(""); !errors.Is(err, ErrMigrationHalted) {
+				t.Fatalf("symlink at <leaf>/state must Halt, got %v", err)
+			}
+			if _, err := openState(leaf); !errors.Is(err, ErrMigrationHalted) {
+				t.Fatalf("explicit --state-dir overlapping <leaf> must Halt, got %v", err)
+			}
+			_ = os.Remove(leafStateDirPath(leaf))
+		}
+	})
+
+	t.Run("Production_CLI_status_splitbrain_and_recover_entrypoint", func(t *testing.T) {
+		leaf, src, vrk := setupMigrationFixture(t)
+		defer zeroBytes(vrk)
+		if _, err := RunMigrationTxn(leaf, src, vrk, "", nil); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		// Mutate legacy source after commit -> production `tongtou state status --passphrase-fd` must exit 1!
+		if err := os.WriteFile(filepath.Join(src, "audit.jsonl"), []byte("split-brain-write\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = pw.WriteString("migrate-pass\n")
+		_ = pw.Close()
+		code := run([]string{"state", "status", "--leaf", leaf, "--passphrase-fd", fmt.Sprintf("%d", pr.Fd())})
+		_ = pr.Close()
+		if code == 0 {
+			t.Fatal("production state status --passphrase-fd must exit non-zero on split-brain mutation")
+		}
+		// Production `tongtou state recover` on Row 3 exits 0!
+		pr2, pw2, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = pw2.WriteString("migrate-pass\n")
+		_ = pw2.Close()
+		if code := run([]string{"state", "recover", "--leaf", leaf, "--passphrase-fd", fmt.Sprintf("%d", pr2.Fd())}); code != 0 {
+			t.Fatalf("production state recover on Row 3 expected exit 0, got %d", code)
+		}
+		_ = pr2.Close()
+	})
+
+	t.Run("Durability_sync_failure_preserves_monotonic_journal_seq", func(t *testing.T) {
+		for _, mode := range []string{"file_sync", "dir_sync"} {
+			t.Run(mode, func(t *testing.T) {
+				leaf, src, vrk := setupMigrationFixture(t)
+				defer zeroBytes(vrk)
+				injected := errors.New("test IO error")
+				calls := 0
+				var hooks brand.DurabilityHooks
+				if mode == "file_sync" {
+					hooks.BeforeFileSync = func(p string) error {
+						if strings.HasSuffix(p, ".journal") {
+							calls++
+							if calls == 3 {
+								return injected
+							}
+						}
+						return nil
+					}
+				} else {
+					hooks.BeforeDirSync = func(d string) error {
+						if d == migrateDirPath(leaf) {
+							calls++
+							if calls == 3 {
+								return injected
+							}
+						}
+						return nil
+					}
+				}
+				restore := brand.SetDurabilityHooks(hooks)
+				_, err := RunMigrationTxn(leaf, src, vrk, "", nil)
+				restore()
+				if !errors.Is(err, injected) {
+					t.Fatalf("%s: expected injected sync error, got %v", mode, err)
+				}
+				// Verify rolled-back archive has strictly monotonic seq and NOT Row 5!
+				assess := ClassifyMigrationRecovery(leaf, vrk)
+				if assess.Row != RecoveryRow1Rollback || !assess.Verifiable {
+					t.Fatalf("%s: expected verifiable Row 1 after rollback, got row=%d reason=%s", mode, assess.Row, assess.Reason)
+				}
+				// Retry migration must succeed cleanly!
+				if _, err := RunMigrationTxn(leaf, src, vrk, "", nil); err != nil {
+					t.Fatalf("%s: retry migration after sync failure rollback failed: %v", mode, err)
+				}
+			})
+		}
+	})
 }

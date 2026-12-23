@@ -2,8 +2,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/observe"
@@ -18,41 +20,88 @@ type localState struct {
 
 var errCipher = errors.New("encrypted history unavailable; check private key permissions and existing data")
 
-// gateDefaultStartupState enforces Plan V3.6 §2.3/§2.4a/§2.5 read-only startup
-// gating before any default-root directory creation or business I/O (F1-01 / B1).
-// When explicit --state-dir is provided (dir != ""), row a (M3) applies directly.
-func gateDefaultStartupState() (string, error) {
-	leaf, lErr := brand.DefaultStateLeaf("")
-	if lErr == nil && leaf != "" {
-		// If new-side <leaf>/state exists or <leaf>/migrate/ has journals, NEVER
-		// silently fall back to legacy ~/.tongtou (F1-01 / B1 / Codex R6-R7).
-		if info, stErr := os.Lstat(leafStateDirPath(leaf)); stErr == nil && info.IsDir() {
-			return "", errors.New("state migrated to protected leaf; unlock Vault or pass explicit --state-dir (Halted)")
-		}
-		if active, archs, jErr := listMigrateJournals(leaf); jErr != nil || len(active) > 0 || len(archs) > 0 {
-			return "", errors.New("incomplete or archived migration detected in protected leaf; run tongtou state status / migrate before startup (Halted)")
-		}
+func stateDirOverlapsLeaf(abs, leaf string) bool {
+	if abs == "" || leaf == "" {
+		return false
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
+	cleanAbs := filepath.Clean(abs)
+	cleanLeaf := filepath.Clean(leaf)
+	sep := string(filepath.Separator)
+	return cleanAbs == cleanLeaf ||
+		strings.HasPrefix(cleanAbs+sep, cleanLeaf+sep) ||
+		strings.HasPrefix(cleanLeaf+sep, cleanAbs+sep)
+}
+
+func probeExplicitDirSafetyForStartup(abs string) bool {
+	if abs == "" {
+		return false
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return checkPrivateDirectory(abs, false) == nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return brand.VerifyDirAncestorsNoFollow(filepath.Dir(abs)) == nil
+}
+
+// gateStartupStateRoot routes EVERY production startup (web/run/transcript/
+// observe/mcp/bus/trio/watch) through Plan V3.6 §2.3/§2.4a/§2.5 ResolveStateRoot
+// BEFORE any directory creation or business I/O (F1-01 / B1).
+func gateStartupStateRoot(dir string, strictExplicit bool) (string, error) {
+	leaf, _ := brand.DefaultStateLeaf("")
+	if dir != "" {
+		abs, err := packAbsolute(dir)
+		if err != nil || abs == filepath.Dir(abs) {
+			return "", errState
+		}
+		// Never allow --state-dir to bypass Vault/migration protection by targeting <leaf>.
+		if stateDirOverlapsLeaf(abs, leaf) {
+			if _, stErr := os.Lstat(leafStateDirPath(leaf)); stErr == nil || !errors.Is(stErr, os.ErrNotExist) {
+				return "", fmt.Errorf("%w: explicit --state-dir overlaps protected leaf; use tongtou state status / migrate", ErrMigrationHalted)
+			}
+			if active, archs, jErr := listMigrateJournals(leaf); jErr != nil || len(active) > 0 || len(archs) > 0 {
+				return "", fmt.Errorf("%w: explicit --state-dir overlaps active migration leaf", ErrMigrationHalted)
+			}
+		}
+		safe := probeExplicitDirSafetyForStartup(abs)
+		if !safe && !strictExplicit {
+			if eval, eErr := filepath.EvalSymlinks(abs); eErr == nil {
+				safe = brand.VerifyDirAncestorsNoFollow(eval) == nil
+			}
+		}
+		dec := ResolveStateRoot(RootDetectInput{
+			ExplicitStateDir: abs,
+			ExplicitDirSafe:  safe,
+			LeafDir:          leaf,
+		})
+		if dec.Halted {
+			return "", fmt.Errorf("%w: compat=%s row=%s (%s)", ErrMigrationHalted, dec.Compat, dec.TableRow, dec.Diagnostic)
+		}
+		return abs, nil
+	}
+
+	legDir, legSafe := probeLegacyDefaultDir()
+	dec := ResolveStateRoot(RootDetectInput{
+		LeafDir:            leaf,
+		LegacyDefaultDir:   legDir,
+		LegacyAncestorSafe: legSafe,
+		Interactive:        isTerminalFD(int(os.Stdin.Fd())),
+	})
+	if dec.Halted {
+		return "", fmt.Errorf("%w: compat=%s row=%s (%s)", ErrMigrationHalted, dec.Compat, dec.TableRow, dec.Diagnostic)
+	}
+	if legDir == "" {
 		return "", errState
 	}
-	dir, err := brand.ResolveConfigDir(brand.DefaultConfig(), home)
-	if err != nil {
-		return "", errState
-	}
-	return dir, nil
+	return legDir, nil
 }
 
 func resolveStateDir(dir string) (string, error) {
-	if dir == "" {
-		var err error
-		dir, err = gateDefaultStartupState()
-		if err != nil {
-			return "", err
-		}
+	root, err := gateStartupStateRoot(dir, false)
+	if err != nil {
+		return "", err
 	}
-	root, err := packAbsolute(dir)
+	root, err = packAbsolute(root)
 	if err != nil || root == filepath.Dir(root) {
 		return "", errState
 	}
@@ -61,9 +110,13 @@ func resolveStateDir(dir string) (string, error) {
 
 // Observation and stdio MCP do not need access to the encryption key.
 func openAuditState(dir string) (*localState, error) {
-	root, err := resolveStateDir(dir)
+	root, err := gateStartupStateRoot(dir, true)
 	if err != nil {
 		return nil, err
+	}
+	root, err = packAbsolute(root)
+	if err != nil || root == filepath.Dir(root) {
+		return nil, errState
 	}
 	if err = privateDirectory(root); err != nil {
 		return nil, stateDirFailure(err)

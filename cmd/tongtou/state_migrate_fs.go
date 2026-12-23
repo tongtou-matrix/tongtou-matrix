@@ -94,16 +94,35 @@ func appendJournalRecordDurable(journalPath string, vrk []byte, rec MigrateJourn
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o700); err != nil {
 		return err
 	}
+	var origSize int64
+	existed := false
+	if st, stErr := os.Lstat(journalPath); stErr == nil {
+		origSize = st.Size()
+		existed = true
+	}
 	f, err := os.OpenFile(journalPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(line); err != nil {
+		if existed {
+			_ = f.Truncate(origSize)
+		}
 		_ = f.Close()
+		if !existed {
+			_ = os.Remove(journalPath)
+		}
 		return err
 	}
 	if err := brand.SyncFile(f); err != nil {
+		// Roll back unsynced appended line so subsequent rollback never duplicates seq.
+		if existed {
+			_ = f.Truncate(origSize)
+		}
 		_ = f.Close()
+		if !existed {
+			_ = os.Remove(journalPath)
+		}
 		return err
 	}
 	if err := f.Close(); err != nil {

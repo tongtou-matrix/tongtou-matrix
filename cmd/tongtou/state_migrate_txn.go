@@ -218,6 +218,9 @@ func runMigrationTxnLocked(leafDir, srcDir string, vrk []byte, txnID, reinitFrom
 	}
 	rollbackOnError := func(cause error) (string, error) {
 		if assess := ClassifyMigrationRecovery(leafDir, vrk); assess.Row == RecoveryRow1Rollback && assess.ActiveJournalPath == jpath {
+			// Sync sequence counter from verified on-disk records so neither
+			// SyncFile rollback nor SyncDir failure can ever emit a duplicate seq.
+			durableSeq = len(assess.ActiveRecords)
 			if rmErr := os.RemoveAll(staging); rmErr != nil {
 				return txnID, fmt.Errorf("%w (rollback staging cleanup failed: %v)", cause, rmErr)
 			}

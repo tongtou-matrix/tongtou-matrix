@@ -20,10 +20,14 @@ var (
 	ErrPeerIdentityMismatch = errors.New("ipc: OS peer PID/UID/StartTime mismatch before TLS handshake")
 	// ErrWindowsPipeUnverifiedEG18a keeps Windows desktop transport fail-closed until Windows EG-18a SP-05..07 pass.
 	ErrWindowsPipeUnverifiedEG18a = errors.New("ipc: Windows Named Pipe mTLS transport disabled pending native Windows EG-18a Spike (SP-05/06/07)")
+	// ErrSocketInUse refuses to overwrite or unlink an already-listening local UDS endpoint (F6G-03).
+	ErrSocketInUse = errors.New("ipc: unix domain socket path is already in use by an active listener")
 )
 
 // PeerIdentity is the Go-authoritative OS process identity triple (T-O1-05).
 // Node never supplies timestamps; Go reads and caches all three fields from OS primitives.
+// StartTimeNS stores kernel start time units (nanoseconds on macOS, jiffies/clock ticks on Linux);
+// both expected and accepted sides always use the same OS reader.
 type PeerIdentity struct {
 	PID         int    `json:"pid"`
 	UID         uint32 `json:"uid"`

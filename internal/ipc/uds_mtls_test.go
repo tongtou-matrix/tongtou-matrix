@@ -41,19 +41,42 @@ func TestUDSHard100ByteLimitAndPeerCheckedMTLS(t *testing.T) {
 	if _, err := ListenDesktopTransport(path101); !errors.Is(err, ErrSunPathTooLong) {
 		t.Fatalf("SP-04 failed: 101-byte path must fail ErrSunPathTooLong, got %v", err)
 	}
+	// F6G-03: Overlong path under nonexistent dir must NOT create dir; pre-existing dir perm must NOT be mutated!
+	overDir := filepath.Join(baseDir, strings.Repeat("b", 95))
+	if _, err := ListenDesktopTransport(filepath.Join(overDir, "x.sock")); !errors.Is(err, ErrSunPathTooLong) {
+		t.Fatalf("expected ErrSunPathTooLong for overlong path")
+	}
+	if _, serr := os.Stat(overDir); !os.IsNotExist(serr) {
+		t.Fatal("F6G-03 failed: overlong path created parent directory before validating length")
+	}
+	if err := os.Chmod(baseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	tr, err := ListenDesktopTransport(path100)
 	if err != nil {
 		t.Fatalf("SP-04 failed: 100-byte path must succeed, got %v", err)
 	}
 	defer tr.Cleanup()
-
-	// Verify 0700 dir and 0600 socket permissions (T-O1-04).
-	if st, err := os.Stat(filepath.Dir(tr.Endpoint)); err != nil || st.Mode().Perm() != 0o700 {
-		t.Fatalf("expected 0700 UDS dir, got %v err=%v", st, err)
+	if st, err := os.Stat(baseDir); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("F6G-03 failed: pre-existing caller dir mode was mutated to %v", st.Mode().Perm())
+	}
+	// F6G-03: Active/in-use socket MUST be refused with ErrSocketInUse and left intact!
+	if _, err := ListenDesktopTransport(path100); !errors.Is(err, ErrSocketInUse) {
+		t.Fatalf("F6G-03 failed: active socket must fail ErrSocketInUse, got %v", err)
 	}
 	if st, err := os.Stat(tr.Endpoint); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 UDS socket, got %v err=%v", st, err)
+		t.Fatalf("expected 0600 UDS socket still intact, got %v err=%v", st, err)
 	}
+	// Default auto-created dir MUST be 0700!
+	autoTr, err := ListenDesktopTransport("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Dir(autoTr.Endpoint)); err != nil || st.Mode().Perm() != 0o700 {
+		autoTr.Cleanup()
+		t.Fatalf("expected auto-created UDS dir 0700, got %v err=%v", st, err)
+	}
+	autoTr.Cleanup()
 
 	// Build ephemeral memory CA + PeerCheckedTLSListener bound to CURRENT process identity!
 	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -140,13 +163,26 @@ func TestUDSHard100ByteLimitAndPeerCheckedMTLS(t *testing.T) {
 	}
 
 	// T-O1-05: A SEPARATE OS child process connecting to the UDS MUST be rejected BEFORE TLS!
-	if py, lookErr := exec.LookPath("python3"); lookErr == nil {
-		cmd := exec.Command(py, "-c",
-			`import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.settimeout(2); d=s.recv(16); print(len(d))`,
-			tr.Endpoint)
-		_ = cmd.Run()
-		if rejectedCount.Load() < 1 {
-			t.Fatalf("T-O1-05 failed: separate OS process was not rejected before TLS (rejected=%d)", rejectedCount.Load())
-		}
+	// Uses this Go test binary itself as the helper child process (zero external Python dependency!).
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperDialUDSChild$")
+	cmd.Env = append(os.Environ(), "TONGTOU_TEST_UDS_DIAL="+tr.Endpoint)
+	_ = cmd.Run()
+	if rejectedCount.Load() < 1 {
+		t.Fatalf("T-O1-05 failed: separate OS process was not rejected before TLS (rejected=%d)", rejectedCount.Load())
 	}
+}
+
+func TestHelperDialUDSChild(t *testing.T) {
+	sock := strings.TrimSpace(os.Getenv("TONGTOU_TEST_UDS_DIAL"))
+	if sock == "" {
+		return
+	}
+	c, err := net.DialTimeout("unix", sock, time.Second)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	var buf [16]byte
+	_, _ = c.Read(buf[:])
 }

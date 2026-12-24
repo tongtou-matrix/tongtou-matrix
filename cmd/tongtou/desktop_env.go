@@ -107,11 +107,21 @@ func BuildSafeDesktopPATH(goos, existingPath string, explicitUserDirs []string) 
 			"/sbin",
 		)
 	} else {
-		for _, p := range filepath.SplitList(existingPath) {
-			if t := strings.TrimSpace(p); t != "" {
-				candidates = append(candidates, t)
-			}
+		// F6G-05: Windows uses ONLY trusted system directories + explicit approved dirs (never blind inherited PATH).
+		sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
 		}
+		progFiles := strings.TrimSpace(os.Getenv("ProgramFiles"))
+		if progFiles == "" {
+			progFiles = `C:\Program Files`
+		}
+		candidates = append(candidates,
+			filepath.Join(sysRoot, "System32"),
+			sysRoot,
+			filepath.Join(progFiles, "Git", "cmd"),
+			filepath.Join(progFiles, "Git", "usr", "bin"),
+		)
 	}
 	for _, d := range explicitUserDirs {
 		if t := strings.TrimSpace(d); t != "" {

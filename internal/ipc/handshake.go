@@ -71,8 +71,9 @@ func ReadDesktopInitFrame(r *bufio.Reader, expectedParentPID int) (DesktopInitFr
 	if err := dec.Decode(&f); err != nil {
 		return DesktopInitFrame{}, fmt.Errorf("%w: %v", ErrInvalidInitFrame, err)
 	}
-	if dec.More() {
-		return DesktopInitFrame{}, fmt.Errorf("%w: trailing data", ErrInvalidInitFrame)
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return DesktopInitFrame{}, fmt.Errorf("%w: trailing tokens after JSON object", ErrInvalidInitFrame)
 	}
 	if strings.TrimSpace(f.ProtoVer) != DesktopProtoV1 {
 		return DesktopInitFrame{}, fmt.Errorf("%w: unsupported proto_ver %q", ErrInvalidInitFrame, f.ProtoVer)

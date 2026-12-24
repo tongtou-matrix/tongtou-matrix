@@ -11,10 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,25 +26,42 @@ const desktopCoreUsage = `usage:
 Run the Contract L desktop-core sidecar over local UDS/Pipe + TLS 1.3 mTLS (zero TCP listeners).
 `
 
+var (
+	// ErrDesktopDrainForcedClose signals graceful shutdown exceeded the 3s EOF budget and forced close (F6G-02).
+	ErrDesktopDrainForcedClose = errors.New("desktop-core: graceful drain timed out; forced listener/connection close")
+)
+
 type desktopCoreServer struct {
 	mu          sync.Mutex
 	state       DesktopCoreState
 	tokenGuard  *ipc.BootstrapTokenGuard
-	flowWindow  *protocol.FlowWindow
+	streams     *desktopStreamHub
+	childEnv    []string
+	auditCh     chan string
 	auditLog    []string
-	sseSeq      atomic.Uint64
 	staticFiles http.Handler
-	onAudit     func(string)
+	extraMux    func(http.ResponseWriter, *http.Request) bool
 }
 
-func newDesktopCoreServer(bootstrapToken string, onAudit func(string)) *desktopCoreServer {
-	return &desktopCoreServer{
+func newDesktopCoreServer(bootstrapToken string, baseEnv []string, extraPathDirs []string, auditWriter io.Writer, highWater, lowWater int64) *desktopCoreServer {
+	s := &desktopCoreServer{
 		state:       CoreStateRunning,
 		tokenGuard:  ipc.NewBootstrapTokenGuard(bootstrapToken, true),
-		flowWindow:  protocol.NewDesktopFlowWindow(),
+		streams:     newDesktopStreamHub(highWater, lowWater),
+		childEnv:    SanitizeDesktopChildEnv(baseEnv, extraPathDirs),
+		auditCh:     make(chan string, 128),
 		staticFiles: http.FileServer(http.FS(webassets.Assets)),
-		onAudit:     onAudit,
 	}
+	s.streams.Publish("status", `{"state":"Running"}`)
+	if auditWriter != nil {
+		// F6G-02: Asynchronous bounded audit writer NEVER blocks stdin-EOF shutdown!
+		go func() {
+			for msg := range s.auditCh {
+				_, _ = fmt.Fprintf(auditWriter, "desktop-core audit: %s\n", msg)
+			}
+		}()
+	}
+	return s
 }
 
 func (s *desktopCoreServer) recordAudit(entry string) {
@@ -54,10 +69,11 @@ func (s *desktopCoreServer) recordAudit(entry string) {
 	if len(s.auditLog) < 256 {
 		s.auditLog = append(s.auditLog, entry)
 	}
-	cb := s.onAudit
 	s.mu.Unlock()
-	if cb != nil {
-		cb(entry)
+	select {
+	case s.auditCh <- entry:
+	default:
+		// Non-blocking drop when audit sink is stalled (prevents shutdown hang).
 	}
 }
 
@@ -88,7 +104,6 @@ func isAllowedDesktopPath(p string) bool {
 }
 
 func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Require verified TLS 1.3 mTLS client certificate on every request.
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		s.recordAudit("reject_missing_mtls:" + r.URL.Path)
 		http.Error(w, "mtls client certificate required", http.StatusUnauthorized)
@@ -103,24 +118,24 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "desktop-core draining", http.StatusServiceUnavailable)
 		return
 	}
+	if s.extraMux != nil && s.extraMux(w, r) {
+		return
+	}
 	switch r.URL.Path {
 	case "/api/v1/health":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		inflight, paused, hi, lo := s.flowWindow.Snapshot()
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":          true,
-			"state":       s.currentState(),
-			"proto_ver":   ipc.DesktopProtoV1,
-			"tls_version": r.TLS.Version,
-			"peer_cn":     r.TLS.PeerCertificates[0].Subject.CommonName,
-			"flow_high":   hi,
-			"flow_low":    lo,
-			"inflight":    inflight,
-			"paused":      paused,
-			"sp08_mode":   "KEEP_STANDARD_HTTP11_PLUS_SSE_OVER_MTLS",
+			"ok":             true,
+			"state":          s.currentState(),
+			"proto_ver":      ipc.DesktopProtoV1,
+			"tls_version":    r.TLS.Version,
+			"peer_cn":        r.TLS.PeerCertificates[0].Subject.CommonName,
+			"flow_high":      s.streams.highWater,
+			"flow_low":       s.streams.lowWater,
+			"active_streams": s.streams.ActiveStreamCount(),
+			"sp08_mode":      "KEEP_STANDARD_HTTP11_PLUS_SSE_OVER_MTLS",
 		})
 	case "/api/v1/bootstrap/verify":
-		// Contract L already consumed the bootstrap token at init; any replay returns 401 -> 423 on 6th attempt (T-O1-06).
 		var req struct {
 			Token string `json:"token"`
 		}
@@ -137,8 +152,9 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+	case "/api/v1/flow/ack":
+		s.handleFlowAck(w, r)
 	case "/api/v1/echo":
-		// Bounded <= 2 MiB UTF-8 roundtrip endpoint used by SP-02 / EG-18b formal verification.
 		body, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
 		if err != nil || len(body) > (2<<20) {
 			http.Error(w, "payload exceeds 2 MiB limit", http.StatusRequestEntityTooLarge)
@@ -158,56 +174,18 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *desktopCoreServer) handleSSEStream(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	startID := 0
-	if raw := strings.TrimSpace(r.Header.Get("Last-Event-ID")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			startID = v
-		}
-	}
-	count := 4
-	if raw := strings.TrimSpace(r.URL.Query().Get("count")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 && v <= 64 {
-			count = v
-		}
-	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
-
-	for i := 1; i <= count; i++ {
-		select {
-		case <-r.Context().Done():
-			return
-		default:
-		}
-		evID := startID + i
-		s.sseSeq.Store(uint64(evID))
-		frame := fmt.Sprintf("id: %d\nevent: status\ndata: {\"seq\":%d,\"state\":\"%s\"}\n\n", evID, evID, s.currentState())
-		s.flowWindow.RecordSent(int64(len(frame)))
-		if _, err := io.WriteString(w, frame); err != nil {
-			return
-		}
-		flusher.Flush()
-		_, _ = s.flowWindow.RecordAck(int64(len(frame)))
-	}
-}
-
 type desktopCoreRuntimeOpts struct {
 	SocketPath     string
 	Stdin          io.Reader
 	Stdout         io.Writer
 	Stderr         io.Writer
+	BaseEnv        []string
 	ExpectedParent int
 	InitTimeout    time.Duration
 	DrainTimeout   time.Duration
+	FlowHighWater  int64
+	FlowLowWater   int64
+	OnServerReady  func(*desktopCoreServer)
 }
 
 func runDesktopCore(args []string) error {
@@ -231,9 +209,12 @@ func runDesktopCore(args []string) error {
 		Stdin:          os.Stdin,
 		Stdout:         os.Stdout,
 		Stderr:         os.Stderr,
+		BaseEnv:        os.Environ(),
 		ExpectedParent: os.Getppid(),
 		InitTimeout:    5 * time.Second,
 		DrainTimeout:   DesktopDrainTimeout,
+		FlowHighWater:  protocol.DesktopFlowHighWaterBytes,
+		FlowLowWater:   protocol.DesktopFlowLowWaterBytes,
 	})
 }
 
@@ -246,6 +227,9 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	}
 	if opts.Stderr == nil {
 		opts.Stderr = os.Stderr
+	}
+	if opts.BaseEnv == nil {
+		opts.BaseEnv = os.Environ()
 	}
 	if opts.InitTimeout <= 0 {
 		opts.InitTimeout = 5 * time.Second
@@ -278,7 +262,6 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		return ctx.Err()
 	}
 
-	// T-O1-05: Go reads and caches authoritative OS UID/SID + StartTime for parent_pid itself!
 	parentIdent, err := ipc.ReadProcessIdentity(initFrame.ParentPID)
 	if err != nil {
 		return fmt.Errorf("desktop-core: failed to read authoritative parent OS identity: %w", err)
@@ -293,9 +276,10 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	}
 	defer tr.Cleanup()
 
-	coreSrv := newDesktopCoreServer(initFrame.BootstrapToken, func(msg string) {
-		fmt.Fprintf(opts.Stderr, "desktop-core audit: %s\n", msg)
-	})
+	coreSrv := newDesktopCoreServer(initFrame.BootstrapToken, opts.BaseEnv, nil, opts.Stderr, opts.FlowHighWater, opts.FlowLowWater)
+	if opts.OnServerReady != nil {
+		opts.OnServerReady(coreSrv)
+	}
 	tlsLn := ipc.NewPeerCheckedTLSListener(tr.Listener, caBundle.ServerTLSConfig, parentIdent, func(reason string, _ ipc.PeerIdentity, perr error) {
 		coreSrv.recordAudit(fmt.Sprintf("peer_rejected: %s (%v)", reason, perr))
 	})
@@ -330,9 +314,17 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		return err
 	}
 
+	// F6G-02: Capture exact EOF deadline FIRST, non-blocking audit, shared single DrainTimeout budget!
+	var deadlineMu sync.Mutex
+	var drainDeadline time.Time
 	drainCtx, triggerDrain := context.WithCancel(ctx)
 	defer triggerDrain()
 	WatchContractLLifeline(drainCtx, br, func(reason string) {
+		deadlineMu.Lock()
+		if drainDeadline.IsZero() {
+			drainDeadline = time.Now().Add(opts.DrainTimeout)
+		}
+		deadlineMu.Unlock()
 		coreSrv.setState(CoreStateDraining)
 		coreSrv.recordAudit("lifeline_drain:" + reason)
 		triggerDrain()
@@ -340,12 +332,31 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 
 	select {
 	case <-drainCtx.Done():
+		deadlineMu.Lock()
+		dl := drainDeadline
+		deadlineMu.Unlock()
+		if dl.IsZero() {
+			dl = time.Now().Add(opts.DrainTimeout)
+		}
 		coreSrv.setState(CoreStateDraining)
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), opts.DrainTimeout)
+		shutCtx, shutCancel := context.WithDeadline(context.Background(), dl)
 		defer shutCancel()
-		_ = httpSrv.Shutdown(shutCtx)
+		shutErr := httpSrv.Shutdown(shutCtx)
+		if shutErr != nil {
+			_ = httpSrv.Close()
+			coreSrv.recordAudit("drain_forced_close:" + shutErr.Error())
+			select {
+			case <-serveErrCh:
+			case <-time.After(150 * time.Millisecond):
+			}
+			coreSrv.setState(CoreStateExit)
+			return fmt.Errorf("%w: %v", ErrDesktopDrainForcedClose, shutErr)
+		}
+		select {
+		case <-serveErrCh:
+		case <-time.After(150 * time.Millisecond):
+		}
 		coreSrv.setState(CoreStateCoreStopped)
-		<-serveErrCh
 		coreSrv.setState(CoreStateExit)
 		return nil
 	case serr := <-serveErrCh:

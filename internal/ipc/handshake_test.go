@@ -30,6 +30,18 @@ func TestReadDesktopInitFrameStrictValidationAndBootstrapLockout(t *testing.T) {
 		t.Fatalf("valid init frame failed: %+v err=%v", f, err)
 	}
 
+	// Valid init frame with trailing whitespace passes.
+	if fWS, err := ReadDesktopInitFrame(bufio.NewReader(strings.NewReader(string(goodJSON)+"   \t \n")), 4242); err != nil || fWS.ParentPID != 4242 {
+		t.Fatalf("valid trailing whitespace must pass, got %+v err=%v", fWS, err)
+	}
+	// F6G-04: trailing closing delimiter or second JSON value MUST fail closed!
+	if _, err := ReadDesktopInitFrame(bufio.NewReader(strings.NewReader(string(goodJSON)+"}\n")), 4242); !errors.Is(err, ErrInvalidInitFrame) {
+		t.Fatalf("trailing } must fail closed, got %v", err)
+	}
+	if _, err := ReadDesktopInitFrame(bufio.NewReader(strings.NewReader(string(goodJSON)+` {"extra":1}`+"\n")), 4242); !errors.Is(err, ErrInvalidInitFrame) {
+		t.Fatalf("second JSON object must fail closed, got %v", err)
+	}
+
 	// T-O1-05: Node MUST NOT supply process creation timestamp (unknown field rejected!).
 	withTS := strings.TrimSuffix(string(goodJSON), "}") + `,"parent_start_time":123456}` + "\n"
 	if _, err := ReadDesktopInitFrame(bufio.NewReader(strings.NewReader(withTS)), 4242); !errors.Is(err, ErrInvalidInitFrame) {

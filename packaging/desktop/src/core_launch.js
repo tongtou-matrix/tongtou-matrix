@@ -4,7 +4,7 @@ const crypto = require('crypto')
 const http = require('http')
 const { spawn } = require('child_process')
 const { sanitizeEnv } = require('./env_sanitize')
-const { reclaimChild } = require('./lifecycle')
+const { reclaimChild, latchChildExit } = require('./lifecycle')
 const {
   buildBootstrapFrame,
   bootstrapLine,
@@ -191,6 +191,7 @@ async function startPinnedCore(options) {
   } catch (err) {
     throw failLaunch(child, err)
   }
+  latchChildExit(child)
   if (typeof options.onSpawn === 'function') options.onSpawn(child)
   const early = watchEarlyFailure(child)
   try {

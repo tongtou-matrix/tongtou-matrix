@@ -51,6 +51,7 @@ function wireDesktop(life, launchControl) {
     const launch = () => {
       const controller = new AbortController()
       launchControl.cancel = () => controller.abort()
+      launchControl.inFlight = true
       return startPinnedCore({
         bin: resolveTongtouBin(),
         args: ['desktop-core'],
@@ -58,7 +59,7 @@ function wireDesktop(life, launchControl) {
         env: childEnv,
         signal: controller.signal,
         onSpawn(child) { currentChild = child },
-      })
+      }).finally(() => { launchControl.inFlight = false })
     }
     try {
       await superviseCore(life, launch, async (core) => {
@@ -115,13 +116,14 @@ function wireDesktop(life, launchControl) {
 }
 
 let wiredChild = () => null
-const launchControl = { cancel() {} }
+const launchControl = { cancel() {}, inFlight: false }
 const life = createLifecycle({
   app,
   getChild: () => wiredChild(),
-  killTree: (child) => killProcessTree(child),
+  killTree: (child, deps) => killProcessTree(child, deps || {}),
   relaunch: (argv) => app.relaunch({ args: argv }),
   cancelLaunch: () => launchControl.cancel(),
+  launchInFlight: () => launchControl.inFlight === true,
 })
 if (!life.acquireSingleInstanceLock()) {
   app.exit(0)

@@ -102,9 +102,11 @@ test('bridge, app scheme, and CSP stay on the frozen lists', () => {
 
 test('shutdown walks four states in 3s and releases the lock last', async () => {
   let armed = null
+  const held = { stdin: { end() {} }, once() {} }
   const lc = life.createLifecycle({
+    getChild: () => held,
     setTimer(fn, ms) {
-      assert.equal(ms, life.SHUTDOWN_MS)
+      assert.equal(ms, Math.floor(life.SHUTDOWN_MS / 2))
       armed = fn
       return 1
     },
@@ -129,6 +131,7 @@ test('shutdown walks four states in 3s and releases the lock last', async () => 
   assert.equal(events.includes('kill-tree'), false)
 
   let killed = false
+  let exited = null
   const timed = life.createLifecycle({
     setTimer(fn) {
       armed = fn
@@ -137,22 +140,35 @@ test('shutdown walks four states in 3s and releases the lock last', async () => 
     killTree() {
       killed = true
     },
+    app: {
+      releaseSingleInstanceLock() {},
+      exit(code) { exited = code },
+    },
   })
   timed.beginShutdown('quit')
-  await armed()
-  assert.equal(killed, true)
-  assert.equal(timed.state(), 'ExitUnconfirmed')
-  assert.equal(timed.lockHeld(), true)
-  assert.equal(timed.events().includes('kill-tree'), true)
-  assert.equal(timed.events().includes('CoreStopped'), false)
-  assert.equal(timed.events().includes('release-lock'), false)
+  assert.equal(killed, false)
+  assert.equal(armed, null)
+  assert.equal(timed.state(), 'Exit')
+  assert.equal(timed.lockHeld(), false)
+  assert.equal(exited, 0)
+  assert.equal(timed.events().includes('CoreStopped'), true)
+  assert.equal(timed.events().includes('release-lock'), true)
 })
 
 test('session end and power events enter the same machine; five failures trip', () => {
-  const lc = life.createLifecycle({ setTimer() { return 1 }, clearTimer() {} })
+  const shell = { stdin: { end() {} }, once() {} }
+  const lc = life.createLifecycle({
+    getChild: () => shell,
+    setTimer() { return 1 },
+    clearTimer() {},
+  })
   lc.onSessionEnd()
   assert.equal(lc.state(), 'Draining')
-  const power = life.createLifecycle({ setTimer() { return 1 }, clearTimer() {} })
+  const power = life.createLifecycle({
+    getChild: () => shell,
+    setTimer() { return 1 },
+    clearTimer() {},
+  })
   power.onPower('suspend')
   assert.equal(power.events()[1], 'reason:power:suspend')
   const gate = life.createLifecycle()

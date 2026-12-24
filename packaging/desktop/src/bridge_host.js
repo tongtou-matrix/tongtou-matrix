@@ -54,20 +54,28 @@ function createGestureBroker(options = {}) {
   }
 }
 
+function contentsId(win) {
+  const contents = win && win.webContents
+  if (!contents || contents.id == null) return null
+  return contents.id
+}
+
 function bindGestureInputs(win, gesture) {
   const send = (action) => {
-    const token = gesture.issue({ windowId: win.id, action })
+    const windowId = contentsId(win)
+    if (windowId == null) return
+    const token = gesture.issue({ windowId, action })
     if (token) win.webContents.send('tongtou:gesture-token', token)
   }
-  win.webContents.on('before-input-event', (_event, input) => {
-    if (!input || input.type !== 'mouseDown') return
+  win.webContents.on('before-mouse-event', (_event, mouse) => {
+    if (!mouse || mouse.type !== 'mouseDown') return
     send('shell.openExternal')
   })
   win.webContents.on('before-input-event', (_event, input) => {
     if (!input || input.type !== 'keyDown') return
     send('key')
   })
-  const drop = () => gesture.invalidate(win.id)
+  const drop = () => gesture.invalidate(contentsId(win))
   win.on('blur', drop)
   win.webContents.on('will-navigate', drop)
   win.webContents.on('did-navigate', drop)

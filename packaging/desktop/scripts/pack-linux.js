@@ -24,33 +24,38 @@ function electronBinaryFromContext(context) {
   return path.join(out, execName)
 }
 
+function assertProbeContract(text, kind) {
+  if (!text.includes('unshare -Ur true') || !text.includes('tongtou-matrix.real')) {
+    throw new Error(kind + ' entry was not rewired')
+  }
+  if (text.includes('--no-sandbox') || text.includes('sysctl')) {
+    throw new Error(kind + ' probe contract failed')
+  }
+}
+
 function installLinuxLaunchProbe(appDir, appRunSource) {
   const execPath = path.join(appDir, 'tongtou-matrix')
   const realPath = execPath + '.real'
   const appRunDest = path.join(appDir, 'AppRun')
-  if (!fs.existsSync(execPath) && !fs.existsSync(realPath)) {
-    throw new Error('packaged linux executable missing')
-  }
-  fs.copyFileSync(appRunSource, appRunDest)
-  fs.chmodSync(appRunDest, 0o755)
+  const debSource = path.join(path.dirname(appRunSource), 'deb-exec.sh')
   if (!fs.existsSync(realPath)) {
+    if (!fs.existsSync(execPath)) throw new Error('packaged linux executable missing')
     fs.renameSync(execPath, realPath)
     fs.chmodSync(realPath, 0o755)
-    const probe = fs.readFileSync(appRunSource, 'utf8').replace(
-      'exec "$APPDIR/tongtou-matrix" "$@"',
-      'exec "$APPDIR/tongtou-matrix.real" "$@"',
-    )
-    if (!probe.includes('unshare -Ur true') || !probe.includes('tongtou-matrix.real')) {
-      throw new Error('AppRun entry was not rewired')
-    }
-    if (probe.includes('--no-sandbox') || probe.includes('sysctl')) {
-      throw new Error('AppRun probe contract failed')
-    }
-    fs.writeFileSync(execPath, probe, { mode: 0o755 })
   }
+  const deb = fs.readFileSync(debSource, 'utf8')
+  const appRun = fs.readFileSync(appRunSource, 'utf8')
+  assertProbeContract(deb, 'deb')
+  assertProbeContract(appRun, 'AppImage')
+  if (deb.includes('APPDIR')) throw new Error('deb entry depends on APPDIR')
+  if (!appRun.includes('"$APPDIR/tongtou-matrix.real"')) {
+    throw new Error('AppImage entry missing APPDIR')
+  }
+  fs.writeFileSync(execPath, deb, { mode: 0o755 })
+  fs.writeFileSync(appRunDest, appRun, { mode: 0o755 })
   const desktop = path.join(appDir, 'tongtou-matrix.desktop')
   if (fs.existsSync(desktop)) {
-    const text = fs.readFileSync(desktop, 'utf8').replace(/^Exec=.*/m, 'Exec=AppRun %U')
+    const text = fs.readFileSync(desktop, 'utf8').replace(/^Exec=.*/m, 'Exec=tongtou-matrix %U')
     fs.writeFileSync(desktop, text)
   }
   return { appRunDest, realPath, execPath }

@@ -1,5 +1,6 @@
 'use strict'
 
+const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 const { checkOpenExternal } = require('./allowlist')
@@ -16,6 +17,21 @@ const NO_ARG = new Set([
   'core.status',
 ])
 
+function createGestureBroker() {
+  let current = ''
+  return {
+    issue() {
+      current = crypto.randomBytes(32).toString('hex')
+      return current
+    },
+    consume(token) {
+      if (typeof token !== 'string' || token.length === 0 || token !== current) return false
+      current = ''
+      return true
+    },
+  }
+}
+
 function appendAudit(file, record) {
   const line = JSON.stringify({
     at: new Date().toISOString(),
@@ -23,6 +39,7 @@ function appendAudit(file, record) {
     ok: !!record.ok,
     reason: record.reason || '',
     host: record.host || '',
+    phase: record.phase || '',
   }) + '\n'
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.appendFileSync(file, line, { mode: 0o600 })
@@ -49,39 +66,79 @@ function payloadAllowed(command, payload) {
     return false
   }
   const keys = Object.keys(payload).sort()
-  return keys.length === 2 && keys[0] === 'url' && keys[1] === 'userGesture' &&
-    typeof payload.url === 'string' && typeof payload.userGesture === 'boolean'
+  return keys.length === 2 && keys[0] === 'gestureToken' && keys[1] === 'url' &&
+    typeof payload.url === 'string' && typeof payload.gestureToken === 'string'
 }
 
 async function dispatchBridge(event, command, payload, deps) {
   const audit = (record) => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
-    audit({ command, ok: false, reason: 'origin' })
+    audit({ command, ok: false, reason: 'origin', phase: 'admit' })
     return { ok: false, reason: 'origin' }
   }
   if (!isAllowedCommand(command) || !payloadAllowed(command, payload)) {
-    audit({ command: String(command), ok: false, reason: 'command' })
+    audit({ command: String(command), ok: false, reason: 'command', phase: 'admit' })
     return { ok: false, reason: 'command' }
   }
   if (command === 'shell.openExternal') {
-    const decision = checkOpenExternal(payload.url, { userGesture: payload.userGesture === true })
-    audit({ command, ok: decision.ok, reason: decision.reason || '', host: decision.host || '' })
+    const trusted = typeof deps.consumeGesture === 'function' &&
+      deps.consumeGesture(payload.gestureToken) === true
+    const decision = checkOpenExternal(payload.url, { userGesture: trusted })
+    audit({
+      command,
+      ok: decision.ok,
+      reason: decision.reason || '',
+      host: decision.host || '',
+      phase: 'admit',
+    })
     if (!decision.ok) return { ok: false, reason: decision.reason }
-    await deps.openExternal(payload.url)
+    try {
+      await deps.openExternal(payload.url)
+    } catch {
+      audit({ command, ok: false, reason: 'execution-failed', host: decision.host || '', phase: 'execution' })
+      return { ok: false, reason: 'execution-failed' }
+    }
+    audit({ command, ok: true, host: decision.host || '', phase: 'execution' })
     return { ok: true, host: decision.host }
   }
-  audit({ command, ok: true })
-  if (command === 'app.getVersion') return { ok: true, version: deps.getVersion() }
-  if (command === 'core.status') return { ok: true, state: deps.coreStatus() }
-  if (command.startsWith('window.')) {
-    deps.windowAction(command.slice('window.'.length))
-    return { ok: true }
+  audit({ command, ok: true, phase: 'admit' })
+  if (command === 'update.check' || command === 'update.apply') {
+    audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+    return { ok: false, reason: 'unavailable' }
   }
-  if (command === 'dialog.pickDirectory') {
-    const dir = await deps.pickDirectory()
-    return { ok: true, dir: dir || '' }
+  try {
+    if (command === 'app.getVersion') {
+      const version = deps.getVersion()
+      audit({ command, ok: true, phase: 'execution' })
+      return { ok: true, version }
+    }
+    if (command === 'core.status') {
+      const coreState = deps.coreStatus()
+      audit({ command, ok: true, phase: 'execution' })
+      return { ok: true, state: coreState }
+    }
+    if (command.startsWith('window.')) {
+      deps.windowAction(command.slice('window.'.length))
+      audit({ command, ok: true, phase: 'execution' })
+      return { ok: true }
+    }
+    if (command === 'dialog.pickDirectory') {
+      const dir = await deps.pickDirectory()
+      audit({ command, ok: true, phase: 'execution' })
+      return { ok: true, dir: dir || '' }
+    }
+  } catch {
+    audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })
+    return { ok: false, reason: 'execution-failed' }
   }
-  return { ok: true, accepted: true }
+  audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+  return { ok: false, reason: 'unavailable' }
 }
 
-module.exports = { appendAudit, dispatchBridge, isMainFrame, payloadAllowed }
+module.exports = {
+  appendAudit,
+  createGestureBroker,
+  dispatchBridge,
+  isMainFrame,
+  payloadAllowed,
+}

@@ -57,8 +57,34 @@ function keyAllowed(key) {
     Object.prototype.hasOwnProperty.call(ALLOWED, String(key).toUpperCase())
 }
 
-function safePathEntry(dir) {
-  if (!path.isAbsolute(dir)) return ''
+function envGet(env, name) {
+  if (!env) return ''
+  const upper = name.toUpperCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (String(key).toUpperCase() === upper) return String(value || '').trim()
+  }
+  return ''
+}
+
+function windowsPathCandidates(env, extraDirs) {
+  const sysRoot = envGet(env, 'SystemRoot') || 'C:\\Windows'
+  const progFiles = envGet(env, 'ProgramFiles') || 'C:\\Program Files'
+  const candidates = [
+    path.win32.join(sysRoot, 'System32'),
+    sysRoot,
+    path.win32.join(progFiles, 'Git', 'cmd'),
+    path.win32.join(progFiles, 'Git', 'usr', 'bin'),
+  ]
+  for (const dir of extraDirs || []) {
+    const trimmed = String(dir || '').trim()
+    if (trimmed) candidates.push(trimmed)
+  }
+  return candidates
+}
+
+function safePathEntry(dir, platform) {
+  const pathApi = platform === 'windows' ? path.win32 : path
+  if (!pathApi.isAbsolute(dir)) return ''
   let resolved
   try {
     resolved = fs.realpathSync(dir)
@@ -71,57 +97,58 @@ function safePathEntry(dir) {
   } catch {
     return ''
   }
-  if (!st.isDirectory() || (st.mode & 0o002) !== 0) return ''
-  return path.resolve(resolved)
+  if (!st.isDirectory()) return ''
+  if (platform !== 'windows' && (st.mode & 0o002) !== 0) return ''
+  return pathApi.resolve(resolved)
 }
 
-function buildSafePath(goos, existingPath, extraDirs) {
-  const platform = goos === 'win32' ? 'windows' : goos
+function buildSafePath(goos, env, extraDirs) {
+  const platform = goos === 'win32' || goos === 'windows' ? 'windows' : goos
   let candidates = []
   if (platform === 'darwin') candidates = DARWIN_PATH.slice()
-  else if (platform !== 'windows') candidates = LINUX_PATH.slice()
-  else {
-    for (const part of String(existingPath || '').split(path.delimiter)) {
-      const trimmed = part.trim()
+  else if (platform === 'windows') candidates = windowsPathCandidates(env, extraDirs)
+  else candidates = LINUX_PATH.slice()
+  if (platform !== 'windows') {
+    for (const dir of extraDirs || []) {
+      const trimmed = String(dir || '').trim()
       if (trimmed) candidates.push(trimmed)
     }
   }
-  for (const dir of extraDirs || []) {
-    const trimmed = String(dir || '').trim()
-    if (trimmed) candidates.push(trimmed)
-  }
   const seen = new Set()
   const out = []
+  const delimiter = platform === 'windows' ? path.win32.delimiter : path.delimiter
   for (const dir of candidates) {
-    const clean = safePathEntry(dir)
+    const clean = safePathEntry(dir, platform)
     if (!clean || seen.has(clean)) continue
     seen.add(clean)
     out.push(clean)
   }
-  return out.join(path.delimiter)
+  return out.join(delimiter)
 }
 
 function sanitizeEnv(env, goos = process.platform, extraDirs = []) {
   const out = {}
   const seen = new Set()
-  let existingPath = ''
   for (const [key, value] of Object.entries(env || {})) {
     if (!key || shouldStrip(key)) continue
     const upper = key.toUpperCase()
-    if (upper === 'PATH') {
-      existingPath = String(value)
-      continue
-    }
-    if (upper === 'NO_PROXY') continue
+    if (upper === 'PATH' || upper === 'NO_PROXY') continue
     if (!keyAllowed(key) || seen.has(key)) continue
     seen.add(key)
     out[key] = String(value)
   }
-  const safe = buildSafePath(goos, existingPath, extraDirs)
+  const safe = buildSafePath(goos, env, extraDirs)
   if (safe) out.PATH = safe
   out.NO_PROXY = PROXY_BYPASS
   out.no_proxy = PROXY_BYPASS
   return out
 }
 
-module.exports = { PROXY_BYPASS, ALLOWED, shouldStrip, sanitizeEnv, buildSafePath }
+module.exports = {
+  PROXY_BYPASS,
+  ALLOWED,
+  shouldStrip,
+  sanitizeEnv,
+  buildSafePath,
+  windowsPathCandidates,
+}

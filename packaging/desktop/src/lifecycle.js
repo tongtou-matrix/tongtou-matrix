@@ -6,17 +6,70 @@ const SHUTDOWN_MS = 3000
 const FAILURE_LIMIT = 5
 const TRIP_MESSAGE = '核心连续启动失败 5 次，已停止自动重启。'
 
-function killProcessTree(child) {
-  if (!child || child.fake || !child.pid) return
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    return
+function childAlreadyExited(child) {
+  if (!child || child.fake || !child.pid) return true
+  if (child.exited === true) return true
+  if (child.exitCode != null) return true
+  if (child.signalCode != null) return true
+  return false
+}
+
+function waitForChildExit(child, ms) {
+  if (childAlreadyExited(child)) return Promise.resolve(true)
+  if (!child || typeof child.once !== 'function') return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let finished = false
+    const finish = (ok) => {
+      if (finished) return
+      finished = true
+      resolve(ok)
+    }
+    const timer = setTimeout(() => finish(false), ms)
+    child.once('exit', () => {
+      child.exited = true
+      clearTimeout(timer)
+      finish(true)
+    })
+  })
+}
+
+function killProcessTree(child, deps = {}) {
+  const platform = deps.platform || process.platform
+  const launch = deps.spawn || spawn
+  const waitMs = deps.timeoutMs ?? SHUTDOWN_MS
+  if (!child || child.fake || !child.pid) return Promise.resolve(true)
+  if (platform === 'win32') {
+    return new Promise((resolve) => {
+      let killer
+      try {
+        killer = launch('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+      } catch {
+        resolve(false)
+        return
+      }
+      let saw = false
+      const after = () => {
+        if (saw) return
+        saw = true
+        resolve(waitForChildExit(child, waitMs))
+      }
+      if (!killer || typeof killer.on !== 'function') {
+        after()
+        return
+      }
+      killer.on('exit', after)
+      killer.on('error', after)
+    })
   }
   try {
     process.kill(-child.pid, 'SIGKILL')
   } catch {
     try { process.kill(child.pid, 'SIGKILL') } catch { /* already gone */ }
   }
+  return waitForChildExit(child, waitMs)
 }
 
 function reclaimChild(child) {
@@ -28,7 +81,7 @@ function reclaimChild(child) {
   try {
     if (typeof child.kill === 'function') child.kill('SIGKILL')
   } catch { /* closed */ }
-  killProcessTree(child)
+  killProcessTree(child).catch(() => {})
 }
 
 function createLifecycle(options = {}) {
@@ -68,6 +121,35 @@ function createLifecycle(options = {}) {
     return typeof options.getChild === 'function' ? options.getChild() : null
   }
 
+  async function confirmStop(child) {
+    if (state !== 'Draining') return
+    events.push('kill-tree')
+    let treeResult
+    try {
+      if (typeof options.killTree === 'function') treeResult = await options.killTree(child)
+      else treeResult = await killProcessTree(child)
+    } catch {
+      treeResult = false
+    }
+    if (state !== 'Draining') return
+    if (childAlreadyExited(child)) {
+      finishCoreStopped()
+      return
+    }
+    if (treeResult === false) {
+      state = 'ExitUnconfirmed'
+      events.push('exit-unconfirmed')
+      return
+    }
+    const confirmed = await waitForChildExit(child, timeoutMs)
+    if (state !== 'Draining') return
+    if (confirmed && childAlreadyExited(child)) finishCoreStopped()
+    else {
+      state = 'ExitUnconfirmed'
+      events.push('exit-unconfirmed')
+    }
+  }
+
   return {
     state: () => state,
     events: () => events.slice(),
@@ -87,14 +169,20 @@ function createLifecycle(options = {}) {
       return ok
     },
     interceptQuit(event) {
-      if (state !== 'Running') return false
       if (event && typeof event.preventDefault === 'function') event.preventDefault()
+      if (state !== 'Running') {
+        events.push('repeat-quit-blocked')
+        return false
+      }
       events.push('before-quit-blocked')
       this.beginShutdown('quit')
       return true
     },
     beginShutdown(reason) {
-      if (state !== 'Running') return
+      if (state !== 'Running') {
+        events.push('repeat-shutdown-blocked')
+        return
+      }
       state = 'Draining'
       events.push('Draining')
       events.push('reason:' + (reason || 'quit'))
@@ -107,13 +195,7 @@ function createLifecycle(options = {}) {
       if (child && typeof child.once === 'function') {
         child.once('exit', () => finishCoreStopped())
       }
-      timer = setTimer(() => {
-        if (state !== 'Draining') return
-        events.push('kill-tree')
-        if (typeof options.killTree === 'function') options.killTree(child)
-        else killProcessTree(child)
-        finishCoreStopped()
-      }, timeoutMs)
+      timer = setTimer(() => confirmStop(child), timeoutMs)
     },
     markCoreStopped() {
       finishCoreStopped()
@@ -143,9 +225,22 @@ function createLifecycle(options = {}) {
 async function bootWithLimit(life, launch) {
   for (;;) {
     if (life.tripped()) throw new Error(TRIP_MESSAGE)
+    if (life.state() !== 'Running') throw new Error('restart cancelled')
     try {
-      return await launch()
+      const core = await launch()
+      if (life.state() !== 'Running') {
+        reclaimChild(core && core.child)
+        throw new Error('restart cancelled')
+      }
+      return core
     } catch (err) {
+      if (err && err.message === 'restart cancelled') throw err
+      if (life.state() !== 'Running') {
+        reclaimChild(err && err.child)
+        const wrapped = new Error('restart cancelled')
+        wrapped.cause = err
+        throw wrapped
+      }
       reclaimChild(err && err.child)
       const msg = life.recordStartFailure()
       if (msg) {
@@ -157,22 +252,52 @@ async function bootWithLimit(life, launch) {
   }
 }
 
+function attachExitRestart(life, core, launch, onReady) {
+  if (!core || !core.child || typeof core.child.once !== 'function') return
+  core.child.once('exit', () => {
+    if (life.state() !== 'Running') return
+    const msg = life.recordStartFailure()
+    if (msg) {
+      if (life.state() === 'Running') life.beginShutdown('core-exit')
+      return
+    }
+    superviseCore(life, launch, onReady).catch((err) => {
+      if (life.state() === 'Running' && !(err && err.message === 'restart cancelled')) {
+        life.beginShutdown('core-exit')
+      }
+    })
+  })
+}
+
 async function superviseCore(life, launch, onReady) {
   const core = await bootWithLimit(life, launch)
-  if (onReady) onReady(core)
-  if (core.child && typeof core.child.once === 'function') {
-    core.child.once('exit', () => {
-      if (life.state() !== 'Running') return
-      const msg = life.recordStartFailure()
-      if (msg) {
-        if (life.state() === 'Running') life.beginShutdown('core-exit')
-        return
-      }
-      superviseCore(life, launch, onReady).catch(() => {
-        if (life.state() === 'Running') life.beginShutdown('core-exit')
-      })
-    })
+  if (life.state() !== 'Running') {
+    reclaimChild(core && core.child)
+    throw new Error('restart cancelled')
   }
+  try {
+    if (onReady) await onReady(core)
+  } catch (err) {
+    reclaimChild(core && core.child)
+    if (life.state() !== 'Running') {
+      const wrapped = new Error('restart cancelled')
+      wrapped.cause = err
+      throw wrapped
+    }
+    const msg = life.recordStartFailure()
+    if (msg) {
+      if (life.state() === 'Running') life.beginShutdown('start-failed')
+      const wrapped = new Error(msg)
+      wrapped.cause = err
+      throw wrapped
+    }
+    return superviseCore(life, launch, onReady)
+  }
+  if (life.state() !== 'Running') {
+    reclaimChild(core && core.child)
+    throw new Error('restart cancelled')
+  }
+  attachExitRestart(life, core, launch, onReady)
   return core
 }
 
@@ -185,4 +310,5 @@ module.exports = {
   superviseCore,
   killProcessTree,
   reclaimChild,
+  waitForChildExit,
 }

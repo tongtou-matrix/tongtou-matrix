@@ -15,7 +15,7 @@ const mtls = require('../src/mtls_client')
 const life = require('../src/lifecycle')
 const { startPinnedCore } = require('../src/core_launch')
 const { forwardAppRequest } = require('../src/app_forward')
-const { dispatchBridge } = require('../src/bridge_host')
+const { dispatchBridge, createGestureBroker } = require('../src/bridge_host')
 const fuses = require('../scripts/apply-fuses')
 const pack = require('../scripts/pack-linux')
 const afterPack = require('../scripts/after-pack')
@@ -214,6 +214,12 @@ test('launch pins the same key and endpoint, and stops a mismatched chain', asyn
       sock.once = (event, fn) => { sock['on' + event] = fn; return sock }
       return sock
     },
+    probeHealth(info) {
+      assert.equal(info.path, '/api/v1/health')
+      assert.equal(info.hostname, 'tongtou-core.internal')
+      assert.equal(typeof info.agent.createConnection, 'function')
+      return { statusCode: 200 }
+    },
   })
   const frame = JSON.parse(written)
   assert.equal(frame.client_pubkey_pem, publicKeyPem)
@@ -380,8 +386,10 @@ test('bridge writes an audit line and checks origin, frame, and openExternal', a
   const frame = { url: 'app://tongtou/index.html', parent: null }
   const event = { senderFrame: frame, sender: { mainFrame: frame } }
   const opened = []
+  const gesture = createGestureBroker()
   const deps = {
     auditFile,
+    consumeGesture: (token) => gesture.consume(token),
     openExternal: async (url) => { opened.push(url) },
     getVersion: () => '1.1.0',
     coreStatus: () => 'Running',
@@ -398,12 +406,12 @@ test('bridge writes an audit line and checks origin, frame, and openExternal', a
   assert.equal(sub.reason, 'origin')
   const noGesture = await dispatchBridge(event, 'shell.openExternal', {
     url: 'https://github.com/docs',
-    userGesture: false,
+    gestureToken: 'forged',
   }, deps)
   assert.equal(noGesture.reason, 'no-gesture')
   const openedResult = await dispatchBridge(event, 'shell.openExternal', {
     url: 'https://github.com/docs',
-    userGesture: true,
+    gestureToken: gesture.issue(),
   }, deps)
   assert.equal(openedResult.ok, true)
   assert.deepEqual(opened, ['https://github.com/docs'])
@@ -458,7 +466,9 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   assert.equal(launcher.includes('unshare -Ur true'), true)
   assert.equal(launcher.includes('tongtou-matrix.real'), true)
   assert.equal(launcher.includes('--no-sandbox'), false)
-  assert.equal(fs.readFileSync(path.join(appDir, 'tongtou-matrix.desktop'), 'utf8').includes('Exec=AppRun %U'), true)
+  assert.equal(launcher.includes('APPDIR'), false)
+  assert.equal(fs.readFileSync(path.join(appDir, 'AppRun'), 'utf8').includes('"$APPDIR/tongtou-matrix.real"'), true)
+  assert.equal(fs.readFileSync(path.join(appDir, 'tongtou-matrix.desktop'), 'utf8').includes('Exec=tongtou-matrix %U'), true)
   const postinst = fs.readFileSync(path.join(root, 'linux', 'deb-postinst'), 'utf8')
   const builder = fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8')
   assert.equal(postinst.includes('/opt/tongtou-matrix'), true)

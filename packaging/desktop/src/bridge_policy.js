@@ -28,7 +28,7 @@ function isTongtouAppURL(url) {
   } catch {
     return false
   }
-  return parsed.protocol === 'app:' && parsed.hostname === 'tongtou'
+  return parsed.protocol === 'app:' && parsed.hostname === 'tongtou' && parsed.port === ''
 }
 
 function classifyAppPath(pathname) {

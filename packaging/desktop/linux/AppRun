@@ -5,4 +5,8 @@ if command -v unshare >/dev/null 2>&1; then
     echo "user namespace probe failed; continuing with the packaged entry" >&2
   fi
 fi
-exec "$APPDIR/tongtou-matrix" "$@"
+if [ -z "${APPDIR:-}" ]; then
+  echo "APPDIR is required for the AppImage entry" >&2
+  exit 1
+fi
+exec "$APPDIR/tongtou-matrix.real" "$@"

@@ -8,7 +8,7 @@ const { createLifecycle, superviseCore, killProcessTree } = require('./lifecycle
 const { cspHeader, allowNavigation, allowRequest } = require('./bridge_policy')
 const { startPinnedCore } = require('./core_launch')
 const { forwardAppRequest } = require('./app_forward')
-const { dispatchBridge } = require('./bridge_host')
+const { dispatchBridge, createGestureBroker } = require('./bridge_host')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -37,8 +37,10 @@ function attachGuards(win) {
 
 function wireDesktop(life) {
   let currentChild = null
+  let win = null
   const slot = { agent: null }
   let wired = false
+  const gesture = createGestureBroker()
   app.on('before-quit', (event) => life.interceptQuit(event))
   app.on('second-instance', (_event, argv) => life.secondInstance(argv))
   app.whenReady().then(async () => {
@@ -54,47 +56,54 @@ function wireDesktop(life) {
       env: childEnv,
     })
     try {
-      await superviseCore(life, launch, (core) => {
+      await superviseCore(life, launch, async (core) => {
         currentChild = core.child
         slot.agent = core.agent
-        if (wired) return
-        wired = true
-        protocol.handle('app', (request) => forwardAppRequest(request, slot.agent))
-        const auditFile = path.join(app.getPath('userData'), 'bridge-audit.log')
-        ipcMain.handle('tongtou:bridge', (event, command, payload) => dispatchBridge(event, command, payload, {
-          auditFile,
-          openExternal: (url) => shell.openExternal(url),
-          getVersion: () => app.getVersion(),
-          coreStatus: () => life.state(),
-          windowAction: (name) => {
-            const win = BrowserWindow.getFocusedWindow()
-            if (!win) return
-            if (name === 'minimize') win.minimize()
-            else if (name === 'maximize') {
-              if (win.isMaximized()) win.unmaximize()
-              else win.maximize()
-            } else if (name === 'close') win.close()
-          },
-          pickDirectory: async () => {
-            const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
-            if (picked.canceled || !picked.filePaths[0]) return ''
-            return picked.filePaths[0]
-          },
-        }))
-        const win = new BrowserWindow({
-          webPreferences: {
-            preload: path.join(__dirname, 'preload.js'),
-            sandbox: true,
-            contextIsolation: true,
-            nodeIntegration: false,
-          },
-        })
-        attachGuards(win)
-        win.loadURL('app://tongtou/')
+        if (!wired) {
+          protocol.handle('app', (request) => forwardAppRequest(request, slot.agent))
+          wired = true
+          const auditFile = path.join(app.getPath('userData'), 'bridge-audit.log')
+          ipcMain.handle('tongtou:bridge', (event, command, payload) => dispatchBridge(event, command, payload, {
+            auditFile,
+            consumeGesture: (token) => gesture.consume(token),
+            openExternal: (url) => shell.openExternal(url),
+            getVersion: () => app.getVersion(),
+            coreStatus: () => life.state(),
+            windowAction: (name) => {
+              const focused = BrowserWindow.getFocusedWindow()
+              if (!focused) return
+              if (name === 'minimize') focused.minimize()
+              else if (name === 'maximize') {
+                if (focused.isMaximized()) focused.unmaximize()
+                else focused.maximize()
+              } else if (name === 'close') focused.close()
+            },
+            pickDirectory: async () => {
+              const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+              if (picked.canceled || !picked.filePaths[0]) return ''
+              return picked.filePaths[0]
+            },
+          }))
+          win = new BrowserWindow({
+            webPreferences: {
+              preload: path.join(__dirname, 'preload.js'),
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+            },
+          })
+          attachGuards(win)
+          win.webContents.on('before-input-event', (_event, input) => {
+            if (!input || (input.type !== 'mouseDown' && input.type !== 'keyDown')) return
+            win.webContents.send('tongtou:gesture-token', gesture.issue())
+          })
+        }
+        if (!win) throw new Error('window missing')
+        await win.loadURL('app://tongtou/')
       })
     } catch (err) {
       process.stderr.write(String(err && err.message ? err.message : err) + '\n')
-      app.exit(1)
+      if (life.state() === 'Running') app.exit(1)
     }
   })
   return { getChild: () => currentChild }

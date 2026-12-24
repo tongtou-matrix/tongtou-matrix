@@ -100,7 +100,7 @@ test('bridge, app scheme, and CSP stay on the frozen lists', () => {
   assert.equal(csp.includes("connect-src app:"), true)
 })
 
-test('shutdown walks four states in 3s and releases the lock last', () => {
+test('shutdown walks four states in 3s and releases the lock last', async () => {
   let armed = null
   const lc = life.createLifecycle({
     setTimer(fn, ms) {
@@ -139,7 +139,7 @@ test('shutdown walks four states in 3s and releases the lock last', () => {
     },
   })
   timed.beginShutdown('quit')
-  armed()
+  await armed()
   assert.equal(killed, true)
   assert.equal(timed.events().includes('kill-tree'), true)
   assert.ok(timed.events().indexOf('kill-tree') < timed.events().indexOf('release-lock'))

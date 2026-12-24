@@ -48,17 +48,37 @@ function forwardAppRequest(request, agent, httpRequest = http.request) {
         path: url.pathname + url.search,
         headers,
       }, (incoming) => {
-        const responseHeaders = new Headers()
-        for (const [key, value] of Object.entries(incoming.headers || {})) {
-          const lower = key.toLowerCase()
-          if (HOP_HEADERS.has(lower)) continue
-          const text = Array.isArray(value) ? value.join(', ') : String(value)
-          responseHeaders.set(lower, text)
+        const fail = () => {
+          try {
+            if (incoming && typeof incoming.destroy === 'function') incoming.destroy()
+          } catch { /* already closed */ }
+          finish(new Response('bad gateway', { status: 502 }))
         }
-        finish(new Response(Readable.toWeb(incoming), {
-          status: incoming.statusCode || 200,
-          headers: responseHeaders,
-        }))
+        if (incoming && typeof incoming.on === 'function') {
+          incoming.on('error', () => {
+            if (!settled) fail()
+          })
+        }
+        try {
+          const responseHeaders = new Headers()
+          for (const [key, value] of Object.entries(incoming.headers || {})) {
+            const lower = key.toLowerCase()
+            if (HOP_HEADERS.has(lower)) continue
+            const text = Array.isArray(value) ? value.join(', ') : String(value)
+            responseHeaders.set(lower, text)
+          }
+          const status = incoming.statusCode || 200
+          const method = String(request.method || 'GET').toUpperCase()
+          const nullBody = status === 204 || status === 205 || status === 304 || method === 'HEAD'
+          if (nullBody) {
+            if (typeof incoming.resume === 'function') incoming.resume()
+            finish(new Response(null, { status, headers: responseHeaders }))
+            return
+          }
+          finish(new Response(Readable.toWeb(incoming), { status, headers: responseHeaders }))
+        } catch {
+          fail()
+        }
       })
     } catch {
       finish(new Response('bad gateway', { status: 502 }))

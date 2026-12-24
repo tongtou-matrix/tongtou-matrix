@@ -187,6 +187,11 @@ function createLifecycle(options = {}) {
     if (state === 'Exit' || state === 'CoreStopped' || state === 'ExitUnconfirmed') return
     state = 'ExitUnconfirmed'
     events.push('exit-unconfirmed')
+    if (child && childExitObserved(child)) {
+      finishCoreStopped()
+      return
+    }
+    if (child && typeof child.once === 'function') child.once('exit', () => finishCoreStopped())
   }
 
   function holdUnconfirmed() {
@@ -483,14 +488,6 @@ async function superviseCore(life, launch, onReady) {
 }
 
 module.exports = {
-  SHUTDOWN_MS,
-  FAILURE_LIMIT,
-  TRIP_MESSAGE,
-  createLifecycle,
-  bootWithLimit,
-  superviseCore,
-  killProcessTree,
-  reclaimChild,
-  waitForChildExit,
-  latchChildExit,
+  SHUTDOWN_MS, FAILURE_LIMIT, TRIP_MESSAGE, createLifecycle, bootWithLimit,
+  superviseCore, killProcessTree, reclaimChild, waitForChildExit, latchChildExit,
 }

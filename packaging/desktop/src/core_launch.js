@@ -52,8 +52,15 @@ function readLineWithTimeout(stream, ms) {
   })
 }
 
-function failLaunch(child, err) {
-  reclaimChild(child)
+function launchReclaimDeps(options) {
+  const raw = options && typeof options.shutdownBudget === 'function' ? options.shutdownBudget() : null
+  const deps = raw && typeof raw === 'object' ? Object.assign({}, raw) : {}
+  if (options && typeof options.reclaim === 'function') deps.reclaim = options.reclaim
+  return deps
+}
+
+function failLaunch(child, err, deps) {
+  reclaimChild(child, deps)
   if (err && typeof err === 'object') err.child = child
   else {
     const wrapped = new Error(String(err))
@@ -189,7 +196,7 @@ async function startPinnedCore(options) {
       detached: process.platform !== 'win32',
     })
   } catch (err) {
-    throw failLaunch(child, err)
+    throw failLaunch(child, err, launchReclaimDeps(options))
   }
   latchChildExit(child)
   if (typeof options.onSpawn === 'function') options.onSpawn(child)
@@ -235,7 +242,7 @@ async function startPinnedCore(options) {
     return { child, agent, ready, key: built.key }
   } catch (err) {
     early.detach()
-    throw failLaunch(child, err)
+    throw failLaunch(child, err, launchReclaimDeps(options))
   }
 }
 

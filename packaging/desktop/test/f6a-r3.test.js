@@ -710,6 +710,122 @@ test('a cancelled launch reclaims on the shutdown deadline', async () => {
   assert.equal(seen.timeoutMs === 3000, false)
 })
 
+test('a delayed cancel on the failure path reclaims once inside the original deadline', async () => {
+  const child = new EventEmitter()
+  child.fake = true
+  child.pid = 6161
+  child.kill = (sig) => { child.killed = sig }
+  let current = null
+  let releaseWrite
+  const writeGate = new Promise((resolve) => { releaseWrite = resolve })
+  child.stdin = {
+    end() {},
+    write(_line, cb) {
+      writeGate.then(() => {
+        if (typeof cb === 'function') cb(new Error('stdin write failed'))
+      })
+    },
+  }
+  child.stdout = new PassThrough()
+  let reclaimCalls = 0
+  let seen = null
+  let armed = null
+  const reclaim = (target, deps) => {
+    reclaimCalls += 1
+    seen = { timeoutMs: deps && deps.timeoutMs, deadline: deps && deps.deadline, target }
+    return true
+  }
+  const lc = life.createLifecycle({
+    timeoutMs: 80,
+    getChild: () => current,
+    setTimer(fn) { armed = fn; return 1 },
+    clearTimer() {},
+    reclaim,
+  })
+  const started = Date.now()
+  const pending = life.bootWithLimit(lc, () => startPinnedCore({
+    bin: '/usr/bin/true',
+    readyTimeoutMs: 50,
+    shutdownBudget: () => lc.shutdownBudget(),
+    reclaim,
+    spawn() {
+      current = child
+      return child
+    },
+  }))
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  lc.beginShutdown('quit')
+  const budget = lc.shutdownBudget()
+  releaseWrite()
+  await assert.rejects(pending, /restart cancelled/)
+  assert.equal(reclaimCalls, 1)
+  assert.equal(seen.deadline, budget.deadline)
+  assert.equal(typeof seen.timeoutMs, 'number')
+  assert.equal(seen.timeoutMs <= 80, true)
+  assert.equal(seen.timeoutMs <= budget.timeoutMs, true)
+  assert.equal(seen.timeoutMs === 3000, false)
+  assert.equal(seen.target, child)
+  if (armed) await armed()
+  assert.equal(reclaimCalls, 1)
+  assert.equal(Date.now() - started < 1000, true)
+})
+
+test('a late exit after an unconfirmed failure releases the lock once', async () => {
+  let launches = 0
+  const child = new EventEmitter()
+  child.pid = 5252
+  child.stdin = { end() {} }
+  const lc = life.createLifecycle({
+    setTimer() { return 1 },
+    clearTimer() {},
+    reclaim() { return false },
+  })
+  await assert.rejects(() => life.bootWithLimit(lc, async () => {
+    launches += 1
+    const err = new Error('boot')
+    err.child = child
+    throw err
+  }), /restart cancelled/)
+  assert.equal(launches, 1)
+  assert.equal(lc.state(), 'ExitUnconfirmed')
+  assert.equal(lc.lockHeld(), true)
+  assert.equal(lc.events().includes('release-lock'), false)
+  assert.equal(lc.events().includes('CoreStopped'), false)
+  child.emit('exit', 1, null)
+  assert.equal(lc.state(), 'Exit')
+  assert.equal(lc.lockHeld(), false)
+  assert.equal(lc.events().filter((name) => name === 'release-lock').length, 1)
+  assert.equal(lc.events().filter((name) => name === 'CoreStopped').length, 1)
+  assert.equal(lc.events().filter((name) => name === 'Exit').length, 1)
+  child.emit('exit', 1, null)
+  lc.interceptQuit({ preventDefault() {} })
+  assert.equal(launches, 1)
+  assert.equal(lc.events().filter((name) => name === 'release-lock').length, 1)
+  assert.equal(lc.failureCount(), 0)
+})
+
+test('an already observed exit at an unconfirmed failure finishes once', async () => {
+  const child = new EventEmitter()
+  child.pid = 5253
+  child.exited = true
+  child.exitCode = 0
+  const lc = life.createLifecycle({
+    setTimer() { return 1 },
+    clearTimer() {},
+  })
+  lc.keepUnconfirmed(child)
+  assert.equal(lc.state(), 'Exit')
+  assert.equal(lc.lockHeld(), false)
+  assert.equal(lc.events().includes('exit-unconfirmed'), true)
+  assert.equal(lc.events().filter((name) => name === 'release-lock').length, 1)
+  assert.equal(lc.events().filter((name) => name === 'CoreStopped').length, 1)
+  assert.equal(lc.failureCount(), 0)
+  lc.keepUnconfirmed(child)
+  child.emit('exit', 0, null)
+  assert.equal(lc.events().filter((name) => name === 'release-lock').length, 1)
+  assert.equal(lc.interceptQuit({ preventDefault() {} }), false)
+})
+
 test('an exit on the handoff turn counts exactly one failure', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-handoff-'))
   const issued = issueReady(dir)

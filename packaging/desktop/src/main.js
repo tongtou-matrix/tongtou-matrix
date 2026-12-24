@@ -58,6 +58,7 @@ function wireDesktop(life, launchControl) {
         spawn,
         env: childEnv,
         signal: controller.signal,
+        shutdownBudget: () => life.shutdownBudget(),
         onSpawn(child) { currentChild = child },
       }).finally(() => { launchControl.inFlight = false })
     }

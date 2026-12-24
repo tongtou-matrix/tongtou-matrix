@@ -29,10 +29,11 @@ function loadFuses(file) {
   return Object.freeze(out)
 }
 
-function loadElectronFuses() {
+function loadElectronFuses(loader) {
+  const load = typeof loader === 'function' ? loader : require
   let mod
   try {
-    mod = require('@electron/fuses')
+    mod = load('@electron/fuses')
   } catch {
     throw new Error('refuse to pack: @electron/fuses is not available')
   }
@@ -48,7 +49,7 @@ async function applyFuses(binaryPath, file, deps = {}) {
   if (!binaryPath || !fs.existsSync(binaryPath)) {
     throw new Error('electron binary path required to flip fuses')
   }
-  const api = deps.api || loadElectronFuses()
+  const api = deps.api || loadElectronFuses(deps.load)
   const cfg = {
     version: api.FuseVersion.V1,
     resetAdHocDarwinSignature: process.platform === 'darwin',

@@ -88,6 +88,53 @@ export function bootstrapLine(built?: { frame: BootstrapFrame; key: EphemeralKey
   return JSON.stringify(packet.frame) + '\n'
 }
 
+const INIT_FIELDS = ['proto_ver', 'client_pubkey_pem', 'bootstrap_token', 'parent_pid']
+
+function publicKeyAllowed(pem: string): boolean {
+  try {
+    const key = crypto.createPublicKey(pem)
+    if (key.asymmetricKeyType === 'ed25519') return true
+    if (key.asymmetricKeyType !== 'ec') return false
+    return key.asymmetricKeyDetails?.namedCurve === 'prime256v1'
+  } catch {
+    return false
+  }
+}
+
+export function parseBootstrapFrame(line: unknown): BootstrapFrame {
+  let parsed: unknown
+  try {
+    const raw: unknown = JSON.parse(String(line).trim())
+    parsed = raw
+  } catch {
+    throw new Error('init frame rejected')
+  }
+  if (!isRecord(parsed)) throw new Error('init frame rejected')
+  const keys = Object.keys(parsed)
+  if (keys.some((key) => !INIT_FIELDS.includes(key))) throw new Error('init frame rejected')
+  for (const field of INIT_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(parsed, field) || parsed[field] === null) {
+      throw new Error('init frame rejected')
+    }
+  }
+  if (parsed['proto_ver'] !== PROTO_VER) throw new Error('init frame rejected')
+  const token = parsed['bootstrap_token']
+  const tokenText = typeof token === 'string' ? token.trim() : ''
+  if (!/^[0-9a-fA-F]+$/.test(tokenText) || tokenText.length < 64 || tokenText.length % 2 !== 0) {
+    throw new Error('init frame rejected')
+  }
+  const parent = parsed['parent_pid']
+  if (typeof parent !== 'number' || !Number.isInteger(parent) || parent <= 0) throw new Error('init frame rejected')
+  const pem = parsed['client_pubkey_pem']
+  if (typeof pem !== 'string' || !publicKeyAllowed(pem)) throw new Error('init frame rejected')
+  return {
+    proto_ver: PROTO_VER,
+    client_pubkey_pem: pem,
+    bootstrap_token: tokenText,
+    parent_pid: parent,
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }

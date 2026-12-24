@@ -437,7 +437,9 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
     () => fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api: fakeFuseApi(bad) }),
     /fuse readback mismatch: RunAsNode/,
   )
-  await assert.rejects(() => fuses.applyFuses(binary), /refuse to pack/)
+  await assert.rejects(() => fuses.applyFuses(binary, undefined, {
+    load() { throw new Error('injected missing @electron/fuses') },
+  }), /refuse to pack/)
 
   const product = 'Tongtou Matrix'
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-pack-'))
@@ -448,6 +450,8 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
     appOutDir: out,
     electronPlatformName: 'darwin',
     packager: { appInfo: { productFilename: product }, executableName: 'tongtou-matrix' },
+  }, {
+    load() { throw new Error('injected missing @electron/fuses') },
   }), /refuse to pack/)
 
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-stage-'))
@@ -601,4 +605,22 @@ test('directory and openExternal execution failures return one audited execution
     url: 'https://github.com/docs',
     gestureToken: gesture.issue({ windowId: 1, action: 'shell.openExternal' }),
   }))
+})
+
+test('packaged sidecar ignores TONGTOU_BIN and dev mode keeps the override', () => {
+  const { resolveTongtouBin } = require('../dist/main/core_launch')
+  const staged = require('../scripts/stage-tongtou')
+  const resources = '/resources'
+  const cases = [
+    [{ packaged: true, platform: 'win32', resourcesPath: resources, envBin: '/tmp/override' }, path.join(resources, 'tongtou.exe')],
+    [{ packaged: true, platform: 'darwin', resourcesPath: resources, envBin: '/tmp/override' }, path.join(resources, 'tongtou')],
+    [{ packaged: true, platform: 'linux', resourcesPath: resources, envBin: '' }, path.join(resources, 'tongtou')],
+    [{ packaged: false, platform: 'win32', resourcesPath: resources, envBin: '  D:\\core\\tongtou.exe  ' }, 'D:\\core\\tongtou.exe'],
+    [{ packaged: false, platform: 'darwin', resourcesPath: resources, envBin: '/opt/tongtou' }, '/opt/tongtou'],
+    [{ packaged: false, platform: 'linux', resourcesPath: resources, envBin: '   ' }, path.join(resources, 'tongtou')],
+  ]
+  for (const [input, want] of cases) {
+    assert.equal(resolveTongtouBin(input), want)
+    assert.equal(staged.resolveTongtouBin(input), want)
+  }
 })

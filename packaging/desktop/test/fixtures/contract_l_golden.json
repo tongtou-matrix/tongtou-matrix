@@ -1,0 +1,118 @@
+{
+  "proto_ver": "desktop-core.v1",
+  "init_parent_pid": 4242,
+  "cases": [
+    {
+      "name": "init-ok",
+      "kind": "init",
+      "expect": "accept",
+      "line": "{\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\",\"parent_pid\":4242}"
+    },
+    {
+      "name": "init-unknown",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"created_at\":1,\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\",\"parent_pid\":4242}"
+    },
+    {
+      "name": "init-trailing",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\",\"parent_pid\":4242} {\"x\":1}"
+    },
+    {
+      "name": "init-missing",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\"}"
+    },
+    {
+      "name": "init-null",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\",\"parent_pid\":null}"
+    },
+    {
+      "name": "init-version",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"proto_ver\":\"desktop-core.v0\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\",\"parent_pid\":4242}"
+    },
+    {
+      "name": "init-token",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHutW0xVy/61De7V5HdqB13WtMfPz\\nhji0ZnU0GhCQbz81+LWECs+vZniWA3BnJ1ih3jIVtAvJxdYfrB6nj55G3g==\\n-----END PUBLIC KEY-----\\n\",\"bootstrap_token\":\"abcd\",\"parent_pid\":4242}"
+    },
+    {
+      "name": "init-pubkey",
+      "kind": "init",
+      "expect": "reject",
+      "line": "{\"proto_ver\":\"desktop-core.v1\",\"client_pubkey_pem\":\"not-a-key\",\"bootstrap_token\":\"abababababababababababababababababababababababababababababababab\",\"parent_pid\":4242}"
+    },
+    {
+      "name": "ready-uds",
+      "kind": "ready",
+      "expect": "accept",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"endpoint\":\"/tmp/tongtou.sock\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}",
+      "endpoint_bytes": 17
+    },
+    {
+      "name": "ready-uds-100",
+      "kind": "ready",
+      "expect": "accept",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"endpoint\":\"/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}",
+      "endpoint_bytes": 100
+    },
+    {
+      "name": "ready-uds-101",
+      "kind": "ready",
+      "expect": "reject",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"endpoint\":\"/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}"
+    },
+    {
+      "name": "ready-pipe",
+      "kind": "ready",
+      "expect": "accept",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"pipe\",\"endpoint\":\"\\\\\\\\.\\\\pipe\\\\tongtou\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}"
+    },
+    {
+      "name": "ready-missing",
+      "kind": "ready",
+      "expect": "reject",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}"
+    },
+    {
+      "name": "ready-null",
+      "kind": "ready",
+      "expect": "reject",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"endpoint\":null,\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}"
+    },
+    {
+      "name": "ready-extra",
+      "kind": "ready",
+      "expect": "accept",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"endpoint\":\"/tmp/tongtou.sock\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\",\"session_id\":\"keep-me\"}",
+      "keep": "session_id",
+      "keep_value": "keep-me"
+    },
+    {
+      "name": "ready-version",
+      "kind": "ready",
+      "expect": "reject",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v0\",\"transport\":\"uds\",\"endpoint\":\"/tmp/tongtou.sock\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}"
+    },
+    {
+      "name": "ready-tcp",
+      "kind": "ready",
+      "expect": "reject",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"tcp\",\"endpoint\":\"/tmp/tongtou.sock\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"}"
+    },
+    {
+      "name": "ready-trailing",
+      "kind": "ready",
+      "expect": "reject",
+      "line": "{\"status\":\"READY\",\"proto_ver\":\"desktop-core.v1\",\"transport\":\"uds\",\"endpoint\":\"/tmp/tongtou.sock\",\"server_name\":\"tongtou-core.internal\",\"root_ca_cert_pem\":\"ca\",\"root_ca_spki_sha256\":\"ab\",\"server_cert_pem\":\"srv\",\"server_cert_fingerprint\":\"cd\",\"signed_client_cert_pem\":\"cli\"} {\"x\":1}"
+    }
+  ]
+}

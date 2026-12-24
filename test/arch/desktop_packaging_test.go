@@ -129,9 +129,11 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		}
 	}
 	wantDev := map[string]string{
-		"electron":    "45.8.2",
-		"typescript":  "7.1.2",
-		"@types/node": "24.19.5",
+		"@electron/asar":  "4.3.4",
+		"@electron/fuses": "2.1.3",
+		"electron":        "45.8.2",
+		"typescript":      "7.1.2",
+		"@types/node":     "24.19.5",
 	}
 	if len(pkg.DevDependencies) != len(wantDev) {
 		t.Fatalf("devDependencies = %#v", pkg.DevDependencies)

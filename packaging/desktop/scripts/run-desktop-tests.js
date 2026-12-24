@@ -49,6 +49,8 @@ const expected = [
   'a real EventEmitter child restarts once after exit and does not restart after shutdown',
   'a missing env falls back to process.env and a ready frame keeps extra fields',
   'directory and openExternal execution failures return one audited execution-failed',
+  'packaged sidecar ignores TONGTOU_BIN and dev mode keeps the override',
+  'contract l golden frames accept and reject together',
 ]
 
 function fail(message) {

@@ -1,5 +1,6 @@
 import * as crypto from 'crypto'
 import * as http from 'http'
+import * as path from 'path'
 import { spawn } from 'child_process'
 import { sanitizeEnv } from './env_sanitize.js'
 import { latchChildExit, reclaimChild } from './lifecycle.js'
@@ -221,6 +222,19 @@ export function probeCoreHealth(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+export function resolveTongtouBin(options: {
+  packaged: boolean
+  platform: string
+  resourcesPath: string
+  envBin: string | undefined
+}): string {
+  const name = options.platform === 'win32' ? 'tongtou.exe' : 'tongtou'
+  const fallback = path.join(options.resourcesPath, name)
+  if (options.packaged) return fallback
+  const override = typeof options.envBin === 'string' ? options.envBin.trim() : ''
+  return override || fallback
 }
 
 export async function startPinnedCore(options: LaunchOptions): Promise<{ child: CoreChild; agent: unknown; ready: ReturnType<typeof parseReadyFrame>; key: EphemeralKey }> {

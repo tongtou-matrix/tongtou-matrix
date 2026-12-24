@@ -71,6 +71,8 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
                             Run F2 WAL replay, bounded drift scan, and ResumePacket v1 recovery
   preflight [--json] [--check-route ID --user-confirm]
                             Inspect 11-family zero-egress readiness or run a user-confirmed 3-segment probe
+  desktop-core [--socket-path PATH] [--worktree DIR] [--state-dir DIR] [--locale zh-CN|en]
+                            Run the Contract L desktop sidecar over local UDS/Pipe TLS 1.3 mTLS (zero TCP)
   help [command], --help, -h
                             Show this usage (or command usage); not a verification pass
   version, --version, -v    Show version (the version subcommand includes the build commit)
@@ -192,6 +194,8 @@ func run(args []string) int {
 		return runSessionCmd(args[1:])
 	case "preflight":
 		err = runPreflightCmd(args[1:])
+	case "desktop-core":
+		err = runDesktopCore(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

@@ -35,11 +35,16 @@ func ValidateUnixSunPath(sockPath string) error {
 }
 
 // ListenDesktopTransport validates path length BEFORE touching the filesystem (F6G-03),
-// never chmods pre-existing caller directories, only unlinks proven ECONNREFUSED stale sockets,
-// disables UnixListener auto-unlink, and only removes owned sockets/empty dirs on Cleanup.
+// never chmods pre-existing caller directories, never claims cleanup ownership of caller-supplied
+// directories, only unlinks proven ECONNREFUSED stale sockets, disables UnixListener auto-unlink,
+// and verifies os.SameFile identity on every removal path.
 func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, error) {
+	return listenDesktopTransportWithHooks(socketPathOrDir, nil, nil)
+}
+
+func listenDesktopTransportWithHooks(socketPathOrDir string, beforeStaleRemove, beforeChmod func(sockPath string)) (*DesktopTransportListener, error) {
 	var sockDir, sockPath string
-	ownedDir := false
+	autoOwnedDir := false
 	trimmed := strings.TrimSpace(socketPathOrDir)
 	switch {
 	case trimmed == "":
@@ -49,7 +54,7 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 		}
 		sockDir = filepath.Join("/tmp", "tt-"+hex.EncodeToString(rnd[:]))
 		sockPath = filepath.Join(sockDir, "c.sock")
-		ownedDir = true
+		autoOwnedDir = true
 	case strings.HasSuffix(trimmed, ".sock"):
 		sockPath = trimmed
 		sockDir = filepath.Dir(sockPath)
@@ -66,12 +71,14 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 		return nil, err
 	}
 
+	// F6G-03: Only record cleanup ownership for the unique directory atomically created
+	// by THIS instance via os.Mkdir (never for caller-supplied dirs where MkdirAll can race).
 	var ownedDirInfo os.FileInfo
 	cleanupOwnedDir := func() {
 		removeIfSameDir(sockDir, ownedDirInfo)
 	}
 
-	if ownedDir {
+	if autoOwnedDir {
 		if err := os.Mkdir(sockDir, 0o700); err != nil {
 			return nil, err
 		}
@@ -86,9 +93,6 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 		if st, serr := os.Stat(sockDir); os.IsNotExist(serr) {
 			if err := os.MkdirAll(sockDir, 0o700); err != nil {
 				return nil, err
-			}
-			if created, lerr := os.Lstat(sockDir); lerr == nil && created.IsDir() && created.Mode()&os.ModeSymlink == 0 {
-				ownedDirInfo = created
 			}
 		} else if serr != nil || !st.IsDir() {
 			return nil, fmt.Errorf("ipc: invalid socket parent directory %q: %v", sockDir, serr)
@@ -112,6 +116,9 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 			cleanupOwnedDir()
 			return nil, fmt.Errorf("%w: probe uncertain (%v)", ErrSocketInUse, derr)
 		}
+		if beforeStaleRemove != nil {
+			beforeStaleRemove(sockPath)
+		}
 		removed, rerr := removeIfSameSocket(sockPath, lst)
 		if rerr != nil {
 			cleanupOwnedDir()
@@ -133,6 +140,9 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 		uln.SetUnlinkOnClose(false)
 	}
 	boundInfo, _ := os.Lstat(sockPath)
+	if beforeChmod != nil {
+		beforeChmod(sockPath)
+	}
 	if err := os.Chmod(sockPath, 0o600); err != nil {
 		_ = ln.Close()
 		_, _ = removeIfSameSocket(sockPath, boundInfo)

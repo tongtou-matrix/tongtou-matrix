@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,23 +33,27 @@ var (
 )
 
 type desktopCoreServer struct {
-	mu          sync.Mutex
-	state       DesktopCoreState
-	tokenGuard  *ipc.BootstrapTokenGuard
-	streams     *desktopStreamHub
-	childEnv    []string
-	auditCh     chan string
-	auditLog    []string
-	staticFiles http.Handler
-	extraMux    func(http.ResponseWriter, *http.Request) bool
+	mu             sync.Mutex
+	state          DesktopCoreState
+	tokenGuard     *ipc.BootstrapTokenGuard
+	streams        *desktopStreamHub
+	childEnv       []string
+	probeAllowlist map[string]desktopProbeSpec
+	auditCh        chan string
+	auditLog       []string
+	staticFiles    http.Handler
+	extraMux       func(http.ResponseWriter, *http.Request) bool
 }
 
 func newDesktopCoreServer(bootstrapToken string, baseEnv []string, extraPathDirs []string, auditWriter io.Writer, highWater, lowWater int64) *desktopCoreServer {
 	s := &desktopCoreServer{
-		state:       CoreStateRunning,
-		tokenGuard:  ipc.NewBootstrapTokenGuard(bootstrapToken, true),
-		streams:     newDesktopStreamHub(highWater, lowWater),
-		childEnv:    SanitizeDesktopChildEnv(baseEnv, extraPathDirs),
+		state:      CoreStateRunning,
+		tokenGuard: ipc.NewBootstrapTokenGuard(bootstrapToken, true),
+		streams:    newDesktopStreamHub(highWater, lowWater),
+		childEnv:   SanitizeDesktopChildEnv(baseEnv, extraPathDirs),
+		probeAllowlist: map[string]desktopProbeSpec{
+			"git_version": {Name: "git", Args: []string{"--version"}, Timeout: 3 * time.Second},
+		},
 		auditCh:     make(chan string, 128),
 		staticFiles: http.FileServer(http.FS(webassets.Assets)),
 	}
@@ -168,16 +173,25 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "resolved": cmd.Path})
 	case "/api/v1/subprocess/probe":
-		// Real production subprocess dispatch over mTLS+PeerCheck using buildDesktopSubprocessCommand (F6G-05).
+		// Fixed-action read-only production subprocess dispatch over mTLS+PeerCheck (F6G-05).
+		// Rejects oversized request bodies BEFORE JSON decoding and never accepts caller args/paths.
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var req struct {
-			Name string   `json:"name"`
-			Args []string `json:"args,omitempty"`
+		raw, rerr := io.ReadAll(io.LimitReader(r.Body, 4097))
+		if rerr != nil {
+			http.Error(w, "failed to read probe payload", http.StatusBadRequest)
+			return
 		}
-		dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+		if len(raw) > 4096 {
+			http.Error(w, "probe payload exceeds 4096 bytes", http.StatusRequestEntityTooLarge)
+			return
+		}
+		var req struct {
+			Action string `json:"action"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
 			http.Error(w, "invalid probe payload", http.StatusBadRequest)
@@ -188,7 +202,14 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "trailing json data", http.StatusBadRequest)
 			return
 		}
-		resolved, stdout, err := s.runDesktopSubprocess(r.Context(), req.Name, req.Args...)
+		s.mu.Lock()
+		spec, ok := s.probeAllowlist[strings.TrimSpace(req.Action)]
+		s.mu.Unlock()
+		if !ok {
+			http.Error(w, "unknown probe action", http.StatusForbidden)
+			return
+		}
+		resolved, stdout, truncated, err := s.runDesktopSubprocess(r.Context(), spec)
 		if err != nil {
 			code := http.StatusBadGateway
 			switch {
@@ -196,12 +217,24 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				code = http.StatusForbidden
 			case errors.Is(err, os.ErrNotExist):
 				code = http.StatusNotFound
+			case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+				code = http.StatusGatewayTimeout
 			}
 			http.Error(w, err.Error(), code)
 			return
 		}
+		firstLine := strings.TrimSpace(strings.SplitN(stdout, "\n", 2)[0])
+		if len(firstLine) > 256 {
+			firstLine = firstLine[:256]
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "resolved": resolved, "stdout": stdout})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":         true,
+			"action":     req.Action,
+			"resolved":   resolved,
+			"first_line": firstLine,
+			"truncated":  truncated,
+		})
 	case "/api/v1/echo":
 		body, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
 		if err != nil || len(body) > (2<<20) {

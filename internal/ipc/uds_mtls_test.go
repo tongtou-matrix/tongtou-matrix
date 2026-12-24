@@ -139,29 +139,70 @@ func TestUDSHard100ByteLimitAndPeerCheckedMTLS(t *testing.T) {
 		_ = os.Remove(origDir)
 		_ = os.RemoveAll(movedDir)
 	}
-	// F6G-03 error-path preservation: non-socket file at sockPath fails without removing the file;
-	// removeIfSameSocket preserves non-matching inodes (covers stale-probe & chmod error paths).
-	errDir, err := os.MkdirTemp("/tmp", "tter-")
+	// F6G-03: Caller-specified missing parent dir created via MkdirAll MUST be preserved on Cleanup!
+	callerBase, err := os.MkdirTemp("/tmp", "ttcb-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(errDir) })
-	nonSock := filepath.Join(errDir, "keep.sock")
-	if err := os.WriteFile(nonSock, []byte("not-a-socket"), 0o600); err != nil {
+	t.Cleanup(func() { _ = os.RemoveAll(callerBase) })
+	callerSub := filepath.Join(callerBase, "nested")
+	trCaller, err := ListenDesktopTransport(filepath.Join(callerSub, "s.sock"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ListenDesktopTransport(nonSock); err == nil {
-		t.Fatal("F6G-03 expected error on non-socket file")
+	trCaller.Cleanup()
+	if st, serr := os.Stat(callerSub); serr != nil || !st.IsDir() {
+		t.Fatalf("F6G-03 failed: Cleanup removed caller-supplied directory %q: %v", callerSub, serr)
 	}
-	if got, rerr := os.ReadFile(nonSock); rerr != nil || string(got) != "not-a-socket" {
-		t.Fatalf("F6G-03 error path removed non-socket file: got=%q err=%v", got, rerr)
+
+	// F6G-03: Two real sockets with DIFFERENT inodes -> removeIfSameSocket MUST preserve socket B!
+	sockA := filepath.Join(callerBase, "a.sock")
+	sockB := filepath.Join(callerBase, "b.sock")
+	lnA, err := net.Listen("unix", sockA)
+	if err != nil {
+		t.Fatal(err)
 	}
-	nonSockInfo, _ := os.Lstat(nonSock)
-	if removed, rerr := removeIfSameSocket(nonSock, nonSockInfo); removed || rerr != nil {
-		t.Fatalf("F6G-03 removeIfSameSocket must refuse non-socket file: removed=%v err=%v", removed, rerr)
+	defer lnA.Close()
+	lnB, err := net.Listen("unix", sockB)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, rerr := os.Stat(nonSock); rerr != nil {
-		t.Fatalf("F6G-03 removeIfSameSocket deleted non-socket file: %v", rerr)
+	defer lnB.Close()
+	infoA, _ := os.Lstat(sockA)
+	if removed, rerr := removeIfSameSocket(sockB, infoA); removed || rerr != nil {
+		t.Fatalf("F6G-03 failed: mismatched socket inode must not unlink: removed=%v err=%v", removed, rerr)
+	}
+	if _, serr := os.Lstat(sockB); serr != nil {
+		t.Fatalf("F6G-03 failed: socket B deleted on inode mismatch: %v", serr)
+	}
+
+	// F6G-03: Stale-probe replacement & chmod-failure replacement MUST preserve replacement!
+	stalePath := filepath.Join(callerBase, "stale.sock")
+	lnStale, err := net.Listen("unix", stalePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lnStale.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = lnStale.Close()
+	if _, err := listenDesktopTransportWithHooks(stalePath, func(p string) {
+		_ = os.Remove(p)
+		_ = os.WriteFile(p, []byte("stale-replaced"), 0o600)
+	}, nil); !errors.Is(err, ErrSocketInUse) {
+		t.Fatalf("F6G-03 stale replacement expected ErrSocketInUse, got %v", err)
+	}
+	if got, rerr := os.ReadFile(stalePath); rerr != nil || string(got) != "stale-replaced" {
+		t.Fatalf("F6G-03 stale replacement deleted: got=%q err=%v", got, rerr)
+	}
+	chmodPath := filepath.Join(callerBase, "chmod.sock")
+	if _, err := listenDesktopTransportWithHooks(chmodPath, nil, func(p string) {
+		_ = os.Remove(p)
+		// Replace with broken symlink so os.Chmod fails AND replacement must stay untouched!
+		_ = os.Symlink(filepath.Join(callerBase, "does-not-exist"), p)
+	}); err == nil {
+		t.Fatal("F6G-03 chmod replacement expected chmod failure")
+	}
+	if lst, lerr := os.Lstat(chmodPath); lerr != nil || lst.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("F6G-03 chmod error path deleted replacement symlink: lst=%v err=%v", lst, lerr)
 	}
 
 	// Build ephemeral memory CA + PeerCheckedTLSListener bound to CURRENT process identity!

@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -132,13 +131,22 @@ func startTestDesktopCore(t *testing.T, extraOpts func(*desktopCoreRuntimeOpts))
 }
 
 func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.T) {
-	// F6G-05: Place a decoy binary FIRST in parent PATH before starting the real server!
+	// F6G-05: Place decoy binary FIRST in parent PATH, plus symlink escape, noisy & slow test probes!
 	decoyDir := t.TempDir()
 	approvedDir := t.TempDir()
 	if err := os.WriteFile(decoyDir+"/tt-probe-tool", []byte("#!/bin/sh\necho DECOY\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(approvedDir+"/tt-probe-tool", []byte("#!/bin/sh\necho APPROVED\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(decoyDir+"/tt-probe-tool", approvedDir+"/tt-escape-link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(approvedDir+"/tt-noisy-tool", []byte("#!/bin/sh\nawk 'BEGIN{for(i=0;i<3000;i++)print \"0123456789abcdef0123456789abcdef\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(approvedDir+"/tt-slow-tool", []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", decoyDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -151,6 +159,13 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 		o.TrustedPathDirs = []string{approvedDir}
 		o.OnServerReady = func(s *desktopCoreServer) {
 			srvRef = s
+			s.mu.Lock()
+			s.probeAllowlist["probe_bare"] = desktopProbeSpec{Name: "tt-probe-tool", Timeout: 2 * time.Second}
+			s.probeAllowlist["probe_abs"] = desktopProbeSpec{Name: approvedDir + "/tt-probe-tool", Timeout: 2 * time.Second}
+			s.probeAllowlist["probe_escape"] = desktopProbeSpec{Name: "tt-escape-link", Timeout: 2 * time.Second}
+			s.probeAllowlist["probe_noisy"] = desktopProbeSpec{Name: "tt-noisy-tool", Timeout: 3 * time.Second}
+			s.probeAllowlist["probe_slow"] = desktopProbeSpec{Name: "tt-slow-tool", Timeout: 120 * time.Millisecond}
+			s.mu.Unlock()
 			s.streams.Publish("task", `{"step":1,"msg":"first-real-event-payload"}`)
 			s.streams.Publish("task", `{"step":2,"msg":"second-real-event-payload"}`)
 			s.streams.Publish("task", `{"step":3,"msg":"third-real-event-payload"}`)
@@ -273,38 +288,58 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 		}
 	}
 
-	// F6G-05: Production dispatch POST /api/v1/subprocess/probe MUST resolve bare names strictly
-	// from approved TrustedPathDirs (ignoring parent PATH decoy), verify approved absolute paths,
-	// reject unapproved absolute paths + '/' and '\' separators, and enforce sanitized child env!
-	callProbe := func(name string) (*http.Response, map[string]any) {
-		payload, _ := json.Marshal(map[string]any{"name": name})
+	// F6G-05: Fixed-action production dispatch POST /api/v1/subprocess/probe + resolver parity +
+	// symlink-escape rejection + 413 oversized payload + streaming 64 KiB cap + bounded timeout reap!
+	callAction := func(action string) (*http.Response, map[string]any) {
+		payload, _ := json.Marshal(map[string]any{"action": action})
 		r, perr := mkClient().Post("https://"+ready.ServerName+"/api/v1/subprocess/probe", "application/json", bytes.NewReader(payload))
 		if perr != nil {
-			t.Fatalf("probe(%q) transport error: %v", name, perr)
+			t.Fatalf("probe(%q) transport error: %v", action, perr)
 		}
 		defer r.Body.Close()
 		var out map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&out)
 		return r, out
 	}
-	if r, out := callProbe("tt-probe-tool"); r.StatusCode != http.StatusOK || strings.TrimSpace(fmt.Sprint(out["stdout"])) != "APPROVED" {
-		t.Fatalf("F6G-05 bare approved dispatch failed: status=%d out=%v", r.StatusCode, out)
+	rBare, outBare := callAction("probe_bare")
+	rAbs, outAbs := callAction("probe_abs")
+	if rBare.StatusCode != http.StatusOK || rAbs.StatusCode != http.StatusOK ||
+		outBare["first_line"] != "APPROVED" || outAbs["first_line"] != "APPROVED" ||
+		outBare["resolved"] != outAbs["resolved"] {
+		t.Fatalf("F6G-05 bare vs abs parity failed: bare=(%d,%v) abs=(%d,%v)", rBare.StatusCode, outBare, rAbs.StatusCode, outAbs)
 	}
-	if r, out := callProbe(approvedDir + "/tt-probe-tool"); r.StatusCode != http.StatusOK || strings.TrimSpace(fmt.Sprint(out["stdout"])) != "APPROVED" {
-		t.Fatalf("F6G-05 approved absolute dispatch failed: status=%d out=%v", r.StatusCode, out)
+	if r, _ := callAction("probe_escape"); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("F6G-05 bare symlink escape outside approved dir must return 403, got %d", r.StatusCode)
 	}
-	if r, _ := callProbe(decoyDir + "/tt-probe-tool"); r.StatusCode != http.StatusForbidden {
-		t.Fatalf("F6G-05 unapproved absolute path must return 403, got %d", r.StatusCode)
+	if r, _ := callAction("unlisted_action"); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("F6G-05 unknown action must return 403, got %d", r.StatusCode)
 	}
-	for _, badName := range []string{"sub/tt-probe-tool", `sub\tt-probe-tool`, "../tt-probe-tool"} {
-		if r, _ := callProbe(badName); r.StatusCode != http.StatusForbidden {
-			t.Fatalf("F6G-05 separator bare name %q must return 403, got %d", badName, r.StatusCode)
+	bigResp, err := mkClient().Post("https://"+ready.ServerName+"/api/v1/subprocess/probe", "application/json",
+		strings.NewReader(`{"action":"`+strings.Repeat("a", 4200)+`"}`))
+	if err != nil || bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("F6G-05 >4096B payload must return 413, got %v err=%v", bigResp, err)
+	}
+	_ = bigResp.Body.Close()
+	if r, out := callAction("probe_noisy"); r.StatusCode != http.StatusOK || out["truncated"] != true {
+		t.Fatalf("F6G-05 streaming cap must set truncated=true: status=%d out=%v", r.StatusCode, out)
+	}
+	t0 := time.Now()
+	if r, _ := callAction("probe_slow"); r.StatusCode != http.StatusGatewayTimeout || time.Since(t0) > 2*time.Second {
+		t.Fatalf("F6G-05 slow probe must timeout with 504 within 2s: status=%d elapsed=%v", r.StatusCode, time.Since(t0))
+	}
+	// Verify resolver rejects unapproved abs & both '/' and '\' separators, and child env is sanitized.
+	safePath := envValue(srvRef.childEnv, "PATH")
+	if _, err := ResolveDesktopSubprocessBinary(decoyDir+"/tt-probe-tool", safePath); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("F6G-05 unapproved abs must fail ErrPermission, got %v", err)
+	}
+	for _, bad := range []string{"sub/tt-probe-tool", `sub\tt-probe-tool`, "../tt-probe-tool"} {
+		if _, err := ResolveDesktopSubprocessBinary(bad, safePath); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("F6G-05 separator %q must fail ErrPermission, got %v", bad, err)
 		}
 	}
-	if r, out := callProbe("env"); r.StatusCode != http.StatusOK ||
-		!strings.Contains(fmt.Sprint(out["stdout"]), "NO_PROXY="+desktopNoProxyValue) ||
-		strings.Contains(fmt.Sprint(out["stdout"]), "ELECTRON_") {
-		t.Fatalf("F6G-05 production dispatch env violation: status=%d out=%v", r.StatusCode, out)
+	_, envOut, _, envErr := srvRef.runDesktopSubprocess(context.Background(), desktopProbeSpec{Name: "env", Timeout: 2 * time.Second})
+	if envErr != nil || !strings.Contains(envOut, "NO_PROXY="+desktopNoProxyValue) || strings.Contains(envOut, "ELECTRON_") {
+		t.Fatalf("F6G-05 child env violation: out=%q err=%v", envOut, envErr)
 	}
 
 	// T-O1-07 + T-LL-01: Deleting UDS fails closed; stdin EOF drains <= 3s cleanly!

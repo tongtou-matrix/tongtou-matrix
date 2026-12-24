@@ -266,6 +266,33 @@ func (s *desktopCoreServer) handleSSEStream(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+type desktopProbeSpec struct {
+	Name    string
+	Args    []string
+	Timeout time.Duration
+}
+
+type limitedOutputWriter struct {
+	max       int
+	buf       strings.Builder
+	truncated bool
+}
+
+func (w *limitedOutputWriter) Write(p []byte) (int, error) {
+	rem := w.max - w.buf.Len()
+	if rem <= 0 {
+		w.truncated = true
+		return len(p), nil
+	}
+	if len(p) > rem {
+		_, _ = w.buf.Write(p[:rem])
+		w.truncated = true
+		return len(p), nil
+	}
+	_, _ = w.buf.Write(p)
+	return len(p), nil
+}
+
 // buildDesktopSubprocessCommand resolves executable names/approved absolute paths strictly
 // within the sanitized desktop PATH (never parent PATH) and attaches the sanitized env (F6G-05).
 func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
@@ -276,24 +303,31 @@ func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, n
 	}
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = append([]string(nil), s.childEnv...)
+	cmd.WaitDelay = 200 * time.Millisecond
 	return cmd, nil
 }
 
-// runDesktopSubprocess executes an approved subprocess via buildDesktopSubprocessCommand with a
-// bounded timeout and output cap, returning the resolved executable path and captured stdout (F6G-05).
-func (s *desktopCoreServer) runDesktopSubprocess(ctx context.Context, name string, args ...string) (string, string, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+// runDesktopSubprocess executes a fixed allowlisted subprocess via buildDesktopSubprocessCommand
+// with bounded streaming output (never buffering unbounded RAM) and bounded timeout reap (F6G-05).
+func (s *desktopCoreServer) runDesktopSubprocess(ctx context.Context, spec desktopProbeSpec) (string, string, bool, error) {
+	timeout := spec.Timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd, err := s.buildDesktopSubprocessCommand(runCtx, name, args...)
+	cmd, err := s.buildDesktopSubprocessCommand(runCtx, spec.Name, spec.Args...)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
-	out, err := cmd.Output()
-	if len(out) > 64<<10 {
-		out = out[:64<<10]
+	out := &limitedOutputWriter{max: 64 << 10}
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		if runCtx.Err() != nil {
+			return cmd.Path, out.buf.String(), out.truncated, runCtx.Err()
+		}
+		return cmd.Path, out.buf.String(), out.truncated, err
 	}
-	if err != nil {
-		return cmd.Path, string(out), err
-	}
-	return cmd.Path, string(out), nil
+	return cmd.Path, out.buf.String(), out.truncated, nil
 }

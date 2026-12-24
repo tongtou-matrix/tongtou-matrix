@@ -156,8 +156,8 @@ func BuildSafeDesktopPATH(goos, existingPath string, explicitUserDirs []string) 
 }
 
 // ResolveDesktopSubprocessBinary strictly distinguishes approved absolute paths from bare names,
-// rejects both '/' and '\' separators in bare names across all platforms, and guarantees the
-// final executable lives inside an approved safePath directory (NEVER parent PATH — F6G-05).
+// rejects both '/' and '\' separators in bare names across all platforms, and applies the SAME
+// EvalSymlinks + regular-executable + approved-directory verification across ALL paths (F6G-05).
 func ResolveDesktopSubprocessBinary(name, safePath string) (string, error) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
@@ -165,36 +165,46 @@ func ResolveDesktopSubprocessBinary(name, safePath string) (string, error) {
 	}
 	approvedDirs := canonicalApprovedDirs(safePath)
 	if filepath.IsAbs(trimmed) {
-		resolved, err := filepath.EvalSymlinks(trimmed)
-		if err != nil {
-			return "", os.ErrNotExist
-		}
-		st, err := os.Stat(resolved)
-		if err != nil || st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
-			return "", os.ErrNotExist
-		}
-		if !isInsideApprovedDir(filepath.Dir(resolved), approvedDirs) {
-			return "", os.ErrPermission
-		}
-		return resolved, nil
+		return verifyApprovedExecutable(trimmed, approvedDirs)
 	}
 	// Bare executable names MUST NOT contain either Unix '/' or Windows '\' separators.
 	if trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, `/\`) {
 		return "", os.ErrPermission
 	}
 	for _, dir := range approvedDirs {
-		cand := filepath.Join(dir, trimmed)
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() && (runtime.GOOS == "windows" || st.Mode().Perm()&0o111 != 0) {
-			return cand, nil
-		}
+		cands := []string{filepath.Join(dir, trimmed)}
 		if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(trimmed), ".exe") {
-			candExe := cand + ".exe"
-			if st, err := os.Stat(candExe); err == nil && !st.IsDir() {
-				return candExe, nil
+			cands = append(cands, filepath.Join(dir, trimmed)+".exe")
+		}
+		for _, cand := range cands {
+			if _, lerr := os.Lstat(cand); lerr != nil {
+				continue
 			}
+			resolved, verr := verifyApprovedExecutable(cand, approvedDirs)
+			if verr != nil {
+				return "", verr
+			}
+			return resolved, nil
 		}
 	}
 	return "", os.ErrNotExist
+}
+
+// verifyApprovedExecutable resolves symlinks, verifies a regular executable file,
+// and confirms the final target's parent directory is inside approvedDirs (F6G-05).
+func verifyApprovedExecutable(cand string, approvedDirs []string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(cand)
+	if err != nil {
+		return "", os.ErrNotExist
+	}
+	st, err := os.Stat(resolved)
+	if err != nil || !st.Mode().IsRegular() || (runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
+		return "", os.ErrNotExist
+	}
+	if !isInsideApprovedDir(filepath.Dir(resolved), approvedDirs) {
+		return "", os.ErrPermission
+	}
+	return resolved, nil
 }
 
 func canonicalApprovedDirs(safePath string) []string {

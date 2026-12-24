@@ -507,3 +507,64 @@ test('a ready child missing from the final ledger fails the smoke', async () => 
   assert.equal(outcome.ok, false)
   assert.match(outcome.failure, /ready child mismatch/)
 })
+
+test('a leftover core after electron exit fails the smoke and writes no success line', async () => {
+  const runId = 'run-orphan'
+  const electron = electronIdentity(runId, 130)
+  const core = coreIdentity(runId, 1, 131)
+  const tracked = [electron]
+  const dead = new Set([130])
+  const killed = []
+  const reconciled = smoke.reconcileLedger(tracked, smoke.ledgerLine(core), runId, [131, 131])
+  assert.deepEqual(reconciled.errors, [])
+  assert.equal(tracked.filter((item) => item.role === 'core').length, 1)
+  const settled = await smoke.settleOwned(tracked, matchingQuery(dead), (pid) => {
+    killed.push(pid)
+    dead.add(pid)
+  }, runId)
+  assert.equal(settled.ok, false)
+  assert.deepEqual(killed, [131])
+  const outcome = smoke.finishOwned({
+    settled,
+    finallyClear: { ok: true, killed: [131], spared: [], recheck: [{ pid: 131, gone: true }], unverified: [] },
+    ledgerErrors: [],
+  })
+  assert.equal(outcome.ok, false)
+  const log = []
+  smoke.emitSmokeReport(outcome, {
+    push(line) { log.push('out ' + line) },
+  }, {
+    push(line) { log.push('err ' + line) },
+  })
+  assert.equal(log.some((line) => line.startsWith('out smoke ')), false)
+  const gated = smoke.finishOwned({
+    settled: { ok: true },
+    finallyClear: { ok: true, killed: [131] },
+    ledgerErrors: [],
+  })
+  assert.equal(gated.ok, false)
+  assert.equal(gated.smokeLine, '')
+})
+
+test('a second ledger reconcile is idempotent and an in-file duplicate generation fails', () => {
+  const runId = 'run-reread'
+  const tracked = []
+  const core = coreIdentity(runId, 1, 121)
+  const text = smoke.ledgerLine(core)
+  const first = smoke.reconcileLedger(tracked, text, runId, 121)
+  const second = smoke.reconcileLedger(tracked, text, runId, 121)
+  assert.deepEqual(first.errors, [])
+  assert.deepEqual(second.errors, [])
+  assert.equal(tracked.filter((item) => item.role === 'core').length, 1)
+  const other = coreIdentity(runId, 1, 122)
+  const dup = smoke.reconcileLedger([], smoke.ledgerLine(core) + '\n' + smoke.ledgerLine(other), runId, 121)
+  assert.equal(dup.errors.includes('ledger duplicate generation'), true)
+  assert.equal(dup.tracked.filter((item) => item.pid === 122).length, 0)
+  assert.equal(dup.tracked.filter((item) => item.pid === 121).length, 1)
+  const held = []
+  smoke.reconcileLedger(held, text, runId, 121)
+  const rewritten = smoke.reconcileLedger(held, smoke.ledgerLine(coreIdentity(runId, 1, 123)), runId, 121)
+  assert.equal(rewritten.errors.includes('ledger duplicate generation'), true)
+  assert.equal(held.filter((item) => item.pid === 123).length, 0)
+  assert.equal(held.filter((item) => item.pid === 121).length, 1)
+})

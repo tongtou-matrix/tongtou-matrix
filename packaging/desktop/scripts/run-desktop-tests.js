@@ -65,6 +65,8 @@ const expected = [
   'a broken ledger line does not hide the later owned generation',
   'the same pid and start second with a different command is not killed',
   'a ready child missing from the final ledger fails the smoke',
+  'a leftover core after electron exit fails the smoke and writes no success line',
+  'a second ledger reconcile is idempotent and an in-file duplicate generation fails',
 ]
 
 function fail(message) {

@@ -1,0 +1,29 @@
+appId: com.tongtoumatrix.desktop
+productName: Tongtou Matrix
+asar: true
+files:
+  - src/**
+  - allowlist.json
+  - fuses.json
+mac:
+  hardenedRuntime: true
+  asarIntegrityDigest: true
+  sign:
+    binaries:
+      - tongtou
+win:
+  target:
+    - nsis
+nsis:
+  perMachine: false
+linux:
+  target:
+    - deb
+    - AppImage
+  executableName: tongtou-matrix
+deb:
+  packageName: tongtou-matrix
+linuxDebInstallPrefix: /opt/tongtou-matrix/
+extraFiles:
+  - from: linux/tongtou-matrix-deb.apparmor
+    to: apparmor/tongtou-matrix-deb

@@ -1,0 +1,13 @@
+{
+  "name": "tongtou-matrix-desktop",
+  "private": true,
+  "version": "1.1.0",
+  "description": "Thin Electron shell for Tongtou Matrix desktop-core",
+  "main": "src/main.js",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "electron": "^45.8.2"
+  }
+}

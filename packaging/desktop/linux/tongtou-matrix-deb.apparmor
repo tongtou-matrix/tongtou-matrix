@@ -1,0 +1,7 @@
+#include <tunables/global>
+
+profile tongtou-matrix-deb /opt/tongtou-matrix/tongtou-matrix flags=(attach_disconnected) {
+  #include <abstractions/base>
+  /opt/tongtou-matrix/** r,
+  /opt/tongtou-matrix/tongtou-matrix mr,
+}

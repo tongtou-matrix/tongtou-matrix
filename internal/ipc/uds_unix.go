@@ -66,16 +66,17 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 		return nil, err
 	}
 
+	var ownedDirInfo os.FileInfo
 	cleanupOwnedDir := func() {
-		if ownedDir {
-			// Non-recursive: removes ownedDir ONLY if empty (never deletes foreign files added later!).
-			_ = os.Remove(sockDir)
-		}
+		removeIfSameDir(sockDir, ownedDirInfo)
 	}
 
 	if ownedDir {
 		if err := os.Mkdir(sockDir, 0o700); err != nil {
 			return nil, err
+		}
+		if st, serr := os.Lstat(sockDir); serr == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			ownedDirInfo = st
 		}
 		if err := os.Chmod(sockDir, 0o700); err != nil {
 			cleanupOwnedDir()
@@ -86,14 +87,16 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 			if err := os.MkdirAll(sockDir, 0o700); err != nil {
 				return nil, err
 			}
-			ownedDir = true
+			if created, lerr := os.Lstat(sockDir); lerr == nil && created.IsDir() && created.Mode()&os.ModeSymlink == 0 {
+				ownedDirInfo = created
+			}
 		} else if serr != nil || !st.IsDir() {
 			return nil, fmt.Errorf("ipc: invalid socket parent directory %q: %v", sockDir, serr)
 		}
 	}
 
-	// F6G-03: Only unlink an existing socket when Dial proves ECONNREFUSED (dead/stale).
-	// Active listeners, timeouts, permission errors, or uncertain probe errors fail closed without touching it!
+	// F6G-03: Only unlink an existing socket when Dial proves ECONNREFUSED (dead/stale)
+	// AND re-Lstat proves the exact same socket inode is still at sockPath.
 	if lst, err := os.Lstat(sockPath); err == nil {
 		if lst.Mode()&os.ModeSocket == 0 {
 			cleanupOwnedDir()
@@ -109,9 +112,14 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 			cleanupOwnedDir()
 			return nil, fmt.Errorf("%w: probe uncertain (%v)", ErrSocketInUse, derr)
 		}
-		if rerr := os.Remove(sockPath); rerr != nil {
+		removed, rerr := removeIfSameSocket(sockPath, lst)
+		if rerr != nil {
 			cleanupOwnedDir()
 			return nil, rerr
+		}
+		if !removed {
+			cleanupOwnedDir()
+			return nil, fmt.Errorf("%w: socket identity changed before unlink (%q)", ErrSocketInUse, sockPath)
 		}
 	}
 
@@ -120,29 +128,60 @@ func ListenDesktopTransport(socketPathOrDir string) (*DesktopTransportListener, 
 		cleanupOwnedDir()
 		return nil, err
 	}
-	// Disable Go UnixListener auto-unlink on Close so Cleanup strictly honors os.SameFile inode check!
+	// Disable Go UnixListener auto-unlink on Close so every removal path strictly honors os.SameFile!
 	if uln, ok := ln.(*net.UnixListener); ok {
 		uln.SetUnlinkOnClose(false)
 	}
+	boundInfo, _ := os.Lstat(sockPath)
 	if err := os.Chmod(sockPath, 0o600); err != nil {
 		_ = ln.Close()
-		_ = os.Remove(sockPath)
+		_, _ = removeIfSameSocket(sockPath, boundInfo)
 		cleanupOwnedDir()
 		return nil, err
 	}
-	boundInfo, _ := os.Lstat(sockPath)
 	return &DesktopTransportListener{
 		Transport: "uds",
 		Endpoint:  sockPath,
 		Listener:  ln,
 		Cleanup: func() {
 			_ = ln.Close()
-			if boundInfo != nil {
-				if curInfo, serr := os.Lstat(sockPath); serr == nil && os.SameFile(boundInfo, curInfo) {
-					_ = os.Remove(sockPath)
-				}
-			}
+			_, _ = removeIfSameSocket(sockPath, boundInfo)
 			cleanupOwnedDir()
 		},
 	}, nil
+}
+
+// removeIfSameSocket unlinks path ONLY when current Lstat proves it is still a socket
+// matching expected's device+inode identity; otherwise preserves it untouched (F6G-03).
+func removeIfSameSocket(path string, expected os.FileInfo) (bool, error) {
+	if expected == nil {
+		return false, nil
+	}
+	cur, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if cur.Mode()&os.ModeSocket == 0 || !os.SameFile(expected, cur) {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// removeIfSameDir removes path (non-recursively) ONLY when current Lstat proves it is still
+// a real directory (not symlink/file) matching expected's device+inode identity (F6G-03).
+func removeIfSameDir(path string, expected os.FileInfo) bool {
+	if expected == nil {
+		return false
+	}
+	cur, err := os.Lstat(path)
+	if err != nil || !cur.IsDir() || cur.Mode()&os.ModeSymlink != 0 || !os.SameFile(expected, cur) {
+		return false
+	}
+	return os.Remove(path) == nil
 }

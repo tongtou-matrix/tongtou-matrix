@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
@@ -265,8 +266,8 @@ func (s *desktopCoreServer) handleSSEStream(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// buildDesktopSubprocessCommand resolves bare command names strictly within the sanitized
-// desktop PATH (never parent PATH) and attaches the sanitized allowlist environment (F6G-05).
+// buildDesktopSubprocessCommand resolves executable names/approved absolute paths strictly
+// within the sanitized desktop PATH (never parent PATH) and attaches the sanitized env (F6G-05).
 func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 	safePath := envValue(s.childEnv, "PATH")
 	resolved, err := ResolveDesktopSubprocessBinary(name, safePath)
@@ -276,4 +277,23 @@ func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, n
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = append([]string(nil), s.childEnv...)
 	return cmd, nil
+}
+
+// runDesktopSubprocess executes an approved subprocess via buildDesktopSubprocessCommand with a
+// bounded timeout and output cap, returning the resolved executable path and captured stdout (F6G-05).
+func (s *desktopCoreServer) runDesktopSubprocess(ctx context.Context, name string, args ...string) (string, string, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd, err := s.buildDesktopSubprocessCommand(runCtx, name, args...)
+	if err != nil {
+		return "", "", err
+	}
+	out, err := cmd.Output()
+	if len(out) > 64<<10 {
+		out = out[:64<<10]
+	}
+	if err != nil {
+		return cmd.Path, string(out), err
+	}
+	return cmd.Path, string(out), nil
 }

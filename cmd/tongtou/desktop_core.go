@@ -155,15 +155,53 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/flow/ack":
 		s.handleFlowAck(w, r)
 	case "/api/v1/subprocess/which":
-		// Production runtime probe using buildDesktopSubprocessCommand's approved PATH resolver (F6G-05).
 		bin := strings.TrimSpace(r.URL.Query().Get("name"))
 		cmd, err := s.buildDesktopSubprocessCommand(r.Context(), bin)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			code := http.StatusNotFound
+			if errors.Is(err, os.ErrPermission) {
+				code = http.StatusForbidden
+			}
+			http.Error(w, err.Error(), code)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "resolved": cmd.Path})
+	case "/api/v1/subprocess/probe":
+		// Real production subprocess dispatch over mTLS+PeerCheck using buildDesktopSubprocessCommand (F6G-05).
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Name string   `json:"name"`
+			Args []string `json:"args,omitempty"`
+		}
+		dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, "invalid probe payload", http.StatusBadRequest)
+			return
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			http.Error(w, "trailing json data", http.StatusBadRequest)
+			return
+		}
+		resolved, stdout, err := s.runDesktopSubprocess(r.Context(), req.Name, req.Args...)
+		if err != nil {
+			code := http.StatusBadGateway
+			switch {
+			case errors.Is(err, os.ErrPermission):
+				code = http.StatusForbidden
+			case errors.Is(err, os.ErrNotExist):
+				code = http.StatusNotFound
+			}
+			http.Error(w, err.Error(), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "resolved": resolved, "stdout": stdout})
 	case "/api/v1/echo":
 		body, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
 		if err != nil || len(body) > (2<<20) {

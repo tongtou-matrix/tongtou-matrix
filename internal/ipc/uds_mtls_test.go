@@ -110,6 +110,60 @@ func TestUDSHard100ByteLimitAndPeerCheckedMTLS(t *testing.T) {
 		t.Fatalf("F6G-03 failed: Cleanup unlinked replaced endpoint: got=%q err=%v", got, rerr)
 	}
 
+	// F6G-03: If auto-created ownedDir is renamed and replaced by another empty dir OR regular file,
+	// Cleanup MUST verify dir identity and preserve the replacement!
+	for _, replaceWithFile := range []bool{false, true} {
+		trDir, err := ListenDesktopTransport("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		origDir := filepath.Dir(trDir.Endpoint)
+		movedDir := origDir + "-moved"
+		if err := os.Rename(origDir, movedDir); err != nil {
+			trDir.Cleanup()
+			t.Fatal(err)
+		}
+		if replaceWithFile {
+			if err := os.WriteFile(origDir, []byte("file-replacement"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := os.Mkdir(origDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		trDir.Cleanup()
+		if _, serr := os.Lstat(origDir); serr != nil {
+			t.Fatalf("F6G-03 failed (file=%v): Cleanup deleted replaced ownedDir path: %v", replaceWithFile, serr)
+		}
+		_ = os.Remove(origDir)
+		_ = os.RemoveAll(movedDir)
+	}
+	// F6G-03 error-path preservation: non-socket file at sockPath fails without removing the file;
+	// removeIfSameSocket preserves non-matching inodes (covers stale-probe & chmod error paths).
+	errDir, err := os.MkdirTemp("/tmp", "tter-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(errDir) })
+	nonSock := filepath.Join(errDir, "keep.sock")
+	if err := os.WriteFile(nonSock, []byte("not-a-socket"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListenDesktopTransport(nonSock); err == nil {
+		t.Fatal("F6G-03 expected error on non-socket file")
+	}
+	if got, rerr := os.ReadFile(nonSock); rerr != nil || string(got) != "not-a-socket" {
+		t.Fatalf("F6G-03 error path removed non-socket file: got=%q err=%v", got, rerr)
+	}
+	nonSockInfo, _ := os.Lstat(nonSock)
+	if removed, rerr := removeIfSameSocket(nonSock, nonSockInfo); removed || rerr != nil {
+		t.Fatalf("F6G-03 removeIfSameSocket must refuse non-socket file: removed=%v err=%v", removed, rerr)
+	}
+	if _, rerr := os.Stat(nonSock); rerr != nil {
+		t.Fatalf("F6G-03 removeIfSameSocket deleted non-socket file: %v", rerr)
+	}
+
 	// Build ephemeral memory CA + PeerCheckedTLSListener bound to CURRENT process identity!
 	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

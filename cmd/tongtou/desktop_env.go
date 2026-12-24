@@ -155,27 +155,34 @@ func BuildSafeDesktopPATH(goos, existingPath string, explicitUserDirs []string) 
 	return strings.Join(result, string(os.PathListSeparator))
 }
 
-// ResolveDesktopSubprocessBinary resolves a bare executable name strictly against
-// the approved safePath directories (NEVER consulting the parent process's untrusted PATH — F6G-05).
+// ResolveDesktopSubprocessBinary strictly distinguishes approved absolute paths from bare names,
+// rejects both '/' and '\' separators in bare names across all platforms, and guarantees the
+// final executable lives inside an approved safePath directory (NEVER parent PATH — F6G-05).
 func ResolveDesktopSubprocessBinary(name, safePath string) (string, error) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return "", os.ErrNotExist
 	}
+	approvedDirs := canonicalApprovedDirs(safePath)
 	if filepath.IsAbs(trimmed) {
-		st, err := os.Stat(trimmed)
-		if err != nil || st.IsDir() {
+		resolved, err := filepath.EvalSymlinks(trimmed)
+		if err != nil {
 			return "", os.ErrNotExist
 		}
-		return trimmed, nil
+		st, err := os.Stat(resolved)
+		if err != nil || st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
+			return "", os.ErrNotExist
+		}
+		if !isInsideApprovedDir(filepath.Dir(resolved), approvedDirs) {
+			return "", os.ErrPermission
+		}
+		return resolved, nil
 	}
-	if strings.ContainsRune(trimmed, filepath.Separator) {
+	// Bare executable names MUST NOT contain either Unix '/' or Windows '\' separators.
+	if trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, `/\`) {
 		return "", os.ErrPermission
 	}
-	for _, dir := range filepath.SplitList(safePath) {
-		if dir == "" {
-			continue
-		}
+	for _, dir := range approvedDirs {
 		cand := filepath.Join(dir, trimmed)
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() && (runtime.GOOS == "windows" || st.Mode().Perm()&0o111 != 0) {
 			return cand, nil
@@ -188,6 +195,47 @@ func ResolveDesktopSubprocessBinary(name, safePath string) (string, error) {
 		}
 	}
 	return "", os.ErrNotExist
+}
+
+func canonicalApprovedDirs(safePath string) []string {
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, raw := range filepath.SplitList(safePath) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		clean := filepath.Clean(raw)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = filepath.Clean(resolved)
+		}
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
+		if !seen[key] {
+			seen[key] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	return dirs
+}
+
+func isInsideApprovedDir(dir string, approvedDirs []string) bool {
+	clean := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = filepath.Clean(resolved)
+	}
+	for _, approved := range approvedDirs {
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(clean, approved) {
+				return true
+			}
+		} else if clean == approved {
+			return true
+		}
+	}
+	return false
 }
 
 func envValue(env []string, key string) string {

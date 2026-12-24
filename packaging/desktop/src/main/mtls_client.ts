@@ -1,0 +1,230 @@
+import * as crypto from 'crypto'
+import * as http from 'http'
+import * as tls from 'tls'
+
+const PROTO_VER = 'desktop-core.v1'
+const SERVER_NAME = 'tongtou-core.internal'
+
+export interface EphemeralKey {
+  publicKey: crypto.KeyObject
+  privateKey: crypto.KeyObject
+  publicKeyPem: string
+  privateKeyPem: string
+}
+
+export interface BootstrapFrame {
+  proto_ver: string
+  client_pubkey_pem: string
+  bootstrap_token: string
+  parent_pid: number
+}
+
+export interface ReadyFrame {
+  status: string
+  proto_ver: string
+  transport: string
+  endpoint: string
+  server_name: string
+  root_ca_cert_pem: string
+  root_ca_spki_sha256: string
+  server_cert_pem: string
+  server_cert_fingerprint: string
+  signed_client_cert_pem: string
+}
+
+interface ChainSpec {
+  rootCaPem: string
+  serverCertPem: string
+  clientCertPem: string
+  rootCaSpkiSha256: string
+  serverCertFingerprint: string
+  localPublicKey: crypto.KeyObject
+}
+
+interface PeerSocket {
+  destroy?: (err?: Error) => void
+  isSessionReused?: () => boolean
+  getPeerCertificate?: (detailed?: boolean) => { raw?: Buffer } | null
+  once(event: string, listener: (err?: Error) => void): void
+}
+
+function pemText(value: string | Buffer): string {
+  if (typeof value !== 'string') throw new Error('pem export failed')
+  return value
+}
+
+function derBuffer(value: string | Buffer): Buffer {
+  if (!Buffer.isBuffer(value)) throw new Error('der export failed')
+  return value
+}
+
+export function sha256Hex(buf: crypto.BinaryLike): string {
+  return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+export function generateEphemeralKey(): EphemeralKey {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  return {
+    publicKey,
+    privateKey,
+    publicKeyPem: pemText(publicKey.export({ type: 'spki', format: 'pem' })),
+    privateKeyPem: pemText(privateKey.export({ type: 'pkcs8', format: 'pem' })),
+  }
+}
+
+export function buildBootstrapFrame(): { frame: BootstrapFrame; key: EphemeralKey } {
+  const key = generateEphemeralKey()
+  const frame = {
+    proto_ver: PROTO_VER,
+    client_pubkey_pem: key.publicKeyPem,
+    bootstrap_token: crypto.randomBytes(32).toString('hex'),
+    parent_pid: process.pid,
+  }
+  return { frame, key }
+}
+
+export function bootstrapLine(built?: { frame: BootstrapFrame; key: EphemeralKey }): string {
+  const packet = built || buildBootstrapFrame()
+  return JSON.stringify(packet.frame) + '\n'
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function readyString(msg: Record<string, unknown>, field: string): string {
+  const value = msg[field]
+  if (typeof value !== 'string' || value === '') throw new Error('ready frame missing ' + field)
+  return value
+}
+
+export function parseReadyFrame(line: unknown): ReadyFrame {
+  const parsed: unknown = JSON.parse(String(line).trim())
+  if (!isRecord(parsed)) throw new Error('ready frame rejected')
+  const msg = parsed
+  if (msg['status'] !== 'READY' || msg['proto_ver'] !== PROTO_VER) {
+    throw new Error('ready frame rejected')
+  }
+  if (msg['transport'] !== 'uds' && msg['transport'] !== 'pipe') {
+    throw new Error('tcp fallback refused')
+  }
+  if (msg['server_name'] !== SERVER_NAME || String(msg['server_name']).includes('.local')) {
+    throw new Error('server name rejected')
+  }
+  if (typeof msg['endpoint'] !== 'string' || msg['endpoint'].trim() === '') {
+    throw new Error('ready endpoint rejected')
+  }
+  if (/[\0\r\n]/.test(msg['endpoint'])) throw new Error('ready endpoint rejected')
+  if (msg['transport'] === 'uds') {
+    if (!msg['endpoint'].startsWith('/') || Buffer.byteLength(msg['endpoint']) > 100) {
+      throw new Error('ready endpoint rejected')
+    }
+  }
+  if (msg['transport'] === 'pipe' && !msg['endpoint'].startsWith('\\\\.\\pipe\\')) {
+    throw new Error('ready endpoint rejected')
+  }
+  for (const field of ['root_ca_cert_pem', 'root_ca_spki_sha256', 'server_cert_pem', 'server_cert_fingerprint', 'signed_client_cert_pem']) {
+    readyString(msg, field)
+  }
+  return {
+    status: String(msg['status']),
+    proto_ver: String(msg['proto_ver']),
+    transport: String(msg['transport']),
+    endpoint: String(msg['endpoint']),
+    server_name: String(msg['server_name']),
+    root_ca_cert_pem: readyString(msg, 'root_ca_cert_pem'),
+    root_ca_spki_sha256: readyString(msg, 'root_ca_spki_sha256'),
+    server_cert_pem: readyString(msg, 'server_cert_pem'),
+    server_cert_fingerprint: readyString(msg, 'server_cert_fingerprint'),
+    signed_client_cert_pem: readyString(msg, 'signed_client_cert_pem'),
+  }
+}
+
+export function verifyOfflineChain(spec: ChainSpec): { root: crypto.X509Certificate; server: crypto.X509Certificate; client: crypto.X509Certificate; spki: string; fingerprint: string } {
+  const root = new crypto.X509Certificate(spec.rootCaPem)
+  const server = new crypto.X509Certificate(spec.serverCertPem)
+  const client = new crypto.X509Certificate(spec.clientCertPem)
+  if (!server.verify(root.publicKey)) throw new Error('server chain rejected')
+  if (!client.verify(root.publicKey)) throw new Error('client chain rejected')
+  const spki = sha256Hex(derBuffer(root.publicKey.export({ type: 'spki', format: 'der' })))
+  if (spki !== String(spec.rootCaSpkiSha256).toLowerCase()) throw new Error('spki mismatch')
+  const fingerprint = sha256Hex(server.raw)
+  if (fingerprint !== String(spec.serverCertFingerprint).toLowerCase()) throw new Error('fingerprint mismatch')
+  const localDer = derBuffer(spec.localPublicKey.export({ type: 'spki', format: 'der' }))
+  const certDer = derBuffer(client.publicKey.export({ type: 'spki', format: 'der' }))
+  if (!localDer.equals(certDer)) throw new Error('client key mismatch')
+  return { root, server, client, spki, fingerprint }
+}
+
+export function assertSecurePeer(sock: PeerSocket, expectedDer: unknown, expectedFingerprint: unknown): boolean {
+  const destroy = (reason: string) => {
+    if (typeof sock.destroy === 'function') sock.destroy(new Error(reason))
+    return false
+  }
+  if (typeof sock.isSessionReused === 'function' && sock.isSessionReused()) {
+    return destroy('session reused')
+  }
+  const peer = typeof sock.getPeerCertificate === 'function' ? sock.getPeerCertificate(true) : null
+  if (!peer || !peer.raw || !Buffer.isBuffer(expectedDer) || !peer.raw.equals(expectedDer)) {
+    return destroy('peer cert mismatch')
+  }
+  if (sha256Hex(peer.raw) !== String(expectedFingerprint).toLowerCase()) {
+    return destroy('fingerprint mismatch')
+  }
+  return true
+}
+
+export function createPinnedAgent(options: {
+  socketPath?: string
+  cert?: string
+  key?: string
+  ca?: string
+  expectedServerCertDer?: Buffer
+  serverCertFingerprint?: string
+  connect?: (options: tls.ConnectionOptions) => PeerSocket
+}): http.Agent {
+  const connect = options && options.connect ? options.connect : (tlsOptions: tls.ConnectionOptions) => tls.connect(tlsOptions) as PeerSocket
+  const agent = new http.Agent({ keepAlive: false })
+  const openConnection: NonNullable<http.Agent['createConnection']> = function createConnection(_requestOptions, callback) {
+    if (typeof callback !== 'function') {
+      throw new TypeError('createConnection callback required')
+    }
+    const report = callback as (err: Error | null, stream?: tls.TLSSocket) => void
+    let settled = false
+    const finish = (err: Error | null, sock?: PeerSocket) => {
+      if (settled) return
+      settled = true
+      if (err) report(err)
+      else report(null, sock as tls.TLSSocket)
+    }
+    if (!options || !options.socketPath) {
+      queueMicrotask(() => finish(new Error('tcp fallback refused')))
+      return undefined
+    }
+    const tlsOptions: tls.ConnectionOptions = {
+      path: options.socketPath,
+      servername: SERVER_NAME,
+      ALPNProtocols: ['http/1.1'],
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      rejectUnauthorized: true,
+    }
+    if (options.cert !== undefined) tlsOptions.cert = options.cert
+    if (options.key !== undefined) tlsOptions.key = options.key
+    if (options.ca !== undefined) tlsOptions.ca = options.ca
+    const sock = connect(tlsOptions)
+    sock.once('secureConnect', () => {
+      if (!assertSecurePeer(sock, options.expectedServerCertDer, options.serverCertFingerprint)) {
+        finish(new Error('pin rejected'))
+        return
+      }
+      finish(null, sock)
+    })
+    sock.once('error', (err) => finish(err || new Error('tls error')))
+    return undefined
+  }
+  agent.createConnection = openConnection
+  return agent
+}
+
+export { PROTO_VER, SERVER_NAME }

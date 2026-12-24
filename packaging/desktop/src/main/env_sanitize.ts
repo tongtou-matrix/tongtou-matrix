@@ -1,11 +1,9 @@
-'use strict'
-
-const fs = require('fs')
-const path = require('path')
+import * as fs from 'fs'
+import * as path from 'path'
 
 const PROXY_BYPASS = '127.0.0.1,localhost,.internal'
 
-const ALLOWED = {
+const ALLOWED: Record<string, true> = {
   HOME: true,
   USER: true,
   LOGNAME: true,
@@ -44,7 +42,9 @@ const DARWIN_PATH = [
 
 const LINUX_PATH = ['/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
 
-function shouldStrip(key) {
+type EnvMap = Record<string, string | undefined>
+
+export function shouldStrip(key: string): boolean {
   const upper = String(key).toUpperCase()
   if (upper.startsWith('ELECTRON_') || upper.startsWith('NODE_') || upper.startsWith('V8_')) return true
   if (upper.startsWith('DYLD_') || upper.startsWith('LD_')) return true
@@ -52,12 +52,12 @@ function shouldStrip(key) {
   return false
 }
 
-function keyAllowed(key) {
+export function keyAllowed(key: string): boolean {
   return Object.prototype.hasOwnProperty.call(ALLOWED, key) ||
     Object.prototype.hasOwnProperty.call(ALLOWED, String(key).toUpperCase())
 }
 
-function envGet(env, name) {
+function envGet(env: EnvMap | null | undefined, name: string): string {
   if (!env) return ''
   const upper = name.toUpperCase()
   for (const [key, value] of Object.entries(env)) {
@@ -66,7 +66,7 @@ function envGet(env, name) {
   return ''
 }
 
-function windowsPathCandidates(env, extraDirs) {
+export function windowsPathCandidates(env: EnvMap | null | undefined, extraDirs?: readonly string[]): string[] {
   const sysRoot = envGet(env, 'SystemRoot') || 'C:\\Windows'
   const progFiles = envGet(env, 'ProgramFiles') || 'C:\\Program Files'
   const candidates = [
@@ -82,16 +82,16 @@ function windowsPathCandidates(env, extraDirs) {
   return candidates
 }
 
-function safePathEntry(dir, platform) {
+function safePathEntry(dir: string, platform: string): string {
   const pathApi = platform === 'windows' ? path.win32 : path
   if (!pathApi.isAbsolute(dir)) return ''
-  let resolved
+  let resolved: string
   try {
     resolved = fs.realpathSync(dir)
   } catch {
     return ''
   }
-  let st
+  let st: fs.Stats
   try {
     st = fs.statSync(resolved)
   } catch {
@@ -102,9 +102,9 @@ function safePathEntry(dir, platform) {
   return pathApi.resolve(resolved)
 }
 
-function buildSafePath(goos, env, extraDirs) {
+export function buildSafePath(goos: string, env: EnvMap | null | undefined, extraDirs?: readonly string[]): string {
   const platform = goos === 'win32' || goos === 'windows' ? 'windows' : goos
-  let candidates = []
+  let candidates: string[] = []
   if (platform === 'darwin') candidates = DARWIN_PATH.slice()
   else if (platform === 'windows') candidates = windowsPathCandidates(env, extraDirs)
   else candidates = LINUX_PATH.slice()
@@ -114,8 +114,8 @@ function buildSafePath(goos, env, extraDirs) {
       if (trimmed) candidates.push(trimmed)
     }
   }
-  const seen = new Set()
-  const out = []
+  const seen = new Set<string>()
+  const out: string[] = []
   const delimiter = platform === 'windows' ? path.win32.delimiter : path.delimiter
   for (const dir of candidates) {
     const clean = safePathEntry(dir, platform)
@@ -126,9 +126,9 @@ function buildSafePath(goos, env, extraDirs) {
   return out.join(delimiter)
 }
 
-function sanitizeEnv(env, goos = process.platform, extraDirs = []) {
-  const out = {}
-  const seen = new Set()
+export function sanitizeEnv(env?: EnvMap | null, goos: string | undefined = process.platform, extraDirs: readonly string[] = []): Record<string, string> {
+  const out: Record<string, string> = {}
+  const seen = new Set<string>()
   for (const [key, value] of Object.entries(env || {})) {
     if (!key || shouldStrip(key)) continue
     const upper = key.toUpperCase()
@@ -137,18 +137,11 @@ function sanitizeEnv(env, goos = process.platform, extraDirs = []) {
     seen.add(key)
     out[key] = String(value)
   }
-  const safe = buildSafePath(goos, env, extraDirs)
+  const safe = buildSafePath(goos ?? process.platform, env, extraDirs)
   if (safe) out.PATH = safe
   out.NO_PROXY = PROXY_BYPASS
   out.no_proxy = PROXY_BYPASS
   return out
 }
 
-module.exports = {
-  PROXY_BYPASS,
-  ALLOWED,
-  shouldStrip,
-  sanitizeEnv,
-  buildSafePath,
-  windowsPathCandidates,
-}
+export { PROXY_BYPASS, ALLOWED }

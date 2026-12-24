@@ -1,25 +1,24 @@
-'use strict'
-
-const { app, BrowserWindow, session, protocol, powerMonitor, ipcMain, shell, dialog } = require('electron')
-const { spawn } = require('child_process')
-const path = require('path')
-const { sanitizeEnv } = require('./env_sanitize')
-const { createLifecycle, superviseCore, killProcessTree } = require('./lifecycle')
-const { cspHeader, allowNavigation, allowRequest } = require('./bridge_policy')
-const { startPinnedCore } = require('./core_launch')
-const { forwardAppRequest } = require('./app_forward')
-const { dispatchBridge, createGestureBroker, bindGestureInputs, bindSessionEnd } = require('./bridge_host')
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session, shell } from 'electron'
+import { spawn } from 'child_process'
+import * as path from 'path'
+import { sanitizeEnv } from './env_sanitize.js'
+import { createLifecycle, killProcessTree, superviseCore } from './lifecycle.js'
+import type { CoreChild } from './lifecycle.js'
+import { allowNavigation, allowRequest, cspHeader } from './bridge_policy.js'
+import { startPinnedCore } from './core_launch.js'
+import { forwardAppRequest } from './app_forward.js'
+import { bindGestureInputs, bindSessionEnd, createGestureBroker, dispatchBridge } from './bridge_host.js'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ])
 
-function resolveTongtouBin() {
+function resolveTongtouBin(): string {
   if (process.env.TONGTOU_BIN && process.env.TONGTOU_BIN.trim()) return process.env.TONGTOU_BIN.trim()
   return path.join(process.resourcesPath, 'tongtou')
 }
 
-function attachGuards(win) {
+function attachGuards(win: BrowserWindow): void {
   win.webContents.on('will-navigate', (event, url) => {
     if (!allowNavigation(url)) event.preventDefault()
   })
@@ -35,10 +34,15 @@ function attachGuards(win) {
   })
 }
 
-function wireDesktop(life, launchControl) {
-  let currentChild = null
-  let win = null
-  const slot = { agent: null }
+function errorText(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'message' in err && err.message) return String(err.message)
+  return String(err)
+}
+
+function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { cancel: () => void; inFlight: boolean }) {
+  let currentChild: CoreChild | null = null
+  let win: BrowserWindow | null = null
+  const slot: { agent: unknown } = { agent: null }
   let wired = false
   const gesture = createGestureBroker()
   app.on('before-quit', (event) => life.interceptQuit(event))
@@ -55,7 +59,7 @@ function wireDesktop(life, launchControl) {
       return startPinnedCore({
         bin: resolveTongtouBin(),
         args: ['desktop-core'],
-        spawn,
+        spawn: (bin, args, spawnOptions) => spawn(bin, args, spawnOptions as Parameters<typeof spawn>[2]) as CoreChild,
         env: childEnv,
         signal: controller.signal,
         shutdownBudget: () => life.shutdownBudget(),
@@ -64,7 +68,7 @@ function wireDesktop(life, launchControl) {
     }
     try {
       await superviseCore(life, launch, async (core) => {
-        currentChild = core.child
+        currentChild = core.child || null
         slot.agent = core.agent
         if (!wired) {
           protocol.handle('app', (request) => forwardAppRequest(request, slot.agent))
@@ -89,13 +93,14 @@ function wireDesktop(life, launchControl) {
             },
             pickDirectory: async () => {
               const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
-              if (picked.canceled || !picked.filePaths[0]) return ''
-              return picked.filePaths[0]
+              const pickedDir = picked.filePaths[0]
+              if (picked.canceled || !pickedDir) return ''
+              return pickedDir
             },
           }))
           win = new BrowserWindow({
             webPreferences: {
-              preload: path.join(__dirname, 'preload.js'),
+              preload: path.join(__dirname, '..', 'preload', 'index.js'),
               sandbox: true,
               contextIsolation: true,
               nodeIntegration: false,
@@ -109,14 +114,14 @@ function wireDesktop(life, launchControl) {
         await win.loadURL('app://tongtou/')
       })
     } catch (err) {
-      process.stderr.write(String(err && err.message ? err.message : err) + '\n')
+      process.stderr.write(errorText(err) + '\n')
       if (life.state() === 'Running') app.exit(1)
     }
   })
   return { getChild: () => currentChild }
 }
 
-let wiredChild = () => null
+let wiredChild: () => CoreChild | null = () => null
 const launchControl = { cancel() {}, inFlight: false }
 const life = createLifecycle({
   app,

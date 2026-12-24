@@ -3,9 +3,26 @@ productName: Tongtou Matrix
 asar: true
 afterPack: scripts/after-pack.js
 files:
-  - src/**
-  - allowlist.json
-  - fuses.json
+  - package.json
+  - dist/main/index.js
+  - dist/main/allowlist.js
+  - dist/main/app_forward.js
+  - dist/main/bridge_host.js
+  - dist/main/bridge_policy.js
+  - dist/main/core_launch.js
+  - dist/main/env_sanitize.js
+  - dist/main/lifecycle.js
+  - dist/main/mtls_client.js
+  - dist/preload/index.js
+  - dist/allowlist.json
+  - "!src/**"
+  - "!**/*.ts"
+  - "!**/*.d.ts"
+  - "!**/*.map"
+  - "!test/**"
+  - "!scripts/**"
+  - "!fuses.json"
+  - "!node_modules/**"
 extraResources:
   - from: staging/tongtou
     to: tongtou

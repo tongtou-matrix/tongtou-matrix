@@ -1,30 +1,33 @@
-'use strict'
+import * as crypto from 'crypto'
+import * as fs from 'fs'
+import * as path from 'path'
+import type { BrowserWindow } from 'electron'
+import { checkOpenExternal } from './allowlist.js'
+import { COMMAND_SPECS, isAllowedCommand, isTongtouAppURL } from './bridge_policy.js'
+import type { BridgeCommand, BridgeResponse } from '../shared/bridge.js'
 
-const crypto = require('crypto')
-const fs = require('fs')
-const path = require('path')
-const { checkOpenExternal } = require('./allowlist')
-const { isAllowedCommand, isTongtouAppURL } = require('./bridge_policy')
-
-const NO_ARG = new Set([
-  'app.getVersion',
-  'window.minimize',
-  'window.maximize',
-  'window.close',
-  'dialog.pickDirectory',
-  'update.check',
-  'update.apply',
-  'core.status',
-])
+const NO_ARG = new Set(Object.keys(COMMAND_SPECS).filter((command) => COMMAND_SPECS[command as BridgeCommand].arg === 'none'))
 
 const GESTURE_TTL_MS = 3000
 
-function createGestureBroker(options = {}) {
+interface GestureSpec {
+  windowId?: number | null | undefined
+  action?: string | undefined
+}
+
+interface SavedGesture {
+  token: string
+  windowId: number
+  action: string
+  expires: number
+}
+
+export function createGestureBroker(options: { ttlMs?: number; now?: () => number } = {}) {
   const ttlMs = options.ttlMs || GESTURE_TTL_MS
   const now = options.now || Date.now
-  let current = null
+  let current: SavedGesture | null = null
   return {
-    issue(spec) {
+    issue(spec: GestureSpec | null | undefined) {
       if (!spec || spec.windowId == null || typeof spec.action !== 'string' || spec.action.length === 0) {
         return ''
       }
@@ -37,7 +40,7 @@ function createGestureBroker(options = {}) {
       }
       return token
     },
-    consume(token, spec) {
+    consume(token: unknown, spec: GestureSpec | null | undefined) {
       const saved = current
       current = null
       if (!saved || !spec) return false
@@ -47,21 +50,21 @@ function createGestureBroker(options = {}) {
       if (now() >= saved.expires) return false
       return true
     },
-    invalidate(windowId) {
+    invalidate(windowId: number | null | undefined) {
       if (!current) return
       if (windowId == null || current.windowId === windowId) current = null
     },
   }
 }
 
-function contentsId(win) {
+function contentsId(win: BrowserWindow | null | undefined): number | null {
   const contents = win && win.webContents
   if (!contents || contents.id == null) return null
   return contents.id
 }
 
-function bindGestureInputs(win, gesture) {
-  const send = (action) => {
+export function bindGestureInputs(win: BrowserWindow, gesture: ReturnType<typeof createGestureBroker>): void {
+  const send = (action: string) => {
     const windowId = contentsId(win)
     if (windowId == null) return
     const token = gesture.issue({ windowId, action })
@@ -81,11 +84,19 @@ function bindGestureInputs(win, gesture) {
   win.webContents.on('did-navigate', drop)
 }
 
-function bindSessionEnd(win, life) {
+export function bindSessionEnd(win: BrowserWindow, life: { onSessionEnd: () => void }): void {
   win.on('session-end', () => life.onSessionEnd())
 }
 
-function appendAudit(file, record) {
+interface AuditRecord {
+  command?: unknown
+  ok?: unknown
+  reason?: unknown
+  host?: unknown
+  phase?: unknown
+}
+
+export function appendAudit(file: string, record: AuditRecord): void {
   const line = JSON.stringify({
     at: new Date().toISOString(),
     command: record.command || '',
@@ -98,48 +109,81 @@ function appendAudit(file, record) {
   fs.appendFileSync(file, line, { mode: 0o600 })
 }
 
-function frameURL(event) {
+interface FrameLike {
+  url?: unknown
+  parent?: unknown
+}
+
+interface BridgeEvent {
+  senderFrame?: FrameLike | null
+  sender?: { id?: number; mainFrame?: FrameLike | null } | null
+}
+
+function frameURL(event: BridgeEvent | null | undefined): string {
   if (event && event.senderFrame && typeof event.senderFrame.url === 'string') return event.senderFrame.url
   return ''
 }
 
-function isMainFrame(event) {
+export function isMainFrame(event: BridgeEvent | null | undefined): boolean {
   if (!event || !event.senderFrame) return false
   if (event.senderFrame.parent) return false
   if (event.sender && event.sender.mainFrame && event.senderFrame !== event.sender.mainFrame) return false
   return true
 }
 
-function payloadAllowed(command, payload) {
-  if (NO_ARG.has(command)) {
-    if (payload == null) return true
-    return typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0
-  }
-  if (command !== 'shell.openExternal' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return false
-  }
-  const keys = Object.keys(payload).sort()
-  return keys.length === 2 && keys[0] === 'gestureToken' && keys[1] === 'url' &&
-    typeof payload.url === 'string' && typeof payload.gestureToken === 'string'
+function isPlainRecord(payload: unknown): payload is Record<string, unknown> {
+  return typeof payload === 'object' && payload !== null && !Array.isArray(payload)
 }
 
-async function dispatchBridge(event, command, payload, deps) {
-  const audit = (record) => appendAudit(deps.auditFile, record)
+export function payloadAllowed(command: string, payload: unknown): boolean {
+  if (NO_ARG.has(command)) {
+    if (payload == null) return true
+    return isPlainRecord(payload) && Object.keys(payload).length === 0
+  }
+  if (command !== 'shell.openExternal' || !isPlainRecord(payload)) return false
+  const keys = Object.keys(payload).sort()
+  const first = keys[0]
+  const second = keys[1]
+  return keys.length === 2 && first === 'gestureToken' && second === 'url' &&
+    typeof payload['url'] === 'string' && typeof payload['gestureToken'] === 'string'
+}
+
+interface BridgeDeps {
+  auditFile: string
+  consumeGesture?: (token: unknown, spec: GestureSpec) => boolean
+  openExternal: (url: string) => unknown
+  getVersion: () => string
+  coreStatus: () => string
+  windowAction: (name: string) => boolean
+  pickDirectory: () => Promise<string>
+}
+
+function openFields(payload: unknown): { url: string; gestureToken: string } {
+  if (!isPlainRecord(payload)) return { url: '', gestureToken: '' }
+  return {
+    url: typeof payload['url'] === 'string' ? payload['url'] : '',
+    gestureToken: typeof payload['gestureToken'] === 'string' ? payload['gestureToken'] : '',
+  }
+}
+
+export async function dispatchBridge(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
+  const audit = (record: AuditRecord) => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
     audit({ command, ok: false, reason: 'origin', phase: 'admit' })
     return { ok: false, reason: 'origin' }
   }
-  if (!isAllowedCommand(command) || !payloadAllowed(command, payload)) {
+  if (typeof command !== 'string' || !isAllowedCommand(command) || !payloadAllowed(command, payload)) {
     audit({ command: String(command), ok: false, reason: 'command', phase: 'admit' })
     return { ok: false, reason: 'command' }
   }
   if (command === 'shell.openExternal') {
+    const fields = openFields(payload)
     const trusted = typeof deps.consumeGesture === 'function' &&
-      deps.consumeGesture(payload.gestureToken, {
-        windowId: event.sender && event.sender.id,
+      deps.consumeGesture(fields.gestureToken, {
+        windowId: event && event.sender && event.sender.id,
         action: command,
       }) === true
-    const decision = checkOpenExternal(payload.url, { userGesture: trusted })
+    const decision = checkOpenExternal(fields.url, { userGesture: trusted })
     audit({
       command,
       ok: decision.ok,
@@ -149,13 +193,13 @@ async function dispatchBridge(event, command, payload, deps) {
     })
     if (!decision.ok) return { ok: false, reason: decision.reason }
     try {
-      await deps.openExternal(payload.url)
+      await deps.openExternal(fields.url)
     } catch {
       audit({ command, ok: false, reason: 'execution-failed', host: decision.host || '', phase: 'execution' })
       return { ok: false, reason: 'execution-failed' }
     }
     audit({ command, ok: true, host: decision.host || '', phase: 'execution' })
-    return { ok: true, host: decision.host }
+    return { ok: true, host: decision.host || '' }
   }
   audit({ command, ok: true, phase: 'admit' })
   if (command === 'update.check' || command === 'update.apply') {
@@ -195,13 +239,4 @@ async function dispatchBridge(event, command, payload, deps) {
   return { ok: false, reason: 'unavailable' }
 }
 
-module.exports = {
-  GESTURE_TTL_MS,
-  appendAudit,
-  bindGestureInputs,
-  bindSessionEnd,
-  createGestureBroker,
-  dispatchBridge,
-  isMainFrame,
-  payloadAllowed,
-}
+export { GESTURE_TTL_MS }

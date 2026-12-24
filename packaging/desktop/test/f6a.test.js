@@ -10,11 +10,11 @@ const { execFileSync } = require('child_process')
 const test = require('node:test')
 
 const root = path.join(__dirname, '..')
-const allowlist = require('../src/allowlist')
-const env = require('../src/env_sanitize')
-const bridge = require('../src/bridge_policy')
-const life = require('../src/lifecycle')
-const mtls = require('../src/mtls_client')
+const allowlist = require('../dist/main/allowlist')
+const env = require('../dist/main/env_sanitize')
+const bridge = require('../dist/main/bridge_policy')
+const life = require('../dist/main/lifecycle')
+const mtls = require('../dist/main/mtls_client')
 const fuses = require('../scripts/apply-fuses')
 
 test('T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and odd ports', () => {
@@ -266,8 +266,8 @@ test('mtls agent assigns createConnection and refuses tcp, reuse, and a swapped 
 })
 
 test('shell sources keep the sandbox, direct proxy, and linux probe contract', () => {
-  const main = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8')
-  const preload = fs.readFileSync(path.join(root, 'src', 'preload.js'), 'utf8')
+  const main = fs.readFileSync(path.join(root, 'src', 'main', 'index.ts'), 'utf8')
+  const preload = fs.readFileSync(path.join(root, 'src', 'preload', 'index.ts'), 'utf8')
   const builder = fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8')
   const appRun = fs.readFileSync(path.join(root, 'linux', 'AppRun'), 'utf8')
   for (const needle of ['sandbox: true', 'contextIsolation: true', 'nodeIntegration: false', "setProxy({ mode: 'direct' })", "protocol.handle('app'", 'will-navigate', 'setWindowOpenHandler', 'onBeforeRequest', 'desktop-core', 'sanitizeEnv']) {

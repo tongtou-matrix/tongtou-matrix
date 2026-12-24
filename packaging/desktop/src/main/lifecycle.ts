@@ -1,26 +1,97 @@
-'use strict'
+import { spawn as spawnProcess } from 'child_process'
 
 const SHUTDOWN_MS = 3000
 const FAILURE_LIMIT = 5
 const TRIP_MESSAGE = '核心连续启动失败 5 次，已停止自动重启。'
 
-function childAlreadyExited(child) {
+type ExitListener = (code?: unknown, signal?: unknown) => void
+
+export interface StdinLike {
+  end?: () => void
+  write?: (line: string, cb?: (err?: Error | null) => void) => void
+  on?: (event: string, listener: (err?: Error) => void) => void
+  off?: (event: string, listener: (err?: Error) => void) => void
+}
+
+export interface CoreChild {
+  pid?: number
+  fake?: boolean
+  exited?: boolean
+  exitCode?: unknown
+  signalCode?: unknown
+  exitLatchArmed?: boolean
+  reclaimed?: boolean
+  reclaimPromise?: Promise<boolean>
+  killed?: unknown
+  stdin?: StdinLike | null
+  stdout?: LineStream | null
+  kill?: (signal?: string) => void
+  on?: (event: string, listener: ExitListener) => unknown
+  once?: (event: string, listener: ExitListener) => unknown
+  off?: (event: string, listener: ExitListener) => unknown
+}
+
+interface LineStream {
+  on(event: string, listener: (...args: unknown[]) => void): unknown
+  off(event: string, listener: (...args: unknown[]) => void): unknown
+}
+
+interface TaskKiller {
+  kill?: () => void
+  on?: (event: string, listener: () => void) => void
+}
+
+export interface KillDeps {
+  platform?: string
+  spawn?: (command: string, args: readonly string[], options: { stdio: 'ignore'; windowsHide: boolean }) => TaskKiller
+  timeoutMs?: number
+  deadline?: number
+  reclaim?: (child: CoreChild, deps: KillDeps) => boolean | Promise<boolean>
+}
+
+interface ShutdownBudget {
+  timeoutMs: number
+  deadline: number
+}
+
+interface AppLike {
+  requestSingleInstanceLock?: () => boolean
+  releaseSingleInstanceLock?: () => void
+  exit?: (code?: number) => void
+}
+
+interface LifecycleOptions {
+  timeoutMs?: number
+  setTimer?: (fn: () => unknown, ms: number) => unknown
+  clearTimer?: (id: unknown) => void
+  app?: AppLike
+  getChild?: () => CoreChild | null | undefined
+  killTree?: (child: CoreChild, deps: KillDeps) => boolean | Promise<boolean>
+  relaunch?: (argv: string[]) => void
+  cancelLaunch?: () => void
+  launchInFlight?: () => boolean
+  reclaim?: (child: CoreChild, deps: KillDeps) => boolean | Promise<boolean>
+}
+
+type LifeState = 'Running' | 'Draining' | 'ExitUnconfirmed' | 'CoreStopped' | 'Exit'
+
+function childAlreadyExited(child: CoreChild | null | undefined): boolean {
   return !!child && (!!child.fake || childExitObserved(child))
 }
 
-function childExitObserved(child) {
+function childExitObserved(child: CoreChild | null | undefined): boolean {
   return !!child && (child.exited === true || child.exitCode != null || child.signalCode != null)
 }
 
-function exitDetail(child) {
+function exitDetail(child: CoreChild | null | undefined): string {
   const code = child && (child.exitCode != null ? child.exitCode : child.signalCode)
   return code == null ? 'signal' : String(code)
 }
 
-function latchChildExit(child) {
+export function latchChildExit(child: CoreChild | null | undefined): void {
   if (!child || child.exitLatchArmed) return
   child.exitLatchArmed = true
-  const mark = (code, signal) => {
+  const mark = (code?: unknown, signal?: unknown) => {
     child.exited = true
     if (code !== undefined && child.exitCode == null) child.exitCode = code
     if (signal != null && child.signalCode == null) child.signalCode = signal
@@ -29,38 +100,42 @@ function latchChildExit(child) {
   if (typeof child.on === 'function') child.on('exit', mark)
 }
 
-function waitForChildExit(child, ms) {
+export function waitForChildExit(child: CoreChild | null | undefined, ms: number): Promise<boolean> {
   if (childAlreadyExited(child)) return Promise.resolve(true)
   if (!child || typeof child.once !== 'function') return Promise.resolve(false)
+  const target = child
   return new Promise((resolve) => {
     let finished = false
-    const finish = (ok) => {
+    const finish = (ok: boolean) => {
       if (finished) return
       finished = true
       resolve(ok)
     }
     const timer = setTimeout(() => finish(false), ms)
-    child.once('exit', () => {
-      child.exited = true
+    target.once?.('exit', () => {
+      target.exited = true
       clearTimeout(timer)
       finish(true)
     })
   })
 }
 
-function killProcessTree(child, deps = {}) {
+export function killProcessTree(child: CoreChild | null | undefined, deps: KillDeps = {}): Promise<boolean> {
   const platform = deps.platform || process.platform
-  const launch = deps.spawn || require('child_process').spawn
+  const launch = deps.spawn || ((command: string, args: readonly string[], options: { stdio: 'ignore'; windowsHide: boolean }) => {
+    return spawnProcess(command, args as string[], options) as TaskKiller
+  })
   const waitMs = deps.timeoutMs ?? SHUTDOWN_MS
   if (!child || !child.pid) return Promise.resolve(false)
   if (child.fake) return Promise.resolve(true)
+  const pid = child.pid
   if (platform === 'win32') {
     return new Promise((resolve) => {
       const started = Date.now()
       const left = () => Math.max(0, waitMs - (Date.now() - started))
-      let killer
+      let killer: TaskKiller | undefined
       try {
-        killer = launch('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        killer = launch('taskkill', ['/PID', String(pid), '/T', '/F'], {
           stdio: 'ignore',
           windowsHide: true,
         })
@@ -69,7 +144,8 @@ function killProcessTree(child, deps = {}) {
         return
       }
       let saw = false
-      const finish = (killerDone) => {
+      let budget: ReturnType<typeof setTimeout> | undefined
+      const finish = (killerDone: boolean) => {
         if (saw) return
         saw = true
         clearTimeout(budget)
@@ -82,7 +158,7 @@ function killProcessTree(child, deps = {}) {
         }
         resolve(waitForChildExit(child, left()))
       }
-      const budget = setTimeout(() => finish(false), left())
+      budget = setTimeout(() => finish(false), left())
       if (!killer || typeof killer.on !== 'function') {
         finish(true)
         return
@@ -92,14 +168,14 @@ function killProcessTree(child, deps = {}) {
     })
   }
   try {
-    process.kill(-child.pid, 'SIGKILL')
+    process.kill(-pid, 'SIGKILL')
   } catch {
-    try { process.kill(child.pid, 'SIGKILL') } catch { /* already gone */ }
+    try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
   }
   return waitForChildExit(child, waitMs)
 }
 
-function reclaimChild(child, deps) {
+export function reclaimChild(child: CoreChild | null | undefined, deps?: KillDeps): Promise<boolean> {
   if (!child) return Promise.resolve(false)
   if (child.reclaimPromise) return child.reclaimPromise
   child.reclaimed = true
@@ -114,16 +190,27 @@ function reclaimChild(child, deps) {
   return child.reclaimPromise
 }
 
-function reclaimFor(life, child) {
+interface LifeLike {
+  shutdownBudget?: () => ShutdownBudget | null
+  isolateReclaim?: KillDeps['reclaim']
+  keepUnconfirmed?: (child: CoreChild) => void
+  state: () => LifeState
+  tripped: () => boolean
+  trackLaunch?: (delta: number) => void
+  recordStartFailure: () => string | null
+  beginShutdown: (reason: string) => void
+}
+
+function reclaimFor(life: LifeLike, child: CoreChild | null | undefined): Promise<boolean> {
   if (!child) return Promise.resolve(false)
   if (child.reclaimPromise) return child.reclaimPromise
   const budget = typeof life.shutdownBudget === 'function' ? life.shutdownBudget() : null
-  const deps = budget ? Object.assign({}, budget) : {}
+  const deps: KillDeps = budget ? { timeoutMs: budget.timeoutMs, deadline: budget.deadline } : {}
   if (typeof life.isolateReclaim === 'function') deps.reclaim = life.isolateReclaim
   return reclaimChild(child, deps)
 }
 
-async function settleReclaim(life, child) {
+async function settleReclaim(life: LifeLike, child: CoreChild | null | undefined): Promise<'halt' | 'ok'> {
   const result = await reclaimFor(life, child)
   if (child && result === false && !childExitObserved(child)) {
     if (typeof life.keepUnconfirmed === 'function') life.keepUnconfirmed(child)
@@ -132,32 +219,32 @@ async function settleReclaim(life, child) {
   return 'ok'
 }
 
-function createLifecycle(options = {}) {
+export function createLifecycle(options: LifecycleOptions = {}) {
   const timeoutMs = options.timeoutMs ?? SHUTDOWN_MS
-  const setTimer = options.setTimer || ((fn, ms) => setTimeout(fn, ms))
-  const clearTimer = options.clearTimer || ((id) => clearTimeout(id))
-  let state = 'Running'
+  const setTimer = options.setTimer || ((fn: () => unknown, ms: number) => setTimeout(fn, ms))
+  const clearTimer = options.clearTimer || ((id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>))
+  let state: LifeState = 'Running'
   let lockHeld = true
   let stdinOpen = true
-  let cachedArgs = null
+  let cachedArgs: string[] | null = null
   let failures = 0
   let tripped = false
-  let timer = null
+  let timer: unknown = null
   let launchesInFlight = 0
   let stopDeadline = 0
-  let heldChild = null
-  const events = []
+  let heldChild: CoreChild | null = null
+  const events: string[] = []
 
-  function launchBusy() {
+  function launchBusy(): boolean {
     if (launchesInFlight > 0) return true
     return typeof options.launchInFlight === 'function' && options.launchInFlight() === true
   }
 
-  function budgetLeft() {
+  function budgetLeft(): number {
     return Math.max(0, stopDeadline - Date.now())
   }
 
-  function finishCoreStopped() {
+  function finishCoreStopped(): void {
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
     if (timer) clearTimer(timer)
     timer = null
@@ -177,12 +264,12 @@ function createLifecycle(options = {}) {
     if (options.app && typeof options.app.exit === 'function') options.app.exit(0)
   }
 
-  function currentChild() {
+  function currentChild(): CoreChild | null {
     const live = typeof options.getChild === 'function' ? options.getChild() : null
     return live || heldChild
   }
 
-  function keepUnconfirmed(child) {
+  function keepUnconfirmed(child: CoreChild | null | undefined): void {
     if (child) heldChild = child
     if (state === 'Exit' || state === 'CoreStopped' || state === 'ExitUnconfirmed') return
     state = 'ExitUnconfirmed'
@@ -194,13 +281,13 @@ function createLifecycle(options = {}) {
     if (child && typeof child.once === 'function') child.once('exit', () => finishCoreStopped())
   }
 
-  function holdUnconfirmed() {
+  function holdUnconfirmed(): void {
     if (state === 'Exit' || state === 'CoreStopped') return
     state = 'ExitUnconfirmed'
     events.push('exit-unconfirmed')
   }
 
-  async function confirmStop() {
+  async function confirmStop(): Promise<void> {
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
     const child = currentChild()
     const busy = launchBusy()
@@ -220,11 +307,11 @@ function createLifecycle(options = {}) {
     }
     events.push('kill-tree')
     const killBudget = budgetLeft()
-    let treeResult
+    let treeResult: boolean | undefined
     try {
-      if (child.reclaimPromise) treeResult = await child.reclaimPromise
-      else {
-        const killDeps = { timeoutMs: killBudget, deadline: stopDeadline }
+      if (child && child.reclaimPromise) treeResult = await child.reclaimPromise
+      else if (child) {
+        const killDeps: KillDeps = { timeoutMs: killBudget, deadline: stopDeadline }
         const pending = typeof options.killTree === 'function'
           ? Promise.resolve(options.killTree(child, killDeps)).catch(() => false)
           : killProcessTree(child, killDeps).catch(() => false)
@@ -268,7 +355,7 @@ function createLifecycle(options = {}) {
       events.push(ok ? 'lock-acquired' : 'lock-denied')
       return ok
     },
-    interceptQuit(event) {
+    interceptQuit(event?: { preventDefault?: () => void } | null) {
       if (event && typeof event.preventDefault === 'function') event.preventDefault()
       if (state !== 'Running') {
         events.push('repeat-quit-blocked')
@@ -278,7 +365,7 @@ function createLifecycle(options = {}) {
       this.beginShutdown('quit')
       return true
     },
-    beginShutdown(reason) {
+    beginShutdown(reason?: string) {
       if (state !== 'Running') {
         events.push('repeat-shutdown-blocked')
         return
@@ -314,14 +401,14 @@ function createLifecycle(options = {}) {
     markCoreStopped() {
       finishCoreStopped()
     },
-    secondInstance(argv) {
-      cachedArgs = Array.isArray(argv) ? argv.slice() : []
+    secondInstance(argv: unknown) {
+      cachedArgs = Array.isArray(argv) ? argv.slice() as string[] : []
       events.push('cache-argv')
     },
     onSessionEnd() {
       this.beginShutdown('session-end')
     },
-    onPower(kind) {
+    onPower(kind: string) {
       this.beginShutdown('power:' + kind)
     },
     recordStartFailure() {
@@ -333,11 +420,11 @@ function createLifecycle(options = {}) {
       }
       return null
     },
-    trackLaunch(delta) {
+    trackLaunch(delta: number) {
       launchesInFlight += delta
       if (launchesInFlight < 0) launchesInFlight = 0
     },
-    shutdownBudget() {
+    shutdownBudget(): ShutdownBudget | null {
       if (!stopDeadline) return null
       return { timeoutMs: Math.max(0, stopDeadline - Date.now()), deadline: stopDeadline }
     },
@@ -347,7 +434,23 @@ function createLifecycle(options = {}) {
   }
 }
 
-async function bootWithLimit(life, launch) {
+interface CoreHandle {
+  child?: CoreChild | null
+  agent?: unknown
+}
+
+type LaunchFn = () => Promise<CoreHandle>
+type ReadyFn = (core: CoreHandle) => unknown
+
+function childFrom(err: unknown): CoreChild | null | undefined {
+  if (typeof err === 'object' && err !== null && 'child' in err) {
+    const child = err.child
+    if (child === null || typeof child === 'object') return child as CoreChild | null
+  }
+  return undefined
+}
+
+export async function bootWithLimit(life: ReturnType<typeof createLifecycle>, launch: LaunchFn): Promise<CoreHandle> {
   for (;;) {
     if (life.tripped()) throw new Error(TRIP_MESSAGE)
     if (life.state() !== 'Running') throw new Error('restart cancelled')
@@ -360,15 +463,15 @@ async function bootWithLimit(life, launch) {
       }
       return core
     } catch (err) {
-      const child = err && err.child
+      const child = childFrom(err)
       if (life.state() !== 'Running') {
         await settleReclaim(life, child)
-        if (err && err.message === 'restart cancelled') throw err
+        if (err instanceof Error && err.message === 'restart cancelled') throw err
         const wrapped = new Error('restart cancelled')
         wrapped.cause = err
         throw wrapped
       }
-      if (err && err.message === 'restart cancelled') throw err
+      if (err instanceof Error && err.message === 'restart cancelled') throw err
       if (await settleReclaim(life, child) === 'halt') throw new Error('restart cancelled')
       const msg = life.recordStartFailure()
       if (msg) {
@@ -382,13 +485,16 @@ async function bootWithLimit(life, launch) {
   }
 }
 
-function attachExitRestart(life, core, launch, onReady) {
+function attachExitRestart(life: ReturnType<typeof createLifecycle>, core: CoreHandle | null | undefined, launch: LaunchFn, onReady?: ReadyFn): void {
   if (!core || !core.child || typeof core.child.once !== 'function') return
-  core.child.once('exit', (code, signal) => {
+  const child = core.child
+  const listen = child.once
+  if (typeof listen !== 'function') return
+  listen('exit', (code, signal) => {
     if (life.state() !== 'Running') return
-    if (code !== undefined && core.child.exitCode == null) core.child.exitCode = code
-    if (signal != null && core.child.signalCode == null) core.child.signalCode = signal
-    core.child.exited = true
+    if (code !== undefined && child.exitCode == null) child.exitCode = code
+    if (signal != null && child.signalCode == null) child.signalCode = signal
+    child.exited = true
     const restart = () => {
       if (life.state() !== 'Running') return
       const msg = life.recordStartFailure()
@@ -396,8 +502,8 @@ function attachExitRestart(life, core, launch, onReady) {
         if (life.state() === 'Running') life.beginShutdown('core-exit')
         return
       }
-      superviseCore(life, launch, onReady).catch((err) => {
-        if (life.state() === 'Running' && !(err && err.message === 'restart cancelled')) {
+      superviseCore(life, launch, onReady).catch((err: unknown) => {
+        if (life.state() === 'Running' && !(err instanceof Error && err.message === 'restart cancelled')) {
           life.beginShutdown('core-exit')
         }
       })
@@ -406,22 +512,22 @@ function attachExitRestart(life, core, launch, onReady) {
   })
 }
 
-function watchLoadExit(child) {
+function watchLoadExit(child: CoreChild | null | undefined): { promise: Promise<never>; detach: () => void } {
   if (childExitObserved(child)) {
     const promise = Promise.reject(new Error('core exited during load: ' + exitDetail(child)))
     promise.catch(() => {})
     return { promise, detach() {} }
   }
   if (!child || typeof child.on !== 'function') {
-    return { promise: new Promise(() => {}), detach() {} }
+    return { promise: new Promise<never>(() => {}), detach() {} }
   }
-  let onExit = null
-  const promise = new Promise((_, reject) => {
+  let onExit: ExitListener | null = null
+  const promise = new Promise<never>((_, reject) => {
     onExit = (code, signal) => {
       const detail = code == null ? String(signal || 'signal') : String(code)
       reject(new Error('core exited during load: ' + detail))
     }
-    child.on('exit', onExit)
+    child.on?.('exit', onExit)
   })
   promise.catch(() => {})
   return {
@@ -433,7 +539,7 @@ function watchLoadExit(child) {
   }
 }
 
-async function retryAfterExit(life, child, err, launch, onReady) {
+async function retryAfterExit(life: ReturnType<typeof createLifecycle>, child: CoreChild | null | undefined, err: unknown, launch: LaunchFn, onReady?: ReadyFn): Promise<CoreHandle> {
   if (await settleReclaim(life, child) === 'halt') {
     const wrapped = new Error('restart cancelled')
     wrapped.cause = err
@@ -454,7 +560,7 @@ async function retryAfterExit(life, child, err, launch, onReady) {
   return superviseCore(life, launch, onReady)
 }
 
-async function superviseCore(life, launch, onReady) {
+export async function superviseCore(life: ReturnType<typeof createLifecycle>, launch: LaunchFn, onReady?: ReadyFn): Promise<CoreHandle> {
   const core = await bootWithLimit(life, launch)
   const child = core && core.child
   if (life.state() !== 'Running') {
@@ -487,7 +593,4 @@ async function superviseCore(life, launch, onReady) {
   return core
 }
 
-module.exports = {
-  SHUTDOWN_MS, FAILURE_LIMIT, TRIP_MESSAGE, createLifecycle, bootWithLimit,
-  superviseCore, killProcessTree, reclaimChild, waitForChildExit, latchChildExit,
-}
+export { SHUTDOWN_MS, FAILURE_LIMIT, TRIP_MESSAGE }

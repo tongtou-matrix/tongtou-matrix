@@ -52,6 +52,9 @@ const expected = [
   'packaged sidecar ignores TONGTOU_BIN and dev mode keeps the override',
   'contract l golden frames accept and reject together',
   'production main ships no e2e probe and packaged lookup ignores probe env',
+  'smoke ack requires status 200, a positive frame, and the same stream byte count',
+  'production main loaded by an electron stand-in writes nothing and still relaunches',
+  'smoke cleanup spares a same-path peer, records query failure, and stays failed after the kill',
 ]
 
 function fail(message) {

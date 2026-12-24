@@ -31,7 +31,9 @@ const required = [
   'ready-trailing',
 ]
 
-function moduleRoot(start) {
+function goRootFrom(start) {
+  const fromEnv = typeof process.env.TONGTOU_GO_ROOT === 'string' ? process.env.TONGTOU_GO_ROOT.trim() : ''
+  if (fromEnv) return fromEnv
   let dir = start
   for (let i = 0; i < 8; i += 1) {
     if (fs.existsSync(path.join(dir, 'go.mod'))) return dir
@@ -39,7 +41,7 @@ function moduleRoot(start) {
     if (parent === dir) break
     dir = parent
   }
-  throw new Error('go.mod not found from ' + start)
+  return ''
 }
 
 function categoryOf(err, kind) {
@@ -109,20 +111,39 @@ test('contract l golden frames accept and reject together', { timeout: 240000 },
   }
   for (const name of required) assert.equal(seen.has(name), true, name)
   assert.equal(doc.cases.length, required.length)
+  const built = mtls.buildBootstrapFrame()
+  const encoded = mtls.bootstrapLine(built)
+  const decoded = mtls.parseBootstrapFrame(encoded)
+  assert.equal(encoded.endsWith('\n'), true)
+  assert.equal(decoded.proto_ver, built.frame.proto_ver)
+  assert.equal(decoded.parent_pid, built.frame.parent_pid)
+  assert.equal(decoded.bootstrap_token, built.frame.bootstrap_token)
+  assert.equal(decoded.client_pubkey_pem, built.frame.client_pubkey_pem)
+  assert.equal(decoded.bootstrap_token.length, 64)
+  const root = goRootFrom(__dirname)
+  if (process.env.CONTRACT_L_REQUIRE_GO === '1' && !root) throw new Error('TONGTOU_GO_ROOT or go.mod required')
+  if (!root) return
   const readyFile = path.join(os.tmpdir(), 'contract-l-ready-' + process.pid + '.json')
-  const result = spawnSync('go', ['test', '-count=1', './internal/ipc/', '-run', 'TestContractLGolden'], {
-    cwd: moduleRoot(__dirname),
-    encoding: 'utf8',
-    timeout: 180000,
-    env: Object.assign({}, process.env, { CONTRACT_L_READY_FILE: readyFile }),
-  })
-  assert.equal(result.status, 0, (result.stdout || '') + (result.stderr || ''))
-  const ready = mtls.parseReadyFrame(fs.readFileSync(readyFile, 'utf8'))
-  assert.equal(ready.status, 'READY')
-  assert.equal(ready.proto_ver, 'desktop-core.v1')
-  assert.equal(ready.transport, 'uds')
-  assert.equal(ready.endpoint, '/tmp/tongtou.sock')
-  assert.equal(ready.server_name, 'tongtou-core.internal')
-  assert.equal(ready.root_ca_cert_pem, 'ca')
-  fs.rmSync(readyFile, { force: true })
+  const mtlsJS = path.resolve(__dirname, '../dist/main/mtls_client.js')
+  try {
+    const result = spawnSync('go', ['test', '-count=1', './internal/ipc/', '-run', 'TestContractLGolden'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 180000,
+      env: Object.assign({}, process.env, {
+        CONTRACT_L_MTLS_JS: mtlsJS,
+        CONTRACT_L_READY_FILE: readyFile,
+      }),
+    })
+    assert.equal(result.status, 0, (result.stdout || '') + (result.stderr || ''))
+    const ready = mtls.parseReadyFrame(fs.readFileSync(readyFile, 'utf8'))
+    assert.equal(ready.status, 'READY')
+    assert.equal(ready.proto_ver, 'desktop-core.v1')
+    assert.equal(ready.transport, 'uds')
+    assert.equal(ready.endpoint, '/tmp/tongtou.sock')
+    assert.equal(ready.server_name, 'tongtou-core.internal')
+    assert.equal(ready.root_ca_cert_pem, 'ca')
+  } finally {
+    fs.rmSync(readyFile, { force: true })
+  }
 })

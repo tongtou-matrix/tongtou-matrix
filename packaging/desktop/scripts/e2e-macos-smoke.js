@@ -11,23 +11,159 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function pidsFor(bin) {
-  const found = spawnSync('pgrep', ['-f', bin], { encoding: 'utf8' })
-  return String(found.stdout || '').split('\n').map((line) => line.trim()).filter((line) => line && line !== String(process.pid))
-}
-
 function stopPid(pid) {
   if (!pid) return
   try { process.kill(Number(pid), 'SIGKILL') } catch { /* already gone */ }
 }
 
-if (process.versions && process.versions.electron) {
-  runInsideElectron()
-} else {
-  runOutside().catch((err) => {
-    process.stderr.write(String(err && err.stack ? err.stack : err) + '\n')
-    process.exit(1)
-  })
+function confirmAck(sse, ack) {
+  const body = typeof ack.body === 'string' ? JSON.parse(ack.body) : ack.body
+  const request = typeof ack.requestBody === 'string' ? JSON.parse(ack.requestBody) : (ack.requestBody || {})
+  if (sse.status !== 200) throw new Error('sse status ' + sse.status)
+  if (!(Number(sse.bytes) > 0)) throw new Error('zero frame')
+  if (ack.status !== 200 || !body || body.ok !== true) throw new Error('business failure')
+  if (body.stream_id !== 'e2e') throw new Error('wrong stream')
+  const counted = Object.prototype.hasOwnProperty.call(body, 'acked_bytes') ? body.acked_bytes : request.acked_bytes
+  if (Number(counted) !== Number(sse.bytes)) throw new Error('acked bytes')
+}
+
+function inspectOwned(tracked, query) {
+  const record = { leftovers: [], gone: [], reused: [], queryError: '' }
+  for (const item of tracked) {
+    let row
+    try {
+      row = query(item.pid)
+    } catch (err) {
+      record.queryError = String(err && err.message ? err.message : err)
+      return { ok: false, record }
+    }
+    if (!row) {
+      record.gone.push(item.pid)
+      continue
+    }
+    if (row.identity !== item.identity) {
+      record.reused.push(item.pid)
+      continue
+    }
+    record.leftovers.push({ pid: item.pid, identity: item.identity })
+  }
+  return { ok: record.leftovers.length === 0, record }
+}
+
+function forceClearOwned(tracked, query, kill) {
+  const killed = []
+  const spared = []
+  for (const item of tracked) {
+    let row
+    try {
+      row = query(item.pid)
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err), killed, spared }
+    }
+    if (!row || row.identity !== item.identity) {
+      spared.push(item.pid)
+      continue
+    }
+    kill(item.pid)
+    killed.push(item.pid)
+  }
+  return { ok: true, killed, spared }
+}
+
+function settleOwned(tracked, query, kill) {
+  const natural = inspectOwned(tracked, query)
+  if (natural.ok) return { ok: true, natural, cleared: null }
+  const cleared = forceClearOwned(natural.record.leftovers, query, kill)
+  return { ok: false, natural, cleared }
+}
+
+function queryOwned(pid, identity) {
+  const result = spawnSync('ps', ['-p', String(pid), '-o', 'pid=', '-o', 'command='], { encoding: 'utf8' })
+  if (result.error) throw result.error
+  const text = String(result.stdout || '').trim()
+  if (result.status !== 0) {
+    if (!text) return null
+    throw new Error('ps status ' + result.status)
+  }
+  if (!text) return null
+  const command = text.replace(/^\d+\s+/, '')
+  if (!identity || !command.includes(identity)) return { identity: '', command }
+  return { identity, command }
+}
+
+function loadProductionMain(env) {
+  const Module = require('module')
+  const indexPath = path.join(desk, 'dist', 'main', 'index.js')
+  const fromIndex = Module.createRequire(indexPath)
+  const exits = []
+  const relaunches = []
+  const electron = {
+    app: {
+      requestSingleInstanceLock() { return true },
+      releaseSingleInstanceLock() {},
+      exit(code) { exits.push(code === undefined ? null : code) },
+      relaunch(opts) { relaunches.push(opts) },
+      whenReady() { return new Promise(() => {}) },
+      on() {},
+      once() {},
+      getPath() { return os.tmpdir() },
+      getVersion() { return '1.1.0' },
+    },
+    BrowserWindow: function BrowserWindow() {},
+    dialog: {},
+    ipcMain: { handle() {} },
+    powerMonitor: { on() {} },
+    protocol: { registerSchemesAsPrivileged() {}, handle() {} },
+    session: { defaultSession: { webRequest: { onBeforeRequest() {}, onHeadersReceived() {} }, setProxy() { return Promise.resolve() } } },
+    shell: {},
+  }
+  const saved = {}
+  for (const key of ['TONGTOU_E2E_REPORT', 'TONGTOU_E2E_MODE', 'TONGTOU_BIN']) {
+    saved[key] = process.env[key]
+    if (!env || env[key] === undefined) delete process.env[key]
+    else process.env[key] = env[key]
+  }
+  const orig = Module.prototype.require
+  const life = fromIndex('./lifecycle.js')
+  const origCreate = life.createLifecycle
+  let captured = null
+  life.createLifecycle = function (options) {
+    captured = options
+    return origCreate.call(this, options)
+  }
+  Module.prototype.require = function (request) {
+    if (request === 'electron') return electron
+    return orig.apply(this, arguments)
+  }
+  try {
+    delete require.cache[indexPath]
+    fromIndex('./index.js')
+    if (captured && typeof captured.relaunch === 'function') captured.relaunch(['--restored'])
+    const report = env && env.TONGTOU_E2E_REPORT
+    return {
+      exits: exits.slice(),
+      relaunches: relaunches.slice(),
+      reportExists: !!(report && fs.existsSync(report)),
+    }
+  } finally {
+    life.createLifecycle = origCreate
+    Module.prototype.require = orig
+    delete require.cache[indexPath]
+    for (const key of Object.keys(saved)) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+}
+
+if (require.main === module) {
+  if (process.versions && process.versions.electron) runInsideElectron()
+  else {
+    runOutside().catch((err) => {
+      process.stderr.write(String(err && err.stack ? err.stack : err) + '\n')
+      process.exit(1)
+    })
+  }
 }
 
 function runInsideElectron() {
@@ -212,8 +348,9 @@ function runInsideElectron() {
       if (!agent || typeof agent.addRequest !== 'function') throw new Error('desktop agent missing')
       const health = await coreRequest(agent, 'GET', '/api/v1/health')
       const sse = await openSSE(agent)
-      if (!sse.frame || sse.bytes < 1) throw new Error('empty sse frame')
-      const ack = await coreRequest(agent, 'POST', '/api/v1/flow/ack', JSON.stringify({ stream_id: 'e2e', acked_bytes: sse.bytes }))
+      const requestBody = JSON.stringify({ stream_id: 'e2e', acked_bytes: sse.bytes })
+      const ack = await coreRequest(agent, 'POST', '/api/v1/flow/ack', requestBody)
+      confirmAck({ status: sse.status, bytes: sse.bytes }, { status: ack.status, body: ack.body, requestBody })
       sse.close()
       const probe = await coreRequest(agent, 'POST', '/api/v1/subprocess/probe', JSON.stringify({ action: 'git_version' }))
       facts.health = health.status
@@ -223,6 +360,7 @@ function runInsideElectron() {
       facts.sse_bytes = sse.bytes
       facts.ack = ack.status
       facts.ack_body = ack.body
+      facts.ack_request = requestBody
       facts.probe = probe.status
       facts.probe_body = probe.body
       facts.second_instance = await second
@@ -250,6 +388,8 @@ async function runOutside() {
   const report = path.join(destRoot, 'report.json')
   const readyPath = path.join(destRoot, 'ready.json')
   fs.mkdirSync(userData)
+  const smokeId = 'tt-smoke-' + process.pid + '-' + Date.now()
+  const tracked = []
   let electronPid = 0
   let childPid = 0
   try {
@@ -273,21 +413,23 @@ async function runOutside() {
     delete env.ELECTRON_RUN_AS_NODE
     delete env.NODE_OPTIONS
     const stderr = []
-    const child = spawn(binary, [appDir, '--user-data-dir=' + userData], {
+    const child = spawn(binary, [appDir, '--user-data-dir=' + userData, '--tongtou-smoke-id=' + smokeId], {
       cwd: appDir,
       env,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     electronPid = child.pid
+    if (electronPid) tracked.push({ pid: electronPid, identity: smokeId })
     child.stderr.on('data', (chunk) => {
       if (stderr.join('').length < 8000) stderr.push(String(chunk))
     })
     const exitPromise = waitForExit(child, 45000)
     const ready = await waitForFile(readyPath, 25000)
     childPid = ready && ready.child ? ready.child : 0
+    if (childPid) tracked.push({ pid: childPid, identity: bin })
     const twinEnv = Object.assign({}, env, { TONGTOU_SMOKE_SECOND: '1' })
-    const twin = spawnSync(binary, [appDir, '--user-data-dir=' + userData], {
+    const twin = spawnSync(binary, [appDir, '--user-data-dir=' + userData, '--tongtou-smoke-id=' + smokeId + '-twin'], {
       cwd: appDir,
       env: twinEnv,
       encoding: 'utf8',
@@ -298,11 +440,12 @@ async function runOutside() {
     const body = JSON.parse(fs.readFileSync(report, 'utf8'))
     assertSmoke(body, twin.status, exitCode)
     await delay(400)
-    let leftovers = pidsFor(bin)
-    for (const pid of leftovers) stopPid(pid)
-    if (leftovers.length) await delay(300)
-    leftovers = pidsFor(bin)
-    if (leftovers.length) throw new Error('orphan tongtou ' + leftovers.join(','))
+    const query = (pid) => {
+      const item = tracked.find((row) => row.pid === pid)
+      return queryOwned(pid, item ? item.identity : '')
+    }
+    const settled = settleOwned(tracked, query, stopPid)
+    if (!settled.ok) throw new Error('natural exit failed ' + JSON.stringify(settled))
     const summary = {
       electron: electronPkg.version,
       frozen_config: false,
@@ -324,13 +467,15 @@ async function runOutside() {
       probe: body.facts.probe,
       probe_body: body.facts.probe_body,
       events: body.events,
-      orphans: leftovers,
+      natural: 'clear',
     }
     process.stdout.write('smoke ' + JSON.stringify(summary) + '\n')
   } finally {
-    stopPid(electronPid)
-    stopPid(childPid)
-    for (const pid of pidsFor(bin)) stopPid(pid)
+    const query = (pid) => {
+      const item = tracked.find((row) => row.pid === pid)
+      return queryOwned(pid, item ? item.identity : '')
+    }
+    forceClearOwned(tracked, query, stopPid)
     fs.rmSync(destRoot, { recursive: true, force: true })
   }
 }
@@ -345,10 +490,17 @@ function assertSmoke(body, twinStatus, exitCode) {
   if (String(facts.page) !== '200') problems.push('page ' + facts.page)
   const sandbox = JSON.parse(facts.sandbox || '{}')
   if (sandbox.buffer !== 'undefined' || sandbox.invoke !== 'function') problems.push('sandbox ' + facts.sandbox)
-  if (!(Number(facts.sse_bytes) > 0) || !String(facts.sse_frame || '').includes('event: status') || !String(facts.sse_frame).includes('Running')) {
-    problems.push('sse ' + facts.sse_bytes + ' ' + facts.sse_frame)
+  if (!String(facts.sse_frame || '').includes('event: status') || !String(facts.sse_frame).includes('Running')) {
+    problems.push('sse frame ' + facts.sse_frame)
   }
-  if (facts.ack !== 200) problems.push('ack ' + facts.ack + ' ' + facts.ack_body)
+  try {
+    confirmAck(
+      { status: facts.sse, bytes: facts.sse_bytes },
+      { status: facts.ack, body: facts.ack_body, requestBody: facts.ack_request },
+    )
+  } catch (err) {
+    problems.push(String(err && err.message ? err.message : err))
+  }
   if (facts.health !== 200) problems.push('health ' + facts.health_body)
   const health = JSON.parse(facts.health_body || '{}')
   if (health.tls_version !== 772 || health.peer_cn !== 'tongtou-electron-main' || health.proto_ver !== 'desktop-core.v1') {
@@ -403,4 +555,12 @@ async function loosenBootFuses(binary) {
     if (wire[FuseV1Options[name]] !== 0x30) throw new Error('smoke fuse stayed on: ' + name)
   }
   return off
+}
+
+module.exports = {
+  confirmAck,
+  inspectOwned,
+  forceClearOwned,
+  settleOwned,
+  loadProductionMain,
 }

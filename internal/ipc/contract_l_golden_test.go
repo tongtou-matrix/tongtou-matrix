@@ -77,8 +77,11 @@ func TestContractLGolden(t *testing.T) {
 			t.Fatalf("missing case %s", name)
 		}
 	}
-	js, jsOK := desktopMtlsJS()
-	if jsOK {
+	js, jsErr := desktopMtlsJS()
+	if jsErr != nil {
+		t.Fatal(jsErr)
+	}
+	if js != "" {
 		acceptEncoder(t, encoderLine(t, js))
 		feedReady(t, js)
 	} else if os.Getenv("CONTRACT_L_READY_FILE") != "" {
@@ -95,7 +98,7 @@ func checkInit(t *testing.T, doc goldenDoc, item goldenCase, line, token string)
 	got, err := ReadDesktopInitFrame(bufio.NewReader(strings.NewReader(line+"\n")), doc.Parent)
 	if item.Expect == "accept" {
 		if err != nil || got.ProtoVer != doc.Proto || got.ParentPID != doc.Parent || got.BootstrapToken != token || !strings.Contains(got.ClientPubKeyPEM, "BEGIN PUBLIC KEY") {
-			t.Fatalf("%s fields: %v %#v", item.Name, err, got)
+			t.Fatalf("%s fields err=%v proto=%s parent=%d token_len=%d", item.Name, err, got.ProtoVer, got.ParentPID, len(got.BootstrapToken))
 		}
 		return
 	}
@@ -186,10 +189,20 @@ func readyCat(line string) (DesktopReadyFrame, map[string]any, string) {
 	return frame, extra, ""
 }
 
-func desktopMtlsJS() (string, bool) {
+func desktopMtlsJS() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("CONTRACT_L_MTLS_JS")); override != "" {
+		info, err := os.Stat(override)
+		if err != nil || info.IsDir() {
+			return "", fmt.Errorf("CONTRACT_L_MTLS_JS missing")
+		}
+		return override, nil
+	}
 	js := filepath.Join("..", "..", "packaging", "desktop", "dist", "main", "mtls_client.js")
 	info, err := os.Stat(js)
-	return js, err == nil && !info.IsDir()
+	if err != nil || info.IsDir() {
+		return "", nil
+	}
+	return js, nil
 }
 
 func encoderLine(t *testing.T, js string) string {
@@ -212,7 +225,7 @@ func acceptEncoder(t *testing.T, line string) {
 	}
 	got, err := ReadDesktopInitFrame(bufio.NewReader(strings.NewReader(line)), raw.ParentPID)
 	if err != nil || got != raw || got.ProtoVer != DesktopProtoV1 || len(got.BootstrapToken) != 64 {
-		t.Fatalf("encoder mismatch %v %#v %#v", err, got, raw)
+		t.Fatalf("encoder mismatch err=%v proto=%s parent=%d token_len=%d", err, got.ProtoVer, got.ParentPID, len(got.BootstrapToken))
 	}
 	fmt.Fprintf(os.Stderr, "contract-l encoder accepted parent=%d token_len=%d pem=%d\n", got.ParentPID, len(got.BootstrapToken), len(got.ClientPubKeyPEM))
 }

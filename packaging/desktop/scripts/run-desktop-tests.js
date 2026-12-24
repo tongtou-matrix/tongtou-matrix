@@ -60,6 +60,11 @@ const expected = [
   'a same-path pid reuse seen by the first cleanup query is not killed',
   'the first cleanup failure still clears the later owned process',
   'a finally failure fails the smoke and writes no success summary',
+  'a missing or empty ledger fails the smoke and still clears electron',
+  'a ledger line written as the writer stops is cleared after the final reread',
+  'a broken ledger line does not hide the later owned generation',
+  'the same pid and start second with a different command is not killed',
+  'a ready child missing from the final ledger fails the smoke',
 ]
 
 function fail(message) {

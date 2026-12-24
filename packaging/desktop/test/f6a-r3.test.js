@@ -22,6 +22,7 @@ const mtls = require('../src/mtls_client')
 
 function fakeChild(pid) {
   const child = new EventEmitter()
+  child.fake = true
   child.pid = pid
   child.killed = null
   child.stdin = new PassThrough()
@@ -29,6 +30,29 @@ function fakeChild(pid) {
   child.stderr = new PassThrough()
   child.kill = function kill(sig) { this.killed = sig }
   return child
+}
+
+function countSystemReclaim(run) {
+  const cp = require('child_process')
+  const realKill = process.kill
+  const realSpawn = cp.spawn
+  let kills = 0
+  let taskkills = 0
+  process.kill = function countedKill(pid, sig) {
+    kills += 1
+    return realKill.call(process, pid, sig)
+  }
+  cp.spawn = function countedSpawn(cmd) {
+    if (cmd === 'taskkill') taskkills += 1
+    return realSpawn.apply(this, arguments)
+  }
+  return Promise.resolve()
+    .then(run)
+    .finally(() => {
+      process.kill = realKill
+      cp.spawn = realSpawn
+    })
+    .then(() => ({ kills, taskkills }))
 }
 
 function issueReady(dir) {
@@ -67,6 +91,7 @@ function issueReady(dir) {
 }
 
 test('missing binary, early exit, stdin failure, and a failed first health probe never become ready', async () => {
+  const reclaimed = await countSystemReclaim(async () => {
   const missing = fakeChild(41)
   const enoent = Object.assign(new Error('spawn missing'), { code: 'ENOENT' })
   await assert.rejects(() => startPinnedCore({
@@ -79,19 +104,16 @@ test('missing binary, early exit, stdin failure, and a failed first health probe
   }), (err) => err.code === 'ENOENT')
   assert.equal(missing.killed, 'SIGKILL')
 
-  const realBin = path.join(os.tmpdir(), 'tongtou-f6a-r3-missing-' + process.pid)
-  let realErr = null
+  const missingReal = fakeChild(45)
   await assert.rejects(() => startPinnedCore({
-    bin: realBin,
-    readyTimeoutMs: 1000,
-    spawn(bin, args, opts) {
-      const child = spawn(bin, args, opts)
-      child.once('error', (err) => { realErr = err })
-      return child
+    bin: '/missing/tongtou-real',
+    readyTimeoutMs: 200,
+    spawn() {
+      process.nextTick(() => missingReal.emit('error', Object.assign(new Error('spawn missing'), { code: 'ENOENT' })))
+      return missingReal
     },
-  }))
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(realErr && realErr.code, 'ENOENT')
+  }), (err) => err.code === 'ENOENT')
+  assert.equal(missingReal.killed, 'SIGKILL')
 
   const early = fakeChild(42)
   await assert.rejects(() => startPinnedCore({
@@ -153,6 +175,9 @@ test('missing binary, early exit, stdin failure, and a failed first health probe
   assert.equal(unhealthy.killed, 'SIGKILL')
   for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name))
   fs.rmdirSync(dir)
+  })
+  assert.equal(reclaimed.kills, 0)
+  assert.equal(reclaimed.taskkills, 0)
 })
 
 test('loadURL failure reclaims the child and trips on the fifth try', async () => {
@@ -177,9 +202,12 @@ test('loadURL failure reclaims the child and trips on the fifth try', async () =
   assert.equal(lc.tripped(), true)
   assert.equal(lc.state(), 'Draining')
   const main = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8')
+  const host = fs.readFileSync(path.join(root, 'src', 'bridge_host.js'), 'utf8')
   assert.equal(main.includes("await win.loadURL('app://tongtou/')"), true)
   assert.equal(main.includes('consumeGesture'), true)
-  assert.equal(main.includes('before-input-event'), true)
+  assert.equal(main.includes('bindGestureInputs(win, gesture)'), true)
+  assert.equal(host.includes("input.type !== 'mouseDown'"), true)
+  assert.equal(host.includes("input.type !== 'keyDown'"), true)
 })
 
 test('null-body statuses and HEAD do not forward a body; construction and cancel return 502', async () => {
@@ -240,12 +268,12 @@ test('bridge requires an empty port and a main-process gesture token', async () 
   assert.equal(bridge.isTongtouAppURL('app://tongtou:443/index.html'), false)
   const auditFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r3-audit-')), 'audit.log')
   const frame = { url: 'app://tongtou/index.html', parent: null }
-  const event = { senderFrame: frame, sender: { mainFrame: frame } }
+  const event = { senderFrame: frame, sender: { id: 1, mainFrame: frame } }
   const gesture = createGestureBroker()
   const opened = []
   const deps = {
     auditFile,
-    consumeGesture: (token) => gesture.consume(token),
+    consumeGesture: (token, spec) => gesture.consume(token, spec),
     openExternal: async (url) => { opened.push(url) },
     getVersion: () => '1.1.0',
     coreStatus: () => 'Running',
@@ -257,7 +285,7 @@ test('bridge requires an empty port and a main-process gesture token', async () 
     sender: { mainFrame: { url: 'app://tongtou:8443/index.html' } },
   }, 'shell.openExternal', {
     url: 'https://github.com/docs',
-    gestureToken: gesture.issue(),
+    gestureToken: gesture.issue({ windowId: 1, action: 'shell.openExternal' }),
   }, deps)
   assert.equal(port.reason, 'origin')
   const forged = await dispatchBridge(event, 'shell.openExternal', {
@@ -266,7 +294,7 @@ test('bridge requires an empty port and a main-process gesture token', async () 
   }, deps)
   assert.equal(forged.reason, 'command')
   assert.deepEqual(opened, [])
-  const token = gesture.issue()
+  const token = gesture.issue({ windowId: 1, action: 'shell.openExternal' })
   const ok = await dispatchBridge(event, 'shell.openExternal', {
     url: 'https://github.com/docs',
     gestureToken: token,
@@ -284,7 +312,7 @@ test('bridge requires an empty port and a main-process gesture token', async () 
   deps.openExternal = async () => { throw new Error('blocked') }
   const failed = await dispatchBridge(event, 'shell.openExternal', {
     url: 'https://github.com/docs',
-    gestureToken: gesture.issue(),
+    gestureToken: gesture.issue({ windowId: 1, action: 'shell.openExternal' }),
   }, deps)
   assert.equal(failed.reason, 'execution-failed')
   const lines = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
@@ -385,6 +413,209 @@ test('draining blocks a second quit, cancels an in-flight launch, and refuses an
   assert.equal(await late, false)
 })
 
+test('a hung health probe trips on the fifth failure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-slice0-probe-'))
+  const issued = issueReady(dir)
+  let probes = 0
+  const lc = life.createLifecycle({ setTimer() { return 1 }, clearTimer() {} })
+  await assert.rejects(() => life.superviseCore(lc, () => startPinnedCore({
+    bin: '/usr/bin/true',
+    probeTimeoutMs: 40,
+    buildBootstrapFrame() {
+      return {
+        frame: {
+          proto_ver: 'desktop-core.v1',
+          client_pubkey_pem: issued.publicKeyPem,
+          bootstrap_token: 'ab'.repeat(32),
+          parent_pid: process.pid,
+        },
+        key: issued,
+      }
+    },
+    spawn() {
+      const child = fakeChild(80 + probes)
+      process.nextTick(() => child.stdout.end(JSON.stringify(issued.ready) + '\n'))
+      return child
+    },
+    connect() {
+      const sock = new PassThrough()
+      sock.once = (event, fn) => { sock['on' + event] = fn; return sock }
+      return sock
+    },
+    probeHealth() {
+      probes += 1
+      return new Promise(() => {})
+    },
+  }), async () => {}), (err) => err.message === life.TRIP_MESSAGE)
+  assert.equal(probes, 5)
+  assert.equal(lc.tripped(), true)
+  for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name))
+  fs.rmdirSync(dir)
+})
+
+test('an exit during load counts once, and spawn registers the child before ready', async () => {
+  let seen = null
+  const early = fakeChild(3)
+  const pendingReady = startPinnedCore({
+    bin: '/usr/bin/true',
+    readyTimeoutMs: 40,
+    onSpawn(child) { seen = child },
+    spawn() { return early },
+  })
+  assert.equal(seen, early)
+  await assert.rejects(pendingReady, /ready frame/)
+
+  let launches = 0
+  let first = null
+  const lc = life.createLifecycle({ setTimer() { return 1 }, clearTimer() {} })
+  const pending = life.superviseCore(lc, async () => {
+    launches += 1
+    const child = fakeChild(200 + launches)
+    if (!first) first = child
+    return { child }
+  }, () => new Promise(() => {}))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(launches, 1)
+  first.emit('exit', 1, null)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(launches, 2)
+  assert.equal(lc.tripped(), false)
+  pending.catch(() => {})
+})
+
+test('quit during a hung start runs the 3s timer and holds the lock until exit', async () => {
+  let armed = null
+  const quiet = life.createLifecycle({
+    timeoutMs: 3000,
+    setTimer(fn, ms) {
+      assert.equal(ms, 3000)
+      armed = fn
+      return 4
+    },
+    clearTimer() {},
+    getChild: () => null,
+    app: { releaseSingleInstanceLock() { throw new Error('released') } },
+  })
+  quiet.beginShutdown('quit')
+  await armed()
+  assert.equal(quiet.state(), 'ExitUnconfirmed')
+  assert.equal(quiet.lockHeld(), true)
+  assert.equal(quiet.events().includes('CoreStopped'), false)
+
+  const child = new EventEmitter()
+  child.pid = 41
+  child.stdin = { end() {} }
+  let current = null
+  let fired = null
+  let released = false
+  const live = life.createLifecycle({
+    timeoutMs: 3000,
+    setTimer(fn, ms) {
+      assert.equal(ms, 3000)
+      fired = fn
+      return 5
+    },
+    clearTimer() {},
+    getChild: () => current,
+    killTree: async () => false,
+    app: { releaseSingleInstanceLock() { released = true } },
+  })
+  const hung = life.superviseCore(live, async () => {
+    current = child
+    await new Promise(() => {})
+  }, async () => {})
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(current, child)
+  live.interceptQuit({ preventDefault() {} })
+  await fired()
+  assert.equal(live.state(), 'ExitUnconfirmed')
+  assert.equal(live.lockHeld(), true)
+  assert.equal(released, false)
+  child.emit('exit', 0, null)
+  assert.equal(live.events().includes('CoreStopped'), true)
+  assert.equal(released, true)
+  assert.equal(live.lockHeld(), false)
+  hung.catch(() => {})
+})
+
+test('taskkill wait is bounded by the shared budget', async () => {
+  const child = new EventEmitter()
+  child.pid = 70
+  const started = Date.now()
+  const result = await life.killProcessTree(child, {
+    platform: 'win32',
+    timeoutMs: 40,
+    spawn() { return new EventEmitter() },
+  })
+  assert.equal(result, false)
+  assert.equal(Date.now() - started < 500, true)
+})
+
+test('mouse and key gestures stay separate, and session-end is a window event', async () => {
+  let now = 1000
+  const gesture = createGestureBroker({ ttlMs: 1000, now: () => now })
+  const sent = []
+  const listeners = { win: {}, wc: {} }
+  const win = {
+    id: 7,
+    on(event, fn) { listeners.win[event] = fn },
+    webContents: {
+      on(event, fn) {
+        listeners.wc[event] = listeners.wc[event] || []
+        listeners.wc[event].push(fn)
+      },
+      send(_channel, token) { sent.push(token) },
+    },
+  }
+  const host = require('../src/bridge_host')
+  host.bindGestureInputs(win, gesture)
+  assert.equal(listeners.wc['before-input-event'].length, 2)
+  listeners.wc['before-input-event'][0](null, { type: 'mouseDown' })
+  assert.equal(gesture.consume(sent.at(-1), { windowId: 7, action: 'shell.openExternal' }), true)
+  listeners.wc['before-input-event'][1](null, { type: 'keyDown', key: 'k' })
+  assert.equal(gesture.consume(sent.at(-1), { windowId: 7, action: 'shell.openExternal' }), false)
+  listeners.wc['before-input-event'][0](null, { type: 'mouseDown' })
+  const fresh = sent.at(-1)
+  listeners.win.blur()
+  assert.equal(gesture.consume(fresh, { windowId: 7, action: 'shell.openExternal' }), false)
+  listeners.wc['before-input-event'][0](null, { type: 'mouseDown' })
+  const nav = sent.at(-1)
+  listeners.wc['will-navigate'][0]()
+  assert.equal(gesture.consume(nav, { windowId: 7, action: 'shell.openExternal' }), false)
+  listeners.wc['before-input-event'][0](null, { type: 'mouseDown' })
+  const later = sent.at(-1)
+  now = 3000
+  assert.equal(gesture.consume(later, { windowId: 7, action: 'shell.openExternal' }), false)
+
+  const auditFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-slice0-audit-')), 'audit.log')
+  const frame = { url: 'app://tongtou/index.html', parent: null }
+  const event = { senderFrame: frame, sender: { id: 7, mainFrame: frame } }
+  const closed = await dispatchBridge(event, 'window.close', null, {
+    auditFile,
+    consumeGesture() { return false },
+    openExternal: async () => {},
+    getVersion: () => '1.1.0',
+    coreStatus: () => 'Running',
+    windowAction() { return false },
+    pickDirectory: async () => '',
+  })
+  assert.deepEqual(closed, { ok: false, reason: 'unavailable' })
+  const lines = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(lines.some((line) => line.phase === 'execution' && line.ok === false && line.reason === 'unavailable'), true)
+  assert.equal(lines.some((line) => line.phase === 'execution' && line.ok === true), false)
+  fs.rmSync(auditFile)
+  fs.rmdirSync(path.dirname(auditFile))
+
+  const calls = []
+  const windowEvents = new EventEmitter()
+  host.bindSessionEnd(windowEvents, { onSessionEnd() { calls.push('end') } })
+  windowEvents.emit('session-end')
+  assert.deepEqual(calls, ['end'])
+  const mainSrc = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8')
+  assert.equal(mainSrc.includes("app.on('session-end'"), false)
+  assert.equal(mainSrc.includes('bindSessionEnd(win, life)'), true)
+})
+
 test('deb and AppImage wrappers differ, and AppArmor matches the deb entry', () => {
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r3-pack-'))
   const appDir = path.join(stage, 'app')
@@ -395,7 +626,8 @@ test('deb and AppImage wrappers differ, and AppArmor matches the deb entry', () 
   const deb = fs.readFileSync(installed.execPath, 'utf8')
   const appRun = fs.readFileSync(installed.appRunDest, 'utf8')
   assert.equal(deb.includes('APPDIR'), false)
-  assert.equal(deb.includes('dirname'), true)
+  assert.equal(deb.includes('while [ -L "$SOURCE" ]'), true)
+  assert.equal(deb.includes('readlink'), true)
   assert.equal(deb.includes('"$HERE/tongtou-matrix.real"'), true)
   assert.equal(appRun.includes('APPDIR'), true)
   assert.equal(appRun.includes('"$APPDIR/tongtou-matrix.real"'), true)
@@ -408,8 +640,39 @@ test('deb and AppImage wrappers differ, and AppArmor matches the deb entry', () 
   assert.equal(profile.includes('/opt/tongtou-matrix/tongtou-matrix.real rix,'), true)
   assert.equal(profile.includes('/opt/tongtou-matrix/resources/tongtou mrix,'), true)
   assert.equal(profile.includes(' mr,'), false)
+  assert.equal(profile.includes('EVIDENCE_GAP'), true)
+  assert.equal(profile.includes('/bin/readlink rix,'), true)
+  assert.equal(profile.includes('/usr/bin/readlink rix,'), true)
   for (const name of fs.readdirSync(appDir)) fs.rmSync(path.join(appDir, name))
   fs.rmdirSync(appDir)
+  fs.rmdirSync(stage)
+})
+
+test('a deb symlink entry executes the real program under the install directory', () => {
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-slice0-link-'))
+  const install = path.join(stage, 'opt', 'tongtou-matrix')
+  const linkDir = path.join(stage, 'bin')
+  fs.mkdirSync(install, { recursive: true })
+  fs.mkdirSync(linkDir)
+  const wrapper = path.join(install, 'tongtou-matrix')
+  const real = path.join(install, 'tongtou-matrix.real')
+  fs.copyFileSync(path.join(root, 'linux', 'deb-exec.sh'), wrapper)
+  fs.chmodSync(wrapper, 0o755)
+  fs.writeFileSync(real, '#!/bin/sh\necho REAL:$0\n', { mode: 0o755 })
+  const link = path.join(linkDir, 'tongtou-matrix')
+  fs.symlinkSync(wrapper, link)
+  const out = execFileSync(link, [], {
+    encoding: 'utf8',
+    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+  })
+  assert.equal(out.trim(), 'REAL:' + real)
+  assert.equal(out.includes(path.join(linkDir, 'tongtou-matrix.real')), false)
+  fs.rmSync(link)
+  fs.rmSync(wrapper)
+  fs.rmSync(real)
+  fs.rmdirSync(linkDir)
+  fs.rmdirSync(install)
+  fs.rmdirSync(path.join(stage, 'opt'))
   fs.rmdirSync(stage)
 })
 

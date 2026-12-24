@@ -8,7 +8,7 @@ const { createLifecycle, superviseCore, killProcessTree } = require('./lifecycle
 const { cspHeader, allowNavigation, allowRequest } = require('./bridge_policy')
 const { startPinnedCore } = require('./core_launch')
 const { forwardAppRequest } = require('./app_forward')
-const { dispatchBridge, createGestureBroker } = require('./bridge_host')
+const { dispatchBridge, createGestureBroker, bindGestureInputs, bindSessionEnd } = require('./bridge_host')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -35,7 +35,7 @@ function attachGuards(win) {
   })
 }
 
-function wireDesktop(life) {
+function wireDesktop(life, launchControl) {
   let currentChild = null
   let win = null
   const slot = { agent: null }
@@ -45,16 +45,21 @@ function wireDesktop(life) {
   app.on('second-instance', (_event, argv) => life.secondInstance(argv))
   app.whenReady().then(async () => {
     await session.defaultSession.setProxy({ mode: 'direct' })
-    app.on('session-end', () => life.onSessionEnd())
     powerMonitor.on('shutdown', () => life.onPower('shutdown'))
     powerMonitor.on('suspend', () => life.onPower('suspend'))
     const childEnv = sanitizeEnv(process.env)
-    const launch = () => startPinnedCore({
-      bin: resolveTongtouBin(),
-      args: ['desktop-core'],
-      spawn,
-      env: childEnv,
-    })
+    const launch = () => {
+      const controller = new AbortController()
+      launchControl.cancel = () => controller.abort()
+      return startPinnedCore({
+        bin: resolveTongtouBin(),
+        args: ['desktop-core'],
+        spawn,
+        env: childEnv,
+        signal: controller.signal,
+        onSpawn(child) { currentChild = child },
+      })
+    }
     try {
       await superviseCore(life, launch, async (core) => {
         currentChild = core.child
@@ -65,18 +70,20 @@ function wireDesktop(life) {
           const auditFile = path.join(app.getPath('userData'), 'bridge-audit.log')
           ipcMain.handle('tongtou:bridge', (event, command, payload) => dispatchBridge(event, command, payload, {
             auditFile,
-            consumeGesture: (token) => gesture.consume(token),
+            consumeGesture: (token, spec) => gesture.consume(token, spec),
             openExternal: (url) => shell.openExternal(url),
             getVersion: () => app.getVersion(),
             coreStatus: () => life.state(),
             windowAction: (name) => {
               const focused = BrowserWindow.getFocusedWindow()
-              if (!focused) return
+              if (!focused || !name) return false
               if (name === 'minimize') focused.minimize()
               else if (name === 'maximize') {
                 if (focused.isMaximized()) focused.unmaximize()
                 else focused.maximize()
               } else if (name === 'close') focused.close()
+              else return false
+              return true
             },
             pickDirectory: async () => {
               const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
@@ -93,10 +100,8 @@ function wireDesktop(life) {
             },
           })
           attachGuards(win)
-          win.webContents.on('before-input-event', (_event, input) => {
-            if (!input || (input.type !== 'mouseDown' && input.type !== 'keyDown')) return
-            win.webContents.send('tongtou:gesture-token', gesture.issue())
-          })
+          bindSessionEnd(win, life)
+          bindGestureInputs(win, gesture)
         }
         if (!win) throw new Error('window missing')
         await win.loadURL('app://tongtou/')
@@ -110,15 +115,17 @@ function wireDesktop(life) {
 }
 
 let wiredChild = () => null
+const launchControl = { cancel() {} }
 const life = createLifecycle({
   app,
   getChild: () => wiredChild(),
   killTree: (child) => killProcessTree(child),
   relaunch: (argv) => app.relaunch({ args: argv }),
+  cancelLaunch: () => launchControl.cancel(),
 })
 if (!life.acquireSingleInstanceLock()) {
   app.exit(0)
 } else {
-  const wired = wireDesktop(life)
+  const wired = wireDesktop(life, launchControl)
   wiredChild = wired.getChild
 }

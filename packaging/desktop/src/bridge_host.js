@@ -17,19 +17,64 @@ const NO_ARG = new Set([
   'core.status',
 ])
 
-function createGestureBroker() {
-  let current = ''
+const GESTURE_TTL_MS = 3000
+
+function createGestureBroker(options = {}) {
+  const ttlMs = options.ttlMs || GESTURE_TTL_MS
+  const now = options.now || Date.now
+  let current = null
   return {
-    issue() {
-      current = crypto.randomBytes(32).toString('hex')
-      return current
+    issue(spec) {
+      if (!spec || spec.windowId == null || typeof spec.action !== 'string' || spec.action.length === 0) {
+        return ''
+      }
+      const token = crypto.randomBytes(32).toString('hex')
+      current = {
+        token,
+        windowId: spec.windowId,
+        action: spec.action,
+        expires: now() + ttlMs,
+      }
+      return token
     },
-    consume(token) {
-      if (typeof token !== 'string' || token.length === 0 || token !== current) return false
-      current = ''
+    consume(token, spec) {
+      const saved = current
+      current = null
+      if (!saved || !spec) return false
+      if (typeof token !== 'string' || token.length === 0 || token !== saved.token) return false
+      if (saved.windowId !== spec.windowId) return false
+      if (saved.action !== spec.action) return false
+      if (now() >= saved.expires) return false
       return true
     },
+    invalidate(windowId) {
+      if (!current) return
+      if (windowId == null || current.windowId === windowId) current = null
+    },
   }
+}
+
+function bindGestureInputs(win, gesture) {
+  const send = (action) => {
+    const token = gesture.issue({ windowId: win.id, action })
+    if (token) win.webContents.send('tongtou:gesture-token', token)
+  }
+  win.webContents.on('before-input-event', (_event, input) => {
+    if (!input || input.type !== 'mouseDown') return
+    send('shell.openExternal')
+  })
+  win.webContents.on('before-input-event', (_event, input) => {
+    if (!input || input.type !== 'keyDown') return
+    send('key')
+  })
+  const drop = () => gesture.invalidate(win.id)
+  win.on('blur', drop)
+  win.webContents.on('will-navigate', drop)
+  win.webContents.on('did-navigate', drop)
+}
+
+function bindSessionEnd(win, life) {
+  win.on('session-end', () => life.onSessionEnd())
 }
 
 function appendAudit(file, record) {
@@ -82,7 +127,10 @@ async function dispatchBridge(event, command, payload, deps) {
   }
   if (command === 'shell.openExternal') {
     const trusted = typeof deps.consumeGesture === 'function' &&
-      deps.consumeGesture(payload.gestureToken) === true
+      deps.consumeGesture(payload.gestureToken, {
+        windowId: event.sender && event.sender.id,
+        action: command,
+      }) === true
     const decision = checkOpenExternal(payload.url, { userGesture: trusted })
     audit({
       command,
@@ -118,7 +166,11 @@ async function dispatchBridge(event, command, payload, deps) {
       return { ok: true, state: coreState }
     }
     if (command.startsWith('window.')) {
-      deps.windowAction(command.slice('window.'.length))
+      const acted = deps.windowAction(command.slice('window.'.length))
+      if (acted !== true) {
+        audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+        return { ok: false, reason: 'unavailable' }
+      }
       audit({ command, ok: true, phase: 'execution' })
       return { ok: true }
     }
@@ -136,7 +188,10 @@ async function dispatchBridge(event, command, payload, deps) {
 }
 
 module.exports = {
+  GESTURE_TTL_MS,
   appendAudit,
+  bindGestureInputs,
+  bindSessionEnd,
   createGestureBroker,
   dispatchBridge,
   isMainFrame,

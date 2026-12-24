@@ -384,12 +384,12 @@ test('app forward streams the index body and cancels the upstream request', asyn
 test('bridge writes an audit line and checks origin, frame, and openExternal', async () => {
   const auditFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-audit-')), 'audit.log')
   const frame = { url: 'app://tongtou/index.html', parent: null }
-  const event = { senderFrame: frame, sender: { mainFrame: frame } }
+  const event = { senderFrame: frame, sender: { id: 1, mainFrame: frame } }
   const opened = []
   const gesture = createGestureBroker()
   const deps = {
     auditFile,
-    consumeGesture: (token) => gesture.consume(token),
+    consumeGesture: (token, spec) => gesture.consume(token, spec),
     openExternal: async (url) => { opened.push(url) },
     getVersion: () => '1.1.0',
     coreStatus: () => 'Running',
@@ -411,7 +411,7 @@ test('bridge writes an audit line and checks origin, frame, and openExternal', a
   assert.equal(noGesture.reason, 'no-gesture')
   const openedResult = await dispatchBridge(event, 'shell.openExternal', {
     url: 'https://github.com/docs',
-    gestureToken: gesture.issue(),
+    gestureToken: gesture.issue({ windowId: 1, action: 'shell.openExternal' }),
   }, deps)
   assert.equal(openedResult.ok, true)
   assert.deepEqual(opened, ['https://github.com/docs'])

@@ -141,9 +141,11 @@ test('shutdown walks four states in 3s and releases the lock last', async () => 
   timed.beginShutdown('quit')
   await armed()
   assert.equal(killed, true)
+  assert.equal(timed.state(), 'ExitUnconfirmed')
+  assert.equal(timed.lockHeld(), true)
   assert.equal(timed.events().includes('kill-tree'), true)
-  assert.ok(timed.events().indexOf('kill-tree') < timed.events().indexOf('release-lock'))
-  assert.equal(timed.lockHeld(), false)
+  assert.equal(timed.events().includes('CoreStopped'), false)
+  assert.equal(timed.events().includes('release-lock'), false)
 })
 
 test('session end and power events enter the same machine; five failures trip', () => {

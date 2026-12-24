@@ -126,7 +126,9 @@ function writeStdin(child, line) {
   })
 }
 
-function probeCoreHealth(agent, probeHealth) {
+function probeCoreHealth(agent, probeHealth, options = {}) {
+  const timeoutMs = options.timeoutMs || 5000
+  const signal = options.signal
   const target = {
     agent,
     protocol: 'http:',
@@ -134,24 +136,49 @@ function probeCoreHealth(agent, probeHealth) {
     path: '/api/v1/health',
     method: 'GET',
   }
-  if (typeof probeHealth === 'function') {
-    return Promise.resolve(probeHealth(target)).then((res) => {
-      const status = res && (res.statusCode || res.status)
-      if (status !== 200) throw new Error('health probe failed: ' + status)
-    })
-  }
   return new Promise((resolve, reject) => {
-    const req = http.get(target, (res) => {
-      res.resume()
-      if (res.statusCode !== 200) reject(new Error('health probe failed: ' + res.statusCode))
+    let settled = false
+    let req = null
+    const finish = (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      if (err && req && typeof req.destroy === 'function') req.destroy()
+      if (err) reject(err)
       else resolve()
+    }
+    const timer = setTimeout(() => finish(new Error('health probe timed out')), timeoutMs)
+    const onAbort = () => finish(new Error('restart cancelled'))
+    if (signal) {
+      if (signal.aborted) {
+        finish(new Error('restart cancelled'))
+        return
+      }
+      signal.addEventListener('abort', onAbort)
+    }
+    const accept = (res) => {
+      const status = res && (res.statusCode || res.status)
+      if (status !== 200) finish(new Error('health probe failed: ' + status))
+      else finish()
+    }
+    if (typeof probeHealth === 'function') {
+      Promise.resolve().then(() => probeHealth(target)).then(accept, (err) => {
+        finish(err instanceof Error ? err : new Error(String(err)))
+      })
+      return
+    }
+    req = http.get(target, (res) => {
+      res.resume()
+      accept(res)
     })
-    req.on('error', reject)
+    req.on('error', (err) => finish(err))
   })
 }
 
 async function startPinnedCore(options) {
   if (!options || !options.bin) throw new Error('TONGTOU_BIN missing')
+  if (options.signal && options.signal.aborted) throw new Error('restart cancelled')
   const built = (options.buildBootstrapFrame || buildBootstrapFrame)()
   const launch = options.spawn || spawn
   let child
@@ -164,6 +191,7 @@ async function startPinnedCore(options) {
   } catch (err) {
     throw failLaunch(child, err)
   }
+  if (typeof options.onSpawn === 'function') options.onSpawn(child)
   const early = watchEarlyFailure(child)
   try {
     const line = bootstrapLine(built)
@@ -195,7 +223,13 @@ async function startPinnedCore(options) {
       serverCertFingerprint: verified.fingerprint,
       connect: options.connect,
     })
-    await Promise.race([probeCoreHealth(agent, options.probeHealth), early.promise])
+    await Promise.race([
+      probeCoreHealth(agent, options.probeHealth, {
+        timeoutMs: options.probeTimeoutMs || 5000,
+        signal: options.signal,
+      }),
+      early.promise,
+    ])
     early.detach()
     return { child, agent, ready, key: built.key }
   } catch (err) {

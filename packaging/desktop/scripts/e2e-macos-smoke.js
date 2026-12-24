@@ -11,105 +11,235 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function messageOf(err) {
+  return String(err && err.message ? err.message : err)
+}
+
 function stopPid(pid) {
-  if (!pid) return
-  try { process.kill(Number(pid), 'SIGKILL') } catch { /* already gone */ }
+  if (!pid) throw new Error('stopPid missing pid')
+  process.kill(Number(pid), 'SIGKILL')
+}
+
+function ackBody(ack) {
+  return typeof ack.body === 'string' ? JSON.parse(ack.body) : ack.body
 }
 
 function confirmAck(sse, ack) {
-  const body = typeof ack.body === 'string' ? JSON.parse(ack.body) : ack.body
-  const request = typeof ack.requestBody === 'string' ? JSON.parse(ack.requestBody) : (ack.requestBody || {})
+  const body = ackBody(ack)
   if (sse.status !== 200) throw new Error('sse status ' + sse.status)
-  if (!(Number(sse.bytes) > 0)) throw new Error('zero frame')
+  if (!(Number.isInteger(sse.bytes) && sse.bytes > 0)) throw new Error('zero frame')
   if (ack.status !== 200 || !body || body.ok !== true) throw new Error('business failure')
   if (body.stream_id !== 'e2e') throw new Error('wrong stream')
-  const counted = Object.prototype.hasOwnProperty.call(body, 'acked_bytes') ? body.acked_bytes : request.acked_bytes
-  if (Number(counted) !== Number(sse.bytes)) throw new Error('acked bytes')
+  if (!Object.prototype.hasOwnProperty.call(body, 'acked_bytes')) throw new Error('acked bytes missing')
+  if (!Number.isInteger(body.acked_bytes) || body.acked_bytes !== sse.bytes) throw new Error('acked bytes')
+}
+
+function noteAck(sse, ack) {
+  const body = ackBody(ack)
+  if (sse.status !== 200) throw new Error('sse status ' + sse.status)
+  if (!(Number.isInteger(sse.bytes) && sse.bytes > 0)) throw new Error('zero frame')
+  if (ack.status !== 200 || !body || body.ok !== true) throw new Error('business failure')
+  if (body.stream_id !== 'e2e') throw new Error('wrong stream')
+  if (!Object.prototype.hasOwnProperty.call(body, 'acked_bytes')) return { ack_bytes_echo_gap: true }
+  confirmAck(sse, ack)
+  return { ack_bytes_echo_gap: false }
+}
+
+function handleAlive(handle) {
+  return !!handle && handle.exitCode == null && handle.signalCode == null
+}
+
+function classifyPs(result) {
+  if (!result || result.error) return { kind: 'error', error: messageOf(result && result.error ? result.error : 'ps failed') }
+  if (result.signal) return { kind: 'error', error: 'ps signal ' + result.signal }
+  const stderr = String(result.stderr || '')
+  if (stderr.trim()) return { kind: 'error', error: 'ps stderr ' + stderr.trim() }
+  const text = String(result.stdout || '').trim()
+  if (result.status === 1 && !text) return { kind: 'gone' }
+  if (result.status !== 0) return { kind: 'error', error: 'ps status ' + result.status }
+  if (!text) return { kind: 'error', error: 'ps empty' }
+  return { kind: 'text', text }
+}
+
+function parsePsText(text) {
+  const match = String(text).match(/^(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+([\s\S]+)$/)
+  if (!match) return null
+  return { kind: 'row', pid: Number(match[1]), startTime: match[2], command: match[3] }
+}
+
+function sameInstance(item, row) {
+  if (!item || !row || row.kind !== 'row') return false
+  if (!item.startTime || row.startTime !== item.startTime) return false
+  if (Number(row.pid) !== Number(item.pid)) return false
+  if (!item.smokeId || !String(row.command || '').includes(item.smokeId)) return false
+  return true
+}
+
+function resolveQuery(item, query) {
+  let row
+  try {
+    row = query(item)
+  } catch (err) {
+    return { kind: 'error', error: messageOf(err) }
+  }
+  if (row && row.kind === 'text') row = parsePsText(row.text) || { kind: 'error', error: 'ps unparsed' }
+  if (!row || row.kind === 'gone') {
+    if (handleAlive(item && item.handle)) return { kind: 'error', error: 'ps missed a live handle' }
+    return { kind: 'gone' }
+  }
+  if (row.kind === 'error') return row
+  if (row.kind !== 'row') return { kind: 'error', error: 'ps unparsed' }
+  return row
 }
 
 function inspectOwned(tracked, query) {
   const record = { leftovers: [], gone: [], reused: [], queryError: '' }
   for (const item of tracked) {
-    let row
-    try {
-      row = query(item.pid)
-    } catch (err) {
-      record.queryError = String(err && err.message ? err.message : err)
+    const row = resolveQuery(item, query)
+    if (row.kind === 'error') {
+      record.queryError = row.error || 'ps failed'
       return { ok: false, record }
     }
-    if (!row) {
+    if (row.kind === 'gone') {
       record.gone.push(item.pid)
       continue
     }
-    if (row.identity !== item.identity) {
+    if (!sameInstance(item, row)) {
       record.reused.push(item.pid)
       continue
     }
-    record.leftovers.push({ pid: item.pid, identity: item.identity })
+    record.leftovers.push(item)
   }
-  return { ok: record.leftovers.length === 0, record }
+  const ok = record.leftovers.length === 0 && record.reused.length === 0 && !record.queryError
+  return { ok, record }
 }
 
-function forceClearOwned(tracked, query, kill) {
+async function waitUntilGone(item, query) {
+  let last = { kind: 'row' }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    last = resolveQuery(item, query)
+    if (last.kind === 'error') return last
+    if (!(last.kind === 'row' && sameInstance(item, last))) return { kind: 'gone' }
+    if (attempt < 19) await delay(50)
+  }
+  return last
+}
+
+async function forceClearOwned(tracked, query, kill) {
   const killed = []
   const spared = []
+  const recheck = []
+  let stopError = ''
   for (const item of tracked) {
-    let row
-    try {
-      row = query(item.pid)
-    } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err), killed, spared }
-    }
-    if (!row || row.identity !== item.identity) {
+    const row = resolveQuery(item, query)
+    if (row.kind === 'error') return { ok: false, error: row.error || 'ps failed', stopError, killed, spared, recheck }
+    if (row.kind === 'gone' || !sameInstance(item, row)) {
       spared.push(item.pid)
       continue
     }
-    kill(item.pid)
+    try {
+      kill(item.pid, item)
+    } catch (err) {
+      stopError = messageOf(err)
+      return { ok: false, error: stopError, stopError, killed, spared, recheck }
+    }
     killed.push(item.pid)
+    const again = await waitUntilGone(item, query)
+    if (again.kind === 'error') return { ok: false, error: again.error || 'ps failed', stopError, killed, spared, recheck }
+    if (again.kind !== 'gone') return { ok: false, error: 'still alive ' + item.pid, stopError, killed, spared, recheck }
+    recheck.push({ pid: item.pid, gone: true })
   }
-  return { ok: true, killed, spared }
+  return { ok: true, error: '', stopError, killed, spared, recheck }
 }
 
-function settleOwned(tracked, query, kill) {
+async function settleOwned(tracked, query, kill) {
   const natural = inspectOwned(tracked, query)
   if (natural.ok) return { ok: true, natural, cleared: null }
-  const cleared = forceClearOwned(natural.record.leftovers, query, kill)
+  if (natural.record.queryError || natural.record.leftovers.length === 0) {
+    return {
+      ok: false,
+      natural,
+      cleared: {
+        ok: false,
+        error: natural.record.queryError || 'reused pid',
+        stopError: '',
+        killed: [],
+        spared: natural.record.reused.slice(),
+        recheck: [],
+      },
+    }
+  }
+  const cleared = await forceClearOwned(natural.record.leftovers, query, kill)
   return { ok: false, natural, cleared }
 }
 
-function queryOwned(pid, identity) {
-  const result = spawnSync('ps', ['-p', String(pid), '-o', 'pid=', '-o', 'command='], { encoding: 'utf8' })
-  if (result.error) throw result.error
-  const text = String(result.stdout || '').trim()
-  if (result.status !== 0) {
-    if (!text) return null
-    throw new Error('ps status ' + result.status)
-  }
-  if (!text) return null
-  const command = text.replace(/^\d+\s+/, '')
-  if (!identity || !command.includes(identity)) return { identity: '', command }
-  return { identity, command }
+function queryOwned(item) {
+  const result = spawnSync('ps', ['-p', String(item.pid), '-o', 'pid=', '-o', 'lstart=', '-o', 'command='], { encoding: 'utf8' })
+  const classified = classifyPs(result)
+  if (classified.kind === 'gone') return classified
+  if (classified.kind === 'text') return classified
+  return { kind: 'error', error: classified.error || 'ps failed' }
 }
 
-function loadProductionMain(env) {
-  const Module = require('module')
-  const indexPath = path.join(desk, 'dist', 'main', 'index.js')
-  const fromIndex = Module.createRequire(indexPath)
-  const exits = []
-  const relaunches = []
-  const electron = {
+function registerHandle(tracked, handle, smokeId) {
+  if (!handle || !handle.pid) throw new Error('spawn missing pid')
+  const entry = { handle, pid: Number(handle.pid), startTime: '', smokeId }
+  tracked.push(entry)
+  return entry
+}
+
+function registerPid(tracked, pid, smokeId) {
+  if (!pid) throw new Error('spawn missing pid')
+  const entry = { handle: null, pid: Number(pid), startTime: '', smokeId }
+  tracked.push(entry)
+  return entry
+}
+
+async function fillStartTime(entry) {
+  let last = { kind: 'error', error: 'identity unavailable' }
+  for (let attempt = 0; attempt < 40; attempt++) {
+    last = resolveQuery(entry, queryOwned)
+    if (last.kind === 'row' && Number(last.pid) === entry.pid && String(last.command || '').includes(entry.smokeId)) {
+      entry.startTime = last.startTime
+      return entry
+    }
+    if (last.kind === 'gone' && !handleAlive(entry.handle) && (entry.handle || attempt >= 8)) return entry
+    if (last.kind === 'error' && last.error !== 'ps missed a live handle') throw new Error(last.error)
+    await delay(25)
+  }
+  throw new Error('identity unavailable ' + (last.error || last.kind))
+}
+
+function formatFinally(result) {
+  return 'finally-clear ' + JSON.stringify(result)
+}
+
+function standInElectron(exits, relaunches) {
+  function BrowserWindow() {
+    this.webContents = {
+      id: 1,
+      on() {},
+      setWindowOpenHandler() {},
+      send() {},
+    }
+    this.on = function () {}
+    this.loadURL = function () { return Promise.resolve() }
+  }
+  BrowserWindow.getFocusedWindow = function () { return null }
+  return {
     app: {
+      isPackaged: true,
       requestSingleInstanceLock() { return true },
       releaseSingleInstanceLock() {},
       exit(code) { exits.push(code === undefined ? null : code) },
       relaunch(opts) { relaunches.push(opts) },
-      whenReady() { return new Promise(() => {}) },
+      whenReady() { return Promise.resolve() },
       on() {},
       once() {},
       getPath() { return os.tmpdir() },
       getVersion() { return '1.1.0' },
     },
-    BrowserWindow: function BrowserWindow() {},
+    BrowserWindow,
     dialog: {},
     ipcMain: { handle() {} },
     powerMonitor: { on() {} },
@@ -117,19 +247,51 @@ function loadProductionMain(env) {
     session: { defaultSession: { webRequest: { onBeforeRequest() {}, onHeadersReceived() {} }, setProxy() { return Promise.resolve() } } },
     shell: {},
   }
+}
+
+function isolatedCoreLaunch(bins) {
+  return async function (options) {
+    bins.push(options && options.bin)
+    const child = { pid: 4242, on() {}, once() {}, off() {} }
+    if (options && typeof options.onSpawn === 'function') options.onSpawn(child)
+    return { child, agent: {}, ready: { endpoint: '/tmp/packaged.sock', transport: 'uds' }, key: {} }
+  }
+}
+
+async function loadProductionMain(env) {
+  const Module = require('module')
+  const indexPath = path.join(desk, 'dist', 'main', 'index.js')
+  const fromIndex = Module.createRequire(indexPath)
+  const exits = []
+  const relaunches = []
+  const bins = []
+  const resourcesPath = '/packaged-resources'
+  const electron = standInElectron(exits, relaunches)
   const saved = {}
   for (const key of ['TONGTOU_E2E_REPORT', 'TONGTOU_E2E_MODE', 'TONGTOU_BIN']) {
     saved[key] = process.env[key]
     if (!env || env[key] === undefined) delete process.env[key]
     else process.env[key] = env[key]
   }
+  const savedResources = process.resourcesPath
+  process.resourcesPath = resourcesPath
   const orig = Module.prototype.require
   const life = fromIndex('./lifecycle.js')
+  const launchMod = fromIndex('./core_launch.js')
   const origCreate = life.createLifecycle
+  const origStart = launchMod.startPinnedCore
+  const origSupervise = life.superviseCore
   let captured = null
+  let driven = false
   life.createLifecycle = function (options) {
     captured = options
     return origCreate.call(this, options)
+  }
+  launchMod.startPinnedCore = isolatedCoreLaunch(bins)
+  life.superviseCore = async function () {
+    const core = await origSupervise.apply(this, arguments)
+    driven = true
+    return core
   }
   Module.prototype.require = function (request) {
     if (request === 'electron') return electron
@@ -138,17 +300,27 @@ function loadProductionMain(env) {
   try {
     delete require.cache[indexPath]
     fromIndex('./index.js')
+    for (let i = 0; i < 10 && !driven; i++) await new Promise((resolve) => setImmediate(resolve))
+    if (!driven) throw new Error('packaged ready path did not finish')
     if (captured && typeof captured.relaunch === 'function') captured.relaunch(['--restored'])
     const report = env && env.TONGTOU_E2E_REPORT
     return {
       exits: exits.slice(),
       relaunches: relaunches.slice(),
       reportExists: !!(report && fs.existsSync(report)),
+      packaged: electron.app.isPackaged === true,
+      bins: bins.slice(),
+      resourcesPath,
+      driven,
     }
   } finally {
     life.createLifecycle = origCreate
+    launchMod.startPinnedCore = origStart
+    life.superviseCore = origSupervise
     Module.prototype.require = orig
     delete require.cache[indexPath]
+    if (savedResources === undefined) delete process.resourcesPath
+    else process.resourcesPath = savedResources
     for (const key of Object.keys(saved)) {
       if (saved[key] === undefined) delete process.env[key]
       else process.env[key] = saved[key]
@@ -350,7 +522,7 @@ function runInsideElectron() {
       const sse = await openSSE(agent)
       const requestBody = JSON.stringify({ stream_id: 'e2e', acked_bytes: sse.bytes })
       const ack = await coreRequest(agent, 'POST', '/api/v1/flow/ack', requestBody)
-      confirmAck({ status: sse.status, bytes: sse.bytes }, { status: ack.status, body: ack.body, requestBody })
+      const ackNote = noteAck({ status: sse.status, bytes: sse.bytes }, { status: ack.status, body: ack.body })
       sse.close()
       const probe = await coreRequest(agent, 'POST', '/api/v1/subprocess/probe', JSON.stringify({ action: 'git_version' }))
       facts.health = health.status
@@ -361,6 +533,7 @@ function runInsideElectron() {
       facts.ack = ack.status
       facts.ack_body = ack.body
       facts.ack_request = requestBody
+      facts.ack_bytes_echo_gap = ackNote.ack_bytes_echo_gap === true
       facts.probe = probe.status
       facts.probe_body = probe.body
       facts.second_instance = await second
@@ -392,6 +565,7 @@ async function runOutside() {
   const tracked = []
   let electronPid = 0
   let childPid = 0
+  let finallyClear = { ok: false, error: 'not run', stopError: '', killed: [], spared: [], recheck: [] }
   try {
     const destApp = path.join(destRoot, 'Electron.app')
     const copied = spawnSync('ditto', [srcApp, destApp], { encoding: 'utf8' })
@@ -419,15 +593,17 @@ async function runOutside() {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    electronPid = child.pid
-    if (electronPid) tracked.push({ pid: electronPid, identity: smokeId })
+    electronPid = child.pid || 0
+    const electronEntry = registerHandle(tracked, child, smokeId)
     child.stderr.on('data', (chunk) => {
       if (stderr.join('').length < 8000) stderr.push(String(chunk))
     })
-    const exitPromise = waitForExit(child, 45000)
+    const exitPromise = waitForExit(child, 45000, tracked)
+    exitPromise.catch(() => {})
+    await fillStartTime(electronEntry)
     const ready = await waitForFile(readyPath, 25000)
-    childPid = ready && ready.child ? ready.child : 0
-    if (childPid) tracked.push({ pid: childPid, identity: bin })
+    childPid = ready && ready.child ? Number(ready.child) : 0
+    if (childPid) await fillStartTime(registerPid(tracked, childPid, bin))
     const twinEnv = Object.assign({}, env, { TONGTOU_SMOKE_SECOND: '1' })
     const twin = spawnSync(binary, [appDir, '--user-data-dir=' + userData, '--tongtou-smoke-id=' + smokeId + '-twin'], {
       cwd: appDir,
@@ -440,11 +616,7 @@ async function runOutside() {
     const body = JSON.parse(fs.readFileSync(report, 'utf8'))
     assertSmoke(body, twin.status, exitCode)
     await delay(400)
-    const query = (pid) => {
-      const item = tracked.find((row) => row.pid === pid)
-      return queryOwned(pid, item ? item.identity : '')
-    }
-    const settled = settleOwned(tracked, query, stopPid)
+    const settled = await settleOwned(tracked, queryOwned, stopPid)
     if (!settled.ok) throw new Error('natural exit failed ' + JSON.stringify(settled))
     const summary = {
       electron: electronPkg.version,
@@ -464,6 +636,7 @@ async function runOutside() {
       sse_frame: body.facts.sse_frame,
       ack: body.facts.ack,
       ack_body: body.facts.ack_body,
+      ack_bytes_echo_gap: body.facts.ack_bytes_echo_gap === true,
       probe: body.facts.probe,
       probe_body: body.facts.probe_body,
       events: body.events,
@@ -471,11 +644,12 @@ async function runOutside() {
     }
     process.stdout.write('smoke ' + JSON.stringify(summary) + '\n')
   } finally {
-    const query = (pid) => {
-      const item = tracked.find((row) => row.pid === pid)
-      return queryOwned(pid, item ? item.identity : '')
+    try {
+      finallyClear = await forceClearOwned(tracked, queryOwned, stopPid)
+    } catch (err) {
+      finallyClear = { ok: false, error: messageOf(err), stopError: messageOf(err), killed: [], spared: [], recheck: [] }
     }
-    forceClearOwned(tracked, query, stopPid)
+    process.stderr.write(formatFinally(finallyClear) + '\n')
     fs.rmSync(destRoot, { recursive: true, force: true })
   }
 }
@@ -494,12 +668,14 @@ function assertSmoke(body, twinStatus, exitCode) {
     problems.push('sse frame ' + facts.sse_frame)
   }
   try {
-    confirmAck(
+    const ackNote = noteAck(
       { status: facts.sse, bytes: facts.sse_bytes },
-      { status: facts.ack, body: facts.ack_body, requestBody: facts.ack_request },
+      { status: facts.ack, body: facts.ack_body },
     )
+    if (ackNote.ack_bytes_echo_gap === true && facts.ack_bytes_echo_gap !== true) problems.push('ack echo gap not recorded')
+    if (ackNote.ack_bytes_echo_gap === false && facts.ack_bytes_echo_gap === true) problems.push('ack echo gap with a count')
   } catch (err) {
-    problems.push(String(err && err.message ? err.message : err))
+    problems.push(messageOf(err))
   }
   if (facts.health !== 200) problems.push('health ' + facts.health_body)
   const health = JSON.parse(facts.health_body || '{}')
@@ -526,11 +702,18 @@ async function waitForFile(file, timeoutMs) {
   throw new Error('ready file timeout')
 }
 
-function waitForExit(child, timeoutMs) {
+function waitForExit(child, timeoutMs, tracked) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      stopPid(child.pid)
-      reject(new Error('electron timeout'))
+      const item = (tracked || []).find((row) => row.handle === child || row.pid === child.pid)
+      if (!item || !item.startTime) {
+        reject(new Error('electron timeout untracked'))
+        return
+      }
+      forceClearOwned([item], queryOwned, stopPid).then(
+        (cleared) => reject(new Error('electron timeout ' + JSON.stringify(cleared))),
+        (err) => reject(err),
+      )
     }, timeoutMs)
     child.on('exit', (code) => {
       clearTimeout(timer)
@@ -559,6 +742,14 @@ async function loosenBootFuses(binary) {
 
 module.exports = {
   confirmAck,
+  noteAck,
+  classifyPs,
+  parsePsText,
+  sameInstance,
+  registerHandle,
+  registerPid,
+  formatFinally,
+  stopPid,
   inspectOwned,
   forceClearOwned,
   settleOwned,

@@ -132,7 +132,8 @@ func checkReady(t *testing.T, item goldenCase, line string) {
 	frame, extra, cat := readyCat(line)
 	if item.Expect == "accept" {
 		if cat != "" || frame.Status != "READY" || frame.ProtoVer != DesktopProtoV1 || frame.ServerName != DesktopServerName {
-			t.Fatalf("%s ready %#v %s", item.Name, frame, cat)
+			t.Fatalf("%s ready status=%s proto=%s transport=%s endpoint_len=%d server=%s category=%s",
+				item.Name, frame.Status, frame.ProtoVer, frame.Transport, len(frame.Endpoint), frame.ServerName, cat)
 		}
 		if frame.Transport != "uds" && frame.Transport != "pipe" {
 			t.Fatalf("%s transport %s", item.Name, frame.Transport)

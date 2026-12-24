@@ -486,11 +486,10 @@ export async function bootWithLimit(life: ReturnType<typeof createLifecycle>, la
 }
 
 function attachExitRestart(life: ReturnType<typeof createLifecycle>, core: CoreHandle | null | undefined, launch: LaunchFn, onReady?: ReadyFn): void {
-  if (!core || !core.child || typeof core.child.once !== 'function') return
+  if (!core || !core.child) return
   const child = core.child
-  const listen = child.once
-  if (typeof listen !== 'function') return
-  listen('exit', (code, signal) => {
+  if (typeof child.once !== 'function') return
+  child.once('exit', (code, signal) => {
     if (life.state() !== 'Running') return
     if (code !== undefined && child.exitCode == null) child.exitCode = code
     if (signal != null && child.signalCode == null) child.signalCode = signal

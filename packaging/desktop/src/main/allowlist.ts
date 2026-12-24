@@ -1,6 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as net from 'net'
+import type { RejectReason } from '../shared/bridge.js'
 
 const file = path.join(__dirname, '..', 'allowlist.json')
 const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -20,7 +21,7 @@ const hosts = Object.freeze(parsed.hosts.slice())
 
 export type OpenDecision =
   | { ok: true; host: string; reason?: string }
-  | { ok: false; reason: string; host?: string; audited: true }
+  | { ok: false; reason: RejectReason; host?: string; audited: true }
 
 export function checkOpenExternal(input: string, options?: { userGesture?: boolean }): OpenDecision {
   const gesture = !!(options && options.userGesture)
@@ -41,7 +42,7 @@ export function checkOpenExternal(input: string, options?: { userGesture?: boole
   return { ok: true, host }
 }
 
-function deny(reason: string): OpenDecision {
+function deny(reason: RejectReason): OpenDecision {
   return { ok: false, reason, audited: true }
 }
 

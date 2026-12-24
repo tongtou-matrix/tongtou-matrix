@@ -31,7 +31,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 			t.Errorf("symlink is not allowed under packaging/desktop: %s", rel)
 		}
 		name := entry.Name()
-		if entry.IsDir() && (name == "node_modules" || name == "dist" || name == "release") {
+		if entry.IsDir() && (name == "node_modules" || name == "dist" || name == "release" || name == ".npm" || name == ".cache") {
 			t.Errorf("forbidden directory %s", rel)
 		}
 		if !entry.IsDir() {
@@ -48,7 +48,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracked := exec.Command("git", "ls-files", "-z", "--", "packaging/desktop")
+	tracked := exec.Command("git", "ls-files", "-s", "-z", "--", "packaging/desktop")
 	tracked.Dir = root
 	out, err := tracked.Output()
 	if err != nil {
@@ -58,10 +58,15 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		if len(item) == 0 {
 			continue
 		}
-		rel := string(item)
+		mode, rel, splitOK := splitIndexRecord(item)
+		if !splitOK {
+			t.Fatalf("unparsed index record %q", item)
+		}
 		slash := filepath.ToSlash(rel)
-		base := filepath.Base(slash)
-		if base == "node_modules" || strings.Contains(slash, "/node_modules/") || strings.Contains(slash, "/dist/") || strings.Contains(slash, "/release/") || strings.HasPrefix(slash, "packaging/desktop/dist/") || strings.HasPrefix(slash, "packaging/desktop/node_modules/") || strings.HasPrefix(slash, "packaging/desktop/release/") {
+		if reason := indexProblem(mode, slash); reason != "" {
+			t.Errorf("git index %s: %s", reason, slash)
+		}
+		if strings.Contains(slash, "/node_modules/") || strings.Contains(slash, "/dist/") || strings.Contains(slash, "/release/") || strings.HasPrefix(slash, "packaging/desktop/dist/") || strings.HasPrefix(slash, "packaging/desktop/node_modules/") || strings.HasPrefix(slash, "packaging/desktop/release/") {
 			t.Errorf("git tracks a forbidden desktop path %s", slash)
 		}
 		switch strings.ToLower(filepath.Ext(slash)) {
@@ -95,6 +100,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		Main            string            `json:"main"`
 		Scripts         map[string]string `json:"scripts"`
 		DevDependencies map[string]string `json:"devDependencies"`
+		Engines         map[string]string `json:"engines"`
 	}
 	if err := json.Unmarshal(pkgRaw, &pkg); err != nil {
 		t.Fatal(err)
@@ -104,6 +110,9 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	}
 	if pkg.Main != "dist/main/index.js" {
 		t.Fatalf("main = %s", pkg.Main)
+	}
+	if len(pkg.Engines) != 2 || pkg.Engines["node"] != "24.14.1" || pkg.Engines["npm"] != "11.11.0" {
+		t.Fatalf("engines = %#v", pkg.Engines)
 	}
 	wantScripts := map[string]string{
 		"typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.contracts.json --noEmit",
@@ -145,7 +154,8 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	var lock struct {
 		LockfileVersion int `json:"lockfileVersion"`
 		Packages        map[string]struct {
-			Version string `json:"version"`
+			Version         string            `json:"version"`
+			DevDependencies map[string]string `json:"devDependencies"`
 		} `json:"packages"`
 	}
 	if err := json.Unmarshal(lockRaw, &lock); err != nil {
@@ -154,7 +164,14 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if lock.LockfileVersion != 3 {
 		t.Fatalf("lockfileVersion = %d", lock.LockfileVersion)
 	}
+	rootPkg := lock.Packages[""]
+	if len(rootPkg.DevDependencies) != len(wantDev) {
+		t.Fatalf("lock root devDependencies = %#v", rootPkg.DevDependencies)
+	}
 	for name, want := range wantDev {
+		if rootPkg.DevDependencies[name] != want {
+			t.Errorf("lock root %s = %q", name, rootPkg.DevDependencies[name])
+		}
 		got := lock.Packages["node_modules/"+name].Version
 		if got != want {
 			t.Errorf("lock %s = %q", name, got)
@@ -166,13 +183,26 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildText := string(buildRaw)
-	for _, needle := range []string{"assert-preload.js", "check-no-escape-hatches.js", "run-negative-gates.js", "node_modules/.bin/tsc"} {
+	for _, needle := range []string{"assert-preload.js", "check-no-escape-hatches.js", "run-negative-gates.js", "path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')", "process.execPath"} {
 		if !strings.Contains(buildText, needle) {
 			t.Errorf("build-desktop.js missing %s", needle)
 		}
 	}
-	if strings.Contains(buildText, "npx") {
-		t.Errorf("build-desktop.js invokes npx")
+	if strings.Contains(buildText, "npx") || strings.Contains(buildText, "node_modules/.bin/tsc") {
+		t.Errorf("build-desktop.js invokes a non-portable toolchain")
+	}
+	negRaw, err := os.ReadFile(filepath.Join(desk, "scripts", "run-negative-gates.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	negText := string(negRaw)
+	for _, needle := range []string{"extends:", "compilerOptions: { noEmit: true }", "fs.rmSync(gateDir, { recursive: true, force: true })", "path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')", "process.execPath"} {
+		if !strings.Contains(negText, needle) {
+			t.Errorf("run-negative-gates.js missing %s", needle)
+		}
+	}
+	if strings.Contains(negText, "typeRoots") || strings.Contains(negText, ".bin/tsc") || strings.Contains(negText, "npx") {
+		t.Errorf("run-negative-gates.js carries a parallel compiler or a non-portable tsc")
 	}
 
 	checkConfig := func(name string, want map[string]string) {
@@ -220,15 +250,10 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	checkConfig("tsconfig.contracts.json", map[string]string{
 		"noEmit": "true", "skipLibCheck": "false",
 	})
-	for _, name := range []string{"tsconfig.main.json", "tsconfig.preload.json", "tsconfig.contracts.json"} {
-		raw, readErr := os.ReadFile(filepath.Join(desk, name))
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if !bytes.Contains(raw, []byte(`"./tsconfig.base.json"`)) {
-			t.Errorf("%s does not extend the base config", name)
-		}
-	}
+	checkProjectInputs(t, desk, "tsconfig.base.json", "", nil, nil)
+	checkProjectInputs(t, desk, "tsconfig.main.json", "./tsconfig.base.json", []string{"src/main/**/*.ts", "src/shared/**/*.d.ts"}, nil)
+	checkProjectInputs(t, desk, "tsconfig.preload.json", "./tsconfig.base.json", nil, []string{"src/preload/index.ts"})
+	checkProjectInputs(t, desk, "tsconfig.contracts.json", "./tsconfig.base.json", []string{"src/main/**/*.ts", "src/shared/**/*.d.ts", "src/contracts/**/*.ts"}, nil)
 
 	fuseRaw, err := os.ReadFile(filepath.Join(desk, "fuses.json"))
 	if err != nil {
@@ -268,7 +293,8 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if err := json.Unmarshal(allowRaw, &allow); err != nil {
 		t.Fatal(err)
 	}
-	if allow.Scheme != "https" || len(allow.Hosts) != 4 {
+	wantHosts := []string{"tongtoumatrix.com", "www.tongtoumatrix.com", "github.com", "gitee.com"}
+	if allow.Scheme != "https" || strings.Join(allow.Hosts, ",") != strings.Join(wantHosts, ",") {
 		t.Fatalf("allowlist scheme/hosts invalid: %#v", allow)
 	}
 	seen := map[string]bool{}
@@ -284,6 +310,9 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 			t.Errorf("host is not a registrable name: %s", host)
 		}
 	}
+	if diffList(allow.Hosts, []string{"tongtoumatrix.com", "www.tongtoumatrix.com", "github.com"}) == "" {
+		t.Fatal("short host set was accepted")
+	}
 
 	builder, err := os.ReadFile(filepath.Join(desk, "electron-builder.yml"))
 	if err != nil {
@@ -293,12 +322,45 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	for _, needle := range []string{
 		"asarIntegrityDigest: true", "hardenedRuntime: true", "perMachine: false", "/opt/tongtou-matrix/",
 		"extraResources:", "staging/tongtou", "afterPack: scripts/after-pack.js", "afterInstall: linux/deb-postinst",
-		"dist/main/index.js", "dist/preload/index.js", "dist/allowlist.json",
-		"\"!src/**\"", "\"!**/*.ts\"", "\"!**/*.d.ts\"", "\"!**/*.map\"", "\"!test/**\"", "\"!scripts/**\"", "\"!fuses.json\"", "\"!node_modules/**\"",
 	} {
 		if !strings.Contains(builderText, needle) {
 			t.Errorf("electron-builder.yml missing %s", needle)
 		}
+	}
+	files := yamlList(builderText, "files")
+	if diff := diffList(files, desktopFiles()); diff != "" {
+		t.Fatalf("builder files whitelist drift: %s", diff)
+	}
+	if diffList(files[:len(files)-1], desktopFiles()) == "" {
+		t.Fatal("missing builder file was accepted")
+	}
+	extraFiles := append(append([]string{}, files...), "dist/main/extra.js")
+	if diffList(extraFiles, desktopFiles()) == "" {
+		t.Fatal("extra builder file was accepted")
+	}
+	if diff := diffList(yamlList(builderText, "target"), []string{"nsis"}); diff != "" {
+		t.Fatalf("win target = %s", diff)
+	}
+	linuxTargets := sectionList(builderText, "linux", "target")
+	if diff := diffList(linuxTargets, []string{"deb", "AppImage"}); diff != "" {
+		t.Fatalf("linux targets = %s", diff)
+	}
+	if yamlScalar(builderText, "executableName") != "tongtou-matrix" {
+		t.Fatalf("executableName = %q", yamlScalar(builderText, "executableName"))
+	}
+	if yamlScalar(builderText, "packageName") != "tongtou-matrix" || yamlScalar(builderText, "afterInstall") != "linux/deb-postinst" || yamlScalar(builderText, "linuxDebInstallPrefix") != "/opt/tongtou-matrix/" {
+		t.Fatal("deb mapping drifted")
+	}
+	resources := extraResourcePairs(builderText)
+	if len(resources) != 2 || resources[0] != [2]string{"staging/tongtou", "tongtou"} || resources[1] != [2]string{"linux/tongtou-matrix-deb.apparmor", "apparmor/tongtou-matrix-deb"} {
+		t.Fatalf("sidecar mapping = %#v", resources)
+	}
+	ignore, err := os.ReadFile(filepath.Join(desk, "staging", ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ignore) != "tongtou\n" && string(ignore) != "tongtou" {
+		t.Fatalf("staging gitignore = %q", ignore)
 	}
 	appRun, err := os.ReadFile(filepath.Join(desk, "linux", "AppRun"))
 	if err != nil {

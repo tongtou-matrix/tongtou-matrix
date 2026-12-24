@@ -2,6 +2,7 @@
 
 const assert = require('assert')
 const crypto = require('crypto')
+const { EventEmitter } = require('events')
 const fs = require('fs')
 const http = require('http')
 const os = require('os')
@@ -488,4 +489,76 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   assert.equal(main.includes('acquireSingleInstanceLock'), true)
   assert.equal(main.includes('interceptQuit'), true)
   assert.equal(fs.readFileSync(path.join(root, 'src', 'main', 'lifecycle.ts'), 'utf8').includes('releaseSingleInstanceLock'), true)
+})
+
+test('a real EventEmitter child restarts once after exit and does not restart after shutdown', async () => {
+  const children = []
+  let launches = 0
+  const supervised = life.createLifecycle({
+    timeoutMs: 40,
+    getChild: () => children[children.length - 1] || null,
+    app: {
+      requestSingleInstanceLock() { return true },
+      releaseSingleInstanceLock() {},
+      exit() {},
+    },
+  })
+  const launch = async () => {
+    launches += 1
+    const child = new EventEmitter()
+    child.fake = true
+    child.pid = 80 + launches
+    child.stdin = { end() {} }
+    child.kill = () => {}
+    children.push(child)
+    return { child }
+  }
+  await life.superviseCore(supervised, launch, async () => {})
+  assert.equal(launches, 1)
+  assert.equal(supervised.state(), 'Running')
+  children[0].emit('exit', 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(launches, 2)
+  assert.equal(supervised.state(), 'Running')
+  supervised.beginShutdown('quit')
+  children[1].emit('exit', 0, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(launches, 2)
+  assert.equal(supervised.state(), 'Exit')
+})
+
+test('a missing env falls back to process.env and a ready frame keeps extra fields', async () => {
+  const parsed = mtls.parseReadyFrame(JSON.stringify(readyBase({ session_id: 'keep-me', attempt: 2 })))
+  assert.equal(parsed.session_id, 'keep-me')
+  assert.equal(parsed.attempt, 2)
+  assert.equal(parsed.status, 'READY')
+  assert.equal(parsed.endpoint, '/tmp/tongtou.sock')
+  const previous = process.env.HOME
+  process.env.HOME = '/tmp/f6a-default-home'
+  const seen = []
+  const child = {
+    fake: true,
+    pid: 21,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill() {},
+  }
+  const spawn = (_bin, _args, opts) => {
+    seen.push(opts.env)
+    process.nextTick(() => child.stdout.end())
+    return child
+  }
+  try {
+    await assert.rejects(() => startPinnedCore({ bin: '/usr/bin/true', env: null, spawn }))
+    await assert.rejects(() => startPinnedCore({ bin: '/usr/bin/true', spawn }))
+    await assert.rejects(() => startPinnedCore({ bin: '/usr/bin/true', env: {}, spawn }))
+  } finally {
+    if (previous === undefined) delete process.env.HOME
+    else process.env.HOME = previous
+  }
+  assert.equal(seen[0].HOME, '/tmp/f6a-default-home')
+  assert.equal(seen[1].HOME, '/tmp/f6a-default-home')
+  assert.equal(Object.prototype.hasOwnProperty.call(seen[2], 'HOME'), false)
 })

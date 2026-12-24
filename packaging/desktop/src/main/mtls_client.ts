@@ -92,6 +92,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function isReadyFrame(value: unknown): value is ReadyFrame {
+  if (!isRecord(value)) return false
+  const msg = value
+  return typeof msg['status'] === 'string'
+    && typeof msg['proto_ver'] === 'string'
+    && typeof msg['transport'] === 'string'
+    && typeof msg['endpoint'] === 'string'
+    && typeof msg['server_name'] === 'string'
+    && typeof msg['root_ca_cert_pem'] === 'string'
+    && typeof msg['root_ca_spki_sha256'] === 'string'
+    && typeof msg['server_cert_pem'] === 'string'
+    && typeof msg['server_cert_fingerprint'] === 'string'
+    && typeof msg['signed_client_cert_pem'] === 'string'
+}
+
 function readyString(msg: Record<string, unknown>, field: string): string {
   const value = msg[field]
   if (typeof value !== 'string' || value === '') throw new Error('ready frame missing ' + field)
@@ -126,18 +141,8 @@ export function parseReadyFrame(line: unknown): ReadyFrame {
   for (const field of ['root_ca_cert_pem', 'root_ca_spki_sha256', 'server_cert_pem', 'server_cert_fingerprint', 'signed_client_cert_pem']) {
     readyString(msg, field)
   }
-  return {
-    status: String(msg['status']),
-    proto_ver: String(msg['proto_ver']),
-    transport: String(msg['transport']),
-    endpoint: String(msg['endpoint']),
-    server_name: String(msg['server_name']),
-    root_ca_cert_pem: readyString(msg, 'root_ca_cert_pem'),
-    root_ca_spki_sha256: readyString(msg, 'root_ca_spki_sha256'),
-    server_cert_pem: readyString(msg, 'server_cert_pem'),
-    server_cert_fingerprint: readyString(msg, 'server_cert_fingerprint'),
-    signed_client_cert_pem: readyString(msg, 'signed_client_cert_pem'),
-  }
+  if (!isReadyFrame(msg)) throw new Error('ready frame rejected')
+  return msg
 }
 
 export function verifyOfflineChain(spec: ChainSpec): { root: crypto.X509Certificate; server: crypto.X509Certificate; client: crypto.X509Certificate; spki: string; fingerprint: string } {

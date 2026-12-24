@@ -6,7 +6,8 @@
   "type": "commonjs",
   "main": "dist/main/index.js",
   "engines": {
-    "node": ">=24.14.1"
+    "node": "24.14.1",
+    "npm": "11.11.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.contracts.json --noEmit",

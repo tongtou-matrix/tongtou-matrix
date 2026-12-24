@@ -2,13 +2,12 @@
 
 const { spawnSync } = require('child_process')
 const fs = require('fs')
-const os = require('os')
 const path = require('path')
-const { evaluatePreload, commandKeysFromPolicy } = require('./assert-preload.js')
+const { evaluatePreload, commandKeysFromPolicy, signatureDrift } = require('./assert-preload.js')
 const { scanText } = require('./check-no-escape-hatches.js')
 
 const root = path.join(__dirname, '..')
-const tsc = path.join(root, 'node_modules', '.bin', 'tsc')
+const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
 
 const typeCases = [
   ['negative/type/preload-buffer.ts', ['TS2591'], 'preload'],
@@ -17,6 +16,8 @@ const typeCases = [
   ['negative/type/bad-command.ts', ['TS2322'], 'main'],
   ['negative/type/missing-field.ts', ['TS2741'], 'main'],
   ['negative/type/bad-return.ts', ['TS2322'], 'main'],
+  ['negative/type/bad-reject.ts', ['TS2322'], 'main'],
+  ['negative/type/preload-drift.ts', ['TS2344'], 'main'],
   ['negative/type/implicit-any.ts', ['TS7006'], 'main'],
 ]
 
@@ -25,51 +26,68 @@ function fail(message) {
   process.exit(1)
 }
 
-function compilerOptions(kind) {
-  const shared = {
-    target: 'ES2024',
-    strict: true,
-    noEmit: true,
-    erasableSyntaxOnly: true,
-    isolatedModules: true,
-    skipLibCheck: true,
-    exactOptionalPropertyTypes: true,
-    noUncheckedIndexedAccess: true,
-  }
-  if (kind === 'preload') {
-    return Object.assign(shared, {
-      types: [],
-      lib: ['ES2024', 'DOM'],
-      module: 'ESNext',
-      moduleResolution: 'Bundler',
-      verbatimModuleSyntax: true,
-    })
-  }
-  return Object.assign(shared, {
-    module: 'NodeNext',
-    moduleResolution: 'NodeNext',
-    types: ['node'],
-    typeRoots: [path.join(root, 'node_modules', '@types')],
-    verbatimModuleSyntax: false,
-  })
+function same(left, right) {
+  return left.length === right.length && left.every((item, index) => item === right[index])
+}
+
+function gateDirectory(kind) {
+  return path.join(root, kind === 'preload' ? 'src/preload/.gate' : 'src/main/.gate')
+}
+
+function stageFixture(file, kind, gateDir) {
+  const source = fs.readFileSync(path.join(root, file), 'utf8')
+  const text = kind === 'preload' ? source : source.replaceAll("from '../../src/shared/bridge.js'", "from '../../shared/bridge.js'")
+  const staged = path.join(gateDir, path.basename(file))
+  fs.writeFileSync(staged, text)
+  return staged
 }
 
 function diagnosticCodes(file, kind) {
-  if (!fs.existsSync(tsc)) fail('local node_modules/.bin/tsc missing')
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-neg-'))
-  const config = path.join(dir, 'tsconfig.json')
-  fs.writeFileSync(config, JSON.stringify({
-    compilerOptions: compilerOptions(kind),
-    files: [path.join(root, file)],
-  }))
-  const result = spawnSync(tsc, ['-p', config, '--noEmit', '--pretty', 'false'], { encoding: 'utf8' })
-  const text = (result.stdout || '') + (result.stderr || '')
-  if (!text.includes('error TS') && result.status === 0) fail(file + ' passed typecheck; negative gate did not fire')
-  return [...new Set([...text.matchAll(/error TS(\d+)/g)].map((match) => 'TS' + match[1]))].sort()
-}
-
-function same(left, right) {
-  return left.length === right.length && left.every((item, index) => item === right[index])
+  if (!fs.existsSync(tsc)) fail('local typescript bin missing')
+  const gateDir = gateDirectory(kind)
+  fs.rmSync(gateDir, { recursive: true, force: true })
+  fs.mkdirSync(gateDir, { recursive: true })
+  let failure = ''
+  let codes = []
+  try {
+    const config = path.join(gateDir, 'tsconfig.json')
+    const baseName = kind === 'preload' ? 'tsconfig.preload.json' : 'tsconfig.main.json'
+    const staged = stageFixture(file, kind, gateDir)
+    fs.writeFileSync(config, JSON.stringify({
+      extends: path.join(root, baseName),
+      compilerOptions: { noEmit: true },
+      files: [staged],
+    }))
+    const result = spawnSync(process.execPath, [tsc, '-p', config, '--noEmit', '--pretty', 'false'], {
+      cwd: root,
+      encoding: 'utf8',
+    })
+    if (result.error) failure = file + ' tsc error ' + result.error.message
+    else if (result.signal) failure = file + ' tsc signal ' + result.signal
+    else if (result.status === 0 || result.status == null) failure = file + ' passed typecheck; negative gate did not fire'
+    else {
+      const text = (result.stdout || '') + '\n' + (result.stderr || '')
+      const lines = text.split(/\r?\n/).filter((line) => line.includes('error TS'))
+      const marker = path.relative(root, staged).split(path.sep).join('/')
+      for (const line of lines) {
+        if (!line.split(path.sep).join('/').includes(marker)) {
+          failure = file + ' diagnostic outside fixture: ' + line
+          break
+        }
+      }
+      if (!failure && lines.length === 0) failure = file + ' exited ' + result.status + ' without fixture diagnostics: ' + text
+      if (!failure) {
+        codes = [...new Set(lines.map((line) => {
+          const match = line.match(/error TS(\d+)/)
+          return match ? 'TS' + match[1] : ''
+        }).filter(Boolean))].sort()
+      }
+    }
+  } finally {
+    fs.rmSync(gateDir, { recursive: true, force: true })
+  }
+  if (failure) fail(failure)
+  return codes
 }
 
 function channels() {
@@ -89,27 +107,51 @@ function main() {
     const got = diagnosticCodes(file, kind)
     if (!same(got, expected.slice().sort())) fail(file + ' codes ' + got.join(',') + ' want ' + expected.join(','))
   }
+  for (const kind of ['main', 'preload']) {
+    if (fs.existsSync(gateDirectory(kind))) fail('negative gate directory survived')
+  }
   const head = channels()
   const policy = fs.readFileSync(path.join(root, 'src', 'main', 'bridge_policy.ts'), 'utf8')
   const preloadCases = [
     ['duplicate require', head + "require('electron')\nrequire('electron')\n", ['PRELOAD_REQUIRE_COUNT']],
     ['alias require', head + "const load = require\nrequire('electron')\nload('electron')\n", ['PRELOAD_REQUIRE_ALIAS']],
+    ['indirect alias', head + "const load = require\nconst again = load\nrequire('electron')\nagain('electron')\n", ['PRELOAD_REQUIRE_ALIAS']],
     ['relative require', head + "require('electron')\nrequire('./local.js')\n", ['PRELOAD_RELATIVE_LOAD']],
     ['export wrapper', head + "require('electron')\nexport {}\n", ['PRELOAD_EXPORT_WRAPPER']],
+    ['export const', head + "require('electron')\nexport const value = 1\n", ['PRELOAD_EXPORT_WRAPPER']],
+    ['export function', head + "require('electron')\nexport function open() {}\n", ['PRELOAD_EXPORT_WRAPPER']],
     ['url module', head + "require('electron')\nrequire('url')\n", ['PRELOAD_MODULE_URL']],
     ['events module', head + "require('electron')\nrequire('events')\n", ['PRELOAD_MODULE_EVENTS']],
     ['timers module', head + "require('electron')\nrequire('timers')\n", ['PRELOAD_MODULE_TIMERS']],
+    ['payload url', head + "require('electron')\nconst payload = {}\nconst value = payload.url\n", []],
+    ['channel count', "const channels = [\"app.getVersion\"]\nrequire('electron')\n", ['PRELOAD_CHANNEL_COUNT', 'PRELOAD_CHANNEL_MISMATCH']],
   ]
   for (const [label, text, expected] of preloadCases) {
     assertRules(label, evaluatePreload(text, policy), expected)
   }
+  const preloadSource = fs.readFileSync(path.join(root, 'src', 'preload', 'index.ts'), 'utf8')
+  const adapterSource = fs.readFileSync(path.join(root, 'src', 'contracts', 'preload_adapter.ts'), 'utf8')
+  assertRules('production signature', signatureDrift(preloadSource, adapterSource), [])
+  assertRules('signature drift', signatureDrift(preloadSource, adapterSource.replace('Promise<unknown>', 'Promise<string>')), ['PRELOAD_SIGNATURE_DRIFT'])
   const hatchCases = [
     ['explicit any', 'const value: any = 1\n', ['EXPLICIT_ANY']],
     ['as any', 'const value = 1 as any\n', ['AS_ANY', 'EXPLICIT_ANY']],
     ['double assertion', 'const value = (1 as number) as string\n', ['DOUBLE_ASSERTION']],
     ['ts-ignore', '// @ts-ignore\nconst value = 1\n', ['TS_IGNORE']],
+    ['ts-ignore string', "const value = '@ts-ignore'\n", []],
+    ['ts-nocheck', '// @ts-nocheck\nconst value = 1\n', ['TS_NOCHECK']],
+    ['ts-expect-error', '// @ts-expect-error\nconst value = 1\n', ['TS_EXPECT_ERROR']],
     ['sendSync', 'ipcRenderer.sendSync("channel")\n', ['SEND_SYNC']],
+    ['bracket sendSync', "ipcRenderer['sendSync']('channel')\n", ['SEND_SYNC']],
     ['expose ipc', "contextBridge.exposeInMainWorld('tongtou', ipcRenderer)\n", ['EXPOSE_IPC_RENDERER']],
+    ['renamed ipc', "const bridge = ipcRenderer\ncontextBridge.exposeInMainWorld('tongtou', bridge)\n", ['EXPOSE_IPC_RENDERER']],
+    ['renamed event', "const ev = event\ncontextBridge.exposeInMainWorld('tongtou', ev)\n", ['EXPOSE_EVENT']],
+    ['value ipc import', "import { ipcRenderer } from 'electron'\n", ['IMPORT_IPC_RENDERER']],
+    ['type only import', "import type { IpcRenderer } from 'electron'\n", []],
+    ['json parse bare', "const value = JSON.parse('{}')\n", ['JSON_PARSE_UNNARROWED']],
+    ['json parse unknown', 'const value: unknown = JSON.parse(\'{}\')\n', []],
+    ['invoke bare', "function run() { return ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null) }\n", ['INVOKE_UNNARROWED']],
+    ['invoke unknown', "const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null)\n", []],
   ]
   for (const [label, text, expected] of hatchCases) {
     assertRules(label, scanText(text, label + '.ts'), expected)

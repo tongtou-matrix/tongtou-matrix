@@ -40,9 +40,11 @@ const { contextBridge, ipcRenderer } = require('electron')
         if (payload && typeof payload === 'object' && 'url' in payload && typeof payload.url === 'string') {
           url = payload.url
         }
-        return ipcRenderer.invoke('tongtou:bridge', command, { url, gestureToken })
+        const opened: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, { url, gestureToken })
+        return opened
       }
-      return ipcRenderer.invoke('tongtou:bridge', command, payload)
+      const forwarded: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, payload)
+      return forwarded
     },
   })
 })()

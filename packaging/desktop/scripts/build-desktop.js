@@ -6,7 +6,7 @@ const fs = require('fs')
 const path = require('path')
 
 const root = path.join(__dirname, '..')
-const tsc = path.join(root, 'node_modules', '.bin', 'tsc')
+const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
 const approved = new Set([
   'main/allowlist.js',
   'main/app_forward.js',
@@ -26,15 +26,29 @@ function fail(message) {
   process.exit(1)
 }
 
-function runTsc(args) {
-  if (!fs.existsSync(tsc)) fail('local node_modules/.bin/tsc missing')
-  const result = spawnSync(tsc, args, { cwd: root, encoding: 'utf8' })
-  if (result.status !== 0) {
+function assertHost() {
+  if (process.versions.node !== '24.14.1') fail('node ' + process.versions.node)
+  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+  const npm = spawnSync(npmBin, ['--version'], { encoding: 'utf8' })
+  if (npm.error || npm.signal || npm.status !== 0) fail('npm version check failed')
+  if (String(npm.stdout || '').trim() !== '11.11.0') fail('npm ' + String(npm.stdout || '').trim())
+}
+
+function runChecked(command, args) {
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8' })
+  if (result.error || result.signal || result.status !== 0) {
     process.stderr.write(result.stdout || '')
     process.stderr.write(result.stderr || '')
-    process.exit(result.status || 1)
+    if (result.error) process.stderr.write(String(result.error.message || result.error) + '\n')
+    if (result.signal) process.stderr.write('signal ' + result.signal + '\n')
+    process.exit(typeof result.status === 'number' && result.status !== 0 ? result.status : 1)
   }
   return result.stdout || ''
+}
+
+function runTsc(args) {
+  if (!fs.existsSync(tsc)) fail('local typescript bin missing')
+  return runChecked(process.execPath, [tsc, ...args])
 }
 
 function walkFiles(dir, base, out) {
@@ -52,7 +66,8 @@ function listFiles(project) {
 }
 
 function main() {
-  if (!fs.existsSync(tsc)) fail('local node_modules/.bin/tsc missing')
+  assertHost()
+  if (!fs.existsSync(tsc)) fail('local typescript bin missing')
   fs.rmSync(path.join(root, 'dist'), { recursive: true, force: true })
   runTsc(['-p', 'tsconfig.main.json'])
   runTsc(['-p', 'tsconfig.preload.json'])
@@ -82,7 +97,9 @@ function main() {
   }
   for (const script of ['assert-preload.js', 'check-no-escape-hatches.js', 'run-negative-gates.js']) {
     const result = spawnSync(process.execPath, [path.join(__dirname, script)], { cwd: root, stdio: 'inherit' })
-    if (result.status !== 0) process.exit(result.status || 1)
+    if (result.error || result.signal || result.status !== 0) {
+      process.exit(typeof result.status === 'number' && result.status !== 0 ? result.status : 1)
+    }
   }
 }
 

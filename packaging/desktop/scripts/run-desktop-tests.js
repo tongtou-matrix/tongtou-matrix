@@ -2,6 +2,7 @@
 
 const { spawnSync } = require('child_process')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 
 const expected = [
@@ -45,6 +46,8 @@ const expected = [
   'deb and AppImage wrappers differ, and AppArmor matches the deb entry',
   'a deb symlink entry executes the real program under the install directory',
   'windows PATH candidates are the system dirs plus explicit dirs, never the inherited PATH',
+  'a real EventEmitter child restarts once after exit and does not restart after shutdown',
+  'a missing env falls back to process.env and a ready frame keeps extra fields',
 ]
 
 function fail(message) {
@@ -52,28 +55,84 @@ function fail(message) {
   process.exit(1)
 }
 
+function isFileCase(name) {
+  if (typeof name !== 'string') return true
+  if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(name)) return true
+  return name.endsWith('.test.js') || name.endsWith('.test.mjs') || name.endsWith('.test.cjs')
+}
+
 function main() {
   const root = path.join(__dirname, '..')
   const dir = path.join(root, 'test')
   const files = fs.readdirSync(dir).filter((name) => name.endsWith('.test.js')).sort()
   if (files.length === 0) fail('no desktop behavior tests')
-  const names = []
   for (const name of files) {
     const text = fs.readFileSync(path.join(dir, name), 'utf8')
     if (/test\.(skip|todo)\b|\bit\.(skip|todo)\b|\bdescribe\.skip\b/.test(text)) fail(name + ' contains a skipped test')
     if (text.includes("require('../src/") || text.includes('require("../src/')) fail(name + ' loads uncompiled source')
-    for (const match of text.matchAll(/test\('([^']+)'/g)) names.push(match[1])
   }
-  const missing = expected.filter((name) => !names.includes(name))
-  const extra = names.filter((name) => !expected.includes(name))
-  if (missing.length || extra.length || names.length !== expected.length) {
-    fail('behavior inventory missing=' + missing.join('|') + ' extra=' + extra.join('|'))
+  const report = path.join(os.tmpdir(), 'tt-slice1-desktop-tests-' + process.pid + '.jsonl')
+  const reporter = path.join(__dirname, 'desktop-test-report.js')
+  let result = null
+  try {
+    result = spawnSync(process.execPath, [
+      '--test',
+      '--test-reporter', reporter,
+      '--test-reporter-destination', report,
+      ...files.map((name) => path.join(dir, name)),
+    ], { cwd: root, encoding: 'utf8' })
+    const raw = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
+    if (!result || result.error || result.signal || result.status !== 0) {
+      process.stderr.write(result && result.stdout || '')
+      process.stderr.write(result && result.stderr || '')
+      process.stderr.write(raw)
+      fail('desktop tests did not exit clean status=' + (result && result.status) + ' signal=' + (result && result.signal) + ' error=' + (result && result.error && result.error.message))
+    }
+    const events = raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+    let skips = 0
+    let todos = 0
+    let cancels = 0
+    let fails = 0
+    const passes = new Map()
+    for (const event of events) {
+      if (isFileCase(event.name) || event.nesting !== 0) continue
+      if (event.type === 'test:fail') {
+        if (String(event.failureType || '').toLowerCase().includes('cancel')) cancels += 1
+        else fails += 1
+        continue
+      }
+      if (event.type !== 'test:pass') continue
+      if (event.skip) {
+        skips += 1
+        continue
+      }
+      if (event.todo) {
+        todos += 1
+        continue
+      }
+      passes.set(event.name, (passes.get(event.name) || 0) + 1)
+    }
+    if (skips !== 0 || todos !== 0 || cancels !== 0 || fails !== 0) {
+      fail('desktop tests skip=' + skips + ' todo=' + todos + ' cancelled=' + cancels + ' fail=' + fails)
+    }
+    const missing = []
+    const duplicated = []
+    for (const name of expected) {
+      const count = passes.get(name) || 0
+      if (count === 0) missing.push(name)
+      else if (count !== 1) duplicated.push(name + ':' + count)
+    }
+    const extra = []
+    for (const name of passes.keys()) {
+      if (!expected.includes(name)) extra.push(name)
+    }
+    if (missing.length || duplicated.length || extra.length || passes.size !== expected.length) {
+      fail('behavior results missing=' + missing.join('|') + ' duplicated=' + duplicated.join('|') + ' extra=' + extra.join('|'))
+    }
+    process.stdout.write('desktop tests passed ' + expected.length + '\n')
+  } finally {
+    fs.rmSync(report, { force: true })
   }
-  const result = spawnSync(process.execPath, ['--test', ...files.map((name) => path.join(dir, name))], {
-    cwd: root,
-    stdio: 'inherit',
-  })
-  process.exit(result.status || 0)
 }
 
 main()

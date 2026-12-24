@@ -4,7 +4,7 @@ import * as path from 'path'
 import type { BrowserWindow } from 'electron'
 import { checkOpenExternal } from './allowlist.js'
 import { COMMAND_SPECS, isAllowedCommand, isTongtouAppURL } from './bridge_policy.js'
-import type { BridgeCommand, BridgeResponse } from '../shared/bridge.js'
+import type { BridgeCommand, BridgeResponse, BridgeResult } from '../shared/bridge.js'
 
 const NO_ARG = new Set(Object.keys(COMMAND_SPECS).filter((command) => COMMAND_SPECS[command as BridgeCommand].arg === 'none'))
 
@@ -166,6 +166,70 @@ function openFields(payload: unknown): { url: string; gestureToken: string } {
   }
 }
 
+function openExternalResult(
+  event: BridgeEvent | null | undefined,
+  payload: unknown,
+  deps: BridgeDeps,
+  audit: (record: AuditRecord) => void,
+): Promise<BridgeResult<'shell.openExternal'>> {
+  const fields = openFields(payload)
+  const trusted = typeof deps.consumeGesture === 'function' &&
+    deps.consumeGesture(fields.gestureToken, {
+      windowId: event && event.sender && event.sender.id,
+      action: 'shell.openExternal',
+    }) === true
+  const decision = checkOpenExternal(fields.url, { userGesture: trusted })
+  audit({
+    command: 'shell.openExternal',
+    ok: decision.ok,
+    reason: decision.reason || '',
+    host: decision.host || '',
+    phase: 'admit',
+  })
+  if (!decision.ok) return Promise.resolve({ ok: false, reason: decision.reason })
+  return Promise.resolve(deps.openExternal(fields.url)).then(() => {
+    audit({ command: 'shell.openExternal', ok: true, host: decision.host || '', phase: 'execution' })
+    const accepted: BridgeResult<'shell.openExternal'> = { ok: true, host: decision.host || '' }
+    return accepted
+  }, () => {
+    audit({ command: 'shell.openExternal', ok: false, reason: 'execution-failed', host: decision.host || '', phase: 'execution' })
+    const rejected: BridgeResult<'shell.openExternal'> = { ok: false, reason: 'execution-failed' }
+    return rejected
+  })
+}
+
+function versionResult(deps: BridgeDeps, audit: (record: AuditRecord) => void): BridgeResult<'app.getVersion'> {
+  const version = deps.getVersion()
+  audit({ command: 'app.getVersion', ok: true, phase: 'execution' })
+  return { ok: true, version }
+}
+
+function statusResult(deps: BridgeDeps, audit: (record: AuditRecord) => void): BridgeResult<'core.status'> {
+  const coreState = deps.coreStatus()
+  audit({ command: 'core.status', ok: true, phase: 'execution' })
+  return { ok: true, state: coreState }
+}
+
+function windowResult(
+  command: 'window.minimize' | 'window.maximize' | 'window.close',
+  deps: BridgeDeps,
+  audit: (record: AuditRecord) => void,
+): BridgeResult<typeof command> {
+  const acted = deps.windowAction(command.slice('window.'.length))
+  if (acted !== true) {
+    audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+    return { ok: false, reason: 'unavailable' }
+  }
+  audit({ command, ok: true, phase: 'execution' })
+  return { ok: true }
+}
+
+async function directoryResult(deps: BridgeDeps, audit: (record: AuditRecord) => void): Promise<BridgeResult<'dialog.pickDirectory'>> {
+  const dir = await deps.pickDirectory()
+  audit({ command: 'dialog.pickDirectory', ok: true, phase: 'execution' })
+  return { ok: true, dir: dir || '' }
+}
+
 export async function dispatchBridge(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
   const audit = (record: AuditRecord) => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
@@ -176,67 +240,34 @@ export async function dispatchBridge(event: BridgeEvent | null | undefined, comm
     audit({ command: String(command), ok: false, reason: 'command', phase: 'admit' })
     return { ok: false, reason: 'command' }
   }
-  if (command === 'shell.openExternal') {
-    const fields = openFields(payload)
-    const trusted = typeof deps.consumeGesture === 'function' &&
-      deps.consumeGesture(fields.gestureToken, {
-        windowId: event && event.sender && event.sender.id,
-        action: command,
-      }) === true
-    const decision = checkOpenExternal(fields.url, { userGesture: trusted })
-    audit({
-      command,
-      ok: decision.ok,
-      reason: decision.reason || '',
-      host: decision.host || '',
-      phase: 'admit',
-    })
-    if (!decision.ok) return { ok: false, reason: decision.reason }
-    try {
-      await deps.openExternal(fields.url)
-    } catch {
-      audit({ command, ok: false, reason: 'execution-failed', host: decision.host || '', phase: 'execution' })
-      return { ok: false, reason: 'execution-failed' }
-    }
-    audit({ command, ok: true, host: decision.host || '', phase: 'execution' })
-    return { ok: true, host: decision.host || '' }
-  }
+  if (command === 'shell.openExternal') return openExternalResult(event, payload, deps, audit)
   audit({ command, ok: true, phase: 'admit' })
   if (command === 'update.check' || command === 'update.apply') {
     audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
-    return { ok: false, reason: 'unavailable' }
+    const denied: BridgeResult<typeof command> = { ok: false, reason: 'unavailable' }
+    return denied
   }
   try {
-    if (command === 'app.getVersion') {
-      const version = deps.getVersion()
-      audit({ command, ok: true, phase: 'execution' })
-      return { ok: true, version }
-    }
-    if (command === 'core.status') {
-      const coreState = deps.coreStatus()
-      audit({ command, ok: true, phase: 'execution' })
-      return { ok: true, state: coreState }
-    }
-    if (command.startsWith('window.')) {
-      const acted = deps.windowAction(command.slice('window.'.length))
-      if (acted !== true) {
-        audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
-        return { ok: false, reason: 'unavailable' }
+    switch (command) {
+      case 'app.getVersion':
+        return versionResult(deps, audit)
+      case 'core.status':
+        return statusResult(deps, audit)
+      case 'window.minimize':
+      case 'window.maximize':
+      case 'window.close':
+        return windowResult(command, deps, audit)
+      case 'dialog.pickDirectory':
+        return directoryResult(deps, audit)
+      default: {
+        const exhaustive: never = command
+        return exhaustive
       }
-      audit({ command, ok: true, phase: 'execution' })
-      return { ok: true }
-    }
-    if (command === 'dialog.pickDirectory') {
-      const dir = await deps.pickDirectory()
-      audit({ command, ok: true, phase: 'execution' })
-      return { ok: true, dir: dir || '' }
     }
   } catch {
     audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })
     return { ok: false, reason: 'execution-failed' }
   }
-  audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
-  return { ok: false, reason: 'unavailable' }
 }
 
 export { GESTURE_TTL_MS }

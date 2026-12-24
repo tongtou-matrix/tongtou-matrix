@@ -41,43 +41,152 @@ function nestedAssertion(node) {
   return !!(inner && (inner.kind === ast.SyntaxKind.AsExpression || inner.kind === ast.SyntaxKind.TypeAssertionExpression))
 }
 
-function exposeName(node) {
+function leadingTrivia(node, sourceFile) {
+  if (!node || typeof node.getStart !== 'function') return ''
+  const start = node.getStart(sourceFile, false)
+  if (typeof start !== 'number' || start < node.pos) return ''
+  return sourceFile.text.slice(node.pos, start)
+}
+
+function accessName(node) {
   if (!node) return ''
-  if (node.kind === ast.SyntaxKind.Identifier) return textOf(node)
-  if (node.kind === ast.SyntaxKind.ShorthandPropertyAssignment) return textOf(node.name)
-  if (node.kind === ast.SyntaxKind.PropertyAssignment && node.initializer && node.initializer.kind === ast.SyntaxKind.Identifier) return textOf(node.initializer)
+  if (node.kind === ast.SyntaxKind.PropertyAccessExpression) return textOf(node.name)
+  if (node.kind === ast.SyntaxKind.ElementAccessExpression) {
+    const arg = node.argumentExpression
+    if (arg && arg.kind === ast.SyntaxKind.StringLiteral) return textOf(arg)
+  }
   return ''
+}
+
+function containsName(node, names) {
+  if (!node) return false
+  if (node.kind === ast.SyntaxKind.Identifier && names.has(textOf(node))) return true
+  let found = false
+  visitEachChild(node, (child) => {
+    if (!found && containsName(child, names)) found = true
+    return child
+  }, undefined)
+  return found
+}
+
+function containsExposed(node, names) {
+  if (!node) return false
+  if (node.kind === ast.SyntaxKind.FunctionExpression || node.kind === ast.SyntaxKind.ArrowFunction || node.kind === ast.SyntaxKind.FunctionDeclaration || node.kind === ast.SyntaxKind.MethodDeclaration || node.kind === ast.SyntaxKind.Constructor || node.kind === ast.SyntaxKind.GetAccessor || node.kind === ast.SyntaxKind.SetAccessor) {
+    return false
+  }
+  if (node.kind === ast.SyntaxKind.Identifier && names.has(textOf(node))) return true
+  let found = false
+  visitEachChild(node, (child) => {
+    if (!found && containsExposed(child, names)) found = true
+    return child
+  }, undefined)
+  return found
+}
+
+function bindingSets(sourceFile) {
+  const decls = []
+  const ipc = new Set(['ipcRenderer'])
+  const event = new Set(['event'])
+  walk(sourceFile, (node) => {
+    if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
+      const named = node.importClause.namedBindings
+      if (named && named.kind === ast.SyntaxKind.NamedImports) {
+        for (const spec of named.elements || []) {
+          if (spec.isTypeOnly) continue
+          const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
+          if (imported === 'ipcRenderer') ipc.add(textOf(spec.name))
+        }
+      }
+    }
+    if (node.kind === ast.SyntaxKind.VariableDeclaration && node.name && node.name.kind === ast.SyntaxKind.Identifier && node.initializer) {
+      decls.push([textOf(node.name), node.initializer])
+    }
+  })
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [name, init] of decls) {
+      if (!ipc.has(name) && containsName(init, ipc)) {
+        ipc.add(name)
+        changed = true
+      }
+      if (!event.has(name) && containsName(init, event)) {
+        event.add(name)
+        changed = true
+      }
+    }
+  }
+  return { ipc, event }
+}
+
+function isUnknownType(typeNode) {
+  if (!typeNode) return false
+  if (typeNode.kind === ast.SyntaxKind.UnknownKeyword) return true
+  if (typeNode.kind === ast.SyntaxKind.TypeReference && textOf(typeNode.typeName) === 'Promise') {
+    const arg = typeNode.typeArguments && typeNode.typeArguments[0]
+    return !!(arg && arg.kind === ast.SyntaxKind.UnknownKeyword)
+  }
+  return false
+}
+
+function isNarrowed(node) {
+  const parent = node.parent
+  if (!parent) return false
+  if ((parent.kind === ast.SyntaxKind.AsExpression || parent.kind === ast.SyntaxKind.TypeAssertionExpression) && parent.expression === node && parent.type && parent.type.kind === ast.SyntaxKind.UnknownKeyword) {
+    return true
+  }
+  return parent.kind === ast.SyntaxKind.VariableDeclaration && parent.initializer === node && isUnknownType(parent.type)
+}
+
+function isJsonParse(node) {
+  return node.kind === ast.SyntaxKind.CallExpression && accessName(node.expression) === 'parse' && node.expression.expression && textOf(node.expression.expression) === 'JSON'
+}
+
+function isIpcInvoke(node, ipc) {
+  if (node.kind !== ast.SyntaxKind.CallExpression || accessName(node.expression) !== 'invoke') return false
+  const target = node.expression.expression
+  return !!(target && containsName(target, ipc))
 }
 
 function scanText(text, fileName) {
   const rules = []
-  if (text.includes('@ts-ignore')) rules.push('TS_IGNORE')
-  if (text.includes('@ts-nocheck')) rules.push('TS_NOCHECK')
-  if (text.includes('@ts-expect-error')) rules.push('TS_EXPECT_ERROR')
   const parsed = parseSource(fileName || 'scan.ts', text)
   try {
+    const comments = []
+    walk(parsed.sourceFile, (node) => {
+      comments.push(leadingTrivia(node, parsed.sourceFile))
+    })
+    const trivia = comments.join('\n')
+    if (trivia.includes('@ts-ignore')) rules.push('TS_IGNORE')
+    if (trivia.includes('@ts-nocheck')) rules.push('TS_NOCHECK')
+    if (trivia.includes('@ts-expect-error')) rules.push('TS_EXPECT_ERROR')
+    const { ipc, event } = bindingSets(parsed.sourceFile)
     walk(parsed.sourceFile, (node) => {
       if (node.kind === ast.SyntaxKind.AnyKeyword) rules.push('EXPLICIT_ANY')
       if (node.kind === ast.SyntaxKind.AsExpression && node.type && node.type.kind === ast.SyntaxKind.AnyKeyword) rules.push('AS_ANY')
       if ((node.kind === ast.SyntaxKind.AsExpression || node.kind === ast.SyntaxKind.TypeAssertionExpression) && nestedAssertion(node)) {
         rules.push('DOUBLE_ASSERTION')
       }
-      if (node.kind === ast.SyntaxKind.PropertyAccessExpression && textOf(node.name) === 'sendSync') rules.push('SEND_SYNC')
-      if (node.kind === ast.SyntaxKind.CallExpression && node.expression && node.expression.kind === ast.SyntaxKind.PropertyAccessExpression && textOf(node.expression.name) === 'exposeInMainWorld') {
-        const args = node.arguments || []
-        for (let i = 1; i < args.length; i += 1) {
-          const name = exposeName(args[i])
-          if (name === 'ipcRenderer') rules.push('EXPOSE_IPC_RENDERER')
-          if (name === 'event') rules.push('EXPOSE_EVENT')
-          if (args[i] && args[i].kind === ast.SyntaxKind.ObjectLiteralExpression) {
-            for (const property of args[i].properties || []) {
-              const propertyName = exposeName(property)
-              if (propertyName === 'ipcRenderer') rules.push('EXPOSE_IPC_RENDERER')
-              if (propertyName === 'event') rules.push('EXPOSE_EVENT')
-            }
+      if (accessName(node) === 'sendSync') rules.push('SEND_SYNC')
+      if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
+        const named = node.importClause.namedBindings
+        if (named && named.kind === ast.SyntaxKind.NamedImports) {
+          for (const spec of named.elements || []) {
+            if (spec.isTypeOnly) continue
+            const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
+            if (imported === 'ipcRenderer') rules.push('IMPORT_IPC_RENDERER')
           }
         }
       }
+      if (node.kind === ast.SyntaxKind.CallExpression && node.expression && accessName(node.expression) === 'exposeInMainWorld') {
+        const args = node.arguments || []
+        for (let i = 1; i < args.length; i += 1) {
+          if (containsExposed(args[i], ipc)) rules.push('EXPOSE_IPC_RENDERER')
+          if (containsExposed(args[i], event)) rules.push('EXPOSE_EVENT')
+        }
+      }
+      if (isJsonParse(node) && !isNarrowed(node)) rules.push('JSON_PARSE_UNNARROWED')
+      if (isIpcInvoke(node, ipc) && !isNarrowed(node)) rules.push('INVOKE_UNNARROWED')
     })
   } finally {
     parsed.dispose()

@@ -4,4 +4,6 @@ profile tongtou-matrix-deb /opt/tongtou-matrix/tongtou-matrix flags=(attach_disc
   #include <abstractions/base>
   /opt/tongtou-matrix/** r,
   /opt/tongtou-matrix/tongtou-matrix mr,
+  /opt/tongtou-matrix/tongtou-matrix.real mr,
+  /opt/tongtou-matrix/resources/tongtou mrix,
 }

@@ -41,22 +41,34 @@ test('T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and od
   }
 })
 
-test('environment scrub strips debug variables and sets both proxy bypass names', () => {
+test('environment scrub strips loader variables and rebuilds the allowlisted env', () => {
   const out = env.sanitizeEnv({
-    PATH: '/usr/bin',
+    PATH: '/tmp/untrusted-f6a',
+    HOME: '/tmp/home',
     ELECTRON_RUN_AS_NODE: '1',
+    electron_run_as_node: '1',
     NODE_OPTIONS: '--inspect',
     NODE_DEBUG: 'http',
     NODE_EXTRA_CA_CERTS: '/tmp/ca.pem',
     INSPECT: '1',
     INSPECT_PORT: '9229',
     V8_FLAGS: '--trace',
+    DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+    LD_PRELOAD: '/tmp/evil.so',
     SSLKEYLOGFILE: '/tmp/keys.log',
-  })
-  assert.equal(out.PATH, '/usr/bin')
-  for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_DEBUG', 'NODE_EXTRA_CA_CERTS', 'INSPECT', 'INSPECT_PORT', 'V8_FLAGS', 'SSLKEYLOGFILE']) {
+    SECRET_TOKEN: 'nope',
+    HTTP_PROXY: 'http://127.0.0.1:9',
+    NO_PROXY: 'evil.com',
+  }, 'darwin')
+  assert.equal(out.HOME, '/tmp/home')
+  assert.equal(out.HTTP_PROXY, 'http://127.0.0.1:9')
+  assert.equal(Object.prototype.hasOwnProperty.call(out, 'SECRET_TOKEN'), false)
+  assert.equal(out.PATH.includes('/tmp/untrusted-f6a'), false)
+  assert.equal(out.PATH.includes('/usr/bin'), true)
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'electron_run_as_node', 'NODE_OPTIONS', 'NODE_DEBUG', 'NODE_EXTRA_CA_CERTS', 'INSPECT', 'INSPECT_PORT', 'V8_FLAGS', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'SSLKEYLOGFILE']) {
     assert.equal(Object.prototype.hasOwnProperty.call(out, key), false, key)
   }
+  assert.equal(env.PROXY_BYPASS, '127.0.0.1,localhost,.internal')
   assert.equal(out.NO_PROXY, env.PROXY_BYPASS)
   assert.equal(out.no_proxy, env.PROXY_BYPASS)
 })
@@ -71,6 +83,9 @@ test('bridge, app scheme, and CSP stay on the frozen lists', () => {
   for (const command of bridge.COMMANDS) assert.equal(bridge.isAllowedCommand(command), true)
   assert.equal(bridge.isAllowedCommand('fs.readFile'), false)
   assert.equal(bridge.classifyAppPath('/assets/app.js').ok, true)
+  assert.equal(bridge.classifyAppPath('/css/app.css').ok, true)
+  assert.equal(bridge.classifyAppPath('/js/app.js').ok, true)
+  assert.equal(bridge.classifyAppPath('/favicon.ico').ok, true)
   assert.equal(bridge.classifyAppPath('/api/status').ok, true)
   assert.equal(bridge.classifyAppPath('/events/stream').ok, true)
   assert.equal(bridge.classifyAppPath('/secret').status, 403)
@@ -208,13 +223,14 @@ test('offline X.509 chain accepts a real pair and rejects a tampered server cert
   fs.rmdirSync(dir)
 })
 
-test('mtls agent assigns createConnection and refuses tcp, reuse, and a swapped peer', () => {
+test('mtls agent assigns createConnection and refuses tcp, reuse, and a swapped peer', async () => {
   const agent = mtls.createPinnedAgent({})
   assert.equal(Object.prototype.hasOwnProperty.call(agent, 'createConnection'), true)
   assert.notStrictEqual(agent.createConnection, http.Agent.prototype.createConnection)
-  let failed = null
-  const sock = agent.createConnection({}, (err) => { failed = err })
-  assert.equal(sock, undefined)
+  const failed = await new Promise((resolve) => {
+    const sock = agent.createConnection({}, (err) => resolve(err))
+    assert.equal(sock, undefined)
+  })
   assert.equal(failed.message, 'tcp fallback refused')
 
   const expected = Buffer.from('server-der')

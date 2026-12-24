@@ -1,30 +1,22 @@
 'use strict'
 
-const { app, BrowserWindow, session, protocol, powerMonitor } = require('electron')
+const { app, BrowserWindow, session, protocol, powerMonitor, ipcMain, shell, dialog } = require('electron')
 const { spawn } = require('child_process')
 const path = require('path')
 const { sanitizeEnv } = require('./env_sanitize')
-const { createLifecycle } = require('./lifecycle')
-const { checkOpenExternal } = require('./allowlist')
-const {
-  cspHeader,
-  classifyAppPath,
-  allowNavigation,
-  allowRequest,
-} = require('./bridge_policy')
-const { bootstrapLine, parseReadyFrame, createPinnedAgent } = require('./mtls_client')
+const { createLifecycle, superviseCore, killProcessTree } = require('./lifecycle')
+const { cspHeader, allowNavigation, allowRequest } = require('./bridge_policy')
+const { startPinnedCore } = require('./core_launch')
+const { forwardAppRequest } = require('./app_forward')
+const { dispatchBridge } = require('./bridge_host')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ])
 
-function launchCore(bin) {
-  const child = spawn(bin, ['desktop-core'], {
-    env: sanitizeEnv(process.env),
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
-  child.stdin.write(bootstrapLine())
-  return child
+function resolveTongtouBin() {
+  if (process.env.TONGTOU_BIN && process.env.TONGTOU_BIN.trim()) return process.env.TONGTOU_BIN.trim()
+  return path.join(process.resourcesPath, 'tongtou')
 }
 
 function attachGuards(win) {
@@ -43,31 +35,81 @@ function attachGuards(win) {
   })
 }
 
-app.whenReady().then(() => {
-  session.defaultSession.setProxy({ mode: 'direct' })
-  protocol.handle('app', (request) => {
-    const url = new URL(request.url)
-    const decision = classifyAppPath(url.pathname)
-    if (!decision.ok) {
-      return new Response('forbidden', { status: 403 })
-    }
-    return new Response('', { status: 204, headers: { 'Content-Security-Policy': cspHeader() } })
-  })
-  const win = new BrowserWindow({
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  })
-  attachGuards(win)
-  const life = createLifecycle()
-  app.on('before-quit', () => life.beginShutdown('quit'))
-  app.on('session-end', () => life.onSessionEnd())
+function wireDesktop(life) {
+  let currentChild = null
+  const slot = { agent: null }
+  let wired = false
+  app.on('before-quit', (event) => life.interceptQuit(event))
   app.on('second-instance', (_event, argv) => life.secondInstance(argv))
-  powerMonitor.on('shutdown', () => life.onPower('shutdown'))
-  powerMonitor.on('suspend', () => life.onPower('suspend'))
-  win.loadURL('app://tongtou/')
-  return { win, life, launchCore, parseReadyFrame, createPinnedAgent, checkOpenExternal }
+  app.whenReady().then(async () => {
+    await session.defaultSession.setProxy({ mode: 'direct' })
+    app.on('session-end', () => life.onSessionEnd())
+    powerMonitor.on('shutdown', () => life.onPower('shutdown'))
+    powerMonitor.on('suspend', () => life.onPower('suspend'))
+    const childEnv = sanitizeEnv(process.env)
+    const launch = () => startPinnedCore({
+      bin: resolveTongtouBin(),
+      args: ['desktop-core'],
+      spawn,
+      env: childEnv,
+    })
+    try {
+      await superviseCore(life, launch, (core) => {
+        currentChild = core.child
+        slot.agent = core.agent
+        if (wired) return
+        wired = true
+        protocol.handle('app', (request) => forwardAppRequest(request, slot.agent))
+        const auditFile = path.join(app.getPath('userData'), 'bridge-audit.log')
+        ipcMain.handle('tongtou:bridge', (event, command, payload) => dispatchBridge(event, command, payload, {
+          auditFile,
+          openExternal: (url) => shell.openExternal(url),
+          getVersion: () => app.getVersion(),
+          coreStatus: () => life.state(),
+          windowAction: (name) => {
+            const win = BrowserWindow.getFocusedWindow()
+            if (!win) return
+            if (name === 'minimize') win.minimize()
+            else if (name === 'maximize') {
+              if (win.isMaximized()) win.unmaximize()
+              else win.maximize()
+            } else if (name === 'close') win.close()
+          },
+          pickDirectory: async () => {
+            const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+            if (picked.canceled || !picked.filePaths[0]) return ''
+            return picked.filePaths[0]
+          },
+        }))
+        const win = new BrowserWindow({
+          webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        })
+        attachGuards(win)
+        win.loadURL('app://tongtou/')
+      })
+    } catch (err) {
+      process.stderr.write(String(err && err.message ? err.message : err) + '\n')
+      app.exit(1)
+    }
+  })
+  return { getChild: () => currentChild }
+}
+
+let wiredChild = () => null
+const life = createLifecycle({
+  app,
+  getChild: () => wiredChild(),
+  killTree: (child) => killProcessTree(child),
+  relaunch: (argv) => app.relaunch({ args: argv }),
 })
+if (!life.acquireSingleInstanceLock()) {
+  app.exit(0)
+} else {
+  const wired = wireDesktop(life)
+  wiredChild = wired.getChild
+}

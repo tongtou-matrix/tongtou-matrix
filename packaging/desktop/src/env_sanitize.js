@@ -1,32 +1,127 @@
 'use strict'
 
-const EXACT = new Set([
-  'NODE_OPTIONS',
-  'NODE_DEBUG',
-  'NODE_EXTRA_CA_CERTS',
-  'SSLKEYLOGFILE',
-])
+const fs = require('fs')
+const path = require('path')
 
-const PROXY_BYPASS = 'localhost,127.0.0.1,::1,tongtou-core.internal'
+const PROXY_BYPASS = '127.0.0.1,localhost,.internal'
+
+const ALLOWED = {
+  HOME: true,
+  USER: true,
+  LOGNAME: true,
+  LANG: true,
+  LC_ALL: true,
+  LC_CTYPE: true,
+  TERM: true,
+  TMPDIR: true,
+  TEMP: true,
+  TMP: true,
+  USERPROFILE: true,
+  HOMEDRIVE: true,
+  HOMEPATH: true,
+  SYSTEMROOT: true,
+  COMSPEC: true,
+  APPDATA: true,
+  LOCALAPPDATA: true,
+  PROGRAMDATA: true,
+  HTTP_PROXY: true,
+  http_proxy: true,
+  HTTPS_PROXY: true,
+  https_proxy: true,
+  ALL_PROXY: true,
+  all_proxy: true,
+}
+
+const DARWIN_PATH = [
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin',
+]
+
+const LINUX_PATH = ['/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
 
 function shouldStrip(key) {
-  if (EXACT.has(key)) return true
-  if (key.startsWith('ELECTRON_')) return true
-  if (key.startsWith('INSPECT')) return true
-  if (key.startsWith('NODE_INSPECT')) return true
-  if (key.startsWith('V8_')) return true
+  const upper = String(key).toUpperCase()
+  if (upper.startsWith('ELECTRON_') || upper.startsWith('NODE_') || upper.startsWith('V8_')) return true
+  if (upper.startsWith('DYLD_') || upper.startsWith('LD_')) return true
+  if (upper.includes('INSPECT') || upper === 'SSLKEYLOGFILE') return true
   return false
 }
 
-function sanitizeEnv(env) {
-  const out = {}
-  for (const [key, value] of Object.entries(env || {})) {
-    if (shouldStrip(key)) continue
-    out[key] = value
+function keyAllowed(key) {
+  return Object.prototype.hasOwnProperty.call(ALLOWED, key) ||
+    Object.prototype.hasOwnProperty.call(ALLOWED, String(key).toUpperCase())
+}
+
+function safePathEntry(dir) {
+  if (!path.isAbsolute(dir)) return ''
+  let resolved
+  try {
+    resolved = fs.realpathSync(dir)
+  } catch {
+    return ''
   }
+  let st
+  try {
+    st = fs.statSync(resolved)
+  } catch {
+    return ''
+  }
+  if (!st.isDirectory() || (st.mode & 0o002) !== 0) return ''
+  return path.resolve(resolved)
+}
+
+function buildSafePath(goos, existingPath, extraDirs) {
+  const platform = goos === 'win32' ? 'windows' : goos
+  let candidates = []
+  if (platform === 'darwin') candidates = DARWIN_PATH.slice()
+  else if (platform !== 'windows') candidates = LINUX_PATH.slice()
+  else {
+    for (const part of String(existingPath || '').split(path.delimiter)) {
+      const trimmed = part.trim()
+      if (trimmed) candidates.push(trimmed)
+    }
+  }
+  for (const dir of extraDirs || []) {
+    const trimmed = String(dir || '').trim()
+    if (trimmed) candidates.push(trimmed)
+  }
+  const seen = new Set()
+  const out = []
+  for (const dir of candidates) {
+    const clean = safePathEntry(dir)
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out.join(path.delimiter)
+}
+
+function sanitizeEnv(env, goos = process.platform, extraDirs = []) {
+  const out = {}
+  const seen = new Set()
+  let existingPath = ''
+  for (const [key, value] of Object.entries(env || {})) {
+    if (!key || shouldStrip(key)) continue
+    const upper = key.toUpperCase()
+    if (upper === 'PATH') {
+      existingPath = String(value)
+      continue
+    }
+    if (upper === 'NO_PROXY') continue
+    if (!keyAllowed(key) || seen.has(key)) continue
+    seen.add(key)
+    out[key] = String(value)
+  }
+  const safe = buildSafePath(goos, existingPath, extraDirs)
+  if (safe) out.PATH = safe
   out.NO_PROXY = PROXY_BYPASS
   out.no_proxy = PROXY_BYPASS
   return out
 }
 
-module.exports = { PROXY_BYPASS, shouldStrip, sanitizeEnv }
+module.exports = { PROXY_BYPASS, ALLOWED, shouldStrip, sanitizeEnv, buildSafePath }

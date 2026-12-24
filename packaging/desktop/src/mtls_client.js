@@ -48,6 +48,18 @@ function parseReadyFrame(line) {
   if (msg.server_name !== SERVER_NAME || String(msg.server_name).includes('.local')) {
     throw new Error('server name rejected')
   }
+  if (typeof msg.endpoint !== 'string' || msg.endpoint.trim() === '') {
+    throw new Error('ready endpoint rejected')
+  }
+  if (/[\0\r\n]/.test(msg.endpoint)) throw new Error('ready endpoint rejected')
+  if (msg.transport === 'uds') {
+    if (!msg.endpoint.startsWith('/') || Buffer.byteLength(msg.endpoint) > 100) {
+      throw new Error('ready endpoint rejected')
+    }
+  }
+  if (msg.transport === 'pipe' && !msg.endpoint.startsWith('\\\\.\\pipe\\')) {
+    throw new Error('ready endpoint rejected')
+  }
   for (const field of ['root_ca_cert_pem', 'root_ca_spki_sha256', 'server_cert_pem', 'server_cert_fingerprint', 'signed_client_cert_pem']) {
     if (typeof msg[field] !== 'string' || msg[field] === '') {
       throw new Error('ready frame missing ' + field)
@@ -91,14 +103,24 @@ function assertSecurePeer(sock, expectedDer, expectedFingerprint) {
 }
 
 function createPinnedAgent(options) {
+  const connect = options && options.connect ? options.connect : tls.connect.bind(tls)
   const agent = new http.Agent({ keepAlive: false })
   agent.createConnection = function createConnection(_requestOptions, callback) {
+    if (typeof callback !== 'function') {
+      throw new TypeError('createConnection callback required')
+    }
+    let settled = false
+    const finish = (err, sock) => {
+      if (settled) return
+      settled = true
+      if (err) callback(err)
+      else callback(null, sock)
+    }
     if (!options || !options.socketPath) {
-      const err = new Error('tcp fallback refused')
-      if (callback) callback(err)
+      queueMicrotask(() => finish(new Error('tcp fallback refused')))
       return undefined
     }
-    const sock = tls.connect({
+    const sock = connect({
       path: options.socketPath,
       servername: SERVER_NAME,
       ALPNProtocols: ['http/1.1'],
@@ -110,13 +132,14 @@ function createPinnedAgent(options) {
       rejectUnauthorized: true,
     })
     sock.once('secureConnect', () => {
-      if (!assertSecurePeer(sock, options.expectedServerCertDer, options.serverCertFingerprint)) return
-      if (callback) callback(null, sock)
+      if (!assertSecurePeer(sock, options.expectedServerCertDer, options.serverCertFingerprint)) {
+        finish(new Error('pin rejected'))
+        return
+      }
+      finish(null, sock)
     })
-    sock.once('error', (err) => {
-      if (callback) callback(err)
-    })
-    return sock
+    sock.once('error', (err) => finish(err || new Error('tls error')))
+    return undefined
   }
   return agent
 }

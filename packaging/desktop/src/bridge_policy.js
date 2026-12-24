@@ -20,11 +20,25 @@ function isAllowedCommand(command) {
   return commandSet.has(command)
 }
 
+function isTongtouAppURL(url) {
+  if (typeof url !== 'string') return false
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  return parsed.protocol === 'app:' && parsed.hostname === 'tongtou'
+}
+
 function classifyAppPath(pathname) {
-  if (typeof pathname !== 'string' || pathname.includes('..')) {
+  if (typeof pathname !== 'string' || pathname.includes('..') || pathname.includes('\\')) {
     return { ok: false, status: 403, reason: 'path' }
   }
-  if (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/assets/')) {
+  if (pathname === '/' || pathname === '/index.html' || pathname === '/favicon.ico') {
+    return { ok: true, kind: 'static' }
+  }
+  if (pathname.startsWith('/assets/') || pathname.startsWith('/css/') || pathname.startsWith('/js/')) {
     return { ok: true, kind: 'static' }
   }
   if (pathname.startsWith('/api/')) return { ok: true, kind: 'api' }
@@ -33,7 +47,7 @@ function classifyAppPath(pathname) {
 }
 
 function allowNavigation(url) {
-  return typeof url === 'string' && url.startsWith('app://')
+  return isTongtouAppURL(url)
 }
 
 function allowWindowOpen() {
@@ -41,7 +55,7 @@ function allowWindowOpen() {
 }
 
 function allowRequest(url) {
-  return typeof url === 'string' && url.startsWith('app://')
+  return isTongtouAppURL(url)
 }
 
 function cspHeader() {
@@ -55,6 +69,7 @@ module.exports = {
   CSP,
   COMMANDS,
   isAllowedCommand,
+  isTongtouAppURL,
   classifyAppPath,
   allowNavigation,
   allowWindowOpen,

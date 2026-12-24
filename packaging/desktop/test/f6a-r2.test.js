@@ -1,0 +1,481 @@
+'use strict'
+
+const assert = require('assert')
+const crypto = require('crypto')
+const fs = require('fs')
+const http = require('http')
+const os = require('os')
+const path = require('path')
+const { PassThrough } = require('stream')
+const { execFileSync } = require('child_process')
+const test = require('node:test')
+
+const root = path.join(__dirname, '..')
+const mtls = require('../src/mtls_client')
+const life = require('../src/lifecycle')
+const { startPinnedCore } = require('../src/core_launch')
+const { forwardAppRequest } = require('../src/app_forward')
+const { dispatchBridge } = require('../src/bridge_host')
+const fuses = require('../scripts/apply-fuses')
+const pack = require('../scripts/pack-linux')
+const afterPack = require('../scripts/after-pack')
+
+function readyBase(extra) {
+  return Object.assign({
+    status: 'READY',
+    proto_ver: 'desktop-core.v1',
+    transport: 'uds',
+    endpoint: '/tmp/tongtou.sock',
+    server_name: 'tongtou-core.internal',
+    root_ca_cert_pem: 'ca',
+    root_ca_spki_sha256: 'ab',
+    server_cert_pem: 'srv',
+    server_cert_fingerprint: 'cd',
+    signed_client_cert_pem: 'cli',
+  }, extra)
+}
+
+function fakeFuseApi(wire) {
+  const order = []
+  return {
+    order,
+    FuseVersion: { V1: '1' },
+    FuseV1Options: {
+      RunAsNode: 0,
+      EnableCookieEncryption: 1,
+      EnableNodeOptionsEnvironmentVariable: 2,
+      EnableNodeCliInspectArguments: 3,
+      EnableEmbeddedAsarIntegrityValidation: 4,
+      OnlyLoadAppFromAsar: 5,
+      LoadBrowserProcessSpecificV8Snapshot: 6,
+      GrantFileProtocolExtraPrivileges: 7,
+    },
+    async flipFuses() { order.push('flip') },
+    async getCurrentFuseWire() { order.push('read'); return wire },
+  }
+}
+
+function goodWire() {
+  const wire = {}
+  const api = fakeFuseApi({}).FuseV1Options
+  for (const [name, want] of Object.entries(fuses.REQUIRED)) {
+    wire[api[name]] = want === 'on' ? fuses.FUSE_ON : fuses.FUSE_OFF
+  }
+  return wire
+}
+
+test('ready frame requires a non-empty absolute uds endpoint within 100 bytes', () => {
+  assert.equal(mtls.parseReadyFrame(JSON.stringify(readyBase())).endpoint, '/tmp/tongtou.sock')
+  assert.throws(() => mtls.parseReadyFrame(JSON.stringify(readyBase({ endpoint: '' }))))
+  assert.throws(() => mtls.parseReadyFrame(JSON.stringify(readyBase({ endpoint: 'relative.sock' }))))
+  assert.throws(() => mtls.parseReadyFrame(JSON.stringify(readyBase({ endpoint: '/' + 'a'.repeat(100) }))))
+  const exact = '/' + 'a'.repeat(99)
+  assert.equal(Buffer.byteLength(exact), 100)
+  assert.equal(mtls.parseReadyFrame(JSON.stringify(readyBase({ endpoint: exact }))).endpoint, exact)
+})
+
+test('pinned agent delivers one socket only after secureConnect and the http write follows', async () => {
+  const expected = Buffer.from('server-der-order')
+  const fingerprint = mtls.sha256Hex(expected)
+  const order = []
+  const sock = new PassThrough()
+  for (const name of ['setTimeout', 'setNoDelay', 'setKeepAlive', 'ref', 'unref']) sock[name] = () => sock
+  sock.destroy = () => sock
+  sock.getPeerCertificate = () => ({ raw: expected })
+  sock.isSessionReused = () => false
+  sock.connecting = false
+  const origWrite = sock.write.bind(sock)
+  sock.write = (chunk, enc, cb) => {
+    order.push('write')
+    return origWrite(chunk, enc, cb)
+  }
+  const agent = mtls.createPinnedAgent({
+    socketPath: '/tmp/tongtou.sock',
+    expectedServerCertDer: expected,
+    serverCertFingerprint: fingerprint,
+    connect() { order.push('connect'); return sock },
+  })
+  const inner = agent.createConnection
+  agent.createConnection = function createConnection(opts, cb) {
+    const ret = inner.call(this, opts, (err, delivered) => {
+      order.push('callback')
+      cb(err, delivered)
+    })
+    order.push('return:' + ret)
+    return ret
+  }
+  const req = http.request({ agent, host: 'tongtou-core.internal', path: '/index.html', method: 'GET' })
+  req.on('error', () => {})
+  req.end()
+  assert.equal(order.includes('callback'), false)
+  sock.emit('secureConnect')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(order[0], 'connect')
+  assert.equal(order.includes('return:undefined'), true)
+  assert.ok(order.indexOf('callback') < order.indexOf('write'))
+  sock.destroy()
+})
+
+test('spawn receives the scrubbed env, one key, and a killed child when ready is bad', async () => {
+  let seen = null
+  const child = {
+    fake: true,
+    pid: 11,
+    killed: null,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill(sig) { this.killed = sig },
+  }
+  await assert.rejects(() => startPinnedCore({
+    bin: '/usr/bin/true',
+    args: ['desktop-core'],
+    env: {
+      HOME: '/tmp/home',
+      PATH: '/tmp/untrusted-f6a',
+      DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+      NODE_OPTIONS: '--inspect',
+      SECRET_TOKEN: 'nope',
+    },
+    spawn(_bin, args, opts) {
+      seen = { args, env: opts.env, detached: opts.detached }
+      process.nextTick(() => child.stdout.end())
+      return child
+    },
+  }))
+  assert.deepEqual(seen.args, ['desktop-core'])
+  assert.equal(seen.detached, process.platform !== 'win32')
+  assert.equal(seen.env.HOME, '/tmp/home')
+  assert.equal(Object.prototype.hasOwnProperty.call(seen.env, 'DYLD_INSERT_LIBRARIES'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(seen.env, 'NODE_OPTIONS'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(seen.env, 'SECRET_TOKEN'), false)
+  assert.equal(seen.env.NO_PROXY, '127.0.0.1,localhost,.internal')
+  assert.equal(seen.env.no_proxy, seen.env.NO_PROXY)
+  assert.equal(seen.env.PATH.includes('/tmp/untrusted-f6a'), false)
+  assert.equal(child.killed, 'SIGKILL')
+})
+
+test('launch pins the same key and endpoint, and stops a mismatched chain', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-'))
+  const run = (args) => execFileSync('openssl', args, { cwd: dir })
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' })
+  const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' })
+  fs.writeFileSync(path.join(dir, 'client.key'), privateKeyPem)
+  run(['genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', 'ca.key'])
+  run(['req', '-new', '-x509', '-key', 'ca.key', '-subj', '/CN=tongtou-test-ca', '-days', '1', '-out', 'ca.crt'])
+  run(['genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', 'server.key'])
+  run(['req', '-new', '-key', 'server.key', '-subj', '/CN=tongtou-core.internal', '-out', 'server.csr'])
+  run(['x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1', '-out', 'server.crt'])
+  run(['req', '-new', '-key', 'client.key', '-subj', '/CN=tongtou-electron-main', '-out', 'client.csr'])
+  run(['x509', '-req', '-in', 'client.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1', '-out', 'client.crt'])
+  const root = new crypto.X509Certificate(fs.readFileSync(path.join(dir, 'ca.crt')))
+  const server = new crypto.X509Certificate(fs.readFileSync(path.join(dir, 'server.crt')))
+  const ready = readyBase({
+    endpoint: '/tmp/f6a-r2.sock',
+    root_ca_cert_pem: fs.readFileSync(path.join(dir, 'ca.crt'), 'utf8'),
+    root_ca_spki_sha256: mtls.sha256Hex(root.publicKey.export({ type: 'spki', format: 'der' })),
+    server_cert_pem: fs.readFileSync(path.join(dir, 'server.crt'), 'utf8'),
+    server_cert_fingerprint: mtls.sha256Hex(server.raw),
+    signed_client_cert_pem: fs.readFileSync(path.join(dir, 'client.crt'), 'utf8'),
+  })
+  let written = ''
+  let connectPath = ''
+  const child = {
+    fake: true,
+    pid: 12,
+    killed: null,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill(sig) { this.killed = sig },
+  }
+  child.stdin.on('data', (chunk) => { written += chunk.toString('utf8') })
+  const started = await startPinnedCore({
+    bin: '/usr/bin/true',
+    buildBootstrapFrame() {
+      return {
+        frame: {
+          proto_ver: 'desktop-core.v1',
+          client_pubkey_pem: publicKeyPem,
+          bootstrap_token: 'ab'.repeat(32),
+          parent_pid: process.pid,
+        },
+        key: { publicKey, privateKey, publicKeyPem, privateKeyPem },
+      }
+    },
+    spawn() {
+      process.nextTick(() => child.stdout.end(JSON.stringify(ready) + '\n'))
+      return child
+    },
+    connect(opts) {
+      connectPath = opts.path
+      const sock = new PassThrough()
+      sock.once = (event, fn) => { sock['on' + event] = fn; return sock }
+      return sock
+    },
+  })
+  const frame = JSON.parse(written)
+  assert.equal(frame.client_pubkey_pem, publicKeyPem)
+  assert.equal(started.ready.endpoint, '/tmp/f6a-r2.sock')
+  const returned = started.agent.createConnection({}, () => {})
+  assert.equal(returned, undefined)
+  assert.equal(connectPath, '/tmp/f6a-r2.sock')
+  const bad = Object.assign({}, child, { killed: null, reclaimed: false, stdout: new PassThrough() })
+  await assert.rejects(() => startPinnedCore({
+    bin: '/usr/bin/true',
+    buildBootstrapFrame() {
+      const other = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      return {
+        frame: {
+          proto_ver: 'desktop-core.v1',
+          client_pubkey_pem: other.publicKey.export({ type: 'spki', format: 'pem' }),
+          bootstrap_token: 'cd'.repeat(32),
+          parent_pid: process.pid,
+        },
+        key: {
+          publicKey: other.publicKey,
+          privateKey: other.privateKey,
+          publicKeyPem: other.publicKey.export({ type: 'spki', format: 'pem' }),
+          privateKeyPem: other.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        },
+      }
+    },
+    spawn() {
+      process.nextTick(() => bad.stdout.end(JSON.stringify(ready) + '\n'))
+      return bad
+    },
+  }))
+  assert.equal(bad.killed, 'SIGKILL')
+  for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name))
+  fs.rmdirSync(dir)
+})
+
+test('five start failures trip, and a real lock releases only after core stop', async () => {
+  const kids = []
+  const gate = life.createLifecycle()
+  await assert.rejects(
+    () => life.bootWithLimit(gate, async () => {
+      const child = { fake: true, pid: 4, killed: null, kill(sig) { this.killed = sig }, stdin: { end() {} } }
+      kids.push(child)
+      const err = new Error('boot')
+      err.child = child
+      throw err
+    }),
+    (err) => err.message === life.TRIP_MESSAGE,
+  )
+  assert.equal(kids.length, 5)
+  assert.equal(kids.every((child) => child.killed === 'SIGKILL'), true)
+
+  const calls = []
+  let exitHandler = null
+  const child = {
+    stdin: { end() { calls.push('stdin-end') } },
+    once(_event, fn) { exitHandler = fn },
+  }
+  const app = {
+    requestSingleInstanceLock() { calls.push('lock'); return true },
+    releaseSingleInstanceLock() { calls.push('release') },
+    exit(code) { calls.push('exit:' + code) },
+  }
+  const running = life.createLifecycle({
+    app,
+    getChild: () => child,
+    relaunch(argv) { calls.push('relaunch:' + argv.join(',')) },
+    setTimer() { return 1 },
+    clearTimer() {},
+  })
+  assert.equal(running.acquireSingleInstanceLock(), true)
+  running.secondInstance(['--focus'])
+  const event = { preventDefault() { calls.push('prevent') } }
+  assert.equal(running.interceptQuit(event), true)
+  assert.equal(calls.includes('prevent'), true)
+  assert.equal(calls.includes('stdin-end'), true)
+  assert.equal(running.lockHeld(), true)
+  exitHandler()
+  assert.equal(running.state(), 'Exit')
+  assert.equal(running.lockHeld(), false)
+  assert.ok(calls.indexOf('release') < calls.indexOf('exit:0'))
+  assert.equal(calls.includes('relaunch:--focus'), true)
+
+  const exits = []
+  let launches = 0
+  const supervised = life.createLifecycle({
+    setTimer() { return 1 },
+    clearTimer() {},
+    getChild: () => ({ stdin: { end() {} }, once() {} }),
+  })
+  await life.superviseCore(supervised, async () => {
+    launches += 1
+    let onExit = () => {}
+    const started = {
+      fake: true,
+      pid: 8,
+      stdin: { end() {} },
+      kill() {},
+      once(_event, fn) { onExit = fn },
+    }
+    exits.push(() => onExit())
+    return { child: started }
+  }, () => {})
+  for (let i = 0; i < 5; i += 1) {
+    exits[i]()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.equal(launches, 5)
+  assert.equal(supervised.tripped(), true)
+  assert.equal(supervised.state(), 'Draining')
+})
+
+test('app forward streams the index body and cancels the upstream request', async () => {
+  const calls = []
+  const html = await forwardAppRequest({
+    url: 'app://tongtou/',
+    method: 'GET',
+    headers: { Accept: 'text/html' },
+  }, {}, (opts, cb) => {
+    const req = new PassThrough()
+    const res = new PassThrough()
+    calls.push(opts)
+    process.nextTick(() => {
+      cb(Object.assign(res, { statusCode: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }))
+      res.end('<main>tongtou</main>')
+    })
+    return req
+  })
+  assert.equal(html.status, 200)
+  assert.equal(await html.text(), '<main>tongtou</main>')
+  assert.equal(calls[0].path, '/')
+  const denied = await forwardAppRequest({ url: 'app://tongtou/secret', method: 'GET' }, {}, () => {
+    throw new Error('forwarded')
+  })
+  assert.equal(denied.status, 403)
+  const controller = new AbortController()
+  let destroyed = null
+  const pending = forwardAppRequest({
+    url: 'app://tongtou/events/stream?count=3',
+    method: 'GET',
+    headers: new Headers({ 'Last-Event-ID': '10' }),
+    signal: controller.signal,
+  }, {}, (opts, _cb) => {
+    calls.push(opts)
+    const req = new PassThrough()
+    req.destroy = (err) => {
+      destroyed = err
+      req.emit('error', err)
+      return req
+    }
+    return req
+  })
+  controller.abort()
+  const aborted = await pending
+  assert.equal(aborted.status, 502)
+  assert.equal(destroyed && destroyed.message, 'aborted')
+  assert.equal(calls[1].headers['last-event-id'], '10')
+  assert.equal(calls[1].path, '/events/stream?count=3')
+})
+
+test('bridge writes an audit line and checks origin, frame, and openExternal', async () => {
+  const auditFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-audit-')), 'audit.log')
+  const frame = { url: 'app://tongtou/index.html', parent: null }
+  const event = { senderFrame: frame, sender: { mainFrame: frame } }
+  const opened = []
+  const deps = {
+    auditFile,
+    openExternal: async (url) => { opened.push(url) },
+    getVersion: () => '1.1.0',
+    coreStatus: () => 'Running',
+    windowAction() {},
+    pickDirectory: async () => '',
+  }
+  const denied = await dispatchBridge({ senderFrame: { url: 'https://evil.example/', parent: null }, sender: {} }, 'shell.openExternal', {
+    url: 'https://github.com/docs',
+    userGesture: true,
+  }, deps)
+  assert.equal(denied.reason, 'origin')
+  const childFrame = { url: 'app://tongtou/index.html', parent: {} }
+  const sub = await dispatchBridge({ senderFrame: childFrame, sender: { mainFrame: frame } }, 'app.getVersion', null, deps)
+  assert.equal(sub.reason, 'origin')
+  const noGesture = await dispatchBridge(event, 'shell.openExternal', {
+    url: 'https://github.com/docs',
+    userGesture: false,
+  }, deps)
+  assert.equal(noGesture.reason, 'no-gesture')
+  const openedResult = await dispatchBridge(event, 'shell.openExternal', {
+    url: 'https://github.com/docs',
+    userGesture: true,
+  }, deps)
+  assert.equal(openedResult.ok, true)
+  assert.deepEqual(opened, ['https://github.com/docs'])
+  const lines = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(lines.some((line) => line.reason === 'origin'), true)
+  assert.equal(lines.some((line) => line.reason === 'no-gesture'), true)
+  assert.equal(lines.some((line) => line.ok === true && line.host === 'github.com'), true)
+  fs.rmSync(auditFile)
+  fs.rmdirSync(path.dirname(auditFile))
+})
+
+test('fuse readback blocks a pack, and linux staging wires AppRun plus the go binary', async () => {
+  const binary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-')), 'electron')
+  fs.writeFileSync(binary, 'elf')
+  const api = fakeFuseApi(goodWire())
+  const flipped = await fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api })
+  assert.deepEqual(api.order, ['flip', 'read'])
+  assert.equal(flipped.fuses.RunAsNode, 'off')
+  const bad = goodWire()
+  bad[0] = fuses.FUSE_ON
+  await assert.rejects(
+    () => fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api: fakeFuseApi(bad) }),
+    /fuse readback mismatch: RunAsNode/,
+  )
+  await assert.rejects(() => fuses.applyFuses(binary), /refuse to pack/)
+
+  const product = 'Tongtou Matrix'
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-pack-'))
+  const macBin = path.join(out, product + '.app', 'Contents', 'MacOS', product)
+  fs.mkdirSync(path.dirname(macBin), { recursive: true })
+  fs.writeFileSync(macBin, 'elf')
+  await assert.rejects(() => afterPack({
+    appOutDir: out,
+    electronPlatformName: 'darwin',
+    packager: { appInfo: { productFilename: product }, executableName: 'tongtou-matrix' },
+  }), /refuse to pack/)
+
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-stage-'))
+  const source = path.join(stage, 'source')
+  const dest = path.join(stage, 'tongtou')
+  fs.writeFileSync(source, 'go-bin')
+  pack.stageTongtouBinary(source, dest)
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'go-bin')
+  assert.equal(fs.statSync(dest).mode & 0o111, 0o111)
+  const appDir = path.join(stage, 'app')
+  fs.mkdirSync(appDir)
+  fs.writeFileSync(path.join(appDir, 'tongtou-matrix'), 'ELF')
+  fs.writeFileSync(path.join(appDir, 'tongtou-matrix.desktop'), 'Exec=tongtou-matrix %U\n')
+  const installed = pack.installLinuxLaunchProbe(appDir, path.join(root, 'linux', 'AppRun'))
+  const launcher = fs.readFileSync(installed.execPath, 'utf8')
+  assert.equal(fs.readFileSync(installed.realPath, 'utf8'), 'ELF')
+  assert.equal(launcher.includes('unshare -Ur true'), true)
+  assert.equal(launcher.includes('tongtou-matrix.real'), true)
+  assert.equal(launcher.includes('--no-sandbox'), false)
+  assert.equal(fs.readFileSync(path.join(appDir, 'tongtou-matrix.desktop'), 'utf8').includes('Exec=AppRun %U'), true)
+  const postinst = fs.readFileSync(path.join(root, 'linux', 'deb-postinst'), 'utf8')
+  const builder = fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8')
+  assert.equal(postinst.includes('/opt/tongtou-matrix'), true)
+  assert.equal(postinst.includes('/etc/apparmor.d/tongtou-matrix'), true)
+  assert.equal(postinst.includes('apparmor_parser -r'), true)
+  assert.equal(builder.includes('extraResources:'), true)
+  assert.equal(builder.includes('staging/tongtou'), true)
+  assert.equal(builder.includes('afterPack: scripts/after-pack.js'), true)
+  assert.equal(builder.includes('afterInstall: linux/deb-postinst'), true)
+  const main = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8')
+  const proxyAt = main.indexOf('await session.defaultSession.setProxy({ mode: \'direct\' })')
+  const handleAt = main.indexOf('protocol.handle(\'app\'')
+  assert.ok(proxyAt >= 0 && handleAt > proxyAt)
+  assert.equal(main.includes('forwardAppRequest'), true)
+  assert.equal(main.includes('ipcMain.handle(\'tongtou:bridge\''), true)
+  assert.equal(main.includes('superviseCore'), true)
+  assert.equal(main.includes('acquireSingleInstanceLock'), true)
+  assert.equal(main.includes('interceptQuit'), true)
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'lifecycle.js'), 'utf8').includes('releaseSingleInstanceLock'), true)
+})

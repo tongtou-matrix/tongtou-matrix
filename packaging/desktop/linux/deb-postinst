@@ -1,0 +1,17 @@
+#!/bin/sh
+# Load the packaged AppArmor profile after the deb lands in /opt/tongtou-matrix.
+set -eu
+PREFIX=/opt/tongtou-matrix
+SRC="$PREFIX/resources/apparmor/tongtou-matrix-deb"
+DST=/etc/apparmor.d/tongtou-matrix
+if [ ! -f "$SRC" ]; then
+  echo "tongtou: AppArmor profile missing at $SRC" >&2
+  exit 1
+fi
+cp "$SRC" "$DST"
+chmod 644 "$DST"
+if ! command -v apparmor_parser >/dev/null 2>&1; then
+  echo "tongtou: apparmor_parser missing; profile staged at $DST is not loaded" >&2
+  exit 1
+fi
+apparmor_parser -r "$DST"

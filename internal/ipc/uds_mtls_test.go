@@ -67,16 +67,48 @@ func TestUDSHard100ByteLimitAndPeerCheckedMTLS(t *testing.T) {
 	if st, err := os.Stat(tr.Endpoint); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 UDS socket still intact, got %v err=%v", st, err)
 	}
-	// Default auto-created dir MUST be 0700!
+	// Default auto-created dir MUST be 0700 and Cleanup must NOT delete foreign files added inside!
 	autoTr, err := ListenDesktopTransport("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, err := os.Stat(filepath.Dir(autoTr.Endpoint)); err != nil || st.Mode().Perm() != 0o700 {
+	autoDir := filepath.Dir(autoTr.Endpoint)
+	if st, err := os.Stat(autoDir); err != nil || st.Mode().Perm() != 0o700 {
 		autoTr.Cleanup()
 		t.Fatalf("expected auto-created UDS dir 0700, got %v err=%v", st, err)
 	}
+	foreignFile := filepath.Join(autoDir, "keep-me.txt")
+	if err := os.WriteFile(foreignFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	autoTr.Cleanup()
+	if _, serr := os.Stat(foreignFile); serr != nil {
+		t.Fatalf("F6G-03 failed: Cleanup recursively deleted foreign file: %v", serr)
+	}
+	_ = os.Remove(foreignFile)
+	_ = os.Remove(autoDir)
+
+	// F6G-03: If socket at Endpoint is replaced before Cleanup, Cleanup MUST NOT unlink replacement!
+	repDir, err := os.MkdirTemp("/tmp", "ttrp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(repDir) })
+	repSock := filepath.Join(repDir, "r.sock")
+	trRep, err := ListenDesktopTransport(repSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(repSock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(repSock, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trRep.Cleanup()
+	if got, rerr := os.ReadFile(repSock); rerr != nil || string(got) != "replacement" {
+		t.Fatalf("F6G-03 failed: Cleanup unlinked replaced endpoint: got=%q err=%v", got, rerr)
+	}
 
 	// Build ephemeral memory CA + PeerCheckedTLSListener bound to CURRENT process identity!
 	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -163,12 +195,14 @@ func TestUDSHard100ByteLimitAndPeerCheckedMTLS(t *testing.T) {
 	}
 
 	// T-O1-05: A SEPARATE OS child process connecting to the UDS MUST be rejected BEFORE TLS!
-	// Uses this Go test binary itself as the helper child process (zero external Python dependency!).
+	beforeRej := rejectedCount.Load()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperDialUDSChild$")
 	cmd.Env = append(os.Environ(), "TONGTOU_TEST_UDS_DIAL="+tr.Endpoint)
-	_ = cmd.Run()
-	if rejectedCount.Load() < 1 {
-		t.Fatalf("T-O1-05 failed: separate OS process was not rejected before TLS (rejected=%d)", rejectedCount.Load())
+	if runErr := cmd.Run(); runErr != nil {
+		t.Fatalf("helper child failed to run: %v", runErr)
+	}
+	if rejectedCount.Load() <= beforeRej {
+		t.Fatalf("T-O1-05 failed: separate OS process was not rejected before TLS (before=%d after=%d)", beforeRej, rejectedCount.Load())
 	}
 }
 

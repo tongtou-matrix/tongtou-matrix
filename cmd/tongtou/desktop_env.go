@@ -154,3 +154,48 @@ func BuildSafeDesktopPATH(goos, existingPath string, explicitUserDirs []string) 
 	}
 	return strings.Join(result, string(os.PathListSeparator))
 }
+
+// ResolveDesktopSubprocessBinary resolves a bare executable name strictly against
+// the approved safePath directories (NEVER consulting the parent process's untrusted PATH — F6G-05).
+func ResolveDesktopSubprocessBinary(name, safePath string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", os.ErrNotExist
+	}
+	if filepath.IsAbs(trimmed) {
+		st, err := os.Stat(trimmed)
+		if err != nil || st.IsDir() {
+			return "", os.ErrNotExist
+		}
+		return trimmed, nil
+	}
+	if strings.ContainsRune(trimmed, filepath.Separator) {
+		return "", os.ErrPermission
+	}
+	for _, dir := range filepath.SplitList(safePath) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, trimmed)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && (runtime.GOOS == "windows" || st.Mode().Perm()&0o111 != 0) {
+			return cand, nil
+		}
+		if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(trimmed), ".exe") {
+			candExe := cand + ".exe"
+			if st, err := os.Stat(candExe); err == nil && !st.IsDir() {
+				return candExe, nil
+			}
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return kv[len(prefix):]
+		}
+	}
+	return ""
+}

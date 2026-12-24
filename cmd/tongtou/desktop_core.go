@@ -154,6 +154,16 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	case "/api/v1/flow/ack":
 		s.handleFlowAck(w, r)
+	case "/api/v1/subprocess/which":
+		// Production runtime probe using buildDesktopSubprocessCommand's approved PATH resolver (F6G-05).
+		bin := strings.TrimSpace(r.URL.Query().Get("name"))
+		cmd, err := s.buildDesktopSubprocessCommand(r.Context(), bin)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "resolved": cmd.Path})
 	case "/api/v1/echo":
 		body, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
 		if err != nil || len(body) > (2<<20) {
@@ -175,17 +185,18 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type desktopCoreRuntimeOpts struct {
-	SocketPath     string
-	Stdin          io.Reader
-	Stdout         io.Writer
-	Stderr         io.Writer
-	BaseEnv        []string
-	ExpectedParent int
-	InitTimeout    time.Duration
-	DrainTimeout   time.Duration
-	FlowHighWater  int64
-	FlowLowWater   int64
-	OnServerReady  func(*desktopCoreServer)
+	SocketPath      string
+	Stdin           io.Reader
+	Stdout          io.Writer
+	Stderr          io.Writer
+	BaseEnv         []string
+	TrustedPathDirs []string
+	ExpectedParent  int
+	InitTimeout     time.Duration
+	DrainTimeout    time.Duration
+	FlowHighWater   int64
+	FlowLowWater    int64
+	OnServerReady   func(*desktopCoreServer)
 }
 
 func runDesktopCore(args []string) error {
@@ -276,7 +287,7 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	}
 	defer tr.Cleanup()
 
-	coreSrv := newDesktopCoreServer(initFrame.BootstrapToken, opts.BaseEnv, nil, opts.Stderr, opts.FlowHighWater, opts.FlowLowWater)
+	coreSrv := newDesktopCoreServer(initFrame.BootstrapToken, opts.BaseEnv, opts.TrustedPathDirs, opts.Stderr, opts.FlowHighWater, opts.FlowLowWater)
 	if opts.OnServerReady != nil {
 		opts.OnServerReady(coreSrv)
 	}
@@ -339,22 +350,37 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 			dl = time.Now().Add(opts.DrainTimeout)
 		}
 		coreSrv.setState(CoreStateDraining)
-		shutCtx, shutCancel := context.WithDeadline(context.Background(), dl)
-		defer shutCancel()
+		coreSrv.streams.CloseAllStreams()
+		// F6G-02: Reserve force-close headroom inside the SAME shared deadline (never exceed dl!).
+		rem := time.Until(dl)
+		gracefulEnd := dl
+		if rem > 40*time.Millisecond {
+			gracefulEnd = dl.Add(-30 * time.Millisecond)
+		}
+		shutCtx, shutCancel := context.WithDeadline(context.Background(), gracefulEnd)
 		shutErr := httpSrv.Shutdown(shutCtx)
+		shutCancel()
 		if shutErr != nil {
 			_ = httpSrv.Close()
 			coreSrv.recordAudit("drain_forced_close:" + shutErr.Error())
-			select {
-			case <-serveErrCh:
-			case <-time.After(150 * time.Millisecond):
+			if waitRem := time.Until(dl); waitRem > 0 {
+				t := time.NewTimer(waitRem)
+				select {
+				case <-serveErrCh:
+					t.Stop()
+				case <-t.C:
+				}
 			}
 			coreSrv.setState(CoreStateExit)
 			return fmt.Errorf("%w: %v", ErrDesktopDrainForcedClose, shutErr)
 		}
-		select {
-		case <-serveErrCh:
-		case <-time.After(150 * time.Millisecond):
+		if waitRem := time.Until(dl); waitRem > 0 {
+			t := time.NewTimer(waitRem)
+			select {
+			case <-serveErrCh:
+				t.Stop()
+			case <-t.C:
+			}
 		}
 		coreSrv.setState(CoreStateCoreStopped)
 		coreSrv.setState(CoreStateExit)

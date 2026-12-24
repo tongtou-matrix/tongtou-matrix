@@ -18,15 +18,17 @@ import (
 
 const maxRecordedDesktopEvents = 128
 
-// desktopEventRecord stores genuine published server events so Last-Event-ID replays
-// only real historical events (never fabricates synthetic history — F6G-01).
+var (
+	// ErrStreamIDConflict refuses duplicate live stream_id collisions (F6G-01).
+	ErrStreamIDConflict = errors.New("stream_id already active")
+)
+
 type desktopEventRecord struct {
 	ID    uint64 `json:"id"`
 	Event string `json:"event"`
 	Data  string `json:"data"`
 }
 
-// desktopSSEStream tracks an independent per-stream C4 FlowWindow + consumer ACK wake channel.
 type desktopSSEStream struct {
 	id     string
 	window *protocol.FlowWindow
@@ -53,7 +55,6 @@ func (st *desktopSSEStream) signalWake() {
 	}
 }
 
-// desktopStreamHub manages real published event history and isolated per-stream flow windows.
 type desktopStreamHub struct {
 	mu           sync.Mutex
 	nextSeq      uint64
@@ -76,23 +77,26 @@ func newDesktopStreamHub(highWater, lowWater int64) *desktopStreamHub {
 	}
 }
 
-// Publish appends a genuine event into the bounded history ring buffer.
+// Publish appends a genuine event into the bounded history ring buffer and wakes all live streams.
 func (h *desktopStreamHub) Publish(eventType, dataJSON string) desktopEventRecord {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.nextSeq++
 	rec := desktopEventRecord{ID: h.nextSeq, Event: eventType, Data: dataJSON}
 	h.history = append(h.history, rec)
 	if len(h.history) > maxRecordedDesktopEvents {
 		h.history = h.history[len(h.history)-maxRecordedDesktopEvents:]
 	}
+	live := make([]*desktopSSEStream, 0, len(h.streams))
 	for _, st := range h.streams {
+		live = append(live, st)
+	}
+	h.mu.Unlock()
+	for _, st := range live {
 		st.signalWake()
 	}
 	return rec
 }
 
-// HistoryAfter returns ONLY genuinely published events whose ID > afterID.
 func (h *desktopStreamHub) HistoryAfter(afterID uint64) []desktopEventRecord {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -105,23 +109,46 @@ func (h *desktopStreamHub) HistoryAfter(afterID uint64) []desktopEventRecord {
 	return out
 }
 
-func (h *desktopStreamHub) OpenStream(streamID string) *desktopSSEStream {
+// OpenStream registers a new stream instance; refuses duplicate active stream_id so a new
+// stream cannot clobber an active one and an old stream cannot delete a replacement (F6G-01).
+func (h *desktopStreamHub) OpenStream(streamID string) (*desktopSSEStream, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if strings.TrimSpace(streamID) == "" {
-		streamID = fmt.Sprintf("s-%d", h.streamSeqGen.Add(1))
+	id := strings.TrimSpace(streamID)
+	if id == "" {
+		id = fmt.Sprintf("s-%d", h.streamSeqGen.Add(1))
 	}
-	st := newDesktopSSEStream(streamID, h.highWater, h.lowWater)
-	h.streams[streamID] = st
-	return st
+	if _, exists := h.streams[id]; exists {
+		return nil, ErrStreamIDConflict
+	}
+	st := newDesktopSSEStream(id, h.highWater, h.lowWater)
+	h.streams[id] = st
+	return st, nil
 }
 
-func (h *desktopStreamHub) CloseStream(streamID string) {
+// CloseStreamInstance removes ONLY this exact stream instance (pointer equality).
+func (h *desktopStreamHub) CloseStreamInstance(st *desktopSSEStream) {
+	if st == nil {
+		return
+	}
 	h.mu.Lock()
-	st, ok := h.streams[streamID]
-	delete(h.streams, streamID)
+	if cur, ok := h.streams[st.id]; ok && cur == st {
+		delete(h.streams, st.id)
+	}
 	h.mu.Unlock()
-	if ok {
+	st.closed.Store(true)
+	st.signalWake()
+}
+
+func (h *desktopStreamHub) CloseAllStreams() {
+	h.mu.Lock()
+	all := make([]*desktopSSEStream, 0, len(h.streams))
+	for _, st := range h.streams {
+		all = append(all, st)
+	}
+	h.streams = map[string]*desktopSSEStream{}
+	h.mu.Unlock()
+	for _, st := range all {
 		st.closed.Store(true)
 		st.signalWake()
 	}
@@ -179,16 +206,20 @@ func (s *desktopCoreServer) handleSSEStream(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	var afterID uint64
+	var lastSentID uint64
 	if raw := strings.TrimSpace(r.Header.Get("Last-Event-ID")); raw != "" {
 		if v, err := strconv.ParseUint(raw, 10, 64); err == nil {
-			afterID = v
+			lastSentID = v
 		}
 	}
-	streamID := strings.TrimSpace(r.URL.Query().Get("stream_id"))
-	st := s.streams.OpenStream(streamID)
-	defer s.streams.CloseStream(st.id)
+	st, err := s.streams.OpenStream(r.URL.Query().Get("stream_id"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	defer s.streams.CloseStreamInstance(st)
 
+	oneshot := r.URL.Query().Get("oneshot") == "1"
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -196,32 +227,53 @@ func (s *desktopCoreServer) handleSSEStream(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	records := s.streams.HistoryAfter(afterID)
-	for _, rec := range records {
-		for {
-			_, paused, _, _ := st.window.Snapshot()
-			if !paused {
-				break
+	for {
+		records := s.streams.HistoryAfter(lastSentID)
+		for _, rec := range records {
+			for {
+				_, paused, _, _ := st.window.Snapshot()
+				if !paused {
+					break
+				}
+				if st.closed.Load() {
+					return
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-st.wakeCh:
+				}
 			}
-			select {
-			case <-r.Context().Done():
+			frame := fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", rec.ID, rec.Event, rec.Data)
+			// F6G-01: Account bytes BEFORE flushing to client so immediate ACK never outruns RecordSent!
+			st.window.RecordSent(int64(len(frame)))
+			if _, werr := io.WriteString(w, frame); werr != nil {
+				_, _ = st.window.RecordAck(int64(len(frame)))
 				return
-			case <-st.wakeCh:
 			}
+			flusher.Flush()
+			lastSentID = rec.ID
 		}
-		frame := fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", rec.ID, rec.Event, rec.Data)
-		if _, err := io.WriteString(w, frame); err != nil {
+		if oneshot || st.closed.Load() {
 			return
 		}
-		flusher.Flush()
-		st.window.RecordSent(int64(len(frame)))
+		select {
+		case <-r.Context().Done():
+			return
+		case <-st.wakeCh:
+		}
 	}
 }
 
-// buildDesktopSubprocessCommand creates a child command with §4.5 sanitized environment
-// (strict allowlist + safe no-login-shell PATH + both-case NO_PROXY/no_proxy — F6G-05).
-func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
+// buildDesktopSubprocessCommand resolves bare command names strictly within the sanitized
+// desktop PATH (never parent PATH) and attaches the sanitized allowlist environment (F6G-05).
+func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+	safePath := envValue(s.childEnv, "PATH")
+	resolved, err := ResolveDesktopSubprocessBinary(name, safePath)
+	if err != nil {
+		return nil, fmt.Errorf("desktop-core: executable %q not in approved PATH: %w", name, err)
+	}
+	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = append([]string(nil), s.childEnv...)
-	return cmd
+	return cmd, nil
 }

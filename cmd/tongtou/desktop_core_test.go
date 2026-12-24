@@ -164,14 +164,23 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 		t.Fatal("SP-02 echo mismatch")
 	}
 
-	// F6G-01: Per-stream real history Last-Event-ID + high-water pause -> consumer ACK -> resume + disconnect cleanup!
-	reqSSE, _ := http.NewRequest(http.MethodGet, "https://"+ready.ServerName+"/events/stream?stream_id=slow-1", nil)
+	// F6G-01: Live SSE stream + duplicate ID rejection (409) + post-connect Publish + immediate ACK!
+	liveCtx, cancelLive := context.WithCancel(context.Background())
+	defer cancelLive()
+	reqSSE, _ := http.NewRequestWithContext(liveCtx, http.MethodGet, "https://"+ready.ServerName+"/events/stream?stream_id=slow-1", nil)
 	reqSSE.Header.Set("Last-Event-ID", "1")
 	respSSE, err := mkClient().Do(reqSSE)
 	if err != nil || respSSE.StatusCode != 200 {
 		t.Fatalf("SSE open failed: resp=%v err=%v", respSSE, err)
 	}
-	// Wait briefly until slow-1 hits high-water (>= 80 B) and pauses after sending id:2!
+	// Duplicate active stream_id MUST return 409 Conflict without clobbering slow-1!
+	dupResp, err := mkClient().Get("https://" + ready.ServerName + "/events/stream?stream_id=slow-1")
+	if err != nil || dupResp.StatusCode != http.StatusConflict {
+		t.Fatalf("F6G-01 failed: duplicate stream_id must return 409, got %v %v", dupResp, err)
+	}
+	_ = dupResp.Body.Close()
+
+	// Wait until slow-1 hits high-water (>=80 B) and pauses after sending id:2 (accounted BEFORE Flush!).
 	deadline := time.Now().Add(2 * time.Second)
 	var inflight int64
 	var paused bool
@@ -185,8 +194,8 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 	if !paused || inflight < 80 {
 		t.Fatalf("F6G-01 failed: expected slow-1 paused at >=80B, got inflight=%d paused=%t", inflight, paused)
 	}
-	// Independent second stream can still read real history (Last-Event-ID: 3 -> only id:4, NOT fabricated)!
-	reqFast, _ := http.NewRequest(http.MethodGet, "https://"+ready.ServerName+"/events/stream?stream_id=fast-2", nil)
+	// Independent oneshot stream reads real history only (Last-Event-ID: 3 -> id:4).
+	reqFast, _ := http.NewRequest(http.MethodGet, "https://"+ready.ServerName+"/events/stream?stream_id=fast-2&oneshot=1", nil)
 	reqFast.Header.Set("Last-Event-ID", "3")
 	respFast, err := mkClient().Do(reqFast)
 	if err != nil || respFast.StatusCode != 200 {
@@ -197,31 +206,33 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 	if !strings.Contains(string(fastBytes), "id: 4") || strings.Contains(string(fastBytes), "id: 3") {
 		t.Fatalf("F6G-01 real history mismatch: %q", string(fastBytes))
 	}
-	// Send consumer ACK for slow-1 to drop inflight below low-water (30 B) so slow-1 resumes and completes!
-	ackResp, err := mkClient().Post("https://"+ready.ServerName+"/api/v1/flow/ack", "application/json",
-		strings.NewReader(`{"stream_id":"slow-1","acked_bytes":`+jsonInt(inflight)+`}`))
-	if err != nil || ackResp.StatusCode != 200 {
-		t.Fatalf("flow ack failed: resp=%v err=%v", ackResp, err)
-	}
-	_ = ackResp.Body.Close()
-	// Drain remaining frames (id:3, id:4); second frame may pause again so ack once more in background if needed.
+	// Publish a brand-new post-connect event (id:5) and verify slow-1 receives it after consumer ACKs!
+	srvRef.streams.Publish("live", `{"step":4,"msg":"post-connect-live-event"}`)
+	scanner := bufio.NewScanner(respSSE.Body)
+	sawLive := false
 	go func() {
-		for i := 0; i < 10; i++ {
+		for i := 0; i < 20; i++ {
 			time.Sleep(15 * time.Millisecond)
-			inf, p, ok := srvRef.streams.StreamSnapshot("slow-1")
+			inf, _, ok := srvRef.streams.StreamSnapshot("slow-1")
 			if !ok {
 				return
 			}
-			if p && inf > 0 {
+			if inf > 0 {
 				_, _ = mkClient().Post("https://"+ready.ServerName+"/api/v1/flow/ack", "application/json",
 					strings.NewReader(`{"stream_id":"slow-1","acked_bytes":`+jsonInt(inf)+`}`))
 			}
 		}
 	}()
-	slowBytes, _ := io.ReadAll(respSSE.Body)
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), "post-connect-live-event") {
+			sawLive = true
+			cancelLive()
+			break
+		}
+	}
 	_ = respSSE.Body.Close()
-	if !strings.Contains(string(slowBytes), "id: 2") || !strings.Contains(string(slowBytes), "id: 4") {
-		t.Fatalf("F6G-01 resumed stream missing real events: %q", string(slowBytes))
+	if !sawLive {
+		t.Fatal("F6G-01 failed: live post-connect Publish was not delivered to open SSE stream")
 	}
 	time.Sleep(30 * time.Millisecond)
 	if srvRef.streams.ActiveStreamCount() != 0 {
@@ -250,14 +261,28 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 		}
 	}
 
-	// F6G-05: Production subprocess helper inherits sanitized env (zero ELECTRON_/NODE_OPTIONS/DYLD_).
-	sub := srvRef.buildDesktopSubprocessCommand(context.Background(), "/bin/sh", "-c", "env")
-	outEnv, err := sub.Output()
+	// F6G-05: Parent PATH decoy MUST NOT be picked; approved TrustedPathDirs binary MUST be picked!
+	decoyDir := t.TempDir()
+	approvedDir := t.TempDir()
+	_ = os.WriteFile(decoyDir+"/tt-probe-tool", []byte("#!/bin/sh\necho DECOY\n"), 0o755)
+	_ = os.WriteFile(approvedDir+"/tt-probe-tool", []byte("#!/bin/sh\necho APPROVED\n"), 0o755)
+	t.Setenv("PATH", decoyDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	sWithApproved := newDesktopCoreServer(tok, os.Environ(), []string{approvedDir}, nil, 1<<20, 256<<10)
+	sub, err := sWithApproved.buildDesktopSubprocessCommand(context.Background(), "tt-probe-tool")
 	if err != nil {
-		t.Fatalf("sanitized subprocess exec failed: %v", err)
+		t.Fatalf("F6G-05 approved binary resolution failed: %v", err)
 	}
-	if !strings.Contains(string(outEnv), "NO_PROXY="+desktopNoProxyValue) || strings.Contains(string(outEnv), "ELECTRON_") {
-		t.Fatalf("F6G-05 subprocess env violation: %s", outEnv)
+	outProbe, err := sub.Output()
+	if err != nil || strings.TrimSpace(string(outProbe)) != "APPROVED" {
+		t.Fatalf("F6G-05 failed: expected APPROVED binary (not parent PATH decoy), got %q err=%v", outProbe, err)
+	}
+	subEnv, err := srvRef.buildDesktopSubprocessCommand(context.Background(), "env")
+	if err != nil {
+		t.Fatalf("env resolution failed: %v", err)
+	}
+	outEnv, err := subEnv.Output()
+	if err != nil || !strings.Contains(string(outEnv), "NO_PROXY="+desktopNoProxyValue) || strings.Contains(string(outEnv), "ELECTRON_") {
+		t.Fatalf("F6G-05 subprocess env violation: %s err=%v", outEnv, err)
 	}
 
 	// T-O1-07 + T-LL-01: Deleting UDS fails closed; stdin EOF drains <= 3s cleanly!
@@ -286,7 +311,7 @@ func TestDesktopCoreF6G02BlockingAuditAndStuckRequestForcedCloseTimeout(t *testi
 
 	ready, mkClient, _, closeStdin, doneCh := startTestDesktopCore(t, func(o *desktopCoreRuntimeOpts) {
 		o.Stderr = auditBlocker
-		o.DrainTimeout = 180 * time.Millisecond
+		o.DrainTimeout = 250 * time.Millisecond
 		o.OnServerReady = func(s *desktopCoreServer) {
 			s.extraMux = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path == "/api/v1/stuck" {
@@ -309,8 +334,8 @@ func TestDesktopCoreF6G02BlockingAuditAndStuckRequestForcedCloseTimeout(t *testi
 		if !errors.Is(err, ErrDesktopDrainForcedClose) {
 			t.Fatalf("F6G-02 failed: expected ErrDesktopDrainForcedClose, got %v", err)
 		}
-		if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
-			t.Fatalf("F6G-02 drain hung past shared deadline: %v", elapsed)
+		if elapsed := time.Since(start); elapsed > 350*time.Millisecond {
+			t.Fatalf("F6G-02 drain exceeded shared 250ms deadline: %v", elapsed)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("F6G-02 failed: blocking audit/stuck request hung shutdown")

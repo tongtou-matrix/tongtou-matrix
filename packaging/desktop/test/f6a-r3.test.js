@@ -624,14 +624,21 @@ test('shutdown grace and kill share one deadline', async () => {
 })
 
 test('a restart waits until the previous child is reclaimed', async () => {
-  const realKill = process.kill
-  process.kill = () => true
   const first = new EventEmitter()
   first.pid = 4242
   first.stdin = { end() {} }
   first.kill = () => { first.killed = true }
+  let releaseReclaim
+  const reclaimed = new Promise((resolve) => { releaseReclaim = resolve })
   let second = false
-  const lc = life.createLifecycle({ setTimer() { return 1 }, clearTimer() {} })
+  const lc = life.createLifecycle({
+    setTimer() { return 1 },
+    clearTimer() {},
+    reclaim(child) {
+      child.kill('SIGKILL')
+      return reclaimed.then(() => true)
+    },
+  })
   const pending = life.bootWithLimit(lc, async () => {
     if (!second && first.killed) {
       second = true
@@ -645,11 +652,62 @@ test('a restart waits until the previous child is reclaimed', async () => {
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(second, false)
   assert.equal(first.killed, true)
-  first.emit('exit', 1, null)
+  releaseReclaim()
   const core = await pending
   assert.equal(second, true)
   assert.equal(core.child.fake, true)
-  process.kill = realKill
+})
+
+test('a false reclaim with no exit does not start the next generation', async () => {
+  let launches = 0
+  const child = new EventEmitter()
+  child.pid = 5150
+  child.stdin = { end() {} }
+  const lc = life.createLifecycle({
+    setTimer() { return 1 },
+    clearTimer() {},
+    reclaim() { return false },
+  })
+  await assert.rejects(() => life.bootWithLimit(lc, async () => {
+    launches += 1
+    const err = new Error('boot')
+    err.child = child
+    throw err
+  }), /restart cancelled/)
+  assert.equal(launches, 1)
+  assert.equal(lc.state(), 'ExitUnconfirmed')
+  assert.equal(lc.lockHeld(), true)
+  assert.equal(lc.events().includes('CoreStopped'), false)
+  assert.equal(lc.events().includes('release-lock'), false)
+  assert.equal(lc.failureCount(), 0)
+})
+
+test('a cancelled launch reclaims on the shutdown deadline', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let seen = null
+  const child = new EventEmitter()
+  child.pid = 88
+  child.stdin = { end() {} }
+  const lc = life.createLifecycle({
+    timeoutMs: 80,
+    setTimer() { return 1 },
+    clearTimer() {},
+    reclaim(_child, deps) {
+      seen = deps
+      return true
+    },
+  })
+  const pending = life.bootWithLimit(lc, async () => {
+    await gate
+    return { child }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  lc.beginShutdown('quit')
+  release()
+  await assert.rejects(pending, /restart cancelled/)
+  assert.equal(seen != null && seen.timeoutMs <= 80, true)
+  assert.equal(seen.timeoutMs === 3000, false)
 })
 
 test('an exit on the handoff turn counts exactly one failure', async () => {
@@ -657,7 +715,13 @@ test('an exit on the handoff turn counts exactly one failure', async () => {
   const issued = issueReady(dir)
   let launches = 0
   let first = null
+  let failureCalls = 0
   const lc = life.createLifecycle({ setTimer() { return 1 }, clearTimer() {} })
+  const origRecord = lc.recordStartFailure
+  lc.recordStartFailure = () => {
+    failureCalls += 1
+    return origRecord()
+  }
   const pending = life.superviseCore(lc, () => {
     launches += 1
     if (launches > 1) return new Promise(() => {})
@@ -696,6 +760,8 @@ test('an exit on the handoff turn counts exactly one failure', async () => {
   assert.equal(launches, 2)
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(launches, 2)
+  assert.equal(failureCalls, 1)
+  assert.equal(lc.failureCount(), 1)
   assert.equal(lc.tripped(), false)
   assert.equal(first.killed, 'SIGKILL')
   pending.catch(() => {})

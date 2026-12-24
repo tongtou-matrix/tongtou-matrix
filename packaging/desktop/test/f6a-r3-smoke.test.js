@@ -476,7 +476,10 @@ test('the same pid and start second with a different command is not killed', asy
   assert.equal(settled.ok, false)
   const cleared = await smoke.forceClearOwned([item], () => row, (pid) => killed.push(pid), runId)
   assert.deepEqual(killed, [])
-  assert.deepEqual(cleared.spared, [90])
+  assert.deepEqual(cleared.spared, [])
+  assert.deepEqual(cleared.reused, [90])
+  assert.equal(cleared.ok, false)
+  assert.match(cleared.error, /identity mismatch 90/)
   assert.equal(cleared.killed.length, 0)
 })
 
@@ -567,4 +570,141 @@ test('a second ledger reconcile is idempotent and an in-file duplicate generatio
   assert.equal(rewritten.errors.includes('ledger duplicate generation'), true)
   assert.equal(held.filter((item) => item.pid === 123).length, 0)
   assert.equal(held.filter((item) => item.pid === 121).length, 1)
+})
+
+test('a final ledger that drops a generation fails even when both processes are gone', async () => {
+  const runId = 'run-drop'
+  const electron = electronIdentity(runId, 70)
+  const gen1 = coreIdentity(runId, 1, 71)
+  const gen2 = coreIdentity(runId, 2, 72)
+  const full = smoke.ledgerLine(gen1) + '\n' + smoke.ledgerLine(gen2)
+  const spec = { pids: [71, 72], requireAll: true }
+  const tracked = [electron]
+  const primed = smoke.reconcileLedger(tracked, full, runId, spec)
+  assert.deepEqual(primed.errors, [])
+  const dead = new Set([70, 71, 72])
+  const killed = []
+  const result = await smoke.teardownSmokeRun({
+    tracked,
+    host: [electron],
+    runId,
+    readyChild: 71,
+    reportChild: 72,
+    requireAll: true,
+    readLedger() { return smoke.ledgerLine(gen1) },
+    query: matchingQuery(dead),
+    kill(pid) { killed.push(pid) },
+  })
+  assert.deepEqual(killed, [])
+  assert.equal(result.ledgerErrors.includes('ledger missing previous generation'), true)
+  assert.equal(result.ledgerErrors.includes('ready child mismatch'), true)
+  const outcome = smoke.finishOwned({
+    settled: { ok: true },
+    finallyClear: {
+      ok: result.hostClear.ok === true && result.coreClear.ok === true && result.ledgerErrors.length === 0,
+      killed: result.hostClear.killed.concat(result.coreClear.killed),
+    },
+    ledgerErrors: result.ledgerErrors,
+  })
+  assert.equal(outcome.ok, false)
+  const tracked2 = [electronIdentity(runId, 70)]
+  assert.deepEqual(smoke.reconcileLedger(tracked2, full, runId, spec).errors, [])
+  const only2 = smoke.reconcileLedger(tracked2, smoke.ledgerLine(gen2), runId, spec)
+  assert.equal(only2.errors.includes('ledger missing previous generation'), true)
+  assert.equal(only2.errors.includes('ready child mismatch'), true)
+})
+
+test('a missing, zero, or boolean required core pid fails the ledger', () => {
+  const runId = 'run-pid'
+  const text = smoke.ledgerLine(coreIdentity(runId, 1, 71)) + '\n' + smoke.ledgerLine(coreIdentity(runId, 2, 72))
+  for (const pids of [[71, 0], [71, undefined], [true, 72], ['1', 72]]) {
+    const result = smoke.reconcileLedger([], text, runId, { pids, requireAll: true })
+    assert.equal(result.errors.includes('required core pid invalid'), true, JSON.stringify(pids))
+  }
+  function rewritten(field, value) {
+    const row = JSON.parse(smoke.ledgerLine(coreIdentity(runId, 1, 71)))
+    row[field] = value
+    return JSON.stringify(row)
+  }
+  const boolPid = smoke.reconcileLedger([], rewritten('pid', true), runId, { pids: [71], requireAll: true })
+  assert.equal(boolPid.errors.includes('ledger pid'), true)
+  const textPid = smoke.reconcileLedger([], rewritten('pid', '1'), runId, { pids: [71], requireAll: true })
+  assert.equal(textPid.errors.includes('ledger pid'), true)
+  const boolGen = smoke.reconcileLedger([], rewritten('generation', true), runId, { pids: [71], requireAll: true })
+  assert.equal(boolGen.errors.includes('ledger generation'), true)
+})
+
+test('a final-only generation and its host with a changed command are not killed', async () => {
+  const runId = 'run-final-reuse'
+  const electron = electronIdentity(runId, 80)
+  const late = coreIdentity(runId, 1, 81)
+  const tracked = [electron]
+  const killed = []
+  const result = await smoke.teardownSmokeRun({
+    tracked,
+    host: [electron],
+    runId,
+    readyChild: 81,
+    reportChild: 81,
+    requireAll: true,
+    readLedger() { return smoke.ledgerLine(late) },
+    query(item) {
+      return { kind: 'row', pid: item.pid, startTime: item.startTime, command: 'unrelated-helper' }
+    },
+    kill(pid) { killed.push(pid) },
+  })
+  assert.deepEqual(killed, [])
+  assert.deepEqual(result.ledgerErrors, [])
+  assert.equal(result.hostClear.ok, false)
+  assert.deepEqual(result.hostClear.reused, [80])
+  assert.deepEqual(result.hostClear.killed, [])
+  assert.equal(result.coreClear.ok, false)
+  assert.deepEqual(result.coreClear.reused, [81])
+  assert.deepEqual(result.coreClear.killed, [])
+  const outcome = smoke.finishOwned({
+    settled: { ok: true },
+    finallyClear: {
+      ok: result.hostClear.ok === true && result.coreClear.ok === true && result.ledgerErrors.length === 0,
+      killed: [],
+    },
+    ledgerErrors: result.ledgerErrors,
+  })
+  assert.equal(outcome.ok, false)
+})
+
+test('a core token shortened from the staged path fails the first read and a reread', () => {
+  const runId = 'run-token'
+  const full = '/tmp/tt-slice2-r2-electron-abc/tongtou-' + runId
+  const short = 'tongtou-' + runId
+  const command = full + ' desktop-core'
+  function row(token) {
+    return {
+      role: 'core',
+      generation: 1,
+      pid: 91,
+      startTime: 'Thu Dec 25 04:10:01 2026',
+      command,
+      smokeId: runId + '-core-1',
+      runId,
+      token,
+      verified: true,
+      handle: null,
+    }
+  }
+  const spec = { pids: [91], requireAll: true }
+  const shortened = smoke.reconcileLedger([], smoke.ledgerLine(row(short)), runId, spec, full)
+  assert.equal(shortened.errors.includes('ledger token'), true)
+  assert.equal(shortened.tracked.filter((item) => item.role === 'core').length, 0)
+  const held = []
+  const adopted = smoke.reconcileLedger(held, smoke.ledgerLine(row(full)), runId, spec, full)
+  assert.deepEqual(adopted.errors, [])
+  const reread = smoke.reconcileLedger(held, smoke.ledgerLine(row(full)), runId, spec, full)
+  assert.deepEqual(reread.errors, [])
+  assert.equal(held.filter((item) => item.token === full).length, 1)
+  const changed = smoke.reconcileLedger(held, smoke.ledgerLine(row(short)), runId, spec)
+  assert.equal(changed.errors.includes('ledger duplicate generation'), true)
+  assert.equal(held.filter((item) => item.token === short).length, 0)
+  const bound = smoke.reconcileLedger(held, smoke.ledgerLine(row(short)), runId, spec, full)
+  assert.equal(bound.errors.includes('ledger token'), true)
+  assert.equal(held.filter((item) => item.role === 'core').length, 1)
 })

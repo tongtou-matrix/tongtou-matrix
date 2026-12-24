@@ -67,6 +67,10 @@ const expected = [
   'a ready child missing from the final ledger fails the smoke',
   'a leftover core after electron exit fails the smoke and writes no success line',
   'a second ledger reconcile is idempotent and an in-file duplicate generation fails',
+  'a final ledger that drops a generation fails even when both processes are gone',
+  'a missing, zero, or boolean required core pid fails the ledger',
+  'a final-only generation and its host with a changed command are not killed',
+  'a core token shortened from the staged path fails the first read and a reread',
 ]
 
 function fail(message) {

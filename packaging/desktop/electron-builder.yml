@@ -23,20 +23,21 @@ files:
   - "!scripts/**"
   - "!fuses.json"
   - "!node_modules/**"
-extraResources:
-  - from: staging/tongtou
-    to: tongtou
-  - from: linux/tongtou-matrix-deb.apparmor
-    to: apparmor/tongtou-matrix-deb
 mac:
   hardenedRuntime: true
   asarIntegrityDigest: true
+  extraResources:
+    - from: staging/tongtou
+      to: tongtou
   sign:
     binaries:
       - tongtou
 win:
   target:
     - nsis
+  extraResources:
+    - from: staging/tongtou.exe
+      to: tongtou.exe
 nsis:
   perMachine: false
 linux:
@@ -44,6 +45,11 @@ linux:
     - deb
     - AppImage
   executableName: tongtou-matrix
+  extraResources:
+    - from: staging/tongtou
+      to: tongtou
+    - from: linux/tongtou-matrix-deb.apparmor
+      to: apparmor/tongtou-matrix-deb
 deb:
   packageName: tongtou-matrix
   afterInstall: linux/deb-postinst

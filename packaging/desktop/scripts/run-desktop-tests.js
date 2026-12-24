@@ -51,6 +51,7 @@ const expected = [
   'directory and openExternal execution failures return one audited execution-failed',
   'packaged sidecar ignores TONGTOU_BIN and dev mode keeps the override',
   'contract l golden frames accept and reject together',
+  'production main ships no e2e probe and packaged lookup ignores probe env',
 ]
 
 function fail(message) {

@@ -48,6 +48,16 @@ func TestDesktopBoundaryDrift(t *testing.T) {
 	if len(resources) != 2 || resources[0].From != "staging/tongtou" || resources[0].To != "tongtou" || !containsResourcePath(resources, "linux/plain-sidecar") {
 		t.Fatalf("resource variant was not parsed: %#v", resources)
 	}
+	sample := "mac:\n  extraResources:\n    - from: staging/tongtou\n      to: tongtou\nlinux:\n  extraResources:\n    - from: staging/tongtou\n      to: tongtou\n    - from: linux/tongtou-matrix-deb.apparmor\n      to: apparmor/tongtou-matrix-deb\nwin:\n  extraResources:\n    - from: staging/tongtou.exe\n      to: tongtou.exe\n"
+	mac := sectionExtraResources(sample, "mac")
+	linux := sectionExtraResources(sample, "linux")
+	win := sectionExtraResources(sample, "win")
+	if len(mac) != 1 || mac[0].From != "staging/tongtou" || mac[0].To != "tongtou" || len(win) != 1 || win[0].From != "staging/tongtou.exe" || win[0].To != "tongtou.exe" {
+		t.Fatalf("platform sidecar sample mac %#v win %#v", mac, win)
+	}
+	if len(linux) != 2 || linux[0].To != "tongtou" || linux[1].To != "apparmor/tongtou-matrix-deb" {
+		t.Fatalf("platform sidecar sample linux %#v", linux)
+	}
 	hashList := yamlList("files:\n  - dist/main/index.js#alt\n", "files")
 	if containsItem(hashList, "dist/main/index.js") || !containsItem(hashList, "dist/main/index.js#alt") {
 		t.Fatalf("hash suffix parsed as a comment: %#v", hashList)
@@ -332,54 +342,85 @@ type desktopResource struct {
 func extraResourceList(text string) []desktopResource {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		content := yamlCode(line)
-		if strings.TrimSpace(content) != "extraResources:" {
-			continue
+		if strings.TrimSpace(yamlCode(line)) == "extraResources:" {
+			return readExtraResourceItems(lines, i)
 		}
-		indent := lineIndent(content)
-		var items []desktopResource
-		var current *desktopResource
-		flush := func() {
-			if current == nil {
-				return
-			}
-			items = append(items, *current)
-			current = nil
-		}
-		for _, next := range lines[i+1:] {
-			code := yamlCode(next)
-			if strings.TrimSpace(code) == "" {
-				continue
-			}
-			if lineIndent(code) <= indent {
-				break
-			}
-			trimmed := strings.TrimSpace(code)
-			if strings.HasPrefix(trimmed, "- ") {
-				flush()
-				rest := strings.TrimSpace(trimmed[2:])
-				if strings.HasPrefix(rest, "from:") {
-					current = &desktopResource{From: unquoteYAML(strings.TrimSpace(strings.TrimPrefix(rest, "from:")))}
-				} else if strings.HasPrefix(rest, "to:") {
-					current = &desktopResource{To: unquoteYAML(strings.TrimSpace(strings.TrimPrefix(rest, "to:")))}
-				} else {
-					items = append(items, desktopResource{Path: unquoteYAML(rest)})
-				}
-				continue
-			}
-			if current == nil {
-				current = &desktopResource{}
-			}
-			if strings.HasPrefix(trimmed, "from:") {
-				current.From = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "from:")))
-			} else if strings.HasPrefix(trimmed, "to:") {
-				current.To = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "to:")))
-			}
-		}
-		flush()
-		return items
 	}
 	return nil
+}
+
+func sectionExtraResources(text, section string) []desktopResource {
+	lines := strings.Split(text, "\n")
+	inSection := false
+	sectionIndent := 0
+	for i, line := range lines {
+		code := yamlCode(line)
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		indent := lineIndent(code)
+		trimmed := strings.TrimSpace(code)
+		if !inSection {
+			if indent == 0 && trimmed == section+":" {
+				inSection = true
+				sectionIndent = indent
+			}
+			continue
+		}
+		if indent <= sectionIndent {
+			break
+		}
+		if trimmed == "extraResources:" {
+			return readExtraResourceItems(lines, i)
+		}
+	}
+	return nil
+}
+
+func readExtraResourceItems(lines []string, at int) []desktopResource {
+	content := yamlCode(lines[at])
+	indent := lineIndent(content)
+	var items []desktopResource
+	var current *desktopResource
+	flush := func() {
+		if current == nil {
+			return
+		}
+		items = append(items, *current)
+		current = nil
+	}
+	for _, next := range lines[at+1:] {
+		code := yamlCode(next)
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		if lineIndent(code) <= indent {
+			break
+		}
+		trimmed := strings.TrimSpace(code)
+		if strings.HasPrefix(trimmed, "- ") {
+			flush()
+			rest := strings.TrimSpace(trimmed[2:])
+			if strings.HasPrefix(rest, "from:") {
+				current = &desktopResource{From: unquoteYAML(strings.TrimSpace(strings.TrimPrefix(rest, "from:")))}
+			} else if strings.HasPrefix(rest, "to:") {
+				current = &desktopResource{To: unquoteYAML(strings.TrimSpace(strings.TrimPrefix(rest, "to:")))}
+			} else {
+				items = append(items, desktopResource{Path: unquoteYAML(rest)})
+			}
+			continue
+		}
+		if current == nil {
+			current = &desktopResource{}
+		}
+		if strings.HasPrefix(trimmed, "from:") {
+			current.From = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "from:")))
+		} else if strings.HasPrefix(trimmed, "to:") {
+			current.To = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "to:")))
+		}
+	}
+	flush()
+	return items
 }
 
 func containsResourcePath(items []desktopResource, want string) bool {

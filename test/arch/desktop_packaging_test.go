@@ -323,7 +323,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	builderText := normalizeYAML(string(builder))
 	for _, needle := range []string{
 		"asarIntegrityDigest: true", "hardenedRuntime: true", "perMachine: false", "/opt/tongtou-matrix/",
-		"extraResources:", "staging/tongtou", "afterPack: scripts/after-pack.js", "afterInstall: linux/deb-postinst",
+		"extraResources:", "staging/tongtou", "staging/tongtou.exe", "afterPack: scripts/after-pack.js", "afterInstall: linux/deb-postinst",
 	} {
 		if !strings.Contains(builderText, needle) {
 			t.Errorf("electron-builder.yml missing %s", needle)
@@ -363,11 +363,24 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if yamlScalar(builderText, "packageName") != "tongtou-matrix" || yamlScalar(builderText, "afterInstall") != "linux/deb-postinst" || yamlScalar(builderText, "linuxDebInstallPrefix") != "/opt/tongtou-matrix/" {
 		t.Fatal("deb mapping drifted")
 	}
-	resources := extraResourceList(builderText)
-	if len(resources) != 2 || resources[0].From != "staging/tongtou" || resources[0].To != "tongtou" || resources[1].From != "linux/tongtou-matrix-deb.apparmor" || resources[1].To != "apparmor/tongtou-matrix-deb" {
-		t.Fatalf("sidecar mapping = %#v", resources)
+	for _, line := range strings.Split(builderText, "\n") {
+		if lineIndent(line) == 0 && strings.TrimSpace(line) == "extraResources:" {
+			t.Fatal("top-level extraResources")
+		}
 	}
-	stringYAML := mustReplaceYAML(t, builderText, "extraResources:\n", "extraResources:\n  - linux/plain-sidecar\n")
+	macResources := sectionExtraResources(builderText, "mac")
+	linuxResources := sectionExtraResources(builderText, "linux")
+	winResources := sectionExtraResources(builderText, "win")
+	if len(macResources) != 1 || macResources[0].From != "staging/tongtou" || macResources[0].To != "tongtou" {
+		t.Fatalf("mac sidecar = %#v", macResources)
+	}
+	if len(linuxResources) != 2 || linuxResources[0].From != "staging/tongtou" || linuxResources[0].To != "tongtou" || linuxResources[1].From != "linux/tongtou-matrix-deb.apparmor" || linuxResources[1].To != "apparmor/tongtou-matrix-deb" {
+		t.Fatalf("linux sidecar = %#v", linuxResources)
+	}
+	if len(winResources) != 1 || winResources[0].From != "staging/tongtou.exe" || winResources[0].To != "tongtou.exe" {
+		t.Fatalf("win sidecar = %#v", winResources)
+	}
+	stringYAML := mustReplaceYAML(t, builderText, "extraResources:\n", "extraResources:\n    - linux/plain-sidecar\n")
 	stringResources := extraResourceList(stringYAML)
 	if !containsResourcePath(stringResources, "linux/plain-sidecar") {
 		t.Fatalf("string extraResource was dropped: %#v", stringResources)

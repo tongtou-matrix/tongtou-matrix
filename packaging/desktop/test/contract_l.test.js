@@ -1,7 +1,10 @@
 'use strict'
 
 const assert = require('assert')
+const crypto = require('crypto')
+const { spawnSync } = require('child_process')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const test = require('node:test')
 
@@ -28,35 +31,98 @@ const required = [
   'ready-trailing',
 ]
 
-test('contract l golden frames accept and reject together', () => {
-  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'contract_l_golden.json'), 'utf8'))
+function moduleRoot(start) {
+  let dir = start
+  for (let i = 0; i < 8; i += 1) {
+    if (fs.existsSync(path.join(dir, 'go.mod'))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  throw new Error('go.mod not found from ' + start)
+}
+
+function categoryOf(err, kind) {
+  const msg = String(err && err.message || err)
+  if (kind === 'init') {
+    const mark = 'init frame rejected: '
+    return msg.startsWith(mark) ? msg.slice(mark.length) : msg
+  }
+  if (msg.includes('trailing')) return 'trailing'
+  if (msg === 'tcp fallback refused') return 'transport'
+  if (msg.includes(': null')) return 'null'
+  if (msg.includes('endpoint') || msg.includes('missing')) return 'endpoint'
+  if (msg.includes('ready frame rejected')) return 'version'
+  return msg
+}
+
+test('contract l golden frames accept and reject together', { timeout: 240000 }, () => {
+  const fixture = path.join(__dirname, 'fixtures', 'contract_l_golden.json')
+  const raw = fs.readFileSync(fixture, 'utf8')
+  assert.equal(raw.includes('abababababababab'), false)
+  assert.equal(raw.includes('__SYNTHETIC_TOKEN_64HEX__'), true)
+  assert.equal(raw.includes('__SYNTHETIC_TOKEN_SHORT__'), true)
+  assert.equal(/bootstrap_token\\":\\"[0-9a-fA-F]{8,}/.test(raw), false)
+  const doc = JSON.parse(raw)
   assert.equal(doc.proto_ver, 'desktop-core.v1')
+  assert.equal(doc.token_seed, 'synthetic-contract-l')
+  const token = crypto.createHash('sha256').update(doc.token_seed).digest('hex')
+  assert.match(token, /^[0-9a-f]{64}$/)
+  assert.equal(raw.includes(token), false)
   const seen = new Set()
   for (const item of doc.cases) {
     seen.add(item.name)
+    const line = item.line.split('__SYNTHETIC_TOKEN_64HEX__').join(token).split('__SYNTHETIC_TOKEN_SHORT__').join(doc.token_short)
     if (item.kind === 'init') {
       if (item.expect === 'accept') {
-        const frame = mtls.parseBootstrapFrame(item.line)
+        const frame = mtls.parseBootstrapFrame(line)
+        const rawFrame = JSON.parse(line)
         assert.deepEqual(Object.keys(frame).sort(), ['bootstrap_token', 'client_pubkey_pem', 'parent_pid', 'proto_ver'])
         assert.equal(frame.proto_ver, 'desktop-core.v1')
         assert.equal(frame.parent_pid, doc.init_parent_pid)
+        assert.equal(frame.bootstrap_token, token)
+        assert.equal(frame.client_pubkey_pem, rawFrame.client_pubkey_pem)
+        assert.equal(frame.client_pubkey_pem.includes('BEGIN PUBLIC KEY'), true)
       } else {
-        assert.throws(() => mtls.parseBootstrapFrame(item.line))
+        assert.throws(() => mtls.parseBootstrapFrame(line), (err) => categoryOf(err, 'init') === item.error)
       }
       continue
     }
     if (item.kind !== 'ready') throw new Error('unknown case ' + item.name)
     if (item.expect === 'accept') {
-      const frame = mtls.parseReadyFrame(item.line)
+      const frame = mtls.parseReadyFrame(line)
+      const rawFrame = JSON.parse(line)
       assert.equal(frame.status, 'READY')
       assert.equal(frame.proto_ver, 'desktop-core.v1')
-      assert.equal(frame.transport === 'uds' || frame.transport === 'pipe', true)
+      assert.equal(frame.transport, rawFrame.transport)
+      assert.equal(frame.endpoint, rawFrame.endpoint)
+      assert.equal(frame.server_name, 'tongtou-core.internal')
+      for (const field of ['root_ca_cert_pem', 'root_ca_spki_sha256', 'server_cert_pem', 'server_cert_fingerprint', 'signed_client_cert_pem']) {
+        assert.equal(frame[field], rawFrame[field])
+        assert.equal(frame[field].length > 0, true)
+      }
       if (item.endpoint_bytes) assert.equal(Buffer.byteLength(frame.endpoint), item.endpoint_bytes)
       if (item.keep) assert.equal(frame[item.keep], item.keep_value)
     } else {
-      assert.throws(() => mtls.parseReadyFrame(item.line))
+      assert.throws(() => mtls.parseReadyFrame(line), (err) => categoryOf(err, 'ready') === item.error)
     }
   }
   for (const name of required) assert.equal(seen.has(name), true, name)
   assert.equal(doc.cases.length, required.length)
+  const readyFile = path.join(os.tmpdir(), 'contract-l-ready-' + process.pid + '.json')
+  const result = spawnSync('go', ['test', '-count=1', './internal/ipc/', '-run', 'TestContractLGolden'], {
+    cwd: moduleRoot(__dirname),
+    encoding: 'utf8',
+    timeout: 180000,
+    env: Object.assign({}, process.env, { CONTRACT_L_READY_FILE: readyFile }),
+  })
+  assert.equal(result.status, 0, (result.stdout || '') + (result.stderr || ''))
+  const ready = mtls.parseReadyFrame(fs.readFileSync(readyFile, 'utf8'))
+  assert.equal(ready.status, 'READY')
+  assert.equal(ready.proto_ver, 'desktop-core.v1')
+  assert.equal(ready.transport, 'uds')
+  assert.equal(ready.endpoint, '/tmp/tongtou.sock')
+  assert.equal(ready.server_name, 'tongtou-core.internal')
+  assert.equal(ready.root_ca_cert_pem, 'ca')
+  fs.rmSync(readyFile, { force: true })
 })

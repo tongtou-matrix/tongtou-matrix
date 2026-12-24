@@ -101,32 +101,80 @@ function publicKeyAllowed(pem: string): boolean {
   }
 }
 
-export function parseBootstrapFrame(line: unknown): BootstrapFrame {
-  let parsed: unknown
-  try {
-    const raw: unknown = JSON.parse(String(line).trim())
-    parsed = raw
-  } catch {
-    throw new Error('init frame rejected')
-  }
-  if (!isRecord(parsed)) throw new Error('init frame rejected')
-  const keys = Object.keys(parsed)
-  if (keys.some((key) => !INIT_FIELDS.includes(key))) throw new Error('init frame rejected')
-  for (const field of INIT_FIELDS) {
-    if (!Object.prototype.hasOwnProperty.call(parsed, field) || parsed[field] === null) {
-      throw new Error('init frame rejected')
+function jsonValueEnd(src: string): number {
+  let depth = 0
+  let inStr = false
+  let esc = false
+  let started = false
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src.charAt(i)
+    if (inStr) {
+      if (esc) {
+        esc = false
+        continue
+      }
+      if (ch === '\\') {
+        esc = true
+        continue
+      }
+      if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+      started = true
+      continue
+    }
+    if (ch === '{' || ch === '[') {
+      depth += 1
+      started = true
+      continue
+    }
+    if (ch === '}' || ch === ']') {
+      depth -= 1
+      if (started && depth === 0) return i + 1
     }
   }
-  if (parsed['proto_ver'] !== PROTO_VER) throw new Error('init frame rejected')
+  return started ? src.length : -1
+}
+
+function readJSONValue(text: string): { value: unknown; rest: string } {
+  const src = String(text).trim()
+  const end = jsonValueEnd(src)
+  if (end < 0) {
+    const raw: unknown = JSON.parse(src)
+    return { value: raw, rest: '' }
+  }
+  const raw: unknown = JSON.parse(src.slice(0, end))
+  return { value: raw, rest: src.slice(end).trim() }
+}
+
+function rejectInit(category: string): never {
+  throw new Error('init frame rejected: ' + category)
+}
+
+export function parseBootstrapFrame(line: unknown): BootstrapFrame {
+  let parsed: unknown
+  let rest = ''
+  try {
+    const decoded = readJSONValue(String(line))
+    parsed = decoded.value
+    rest = decoded.rest
+  } catch {
+    rejectInit('invalid')
+  }
+  if (rest !== '') rejectInit('trailing')
+  if (!isRecord(parsed)) rejectInit('invalid')
+  const keys = Object.keys(parsed)
+  if (keys.some((key) => !INIT_FIELDS.includes(key))) rejectInit('unknown-field')
+  if (parsed['proto_ver'] !== PROTO_VER) rejectInit('version')
   const token = parsed['bootstrap_token']
   const tokenText = typeof token === 'string' ? token.trim() : ''
-  if (!/^[0-9a-fA-F]+$/.test(tokenText) || tokenText.length < 64 || tokenText.length % 2 !== 0) {
-    throw new Error('init frame rejected')
-  }
-  const parent = parsed['parent_pid']
-  if (typeof parent !== 'number' || !Number.isInteger(parent) || parent <= 0) throw new Error('init frame rejected')
+  if (!/^[0-9a-fA-F]+$/.test(tokenText) || tokenText.length < 64 || tokenText.length % 2 !== 0) rejectInit('token')
   const pem = parsed['client_pubkey_pem']
-  if (typeof pem !== 'string' || !publicKeyAllowed(pem)) throw new Error('init frame rejected')
+  if (typeof pem !== 'string' || !publicKeyAllowed(pem)) rejectInit('pubkey')
+  const parent = parsed['parent_pid']
+  if (typeof parent !== 'number' || !Number.isInteger(parent) || parent <= 0) rejectInit('parent-pid')
   return {
     proto_ver: PROTO_VER,
     client_pubkey_pem: pem,
@@ -161,9 +209,21 @@ function readyString(msg: Record<string, unknown>, field: string): string {
 }
 
 export function parseReadyFrame(line: unknown): ReadyFrame {
-  const parsed: unknown = JSON.parse(String(line).trim())
+  let parsed: unknown
+  let rest = ''
+  try {
+    const decoded = readJSONValue(String(line))
+    parsed = decoded.value
+    rest = decoded.rest
+  } catch {
+    throw new Error('ready frame rejected')
+  }
+  if (rest !== '') throw new Error('ready frame rejected: trailing')
   if (!isRecord(parsed)) throw new Error('ready frame rejected')
   const msg = parsed
+  if (Object.prototype.hasOwnProperty.call(msg, 'endpoint') && msg['endpoint'] === null) {
+    throw new Error('ready frame rejected: null')
+  }
   if (msg['status'] !== 'READY' || msg['proto_ver'] !== PROTO_VER) {
     throw new Error('ready frame rejected')
   }

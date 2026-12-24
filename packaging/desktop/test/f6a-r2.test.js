@@ -481,6 +481,9 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   assert.equal(postinst.includes('apparmor_parser -r'), true)
   assert.equal(builder.includes('extraResources:'), true)
   assert.equal(builder.includes('staging/tongtou'), true)
+  assert.equal(builder.includes('staging/tongtou.exe'), true)
+  assert.equal(builder.split('\n').some((line) => line.startsWith('extraResources:')), false)
+  assert.equal(builder.includes('!scripts/**'), true)
   assert.equal(builder.includes('afterPack: scripts/after-pack.js'), true)
   assert.equal(builder.includes('afterInstall: linux/deb-postinst'), true)
   const main = fs.readFileSync(path.join(root, 'src', 'main', 'index.ts'), 'utf8')
@@ -622,5 +625,58 @@ test('packaged sidecar ignores TONGTOU_BIN and dev mode keeps the override', () 
   for (const [input, want] of cases) {
     assert.equal(resolveTongtouBin(input), want)
     assert.equal(staged.resolveTongtouBin(input), want)
+  }
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-sidecar-'))
+  const source = path.join(stage, 'source')
+  fs.writeFileSync(source, 'go-bin')
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    const dest = staged.cliDest(path.join(stage, platform), ['--platform', platform])
+    pack.stageTongtouBinary(source, dest)
+    const lookup = staged.resolveTongtouBin({ packaged: true, platform, resourcesPath: '/resources', envBin: source })
+    assert.equal(path.basename(dest), path.basename(lookup))
+    assert.equal(fs.readFileSync(dest, 'utf8'), 'go-bin')
+  }
+  assert.equal(path.basename(staged.cliDest(stage, ['--platform=linux'])), 'tongtou')
+  assert.equal(path.basename(staged.cliDest(stage, [], 'darwin')), 'tongtou')
+  assert.throws(() => staged.cliDest(stage, ['--platform', 'freebsd']))
+  fs.rmSync(stage, { recursive: true, force: true })
+})
+
+test('production main ships no e2e probe and packaged lookup ignores probe env', () => {
+  const src = fs.readFileSync(path.join(root, 'src', 'main', 'index.ts'), 'utf8')
+  const built = fs.readFileSync(path.join(root, 'dist', 'main', 'index.js'), 'utf8')
+  const smoke = path.join(root, 'scripts', 'e2e-macos-smoke.js')
+  assert.equal(fs.existsSync(smoke), true)
+  assert.equal(fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8').includes('!scripts/**'), true)
+  for (const text of [src, built]) {
+    assert.equal(text.includes('TONGTOU_E2E_REPORT'), false)
+    assert.equal(text.includes('TONGTOU_E2E_MODE'), false)
+    assert.equal(text.includes('runE2EProbe'), false)
+    assert.equal(text.includes('writeFileSync'), false)
+  }
+  assert.equal(src.includes('app.relaunch({ args: argv })'), true)
+  const report = path.join(os.tmpdir(), 'f6a-probe-absent-' + process.pid)
+  const previousReport = process.env.TONGTOU_E2E_REPORT
+  const previousMode = process.env.TONGTOU_E2E_MODE
+  const previousBin = process.env.TONGTOU_BIN
+  process.env.TONGTOU_E2E_REPORT = report
+  process.env.TONGTOU_E2E_MODE = 'full'
+  process.env.TONGTOU_BIN = '/tmp/not-the-packaged-bin'
+  try {
+    const { resolveTongtouBin } = require('../dist/main/core_launch')
+    assert.equal(resolveTongtouBin({
+      packaged: true,
+      platform: 'darwin',
+      resourcesPath: '/resources',
+      envBin: process.env.TONGTOU_BIN,
+    }), path.join('/resources', 'tongtou'))
+    assert.equal(fs.existsSync(report), false)
+  } finally {
+    if (previousReport === undefined) delete process.env.TONGTOU_E2E_REPORT
+    else process.env.TONGTOU_E2E_REPORT = previousReport
+    if (previousMode === undefined) delete process.env.TONGTOU_E2E_MODE
+    else process.env.TONGTOU_E2E_MODE = previousMode
+    if (previousBin === undefined) delete process.env.TONGTOU_BIN
+    else process.env.TONGTOU_BIN = previousBin
   }
 })

@@ -2,6 +2,7 @@
 
 const { spawnSync } = require('child_process')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const { evaluatePreload, commandKeysFromPolicy, signatureDrift } = require('./assert-preload.js')
 const { scanText } = require('./check-no-escape-hatches.js')
@@ -150,10 +151,50 @@ function main() {
     ['invoke bare', "function run() { return ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null) }\n", ['INVOKE_UNNARROWED']],
     ['invoke unknown', "const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null)\n", ['INVOKE_UNCHECKED']],
     ['invoke checked', "function run() { const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null); return raw.then((value: unknown) => { if (typeof value !== 'object' || value === null) throw new Error('bridge denied'); return value }) }\n", []],
+    ['value import type only', "import { ContextBridge } from 'electron'\nexport type Alias = ContextBridge\n", ['VALUE_IMPORT_TYPE_ONLY']],
+    ['invoke payload only', "function invoke(command: string, payload: unknown): Promise<unknown> { if (payload && typeof payload === 'object') return Promise.reject(new Error('bridge denied')); const pending: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, payload); return pending }\n", ['INVOKE_UNCHECKED']],
   ]
   for (const [label, text, expected] of hatchCases) {
     assertRules(label, scanText(text, label + '.ts'), expected)
   }
+  assertRunnerFailures()
+}
+
+function assertRunnerFailure(label, source, expected, needle) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-slice1-r4-'))
+  const file = path.join(dir, 'case.test.js')
+  const report = path.join(dir, 'report.jsonl')
+  const launcher = path.join(dir, 'launch.js')
+  const options = {
+    files: [file],
+    expected,
+    report,
+    cwd: dir,
+    reporter: path.join(__dirname, 'desktop-test-report.js'),
+  }
+  fs.writeFileSync(file, source)
+  fs.writeFileSync(launcher, "'use strict'\nconst { runReportedTests } = require(" + JSON.stringify(path.join(__dirname, 'run-desktop-tests.js')) + ')\nrunReportedTests(' + JSON.stringify(options) + ')\n')
+  let failure = ''
+  try {
+    const child = spawnSync(process.execPath, [launcher], { encoding: 'utf8' })
+    if (!child || child.error || child.signal || !child.status) {
+      failure = label + ' status=' + (child && child.status) + '\n' + (child && child.stdout) + '\n' + (child && child.stderr)
+    } else if (fs.existsSync(report)) {
+      failure = label + ' left the report'
+    } else if (!String(child.stderr || '').includes(needle)) {
+      failure = label + ' missing ' + needle + '\n' + child.stderr
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+  if (failure) fail(failure)
+}
+
+function assertRunnerFailures() {
+  assertRunnerFailure('subprocess failure', "const test = require('node:test')\ntest('boom', () => { throw new Error('boom') })\n", ['boom'], 'did not exit clean')
+  assertRunnerFailure('nested skip', "const { test } = require('node:test')\ntest('outer', async (t) => { await t.test('inner', { skip: true }, () => {}) })\n", ['outer'], 'skip=')
+  assertRunnerFailure('missing name', "const test = require('node:test')\ntest('alpha', () => {})\n", ['alpha', 'beta'], 'missing=')
+  assertRunnerFailure('duplicate name', "const test = require('node:test')\ntest('alpha', () => {})\ntest('alpha', () => {})\n", ['alpha'], 'duplicated=')
 }
 
 main()

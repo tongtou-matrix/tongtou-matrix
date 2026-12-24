@@ -48,6 +48,16 @@ func TestDesktopBoundaryDrift(t *testing.T) {
 	if len(resources) != 2 || resources[0].From != "staging/tongtou" || resources[0].To != "tongtou" || !containsResourcePath(resources, "linux/plain-sidecar") {
 		t.Fatalf("resource variant was not parsed: %#v", resources)
 	}
+	hashList := yamlList("files:\n  - dist/main/index.js#alt\n", "files")
+	if containsItem(hashList, "dist/main/index.js") || !containsItem(hashList, "dist/main/index.js#alt") {
+		t.Fatalf("hash suffix parsed as a comment: %#v", hashList)
+	}
+	crlf := "files:\r\n  - package.json\r\n  - dist/main/index.js\r\n"
+	replaced := mustReplaceYAML(t, crlf, "  - dist/main/index.js\n", "")
+	crlfList := yamlList(replaced, "files")
+	if strings.Contains(replaced, "\r") || containsItem(crlfList, "dist/main/index.js") || !containsItem(crlfList, "package.json") {
+		t.Fatalf("crlf replacement did not apply: %#v %q", crlfList, replaced)
+	}
 }
 
 func splitIndexRecord(item []byte) (string, string, bool) {
@@ -185,12 +195,33 @@ func yamlCode(line string) string {
 				inDouble = !inDouble
 			}
 		case '#':
-			if !inSingle && !inDouble {
+			if inSingle || inDouble {
+				continue
+			}
+			if i == 0 || line[i-1] == ' ' || line[i-1] == '\t' {
 				return strings.TrimRight(line[:i], " \t")
 			}
 		}
 	}
 	return line
+}
+
+func normalizeYAML(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.ReplaceAll(text, "\r", "\n")
+}
+
+func mustReplaceYAML(t *testing.T, text, old, next string) string {
+	t.Helper()
+	text = normalizeYAML(text)
+	if !strings.Contains(text, old) {
+		t.Fatalf("yaml replacement anchor missing: %q", old)
+	}
+	replaced := strings.Replace(text, old, next, 1)
+	if replaced == text {
+		t.Fatal("yaml replacement did not apply")
+	}
+	return replaced
 }
 
 func collectList(lines []string, parentIndent int) []string {

@@ -62,6 +62,77 @@ function isFileCase(name) {
   return name.endsWith('.test.js') || name.endsWith('.test.mjs') || name.endsWith('.test.cjs')
 }
 
+function markFailure(message) {
+  process.exitCode = 1
+  return message
+}
+
+function runReportedTests(options) {
+  const report = options.report
+  let failure = ''
+  try {
+    const result = spawnSync(options.execPath || process.execPath, [
+      '--test',
+      '--test-reporter', options.reporter,
+      '--test-reporter-destination', report,
+      ...options.files,
+    ], { cwd: options.cwd, encoding: 'utf8' })
+    const raw = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
+    if (!result || result.error || result.signal || result.status !== 0) {
+      failure = markFailure((result && result.stdout || '') + (result && result.stderr || '') + raw + '\ndesktop tests did not exit clean status=' + (result && result.status) + ' signal=' + (result && result.signal) + ' error=' + (result && result.error && result.error.message))
+    } else {
+      const events = raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+      let skips = 0
+      let todos = 0
+      let cancels = 0
+      let fails = 0
+      const passes = new Map()
+      for (const event of events) {
+        if (isFileCase(event.name)) continue
+        if (event.type === 'test:fail') {
+          if (String(event.failureType || '').toLowerCase().includes('cancel')) cancels += 1
+          else fails += 1
+          continue
+        }
+        if (event.type !== 'test:pass') continue
+        if (event.skip) {
+          skips += 1
+          continue
+        }
+        if (event.todo) {
+          todos += 1
+          continue
+        }
+        if (event.nesting !== 0) continue
+        passes.set(event.name, (passes.get(event.name) || 0) + 1)
+      }
+      if (skips !== 0 || todos !== 0 || cancels !== 0 || fails !== 0) {
+        failure = markFailure('desktop tests skip=' + skips + ' todo=' + todos + ' cancelled=' + cancels + ' fail=' + fails)
+      } else {
+        const missing = []
+        const duplicated = []
+        for (const name of options.expected) {
+          const count = passes.get(name) || 0
+          if (count === 0) missing.push(name)
+          else if (count !== 1) duplicated.push(name + ':' + count)
+        }
+        const extra = []
+        for (const name of passes.keys()) {
+          if (!options.expected.includes(name)) extra.push(name)
+        }
+        if (missing.length || duplicated.length || extra.length || passes.size !== options.expected.length) {
+          failure = markFailure('behavior results missing=' + missing.join('|') + ' duplicated=' + duplicated.join('|') + ' extra=' + extra.join('|'))
+        } else {
+          process.stdout.write('desktop tests passed ' + options.expected.length + '\n')
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(report, { force: true })
+  }
+  if (failure) fail(failure)
+}
+
 function main() {
   const root = path.join(__dirname, '..')
   const dir = path.join(root, 'test')
@@ -72,70 +143,15 @@ function main() {
     if (/test\.(skip|todo)\b|\bit\.(skip|todo)\b|\bdescribe\.skip\b/.test(text)) fail(name + ' contains a skipped test')
     if (text.includes("require('../src/") || text.includes('require("../src/')) fail(name + ' loads uncompiled source')
   }
-  const report = path.join(os.tmpdir(), 'tt-slice1-desktop-tests-' + process.pid + '.jsonl')
-  const reporter = path.join(__dirname, 'desktop-test-report.js')
-  let failure = ''
-  try {
-    const result = spawnSync(process.execPath, [
-      '--test',
-      '--test-reporter', reporter,
-      '--test-reporter-destination', report,
-      ...files.map((name) => path.join(dir, name)),
-    ], { cwd: root, encoding: 'utf8' })
-    const raw = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
-    if (!result || result.error || result.signal || result.status !== 0) {
-      failure = (result && result.stdout || '') + (result && result.stderr || '') + raw + '\ndesktop tests did not exit clean status=' + (result && result.status) + ' signal=' + (result && result.signal) + ' error=' + (result && result.error && result.error.message)
-      return
-    }
-    const events = raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
-    let skips = 0
-    let todos = 0
-    let cancels = 0
-    let fails = 0
-    const passes = new Map()
-    for (const event of events) {
-      if (isFileCase(event.name)) continue
-      if (event.type === 'test:fail') {
-        if (String(event.failureType || '').toLowerCase().includes('cancel')) cancels += 1
-        else fails += 1
-        continue
-      }
-      if (event.type !== 'test:pass') continue
-      if (event.skip) {
-        skips += 1
-        continue
-      }
-      if (event.todo) {
-        todos += 1
-        continue
-      }
-      if (event.nesting !== 0) continue
-      passes.set(event.name, (passes.get(event.name) || 0) + 1)
-    }
-    if (skips !== 0 || todos !== 0 || cancels !== 0 || fails !== 0) {
-      failure = 'desktop tests skip=' + skips + ' todo=' + todos + ' cancelled=' + cancels + ' fail=' + fails
-      return
-    }
-    const missing = []
-    const duplicated = []
-    for (const name of expected) {
-      const count = passes.get(name) || 0
-      if (count === 0) missing.push(name)
-      else if (count !== 1) duplicated.push(name + ':' + count)
-    }
-    const extra = []
-    for (const name of passes.keys()) {
-      if (!expected.includes(name)) extra.push(name)
-    }
-    if (missing.length || duplicated.length || extra.length || passes.size !== expected.length) {
-      failure = 'behavior results missing=' + missing.join('|') + ' duplicated=' + duplicated.join('|') + ' extra=' + extra.join('|')
-      return
-    }
-    process.stdout.write('desktop tests passed ' + expected.length + '\n')
-  } finally {
-    fs.rmSync(report, { force: true })
-  }
-  if (failure) fail(failure)
+  runReportedTests({
+    files: files.map((name) => path.join(dir, name)),
+    expected,
+    report: path.join(os.tmpdir(), 'tt-slice1-desktop-tests-' + process.pid + '.jsonl'),
+    cwd: root,
+    reporter: path.join(__dirname, 'desktop-test-report.js'),
+  })
 }
 
-main()
+module.exports = { runReportedTests }
+
+if (require.main === module) main()

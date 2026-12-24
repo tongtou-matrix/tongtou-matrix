@@ -318,7 +318,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	builderText := string(builder)
+	builderText := normalizeYAML(string(builder))
 	for _, needle := range []string{
 		"asarIntegrityDigest: true", "hardenedRuntime: true", "perMachine: false", "/opt/tongtou-matrix/",
 		"extraResources:", "staging/tongtou", "afterPack: scripts/after-pack.js", "afterInstall: linux/deb-postinst",
@@ -331,13 +331,22 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if diff := diffList(files, desktopFiles()); diff != "" {
 		t.Fatalf("builder files whitelist drift: %s", diff)
 	}
-	shortYAML := strings.Replace(builderText, "  - dist/main/index.js\n", "", 1)
+	shortYAML := mustReplaceYAML(t, builderText, "  - dist/main/index.js\n", "")
 	if diffList(yamlList(shortYAML, "files"), desktopFiles()) == "" {
 		t.Fatal("yaml missing the main module was accepted")
 	}
-	extraYAML := strings.Replace(builderText, "  - package.json\n", "  - package.json\n  # still listed\n  - dist/main/extra.js\n", 1)
+	extraYAML := mustReplaceYAML(t, builderText, "  - package.json\n", "  - package.json\n  # still listed\n  - dist/main/extra.js\n")
 	if diffList(yamlList(extraYAML, "files"), desktopFiles()) == "" || !containsItem(yamlList(extraYAML, "files"), "dist/main/extra.js") {
 		t.Fatal("yaml extra file after a comment was accepted")
+	}
+	hashYAML := mustReplaceYAML(t, builderText, "  - dist/main/index.js\n", "  - dist/main/index.js#alt\n")
+	hashFiles := yamlList(hashYAML, "files")
+	if containsItem(hashFiles, "dist/main/index.js") || !containsItem(hashFiles, "dist/main/index.js#alt") || diffList(hashFiles, desktopFiles()) == "" {
+		t.Fatalf("hash suffix was treated as a comment: %#v", hashFiles)
+	}
+	crlfShort := mustReplaceYAML(t, strings.ReplaceAll(builderText, "\n", "\r\n"), "  - dist/main/index.js\n", "")
+	if strings.Contains(crlfShort, "\r") || diffList(yamlList(crlfShort, "files"), desktopFiles()) == "" {
+		t.Fatal("crlf yaml missing the main module was accepted")
 	}
 	if diff := diffList(yamlList(builderText, "target"), []string{"nsis"}); diff != "" {
 		t.Fatalf("win target = %s", diff)
@@ -356,7 +365,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if len(resources) != 2 || resources[0].From != "staging/tongtou" || resources[0].To != "tongtou" || resources[1].From != "linux/tongtou-matrix-deb.apparmor" || resources[1].To != "apparmor/tongtou-matrix-deb" {
 		t.Fatalf("sidecar mapping = %#v", resources)
 	}
-	stringYAML := strings.Replace(builderText, "extraResources:\n", "extraResources:\n  - linux/plain-sidecar\n", 1)
+	stringYAML := mustReplaceYAML(t, builderText, "extraResources:\n", "extraResources:\n  - linux/plain-sidecar\n")
 	stringResources := extraResourceList(stringYAML)
 	if !containsResourcePath(stringResources, "linux/plain-sidecar") {
 		t.Fatalf("string extraResource was dropped: %#v", stringResources)

@@ -181,22 +181,123 @@ function isIpcInvoke(node, ipc) {
   return !!(target && containsName(target, ipc))
 }
 
-function functionHasObjectCheck(node) {
+function isFunctionLike(node) {
+  return !!node && (node.kind === ast.SyntaxKind.FunctionDeclaration || node.kind === ast.SyntaxKind.FunctionExpression || node.kind === ast.SyntaxKind.ArrowFunction || node.kind === ast.SyntaxKind.MethodDeclaration)
+}
+
+function binaryObjectTypeof(node, name) {
+  if (!node || node.kind !== ast.SyntaxKind.TypeOfExpression) return false
+  if (!node.expression || node.expression.kind !== ast.SyntaxKind.Identifier || textOf(node.expression) !== name) return false
+  const parent = node.parent
+  return !!(parent && parent.kind === ast.SyntaxKind.BinaryExpression && textOf(parent.right) === 'object')
+}
+
+function bodyChecksIdentifier(root, name) {
   let found = false
-  const visit = (current) => {
-    if (!current || found) return
-    if (current.kind === ast.SyntaxKind.TypeOfExpression) {
-      const parent = current.parent
-      const text = parent && parent.right ? textOf(parent.right) : ''
-      if (text === 'object') found = true
+  const visit = (node) => {
+    if (!node || found) return
+    if (node !== root && isFunctionLike(node)) return
+    if (binaryObjectTypeof(node, name)) {
+      found = true
+      return
     }
-    visitEachChild(current, (child) => {
+    visitEachChild(node, (child) => {
       visit(child)
       return child
     }, undefined)
   }
-  visit(node)
+  visit(root)
   return found
+}
+
+function thenResponseChecked(scope, promiseName) {
+  let found = false
+  const visit = (node) => {
+    if (!node || found) return
+    if (node !== scope && isFunctionLike(node)) return
+    if (node.kind === ast.SyntaxKind.CallExpression && accessName(node.expression) === 'then') {
+      const receiver = node.expression.expression
+      const callback = node.arguments && node.arguments[0]
+      const param = callback && callback.parameters && callback.parameters[0]
+      if (receiver && receiver.kind === ast.SyntaxKind.Identifier && textOf(receiver) === promiseName && param && param.name && param.name.kind === ast.SyntaxKind.Identifier && bodyChecksIdentifier(callback, textOf(param.name))) {
+        found = true
+        return
+      }
+    }
+    visitEachChild(node, (child) => {
+      visit(child)
+      return child
+    }, undefined)
+  }
+  visit(scope)
+  return found
+}
+
+function sourceRoot(node) {
+  let current = node
+  while (current && current.parent) current = current.parent
+  return current
+}
+
+function isPromiseUnknownType(typeNode) {
+  if (!typeNode || typeNode.kind !== ast.SyntaxKind.TypeReference || textOf(typeNode.typeName) !== 'Promise') return false
+  const arg = typeNode.typeArguments && typeNode.typeArguments[0]
+  return !!(arg && arg.kind === ast.SyntaxKind.UnknownKeyword)
+}
+
+function invokeBinding(invokeNode) {
+  let current = invokeNode.parent
+  if (current && (current.kind === ast.SyntaxKind.AsExpression || current.kind === ast.SyntaxKind.TypeAssertionExpression) && current.expression === invokeNode) {
+    current = current.parent
+  }
+  if (current && current.kind === ast.SyntaxKind.AwaitExpression) current = current.parent
+  if (!current || current.kind !== ast.SyntaxKind.VariableDeclaration || !current.name || current.name.kind !== ast.SyntaxKind.Identifier) return null
+  return { name: textOf(current.name), typeNode: current.type }
+}
+
+function responseChecked(invokeNode) {
+  const binding = invokeBinding(invokeNode)
+  if (!binding) return false
+  const scope = enclosingFunction(invokeNode) || sourceRoot(invokeNode)
+  if (isPromiseUnknownType(binding.typeNode)) return thenResponseChecked(scope, binding.name)
+  if (binding.typeNode && binding.typeNode.kind === ast.SyntaxKind.UnknownKeyword) return bodyChecksIdentifier(scope, binding.name)
+  return false
+}
+
+function isImportBindingName(node) {
+  const parent = node.parent
+  if (!parent) return false
+  if (parent.kind === ast.SyntaxKind.ImportSpecifier && parent.name === node) return true
+  if (parent.kind === ast.SyntaxKind.ImportClause && parent.name === node) return true
+  if (parent.kind === ast.SyntaxKind.NamespaceImport && parent.name === node) return true
+  return false
+}
+
+function valueImportTypeOnly(sourceFile) {
+  const names = new Set()
+  walk(sourceFile, (node) => {
+    if (node.kind !== ast.SyntaxKind.ImportDeclaration || !node.importClause || node.importClause.isTypeOnly) return
+    if (node.importClause.name) names.add(textOf(node.importClause.name))
+    const named = node.importClause.namedBindings
+    if (!named) return
+    if (named.kind === ast.SyntaxKind.NamespaceImport && named.name) names.add(textOf(named.name))
+    if (named.kind !== ast.SyntaxKind.NamedImports) return
+    for (const spec of named.elements || []) {
+      if (!spec.isTypeOnly) names.add(textOf(spec.name))
+    }
+  })
+  const uses = new Map()
+  for (const name of names) uses.set(name, { type: 0, value: 0 })
+  walk(sourceFile, (node) => {
+    if (node.kind !== ast.SyntaxKind.Identifier || !uses.has(textOf(node)) || isImportBindingName(node)) return
+    const slot = uses.get(textOf(node))
+    if (isTypePosition(node)) slot.type += 1
+    else slot.value += 1
+  })
+  for (const slot of uses.values()) {
+    if (slot.type > 0 && slot.value === 0) return true
+  }
+  return false
 }
 
 function enclosingFunction(node) {
@@ -223,6 +324,7 @@ function scanText(text, fileName) {
     if (trivia.includes('@ts-nocheck')) rules.push('TS_NOCHECK')
     if (trivia.includes('@ts-expect-error')) rules.push('TS_EXPECT_ERROR')
     const { ipc, event, typeOnly } = bindingSets(parsed.sourceFile)
+    if (valueImportTypeOnly(parsed.sourceFile)) rules.push('VALUE_IMPORT_TYPE_ONLY')
     walk(parsed.sourceFile, (node) => {
       if (node.kind === ast.SyntaxKind.Identifier && typeOnly.has(textOf(node)) && !isTypePosition(node)) {
         rules.push('TYPE_ONLY_VALUE')
@@ -252,10 +354,7 @@ function scanText(text, fileName) {
       }
       if (isJsonParse(node) && !isNarrowed(node)) rules.push('JSON_PARSE_UNNARROWED')
       if (isIpcInvoke(node, ipc) && !isNarrowed(node)) rules.push('INVOKE_UNNARROWED')
-      if (isIpcInvoke(node, ipc) && isNarrowed(node)) {
-        const owner = enclosingFunction(node)
-        if (!owner || !functionHasObjectCheck(owner)) rules.push('INVOKE_UNCHECKED')
-      }
+      if (isIpcInvoke(node, ipc) && isNarrowed(node) && !responseChecked(node)) rules.push('INVOKE_UNCHECKED')
     })
   } finally {
     parsed.dispose()

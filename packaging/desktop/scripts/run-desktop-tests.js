@@ -55,6 +55,11 @@ const expected = [
   'smoke ack requires status 200, a positive frame, and the same stream byte count',
   'production main loaded by an electron stand-in writes nothing and still relaunches',
   'smoke cleanup spares a same-path peer, records query failure, and stays failed after the kill',
+  'a sidecar spawn is registered before ready and a dead generation stays unverified',
+  'each sidecar restart generation is registered when its spawn returns',
+  'a same-path pid reuse seen by the first cleanup query is not killed',
+  'the first cleanup failure still clears the later owned process',
+  'a finally failure fails the smoke and writes no success summary',
 ]
 
 function fail(message) {

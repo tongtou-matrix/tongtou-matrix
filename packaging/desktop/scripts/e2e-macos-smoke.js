@@ -67,11 +67,14 @@ function parsePsText(text) {
   return { kind: 'row', pid: Number(match[1]), startTime: match[2], command: match[3] }
 }
 
+function identityKnown(item) {
+  return !!item && item.verified === true && !!item.startTime && !!item.smokeId && !!item.pid
+}
+
 function sameInstance(item, row) {
-  if (!item || !row || row.kind !== 'row') return false
-  if (!item.startTime || row.startTime !== item.startTime) return false
+  if (!identityKnown(item) || !row || row.kind !== 'row') return false
+  if (!row.startTime || row.startTime !== item.startTime) return false
   if (Number(row.pid) !== Number(item.pid)) return false
-  if (!item.smokeId || !String(row.command || '').includes(item.smokeId)) return false
   return true
 }
 
@@ -93,12 +96,16 @@ function resolveQuery(item, query) {
 }
 
 function inspectOwned(tracked, query) {
-  const record = { leftovers: [], gone: [], reused: [], queryError: '' }
+  const record = { leftovers: [], gone: [], reused: [], unverified: [], errors: [], queryError: '' }
   for (const item of tracked) {
+    if (!identityKnown(item)) {
+      record.unverified.push(item && item.pid)
+      continue
+    }
     const row = resolveQuery(item, query)
     if (row.kind === 'error') {
-      record.queryError = row.error || 'ps failed'
-      return { ok: false, record }
+      record.errors.push({ pid: item.pid, error: row.error || 'ps failed' })
+      continue
     }
     if (row.kind === 'gone') {
       record.gone.push(item.pid)
@@ -110,7 +117,8 @@ function inspectOwned(tracked, query) {
     }
     record.leftovers.push(item)
   }
-  const ok = record.leftovers.length === 0 && record.reused.length === 0 && !record.queryError
+  record.queryError = record.errors.map((item) => item.error).join('; ')
+  const ok = record.leftovers.length === 0 && record.reused.length === 0 && record.unverified.length === 0 && record.errors.length === 0
   return { ok, record }
 }
 
@@ -129,10 +137,18 @@ async function forceClearOwned(tracked, query, kill) {
   const killed = []
   const spared = []
   const recheck = []
-  let stopError = ''
+  const unverified = []
+  const errors = []
   for (const item of tracked) {
+    if (!identityKnown(item)) {
+      unverified.push(item && item.pid)
+      continue
+    }
     const row = resolveQuery(item, query)
-    if (row.kind === 'error') return { ok: false, error: row.error || 'ps failed', stopError, killed, spared, recheck }
+    if (row.kind === 'error') {
+      errors.push(row.error || 'ps failed')
+      continue
+    }
     if (row.kind === 'gone' || !sameInstance(item, row)) {
       spared.push(item.pid)
       continue
@@ -140,36 +156,47 @@ async function forceClearOwned(tracked, query, kill) {
     try {
       kill(item.pid, item)
     } catch (err) {
-      stopError = messageOf(err)
-      return { ok: false, error: stopError, stopError, killed, spared, recheck }
+      errors.push(messageOf(err))
+      continue
     }
     killed.push(item.pid)
     const again = await waitUntilGone(item, query)
-    if (again.kind === 'error') return { ok: false, error: again.error || 'ps failed', stopError, killed, spared, recheck }
-    if (again.kind !== 'gone') return { ok: false, error: 'still alive ' + item.pid, stopError, killed, spared, recheck }
+    if (again.kind === 'error') {
+      errors.push(again.error || 'ps failed')
+      continue
+    }
+    if (again.kind !== 'gone') {
+      errors.push('still alive ' + item.pid)
+      continue
+    }
     recheck.push({ pid: item.pid, gone: true })
   }
-  return { ok: true, error: '', stopError, killed, spared, recheck }
+  const error = errors.join('; ')
+  return {
+    ok: errors.length === 0 && unverified.length === 0,
+    error,
+    stopError: error,
+    killed,
+    spared,
+    recheck,
+    unverified,
+  }
 }
 
 async function settleOwned(tracked, query, kill) {
   const natural = inspectOwned(tracked, query)
   if (natural.ok) return { ok: true, natural, cleared: null }
-  if (natural.record.queryError || natural.record.leftovers.length === 0) {
-    return {
-      ok: false,
-      natural,
-      cleared: {
+  const cleared = natural.record.leftovers.length
+    ? await forceClearOwned(natural.record.leftovers, query, kill)
+    : {
         ok: false,
-        error: natural.record.queryError || 'reused pid',
-        stopError: '',
+        error: natural.record.queryError || (natural.record.unverified.length ? 'unverified identity' : 'reused pid'),
+        stopError: natural.record.queryError || '',
         killed: [],
         spared: natural.record.reused.slice(),
         recheck: [],
-      },
-    }
-  }
-  const cleared = await forceClearOwned(natural.record.leftovers, query, kill)
+        unverified: natural.record.unverified.slice(),
+      }
   return { ok: false, natural, cleared }
 }
 
@@ -183,35 +210,97 @@ function queryOwned(item) {
 
 function registerHandle(tracked, handle, smokeId) {
   if (!handle || !handle.pid) throw new Error('spawn missing pid')
-  const entry = { handle, pid: Number(handle.pid), startTime: '', smokeId }
+  const entry = { handle, pid: Number(handle.pid), startTime: '', smokeId, verified: false }
   tracked.push(entry)
   return entry
 }
 
-function registerPid(tracked, pid, smokeId) {
-  if (!pid) throw new Error('spawn missing pid')
-  const entry = { handle: null, pid: Number(pid), startTime: '', smokeId }
-  tracked.push(entry)
-  return entry
-}
-
-async function fillStartTime(entry) {
-  let last = { kind: 'error', error: 'identity unavailable' }
-  for (let attempt = 0; attempt < 40; attempt++) {
-    last = resolveQuery(entry, queryOwned)
-    if (last.kind === 'row' && Number(last.pid) === entry.pid && String(last.command || '').includes(entry.smokeId)) {
-      entry.startTime = last.startTime
-      return entry
-    }
-    if (last.kind === 'gone' && !handleAlive(entry.handle) && (entry.handle || attempt >= 8)) return entry
-    if (last.kind === 'error' && last.error !== 'ps missed a live handle') throw new Error(last.error)
-    await delay(25)
+function noteSpawn(tracked, handle, smokeId, sample) {
+  const entry = {
+    handle: handle || null,
+    pid: handle && handle.pid ? Number(handle.pid) : 0,
+    startTime: '',
+    smokeId: smokeId || '',
+    verified: false,
   }
-  throw new Error('identity unavailable ' + (last.error || last.kind))
+  if (tracked) tracked.push(entry)
+  if (!entry.pid || !entry.smokeId || !handleAlive(handle) || typeof sample !== 'function') return entry
+  let row
+  try {
+    row = sample(entry)
+  } catch (err) {
+    entry.sampleError = messageOf(err)
+    return entry
+  }
+  if (!handleAlive(handle)) return entry
+  if (row && row.kind === 'text') row = parsePsText(row.text)
+  if (row && row.kind === 'row' && Number(row.pid) === entry.pid && row.startTime) {
+    entry.startTime = row.startTime
+    entry.verified = true
+  } else if (row && row.kind === 'error') {
+    entry.sampleError = row.error || 'ps failed'
+  }
+  return entry
+}
+
+function ledgerLine(entry) {
+  return JSON.stringify({
+    pid: entry.pid,
+    startTime: entry.verified === true ? entry.startTime : '',
+    smokeId: entry.smokeId,
+    verified: entry.verified === true,
+  })
+}
+
+function adoptLedger(tracked, text) {
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim()) continue
+    const row = JSON.parse(line)
+    const verified = row.verified === true && !!row.startTime && !!row.smokeId && !!row.pid
+    tracked.push({
+      handle: null,
+      pid: Number(row.pid) || 0,
+      startTime: verified ? String(row.startTime) : '',
+      smokeId: String(row.smokeId || ''),
+      verified,
+    })
+  }
+  return tracked
 }
 
 function formatFinally(result) {
   return 'finally-clear ' + JSON.stringify(result)
+}
+
+function finishOwned(input) {
+  const settled = input && input.settled
+  const finallyClear = input && input.finallyClear
+  const naturalOk = !!(settled && settled.ok === true)
+  const finallyOk = !!(finallyClear && finallyClear.ok === true)
+  const runError = input && input.runError ? String(input.runError) : ''
+  const ok = runError === '' && naturalOk && finallyOk
+  const finallyLine = formatFinally(finallyClear || { ok: false, error: 'not run' })
+  const body = Object.assign({}, input && input.summary || {}, {
+    ok,
+    natural: naturalOk ? 'clear' : 'failed',
+    finally: finallyOk ? 'clear' : 'failed',
+  })
+  return {
+    ok,
+    finallyLine,
+    smokeLine: ok ? 'smoke ' + JSON.stringify(body) : '',
+    failure: ok ? '' : (runError || 'smoke failed ' + JSON.stringify({ natural: settled, finally: finallyClear })),
+  }
+}
+
+function emitSmokeReport(report, out, err) {
+  err.push(report.finallyLine)
+  if (!report.ok) {
+    err.push(report.failure)
+    return report
+  }
+  out.push(report.smokeLine)
+  return report
 }
 
 function standInElectron(exits, relaunches) {
@@ -479,6 +568,9 @@ function runInsideElectron() {
     const childEnv = sanitizeEnv(process.env)
     let wired = false
     let win = null
+    let generation = 0
+    const ledgerPath = process.env.TONGTOU_SMOKE_LEDGER || ''
+    const baseId = process.env.TONGTOU_SMOKE_ID || ''
     const launch = () => {
       const controller = new AbortController()
       launchControl.cancel = () => controller.abort()
@@ -486,7 +578,13 @@ function runInsideElectron() {
       return startPinnedCore({
         bin: process.env.TONGTOU_BIN,
         args: ['desktop-core'],
-        spawn: (bin, args, spawnOptions) => spawnChild(bin, args, spawnOptions),
+        spawn: (bin, args, spawnOptions) => {
+          const child = spawnChild(bin, args, spawnOptions)
+          generation += 1
+          const entry = noteSpawn(null, child, baseId + '-core-' + generation, queryOwned)
+          if (ledgerPath) fs.appendFileSync(ledgerPath, ledgerLine(entry) + '\n')
+          return child
+        },
         env: childEnv,
         signal: controller.signal,
       }).finally(() => { launchControl.inFlight = false })
@@ -562,10 +660,19 @@ async function runOutside() {
   const readyPath = path.join(destRoot, 'ready.json')
   fs.mkdirSync(userData)
   const smokeId = 'tt-smoke-' + process.pid + '-' + Date.now()
+  const ledgerPath = path.join(destRoot, 'ledger.jsonl')
   const tracked = []
-  let electronPid = 0
-  let childPid = 0
-  let finallyClear = { ok: false, error: 'not run', stopError: '', killed: [], spared: [], recheck: [] }
+  let finallyClear = { ok: false, error: 'not run', stopError: '', killed: [], spared: [], recheck: [], unverified: [] }
+  let settled = null
+  let runError = ''
+  let summaryFields = null
+  let ledgerLoaded = false
+  function loadPassedLedger() {
+    if (ledgerLoaded) return
+    ledgerLoaded = true
+    if (!fs.existsSync(ledgerPath)) return
+    adoptLedger(tracked, fs.readFileSync(ledgerPath, 'utf8'))
+  }
   try {
     const destApp = path.join(destRoot, 'Electron.app')
     const copied = spawnSync('ditto', [srcApp, destApp], { encoding: 'utf8' })
@@ -583,6 +690,8 @@ async function runOutside() {
       TONGTOU_BIN: bin,
       TONGTOU_SMOKE_REPORT: report,
       TONGTOU_SMOKE_READY: readyPath,
+      TONGTOU_SMOKE_ID: smokeId,
+      TONGTOU_SMOKE_LEDGER: ledgerPath,
     })
     delete env.ELECTRON_RUN_AS_NODE
     delete env.NODE_OPTIONS
@@ -593,17 +702,13 @@ async function runOutside() {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    electronPid = child.pid || 0
-    const electronEntry = registerHandle(tracked, child, smokeId)
+    noteSpawn(tracked, child, smokeId, queryOwned)
     child.stderr.on('data', (chunk) => {
       if (stderr.join('').length < 8000) stderr.push(String(chunk))
     })
     const exitPromise = waitForExit(child, 45000, tracked)
     exitPromise.catch(() => {})
-    await fillStartTime(electronEntry)
     const ready = await waitForFile(readyPath, 25000)
-    childPid = ready && ready.child ? Number(ready.child) : 0
-    if (childPid) await fillStartTime(registerPid(tracked, childPid, bin))
     const twinEnv = Object.assign({}, env, { TONGTOU_SMOKE_SECOND: '1' })
     const twin = spawnSync(binary, [appDir, '--user-data-dir=' + userData, '--tongtou-smoke-id=' + smokeId + '-twin'], {
       cwd: appDir,
@@ -616,9 +721,9 @@ async function runOutside() {
     const body = JSON.parse(fs.readFileSync(report, 'utf8'))
     assertSmoke(body, twin.status, exitCode)
     await delay(400)
-    const settled = await settleOwned(tracked, queryOwned, stopPid)
-    if (!settled.ok) throw new Error('natural exit failed ' + JSON.stringify(settled))
-    const summary = {
+    loadPassedLedger()
+    settled = await settleOwned(tracked, queryOwned, stopPid)
+    summaryFields = {
       electron: electronPkg.version,
       frozen_config: false,
       fuses_off: fuseNote,
@@ -640,18 +745,34 @@ async function runOutside() {
       probe: body.facts.probe,
       probe_body: body.facts.probe_body,
       events: body.events,
-      natural: 'clear',
     }
-    process.stdout.write('smoke ' + JSON.stringify(summary) + '\n')
+  } catch (err) {
+    runError = messageOf(err)
   } finally {
+    try {
+      loadPassedLedger()
+    } catch (err) {
+      runError = runError ? runError + '; ' + messageOf(err) : messageOf(err)
+    }
     try {
       finallyClear = await forceClearOwned(tracked, queryOwned, stopPid)
     } catch (err) {
-      finallyClear = { ok: false, error: messageOf(err), stopError: messageOf(err), killed: [], spared: [], recheck: [] }
+      finallyClear = { ok: false, error: messageOf(err), stopError: messageOf(err), killed: [], spared: [], recheck: [], unverified: [] }
     }
-    process.stderr.write(formatFinally(finallyClear) + '\n')
-    fs.rmSync(destRoot, { recursive: true, force: true })
+    try {
+      fs.rmSync(destRoot, { recursive: true, force: true })
+    } catch (err) {
+      finallyClear.ok = false
+      finallyClear.error = finallyClear.error ? finallyClear.error + '; ' + messageOf(err) : messageOf(err)
+    }
   }
+  const outcome = finishOwned({ settled, finallyClear, runError, summary: summaryFields || {} })
+  emitSmokeReport(outcome, {
+    push(line) { process.stdout.write(line + '\n') },
+  }, {
+    push(line) { process.stderr.write(line + '\n') },
+  })
+  if (!outcome.ok) throw new Error(outcome.failure)
 }
 
 function assertSmoke(body, twinStatus, exitCode) {
@@ -747,8 +868,12 @@ module.exports = {
   parsePsText,
   sameInstance,
   registerHandle,
-  registerPid,
+  noteSpawn,
+  ledgerLine,
+  adoptLedger,
   formatFinally,
+  finishOwned,
+  emitSmokeReport,
   stopPid,
   inspectOwned,
   forceClearOwned,

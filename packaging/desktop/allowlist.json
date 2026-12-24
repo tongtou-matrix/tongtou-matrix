@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "scheme": "https",
+  "hosts": [
+    "tongtoumatrix.com",
+    "www.tongtoumatrix.com",
+    "github.com",
+    "gitee.com"
+  ]
+}

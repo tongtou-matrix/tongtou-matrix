@@ -1,0 +1,15 @@
+#include <tunables/global>
+
+# apparmor_parser is not executed here. Loading this profile on Linux remains EVIDENCE_GAP.
+profile tongtou-matrix-deb /opt/tongtou-matrix/tongtou-matrix flags=(attach_disconnected) {
+  #include <abstractions/base>
+  /opt/tongtou-matrix/** r,
+  /opt/tongtou-matrix/tongtou-matrix rix,
+  /opt/tongtou-matrix/tongtou-matrix.real rix,
+  /bin/sh rix,
+  /usr/bin/sh rix,
+  /bin/readlink rix,
+  /usr/bin/readlink rix,
+  /usr/bin/unshare rix,
+  /opt/tongtou-matrix/resources/tongtou mrix,
+}

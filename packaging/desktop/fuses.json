@@ -1,0 +1,10 @@
+{
+  "RunAsNode": "off",
+  "EnableNodeOptionsEnvironmentVariable": "off",
+  "EnableNodeCliInspectArguments": "off",
+  "EnableCookieEncryption": "on",
+  "EnableEmbeddedAsarIntegrityValidation": "on",
+  "OnlyLoadAppFromAsar": "on",
+  "LoadBrowserProcessSpecificV8Snapshot": "on",
+  "GrantFileProtocolExtraPrivileges": "off"
+}

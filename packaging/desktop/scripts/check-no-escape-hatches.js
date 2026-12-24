@@ -1,0 +1,391 @@
+'use strict'
+
+const fs = require('fs')
+const path = require('path')
+const { API } = require('typescript/sync')
+const ast = require('typescript/ast')
+const { visitEachChild } = require('typescript/ast/visitor')
+
+function parseSource(fileName, text) {
+  const api = new API()
+  const scriptKind = fileName.endsWith('.d.ts') || fileName.endsWith('.ts') ? ast.ScriptKind.TS : ast.ScriptKind.JS
+  const held = api.createSourceFile(fileName, text, {
+    languageVersion: ast.ScriptTarget.ESNext,
+    scriptKind,
+    setParentNodes: true,
+  })
+  return {
+    sourceFile: held.sourceFile,
+    dispose() {
+      held.dispose()
+      api.close()
+    },
+  }
+}
+
+function walk(node, visit) {
+  visit(node)
+  visitEachChild(node, (child) => {
+    walk(child, visit)
+    return child
+  }, undefined)
+}
+
+function textOf(node) {
+  return node && typeof node.text === 'string' ? node.text : ''
+}
+
+function nestedAssertion(node) {
+  let inner = node.expression
+  if (inner && inner.kind === ast.SyntaxKind.ParenthesizedExpression) inner = inner.expression
+  return !!(inner && (inner.kind === ast.SyntaxKind.AsExpression || inner.kind === ast.SyntaxKind.TypeAssertionExpression))
+}
+
+function leadingTrivia(node, sourceFile) {
+  if (!node || typeof node.getStart !== 'function') return ''
+  const start = node.getStart(sourceFile, false)
+  if (typeof start !== 'number' || start < node.pos) return ''
+  return sourceFile.text.slice(node.pos, start)
+}
+
+function accessName(node) {
+  if (!node) return ''
+  if (node.kind === ast.SyntaxKind.PropertyAccessExpression) return textOf(node.name)
+  if (node.kind === ast.SyntaxKind.ElementAccessExpression) {
+    const arg = node.argumentExpression
+    if (arg && arg.kind === ast.SyntaxKind.StringLiteral) return textOf(arg)
+  }
+  return ''
+}
+
+function containsName(node, names) {
+  if (!node) return false
+  if (node.kind === ast.SyntaxKind.Identifier && names.has(textOf(node))) return true
+  let found = false
+  visitEachChild(node, (child) => {
+    if (!found && containsName(child, names)) found = true
+    return child
+  }, undefined)
+  return found
+}
+
+function containsExposed(node, names) {
+  if (!node) return false
+  if (node.kind === ast.SyntaxKind.FunctionExpression || node.kind === ast.SyntaxKind.ArrowFunction || node.kind === ast.SyntaxKind.FunctionDeclaration || node.kind === ast.SyntaxKind.MethodDeclaration || node.kind === ast.SyntaxKind.Constructor || node.kind === ast.SyntaxKind.GetAccessor || node.kind === ast.SyntaxKind.SetAccessor) {
+    return false
+  }
+  if (node.kind === ast.SyntaxKind.Identifier && names.has(textOf(node))) return true
+  let found = false
+  visitEachChild(node, (child) => {
+    if (!found && containsExposed(child, names)) found = true
+    return child
+  }, undefined)
+  return found
+}
+
+function listenerParam(node) {
+  if (node.kind !== ast.SyntaxKind.CallExpression) return ''
+  const name = accessName(node.expression)
+  if (name !== 'on' && name !== 'once' && name !== 'addListener' && name !== 'addEventListener') return ''
+  const args = node.arguments || []
+  const fn = args[args.length - 1]
+  if (!fn || (fn.kind !== ast.SyntaxKind.ArrowFunction && fn.kind !== ast.SyntaxKind.FunctionExpression)) return ''
+  const first = fn.parameters && fn.parameters[0]
+  if (!first || !first.name || first.name.kind !== ast.SyntaxKind.Identifier) return ''
+  return textOf(first.name)
+}
+
+function isTypePosition(node) {
+  const parent = node.parent
+  if (!parent) return false
+  if (parent.kind === ast.SyntaxKind.TypeReference && parent.typeName === node) return true
+  if (parent.kind === ast.SyntaxKind.ExpressionWithTypeArguments && parent.expression === node) return true
+  if (parent.kind === ast.SyntaxKind.TypeQuery || parent.kind === ast.SyntaxKind.ImportSpecifier || parent.kind === ast.SyntaxKind.QualifiedName) return true
+  return false
+}
+
+function bindingSets(sourceFile) {
+  const decls = []
+  const ipc = new Set(['ipcRenderer'])
+  const event = new Set(['event'])
+  const typeOnly = new Set()
+  walk(sourceFile, (node) => {
+    const listened = listenerParam(node)
+    if (listened) event.add(listened)
+    if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause) {
+      const named = node.importClause.namedBindings
+      const clauseType = !!node.importClause.isTypeOnly
+      if (named && named.kind === ast.SyntaxKind.NamedImports) {
+        for (const spec of named.elements || []) {
+          if (clauseType || spec.isTypeOnly) typeOnly.add(textOf(spec.name))
+        }
+      }
+    }
+    if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
+      const named = node.importClause.namedBindings
+      if (named && named.kind === ast.SyntaxKind.NamedImports) {
+        for (const spec of named.elements || []) {
+          if (spec.isTypeOnly) continue
+          const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
+          if (imported === 'ipcRenderer') ipc.add(textOf(spec.name))
+        }
+      }
+    }
+    if (node.kind === ast.SyntaxKind.VariableDeclaration && node.name && node.name.kind === ast.SyntaxKind.Identifier && node.initializer) {
+      decls.push([textOf(node.name), node.initializer])
+    }
+  })
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [name, init] of decls) {
+      if (!ipc.has(name) && containsName(init, ipc)) {
+        ipc.add(name)
+        changed = true
+      }
+      if (!event.has(name) && containsName(init, event)) {
+        event.add(name)
+        changed = true
+      }
+    }
+  }
+  return { ipc, event, typeOnly }
+}
+
+function isUnknownType(typeNode) {
+  if (!typeNode) return false
+  if (typeNode.kind === ast.SyntaxKind.UnknownKeyword) return true
+  if (typeNode.kind === ast.SyntaxKind.TypeReference && textOf(typeNode.typeName) === 'Promise') {
+    const arg = typeNode.typeArguments && typeNode.typeArguments[0]
+    return !!(arg && arg.kind === ast.SyntaxKind.UnknownKeyword)
+  }
+  return false
+}
+
+function isNarrowed(node) {
+  const parent = node.parent
+  if (!parent) return false
+  if ((parent.kind === ast.SyntaxKind.AsExpression || parent.kind === ast.SyntaxKind.TypeAssertionExpression) && parent.expression === node && parent.type && parent.type.kind === ast.SyntaxKind.UnknownKeyword) {
+    return true
+  }
+  return parent.kind === ast.SyntaxKind.VariableDeclaration && parent.initializer === node && isUnknownType(parent.type)
+}
+
+function isJsonParse(node) {
+  return node.kind === ast.SyntaxKind.CallExpression && accessName(node.expression) === 'parse' && node.expression.expression && textOf(node.expression.expression) === 'JSON'
+}
+
+function isIpcInvoke(node, ipc) {
+  if (node.kind !== ast.SyntaxKind.CallExpression || accessName(node.expression) !== 'invoke') return false
+  const target = node.expression.expression
+  return !!(target && containsName(target, ipc))
+}
+
+function isFunctionLike(node) {
+  return !!node && (node.kind === ast.SyntaxKind.FunctionDeclaration || node.kind === ast.SyntaxKind.FunctionExpression || node.kind === ast.SyntaxKind.ArrowFunction || node.kind === ast.SyntaxKind.MethodDeclaration)
+}
+
+function binaryObjectTypeof(node, name) {
+  if (!node || node.kind !== ast.SyntaxKind.TypeOfExpression) return false
+  if (!node.expression || node.expression.kind !== ast.SyntaxKind.Identifier || textOf(node.expression) !== name) return false
+  const parent = node.parent
+  return !!(parent && parent.kind === ast.SyntaxKind.BinaryExpression && textOf(parent.right) === 'object')
+}
+
+function bodyChecksIdentifier(root, name) {
+  let found = false
+  const visit = (node) => {
+    if (!node || found) return
+    if (node !== root && isFunctionLike(node)) return
+    if (binaryObjectTypeof(node, name)) {
+      found = true
+      return
+    }
+    visitEachChild(node, (child) => {
+      visit(child)
+      return child
+    }, undefined)
+  }
+  visit(root)
+  return found
+}
+
+function thenResponseChecked(scope, promiseName) {
+  let found = false
+  const visit = (node) => {
+    if (!node || found) return
+    if (node !== scope && isFunctionLike(node)) return
+    if (node.kind === ast.SyntaxKind.CallExpression && accessName(node.expression) === 'then') {
+      const receiver = node.expression.expression
+      const callback = node.arguments && node.arguments[0]
+      const param = callback && callback.parameters && callback.parameters[0]
+      if (receiver && receiver.kind === ast.SyntaxKind.Identifier && textOf(receiver) === promiseName && param && param.name && param.name.kind === ast.SyntaxKind.Identifier && bodyChecksIdentifier(callback, textOf(param.name))) {
+        found = true
+        return
+      }
+    }
+    visitEachChild(node, (child) => {
+      visit(child)
+      return child
+    }, undefined)
+  }
+  visit(scope)
+  return found
+}
+
+function sourceRoot(node) {
+  let current = node
+  while (current && current.parent) current = current.parent
+  return current
+}
+
+function isPromiseUnknownType(typeNode) {
+  if (!typeNode || typeNode.kind !== ast.SyntaxKind.TypeReference || textOf(typeNode.typeName) !== 'Promise') return false
+  const arg = typeNode.typeArguments && typeNode.typeArguments[0]
+  return !!(arg && arg.kind === ast.SyntaxKind.UnknownKeyword)
+}
+
+function invokeBinding(invokeNode) {
+  let current = invokeNode.parent
+  if (current && (current.kind === ast.SyntaxKind.AsExpression || current.kind === ast.SyntaxKind.TypeAssertionExpression) && current.expression === invokeNode) {
+    current = current.parent
+  }
+  if (current && current.kind === ast.SyntaxKind.AwaitExpression) current = current.parent
+  if (!current || current.kind !== ast.SyntaxKind.VariableDeclaration || !current.name || current.name.kind !== ast.SyntaxKind.Identifier) return null
+  return { name: textOf(current.name), typeNode: current.type }
+}
+
+function responseChecked(invokeNode) {
+  const binding = invokeBinding(invokeNode)
+  if (!binding) return false
+  const scope = enclosingFunction(invokeNode) || sourceRoot(invokeNode)
+  if (isPromiseUnknownType(binding.typeNode)) return thenResponseChecked(scope, binding.name)
+  if (binding.typeNode && binding.typeNode.kind === ast.SyntaxKind.UnknownKeyword) return bodyChecksIdentifier(scope, binding.name)
+  return false
+}
+
+function isImportBindingName(node) {
+  const parent = node.parent
+  if (!parent) return false
+  if (parent.kind === ast.SyntaxKind.ImportSpecifier && parent.name === node) return true
+  if (parent.kind === ast.SyntaxKind.ImportClause && parent.name === node) return true
+  if (parent.kind === ast.SyntaxKind.NamespaceImport && parent.name === node) return true
+  return false
+}
+
+function valueImportTypeOnly(sourceFile) {
+  const names = new Set()
+  walk(sourceFile, (node) => {
+    if (node.kind !== ast.SyntaxKind.ImportDeclaration || !node.importClause || node.importClause.isTypeOnly) return
+    if (node.importClause.name) names.add(textOf(node.importClause.name))
+    const named = node.importClause.namedBindings
+    if (!named) return
+    if (named.kind === ast.SyntaxKind.NamespaceImport && named.name) names.add(textOf(named.name))
+    if (named.kind !== ast.SyntaxKind.NamedImports) return
+    for (const spec of named.elements || []) {
+      if (!spec.isTypeOnly) names.add(textOf(spec.name))
+    }
+  })
+  const uses = new Map()
+  for (const name of names) uses.set(name, { type: 0, value: 0 })
+  walk(sourceFile, (node) => {
+    if (node.kind !== ast.SyntaxKind.Identifier || !uses.has(textOf(node)) || isImportBindingName(node)) return
+    const slot = uses.get(textOf(node))
+    if (isTypePosition(node)) slot.type += 1
+    else slot.value += 1
+  })
+  for (const slot of uses.values()) {
+    if (slot.type > 0 && slot.value === 0) return true
+  }
+  return false
+}
+
+function enclosingFunction(node) {
+  let current = node
+  while (current) {
+    if (current.kind === ast.SyntaxKind.FunctionDeclaration || current.kind === ast.SyntaxKind.FunctionExpression || current.kind === ast.SyntaxKind.ArrowFunction || current.kind === ast.SyntaxKind.MethodDeclaration) {
+      return current
+    }
+    current = current.parent
+  }
+  return null
+}
+
+function scanText(text, fileName) {
+  const rules = []
+  const parsed = parseSource(fileName || 'scan.ts', text)
+  try {
+    const comments = []
+    walk(parsed.sourceFile, (node) => {
+      comments.push(leadingTrivia(node, parsed.sourceFile))
+    })
+    const trivia = comments.join('\n')
+    if (trivia.includes('@ts-ignore')) rules.push('TS_IGNORE')
+    if (trivia.includes('@ts-nocheck')) rules.push('TS_NOCHECK')
+    if (trivia.includes('@ts-expect-error')) rules.push('TS_EXPECT_ERROR')
+    const { ipc, event, typeOnly } = bindingSets(parsed.sourceFile)
+    if (valueImportTypeOnly(parsed.sourceFile)) rules.push('VALUE_IMPORT_TYPE_ONLY')
+    walk(parsed.sourceFile, (node) => {
+      if (node.kind === ast.SyntaxKind.Identifier && typeOnly.has(textOf(node)) && !isTypePosition(node)) {
+        rules.push('TYPE_ONLY_VALUE')
+      }
+      if (node.kind === ast.SyntaxKind.AnyKeyword) rules.push('EXPLICIT_ANY')
+      if (node.kind === ast.SyntaxKind.AsExpression && node.type && node.type.kind === ast.SyntaxKind.AnyKeyword) rules.push('AS_ANY')
+      if ((node.kind === ast.SyntaxKind.AsExpression || node.kind === ast.SyntaxKind.TypeAssertionExpression) && nestedAssertion(node)) {
+        rules.push('DOUBLE_ASSERTION')
+      }
+      if (accessName(node) === 'sendSync') rules.push('SEND_SYNC')
+      if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
+        const named = node.importClause.namedBindings
+        if (named && named.kind === ast.SyntaxKind.NamedImports) {
+          for (const spec of named.elements || []) {
+            if (spec.isTypeOnly) continue
+            const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
+            if (imported === 'ipcRenderer') rules.push('IMPORT_IPC_RENDERER')
+          }
+        }
+      }
+      if (node.kind === ast.SyntaxKind.CallExpression && node.expression && accessName(node.expression) === 'exposeInMainWorld') {
+        const args = node.arguments || []
+        for (let i = 1; i < args.length; i += 1) {
+          if (containsExposed(args[i], ipc)) rules.push('EXPOSE_IPC_RENDERER')
+          if (containsExposed(args[i], event)) rules.push('EXPOSE_EVENT')
+        }
+      }
+      if (isJsonParse(node) && !isNarrowed(node)) rules.push('JSON_PARSE_UNNARROWED')
+      if (isIpcInvoke(node, ipc) && !isNarrowed(node)) rules.push('INVOKE_UNNARROWED')
+      if (isIpcInvoke(node, ipc) && isNarrowed(node) && !responseChecked(node)) rules.push('INVOKE_UNCHECKED')
+    })
+  } finally {
+    parsed.dispose()
+  }
+  return [...new Set(rules)].sort()
+}
+
+function sourceFiles(dir, out) {
+  if (!fs.existsSync(dir)) return out
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) sourceFiles(full, out)
+    else if (entry.name.endsWith('.ts') || entry.name.endsWith('.d.ts')) out.push(full)
+  }
+  return out
+}
+
+function main() {
+  const root = path.join(__dirname, '..')
+  const files = sourceFiles(path.join(root, 'src'), [])
+  const failures = []
+  for (const file of files) {
+    const rules = scanText(fs.readFileSync(file, 'utf8'), file)
+    if (rules.length) failures.push(path.relative(root, file) + ': ' + rules.join(','))
+  }
+  if (failures.length) {
+    process.stderr.write(failures.join('\n') + '\n')
+    process.exit(1)
+  }
+}
+
+module.exports = { scanText }
+
+if (require.main === module) main()

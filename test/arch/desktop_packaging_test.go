@@ -183,12 +183,12 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildText := string(buildRaw)
-	for _, needle := range []string{"assert-preload.js", "check-no-escape-hatches.js", "run-negative-gates.js", "path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')", "process.execPath"} {
+	for _, needle := range []string{"assert-preload.js", "check-no-escape-hatches.js", "run-negative-gates.js", "path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')", "process.execPath", "npm_execpath"} {
 		if !strings.Contains(buildText, needle) {
 			t.Errorf("build-desktop.js missing %s", needle)
 		}
 	}
-	if strings.Contains(buildText, "npx") || strings.Contains(buildText, "node_modules/.bin/tsc") {
+	if strings.Contains(buildText, "npx") || strings.Contains(buildText, "node_modules/.bin/tsc") || strings.Contains(buildText, "npm.cmd") {
 		t.Errorf("build-desktop.js invokes a non-portable toolchain")
 	}
 	negRaw, err := os.ReadFile(filepath.Join(desk, "scripts", "run-negative-gates.js"))
@@ -196,13 +196,13 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		t.Fatal(err)
 	}
 	negText := string(negRaw)
-	for _, needle := range []string{"extends:", "compilerOptions: { noEmit: true }", "fs.rmSync(gateDir, { recursive: true, force: true })", "path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')", "process.execPath"} {
+	for _, needle := range []string{"extends:", "compilerOptions: { noEmit: true }", "include: []", "fs.mkdtempSync", "fs.rmSync(gateDir, { recursive: true, force: true })", "path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')", "process.execPath"} {
 		if !strings.Contains(negText, needle) {
 			t.Errorf("run-negative-gates.js missing %s", needle)
 		}
 	}
-	if strings.Contains(negText, "typeRoots") || strings.Contains(negText, ".bin/tsc") || strings.Contains(negText, "npx") {
-		t.Errorf("run-negative-gates.js carries a parallel compiler or a non-portable tsc")
+	if strings.Contains(negText, "typeRoots") || strings.Contains(negText, ".bin/tsc") || strings.Contains(negText, "npx") || strings.Contains(negText, "new Set") {
+		t.Errorf("run-negative-gates.js carries a parallel compiler, a deduped diagnostic set, or a non-portable tsc")
 	}
 
 	checkConfig := func(name string, want map[string]string) {
@@ -294,7 +294,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantHosts := []string{"tongtoumatrix.com", "www.tongtoumatrix.com", "github.com", "gitee.com"}
-	if allow.Scheme != "https" || strings.Join(allow.Hosts, ",") != strings.Join(wantHosts, ",") {
+	if allow.Scheme != "https" || diffList(allow.Hosts, wantHosts) != "" || !hostSetEqual(allow.Hosts, wantHosts) {
 		t.Fatalf("allowlist scheme/hosts invalid: %#v", allow)
 	}
 	seen := map[string]bool{}
@@ -331,12 +331,13 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if diff := diffList(files, desktopFiles()); diff != "" {
 		t.Fatalf("builder files whitelist drift: %s", diff)
 	}
-	if diffList(files[:len(files)-1], desktopFiles()) == "" {
-		t.Fatal("missing builder file was accepted")
+	shortYAML := strings.Replace(builderText, "  - dist/main/index.js\n", "", 1)
+	if diffList(yamlList(shortYAML, "files"), desktopFiles()) == "" {
+		t.Fatal("yaml missing the main module was accepted")
 	}
-	extraFiles := append(append([]string{}, files...), "dist/main/extra.js")
-	if diffList(extraFiles, desktopFiles()) == "" {
-		t.Fatal("extra builder file was accepted")
+	extraYAML := strings.Replace(builderText, "  - package.json\n", "  - package.json\n  # still listed\n  - dist/main/extra.js\n", 1)
+	if diffList(yamlList(extraYAML, "files"), desktopFiles()) == "" || !containsItem(yamlList(extraYAML, "files"), "dist/main/extra.js") {
+		t.Fatal("yaml extra file after a comment was accepted")
 	}
 	if diff := diffList(yamlList(builderText, "target"), []string{"nsis"}); diff != "" {
 		t.Fatalf("win target = %s", diff)
@@ -351,9 +352,14 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if yamlScalar(builderText, "packageName") != "tongtou-matrix" || yamlScalar(builderText, "afterInstall") != "linux/deb-postinst" || yamlScalar(builderText, "linuxDebInstallPrefix") != "/opt/tongtou-matrix/" {
 		t.Fatal("deb mapping drifted")
 	}
-	resources := extraResourcePairs(builderText)
-	if len(resources) != 2 || resources[0] != [2]string{"staging/tongtou", "tongtou"} || resources[1] != [2]string{"linux/tongtou-matrix-deb.apparmor", "apparmor/tongtou-matrix-deb"} {
+	resources := extraResourceList(builderText)
+	if len(resources) != 2 || resources[0].From != "staging/tongtou" || resources[0].To != "tongtou" || resources[1].From != "linux/tongtou-matrix-deb.apparmor" || resources[1].To != "apparmor/tongtou-matrix-deb" {
 		t.Fatalf("sidecar mapping = %#v", resources)
+	}
+	stringYAML := strings.Replace(builderText, "extraResources:\n", "extraResources:\n  - linux/plain-sidecar\n", 1)
+	stringResources := extraResourceList(stringYAML)
+	if !containsResourcePath(stringResources, "linux/plain-sidecar") {
+		t.Fatalf("string extraResource was dropped: %#v", stringResources)
 	}
 	ignore, err := os.ReadFile(filepath.Join(desk, "staging", ".gitignore"))
 	if err != nil {

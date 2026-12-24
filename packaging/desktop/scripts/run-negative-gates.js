@@ -18,6 +18,7 @@ const typeCases = [
   ['negative/type/bad-return.ts', ['TS2322'], 'main'],
   ['negative/type/bad-reject.ts', ['TS2322'], 'main'],
   ['negative/type/preload-drift.ts', ['TS2344'], 'main'],
+  ['negative/type/bad-handler.ts', ['TS2322'], 'main'],
   ['negative/type/implicit-any.ts', ['TS7006'], 'main'],
 ]
 
@@ -30,10 +31,6 @@ function same(left, right) {
   return left.length === right.length && left.every((item, index) => item === right[index])
 }
 
-function gateDirectory(kind) {
-  return path.join(root, kind === 'preload' ? 'src/preload/.gate' : 'src/main/.gate')
-}
-
 function stageFixture(file, kind, gateDir) {
   const source = fs.readFileSync(path.join(root, file), 'utf8')
   const text = kind === 'preload' ? source : source.replaceAll("from '../../src/shared/bridge.js'", "from '../../shared/bridge.js'")
@@ -44,9 +41,8 @@ function stageFixture(file, kind, gateDir) {
 
 function diagnosticCodes(file, kind) {
   if (!fs.existsSync(tsc)) fail('local typescript bin missing')
-  const gateDir = gateDirectory(kind)
-  fs.rmSync(gateDir, { recursive: true, force: true })
-  fs.mkdirSync(gateDir, { recursive: true })
+  const parent = path.join(root, kind === 'preload' ? 'src/preload' : 'src/main')
+  const gateDir = fs.mkdtempSync(path.join(parent, '.gate-'))
   let failure = ''
   let codes = []
   try {
@@ -56,6 +52,7 @@ function diagnosticCodes(file, kind) {
     fs.writeFileSync(config, JSON.stringify({
       extends: path.join(root, baseName),
       compilerOptions: { noEmit: true },
+      include: [],
       files: [staged],
     }))
     const result = spawnSync(process.execPath, [tsc, '-p', config, '--noEmit', '--pretty', 'false'], {
@@ -77,10 +74,10 @@ function diagnosticCodes(file, kind) {
       }
       if (!failure && lines.length === 0) failure = file + ' exited ' + result.status + ' without fixture diagnostics: ' + text
       if (!failure) {
-        codes = [...new Set(lines.map((line) => {
+        codes = lines.map((line) => {
           const match = line.match(/error TS(\d+)/)
           return match ? 'TS' + match[1] : ''
-        }).filter(Boolean))].sort()
+        }).filter(Boolean).sort()
       }
     }
   } finally {
@@ -107,9 +104,6 @@ function main() {
     const got = diagnosticCodes(file, kind)
     if (!same(got, expected.slice().sort())) fail(file + ' codes ' + got.join(',') + ' want ' + expected.join(','))
   }
-  for (const kind of ['main', 'preload']) {
-    if (fs.existsSync(gateDirectory(kind))) fail('negative gate directory survived')
-  }
   const head = channels()
   const policy = fs.readFileSync(path.join(root, 'src', 'main', 'bridge_policy.ts'), 'utf8')
   const preloadCases = [
@@ -125,6 +119,7 @@ function main() {
     ['timers module', head + "require('electron')\nrequire('timers')\n", ['PRELOAD_MODULE_TIMERS']],
     ['payload url', head + "require('electron')\nconst payload = {}\nconst value = payload.url\n", []],
     ['channel count', "const channels = [\"app.getVersion\"]\nrequire('electron')\n", ['PRELOAD_CHANNEL_COUNT', 'PRELOAD_CHANNEL_MISMATCH']],
+    ['assigned alias', head + "let load\nload = require\nrequire('electron')\nload('electron')\n", ['PRELOAD_REQUIRE_ALIAS']],
   ]
   for (const [label, text, expected] of preloadCases) {
     assertRules(label, evaluatePreload(text, policy), expected)
@@ -146,12 +141,15 @@ function main() {
     ['expose ipc', "contextBridge.exposeInMainWorld('tongtou', ipcRenderer)\n", ['EXPOSE_IPC_RENDERER']],
     ['renamed ipc', "const bridge = ipcRenderer\ncontextBridge.exposeInMainWorld('tongtou', bridge)\n", ['EXPOSE_IPC_RENDERER']],
     ['renamed event', "const ev = event\ncontextBridge.exposeInMainWorld('tongtou', ev)\n", ['EXPOSE_EVENT']],
+    ['renamed listener', "ipcRenderer.on('channel', (mouse) => { contextBridge.exposeInMainWorld('tongtou', mouse) })\n", ['EXPOSE_EVENT']],
     ['value ipc import', "import { ipcRenderer } from 'electron'\n", ['IMPORT_IPC_RENDERER']],
     ['type only import', "import type { IpcRenderer } from 'electron'\n", []],
+    ['type import value', "import type { ContextBridge } from 'electron'\nconst value = ContextBridge\n", ['TYPE_ONLY_VALUE']],
     ['json parse bare', "const value = JSON.parse('{}')\n", ['JSON_PARSE_UNNARROWED']],
     ['json parse unknown', 'const value: unknown = JSON.parse(\'{}\')\n', []],
     ['invoke bare', "function run() { return ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null) }\n", ['INVOKE_UNNARROWED']],
-    ['invoke unknown', "const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null)\n", []],
+    ['invoke unknown', "const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null)\n", ['INVOKE_UNCHECKED']],
+    ['invoke checked', "function run() { const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null); return raw.then((value: unknown) => { if (typeof value !== 'object' || value === null) throw new Error('bridge denied'); return value }) }\n", []],
   ]
   for (const [label, text, expected] of hatchCases) {
     assertRules(label, scanText(text, label + '.ts'), expected)

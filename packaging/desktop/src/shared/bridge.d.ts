@@ -1,4 +1,4 @@
-export type NoArgRequest = null | Record<string, never>
+export type NoArgRequest = null | undefined | Record<string, never>
 
 export interface OpenExternalRequest {
   url: string
@@ -59,6 +59,12 @@ export type BridgeResult<C extends BridgeCommand> = C extends unknown
   : never
 
 export type BridgeResponse = { [C in BridgeCommand]: BridgeResult<C> }[BridgeCommand]
+
+export type BridgeHandler<C extends BridgeCommand> = (
+  payload: BridgeCommandMap[C]['request'],
+) => BridgeResult<C> | Promise<BridgeResult<C>>
+
+export type BridgeHandlers = { [C in BridgeCommand]: BridgeHandler<C> }
 
 export interface GestureSpec {
   windowId: number

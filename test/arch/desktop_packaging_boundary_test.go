@@ -30,8 +30,23 @@ func TestDesktopBoundaryDrift(t *testing.T) {
 		t.Fatal("short file list matched")
 	}
 	hosts := []string{"tongtoumatrix.com", "www.tongtoumatrix.com", "github.com", "gitee.com", "evil.example"}
-	if diffList(hosts, []string{"tongtoumatrix.com", "www.tongtoumatrix.com", "github.com", "gitee.com"}) == "" {
+	frozen := []string{"tongtoumatrix.com", "www.tongtoumatrix.com", "github.com", "gitee.com"}
+	if diffList(hosts, frozen) == "" || hostSetEqual(hosts, frozen) {
 		t.Fatal("extra host matched the frozen set")
+	}
+	left := []string{"tongtoumatrix.com,www.tongtoumatrix.com", "github.com", "gitee.com"}
+	right := []string{"tongtoumatrix.com", "www.tongtoumatrix.com,github.com", "gitee.com"}
+	if strings.Join(left, ",") != strings.Join(right, ",") || hostSetEqual(left, right) || diffList(left, right) == "" {
+		t.Fatal("host comparison collapsed distinct names")
+	}
+	commented := "files:\n  - package.json\n  # still listed\n  - dist/main/sneak.js\n"
+	parsed := yamlList(commented, "files")
+	if !containsItem(parsed, "package.json") || !containsItem(parsed, "dist/main/sneak.js") {
+		t.Fatalf("comment stopped the files list: %#v", parsed)
+	}
+	resources := extraResourceList("extraResources:\n  - from: staging/tongtou\n    to: tongtou\n  # plain entry\n  - linux/plain-sidecar\n")
+	if len(resources) != 2 || resources[0].From != "staging/tongtou" || resources[0].To != "tongtou" || !containsResourcePath(resources, "linux/plain-sidecar") {
+		t.Fatalf("resource variant was not parsed: %#v", resources)
 	}
 }
 
@@ -156,22 +171,76 @@ func unquoteYAML(value string) string {
 	return value
 }
 
+func yamlCode(line string) string {
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case '#':
+			if !inSingle && !inDouble {
+				return strings.TrimRight(line[:i], " \t")
+			}
+		}
+	}
+	return line
+}
+
 func collectList(lines []string, parentIndent int) []string {
 	var items []string
 	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
+		code := yamlCode(line)
+		if strings.TrimSpace(code) == "" {
 			continue
 		}
-		if lineIndent(line) <= parentIndent {
+		if lineIndent(code) <= parentIndent {
 			break
 		}
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimSpace(code)
 		if !strings.HasPrefix(trimmed, "- ") {
 			break
 		}
 		items = append(items, unquoteYAML(trimmed[2:]))
 	}
 	return items
+}
+
+func hostSetEqual(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := map[string]int{}
+	for _, host := range got {
+		seen[host]++
+	}
+	for _, host := range want {
+		if seen[host] == 0 {
+			return false
+		}
+		seen[host]--
+	}
+	for _, count := range seen {
+		if count != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func containsItem(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 func yamlList(text, key string) []string {
@@ -223,42 +292,70 @@ func sectionList(text, section, key string) []string {
 	return nil
 }
 
-func extraResourcePairs(text string) [][2]string {
+type desktopResource struct {
+	From string
+	To   string
+	Path string
+}
+
+func extraResourceList(text string) []desktopResource {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		if strings.TrimSpace(line) != "extraResources:" {
+		content := yamlCode(line)
+		if strings.TrimSpace(content) != "extraResources:" {
 			continue
 		}
-		indent := lineIndent(line)
-		var pairs [][2]string
-		from, to := "", ""
+		indent := lineIndent(content)
+		var items []desktopResource
+		var current *desktopResource
 		flush := func() {
-			if from == "" && to == "" {
+			if current == nil {
 				return
 			}
-			pairs = append(pairs, [2]string{from, to})
-			from, to = "", ""
+			items = append(items, *current)
+			current = nil
 		}
 		for _, next := range lines[i+1:] {
-			if strings.TrimSpace(next) == "" {
+			code := yamlCode(next)
+			if strings.TrimSpace(code) == "" {
 				continue
 			}
-			if lineIndent(next) <= indent {
+			if lineIndent(code) <= indent {
 				break
 			}
-			trimmed := strings.TrimSpace(next)
+			trimmed := strings.TrimSpace(code)
 			if strings.HasPrefix(trimmed, "- ") {
 				flush()
-				trimmed = strings.TrimSpace(trimmed[2:])
+				rest := strings.TrimSpace(trimmed[2:])
+				if strings.HasPrefix(rest, "from:") {
+					current = &desktopResource{From: unquoteYAML(strings.TrimSpace(strings.TrimPrefix(rest, "from:")))}
+				} else if strings.HasPrefix(rest, "to:") {
+					current = &desktopResource{To: unquoteYAML(strings.TrimSpace(strings.TrimPrefix(rest, "to:")))}
+				} else {
+					items = append(items, desktopResource{Path: unquoteYAML(rest)})
+				}
+				continue
+			}
+			if current == nil {
+				current = &desktopResource{}
 			}
 			if strings.HasPrefix(trimmed, "from:") {
-				from = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "from:")))
+				current.From = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "from:")))
 			} else if strings.HasPrefix(trimmed, "to:") {
-				to = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "to:")))
+				current.To = unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "to:")))
 			}
 		}
 		flush()
-		return pairs
+		return items
 	}
 	return nil
+}
+
+func containsResourcePath(items []desktopResource, want string) bool {
+	for _, item := range items {
+		if item.Path == want {
+			return true
+		}
+	}
+	return false
 }

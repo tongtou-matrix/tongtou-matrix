@@ -104,10 +104,12 @@ function exactNine(values) {
 function aliasNames(sourceFile) {
   const pairs = []
   walk(sourceFile, (node) => {
-    if (node.kind !== ast.SyntaxKind.VariableDeclaration) return
-    if (!node.name || node.name.kind !== ast.SyntaxKind.Identifier) return
-    if (!node.initializer || node.initializer.kind !== ast.SyntaxKind.Identifier) return
-    pairs.push([textOf(node.name), textOf(node.initializer)])
+    if (node.kind === ast.SyntaxKind.VariableDeclaration && node.name && node.name.kind === ast.SyntaxKind.Identifier && node.initializer && node.initializer.kind === ast.SyntaxKind.Identifier) {
+      pairs.push([textOf(node.name), textOf(node.initializer)])
+    }
+    if (node.kind === ast.SyntaxKind.BinaryExpression && node.operatorToken && node.operatorToken.kind === ast.SyntaxKind.EqualsToken && node.left && node.left.kind === ast.SyntaxKind.Identifier && node.right && node.right.kind === ast.SyntaxKind.Identifier) {
+      pairs.push([textOf(node.left), textOf(node.right)])
+    }
   })
   const names = new Set(['require'])
   let changed = true

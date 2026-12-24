@@ -48,6 +48,7 @@ const expected = [
   'windows PATH candidates are the system dirs plus explicit dirs, never the inherited PATH',
   'a real EventEmitter child restarts once after exit and does not restart after shutdown',
   'a missing env falls back to process.env and a ready frame keeps extra fields',
+  'directory and openExternal execution failures return one audited execution-failed',
 ]
 
 function fail(message) {
@@ -73,9 +74,9 @@ function main() {
   }
   const report = path.join(os.tmpdir(), 'tt-slice1-desktop-tests-' + process.pid + '.jsonl')
   const reporter = path.join(__dirname, 'desktop-test-report.js')
-  let result = null
+  let failure = ''
   try {
-    result = spawnSync(process.execPath, [
+    const result = spawnSync(process.execPath, [
       '--test',
       '--test-reporter', reporter,
       '--test-reporter-destination', report,
@@ -83,10 +84,8 @@ function main() {
     ], { cwd: root, encoding: 'utf8' })
     const raw = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : ''
     if (!result || result.error || result.signal || result.status !== 0) {
-      process.stderr.write(result && result.stdout || '')
-      process.stderr.write(result && result.stderr || '')
-      process.stderr.write(raw)
-      fail('desktop tests did not exit clean status=' + (result && result.status) + ' signal=' + (result && result.signal) + ' error=' + (result && result.error && result.error.message))
+      failure = (result && result.stdout || '') + (result && result.stderr || '') + raw + '\ndesktop tests did not exit clean status=' + (result && result.status) + ' signal=' + (result && result.signal) + ' error=' + (result && result.error && result.error.message)
+      return
     }
     const events = raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
     let skips = 0
@@ -95,7 +94,7 @@ function main() {
     let fails = 0
     const passes = new Map()
     for (const event of events) {
-      if (isFileCase(event.name) || event.nesting !== 0) continue
+      if (isFileCase(event.name)) continue
       if (event.type === 'test:fail') {
         if (String(event.failureType || '').toLowerCase().includes('cancel')) cancels += 1
         else fails += 1
@@ -110,10 +109,12 @@ function main() {
         todos += 1
         continue
       }
+      if (event.nesting !== 0) continue
       passes.set(event.name, (passes.get(event.name) || 0) + 1)
     }
     if (skips !== 0 || todos !== 0 || cancels !== 0 || fails !== 0) {
-      fail('desktop tests skip=' + skips + ' todo=' + todos + ' cancelled=' + cancels + ' fail=' + fails)
+      failure = 'desktop tests skip=' + skips + ' todo=' + todos + ' cancelled=' + cancels + ' fail=' + fails
+      return
     }
     const missing = []
     const duplicated = []
@@ -127,12 +128,14 @@ function main() {
       if (!expected.includes(name)) extra.push(name)
     }
     if (missing.length || duplicated.length || extra.length || passes.size !== expected.length) {
-      fail('behavior results missing=' + missing.join('|') + ' duplicated=' + duplicated.join('|') + ' extra=' + extra.join('|'))
+      failure = 'behavior results missing=' + missing.join('|') + ' duplicated=' + duplicated.join('|') + ' extra=' + extra.join('|')
+      return
     }
     process.stdout.write('desktop tests passed ' + expected.length + '\n')
   } finally {
     fs.rmSync(report, { force: true })
   }
+  if (failure) fail(failure)
 }
 
 main()

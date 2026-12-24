@@ -562,3 +562,43 @@ test('a missing env falls back to process.env and a ready frame keeps extra fiel
   assert.equal(seen[1].HOME, '/tmp/f6a-default-home')
   assert.equal(Object.prototype.hasOwnProperty.call(seen[2], 'HOME'), false)
 })
+
+test('directory and openExternal execution failures return one audited execution-failed', async () => {
+  const frame = { url: 'app://tongtou/index.html', parent: null }
+  const event = { senderFrame: frame, sender: { id: 1, mainFrame: frame } }
+  const base = () => ({
+    getVersion: () => '1.1.0',
+    coreStatus: () => 'Running',
+    windowAction() { return true },
+    pickDirectory: async () => '',
+    openExternal: async () => {},
+  })
+  async function once(mutate, command, payload, prepare) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-audit-'))
+    const auditFile = path.join(dir, 'audit.log')
+    const gesture = createGestureBroker()
+    const deps = Object.assign(base(), mutate, {
+      auditFile,
+      consumeGesture: (token, spec) => gesture.consume(token, spec),
+    })
+    const body = prepare ? prepare(gesture) : payload
+    const result = await dispatchBridge(event, command, body, deps)
+    const text = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, 'utf8').trim() : ''
+    const lines = text ? text.split('\n').map((line) => JSON.parse(line)) : []
+    fs.rmSync(dir, { recursive: true, force: true })
+    const failed = lines.filter((line) => line.reason === 'execution-failed' && line.phase === 'execution')
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'execution-failed')
+    assert.equal(failed.length, 1)
+  }
+  await once({ pickDirectory() { throw new Error('sync dir') } }, 'dialog.pickDirectory', null)
+  await once({ pickDirectory: async () => { throw new Error('async dir') } }, 'dialog.pickDirectory', undefined)
+  await once({ openExternal() { throw new Error('sync open') } }, 'shell.openExternal', null, (gesture) => ({
+    url: 'https://github.com/docs',
+    gestureToken: gesture.issue({ windowId: 1, action: 'shell.openExternal' }),
+  }))
+  await once({ openExternal: async () => { throw new Error('async open') } }, 'shell.openExternal', null, (gesture) => ({
+    url: 'https://github.com/docs',
+    gestureToken: gesture.issue({ windowId: 1, action: 'shell.openExternal' }),
+  }))
+})

@@ -83,11 +83,44 @@ function containsExposed(node, names) {
   return found
 }
 
+function listenerParam(node) {
+  if (node.kind !== ast.SyntaxKind.CallExpression) return ''
+  const name = accessName(node.expression)
+  if (name !== 'on' && name !== 'once' && name !== 'addListener' && name !== 'addEventListener') return ''
+  const args = node.arguments || []
+  const fn = args[args.length - 1]
+  if (!fn || (fn.kind !== ast.SyntaxKind.ArrowFunction && fn.kind !== ast.SyntaxKind.FunctionExpression)) return ''
+  const first = fn.parameters && fn.parameters[0]
+  if (!first || !first.name || first.name.kind !== ast.SyntaxKind.Identifier) return ''
+  return textOf(first.name)
+}
+
+function isTypePosition(node) {
+  const parent = node.parent
+  if (!parent) return false
+  if (parent.kind === ast.SyntaxKind.TypeReference && parent.typeName === node) return true
+  if (parent.kind === ast.SyntaxKind.ExpressionWithTypeArguments && parent.expression === node) return true
+  if (parent.kind === ast.SyntaxKind.TypeQuery || parent.kind === ast.SyntaxKind.ImportSpecifier || parent.kind === ast.SyntaxKind.QualifiedName) return true
+  return false
+}
+
 function bindingSets(sourceFile) {
   const decls = []
   const ipc = new Set(['ipcRenderer'])
   const event = new Set(['event'])
+  const typeOnly = new Set()
   walk(sourceFile, (node) => {
+    const listened = listenerParam(node)
+    if (listened) event.add(listened)
+    if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause) {
+      const named = node.importClause.namedBindings
+      const clauseType = !!node.importClause.isTypeOnly
+      if (named && named.kind === ast.SyntaxKind.NamedImports) {
+        for (const spec of named.elements || []) {
+          if (clauseType || spec.isTypeOnly) typeOnly.add(textOf(spec.name))
+        }
+      }
+    }
     if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
       const named = node.importClause.namedBindings
       if (named && named.kind === ast.SyntaxKind.NamedImports) {
@@ -116,7 +149,7 @@ function bindingSets(sourceFile) {
       }
     }
   }
-  return { ipc, event }
+  return { ipc, event, typeOnly }
 }
 
 function isUnknownType(typeNode) {
@@ -148,6 +181,35 @@ function isIpcInvoke(node, ipc) {
   return !!(target && containsName(target, ipc))
 }
 
+function functionHasObjectCheck(node) {
+  let found = false
+  const visit = (current) => {
+    if (!current || found) return
+    if (current.kind === ast.SyntaxKind.TypeOfExpression) {
+      const parent = current.parent
+      const text = parent && parent.right ? textOf(parent.right) : ''
+      if (text === 'object') found = true
+    }
+    visitEachChild(current, (child) => {
+      visit(child)
+      return child
+    }, undefined)
+  }
+  visit(node)
+  return found
+}
+
+function enclosingFunction(node) {
+  let current = node
+  while (current) {
+    if (current.kind === ast.SyntaxKind.FunctionDeclaration || current.kind === ast.SyntaxKind.FunctionExpression || current.kind === ast.SyntaxKind.ArrowFunction || current.kind === ast.SyntaxKind.MethodDeclaration) {
+      return current
+    }
+    current = current.parent
+  }
+  return null
+}
+
 function scanText(text, fileName) {
   const rules = []
   const parsed = parseSource(fileName || 'scan.ts', text)
@@ -160,8 +222,11 @@ function scanText(text, fileName) {
     if (trivia.includes('@ts-ignore')) rules.push('TS_IGNORE')
     if (trivia.includes('@ts-nocheck')) rules.push('TS_NOCHECK')
     if (trivia.includes('@ts-expect-error')) rules.push('TS_EXPECT_ERROR')
-    const { ipc, event } = bindingSets(parsed.sourceFile)
+    const { ipc, event, typeOnly } = bindingSets(parsed.sourceFile)
     walk(parsed.sourceFile, (node) => {
+      if (node.kind === ast.SyntaxKind.Identifier && typeOnly.has(textOf(node)) && !isTypePosition(node)) {
+        rules.push('TYPE_ONLY_VALUE')
+      }
       if (node.kind === ast.SyntaxKind.AnyKeyword) rules.push('EXPLICIT_ANY')
       if (node.kind === ast.SyntaxKind.AsExpression && node.type && node.type.kind === ast.SyntaxKind.AnyKeyword) rules.push('AS_ANY')
       if ((node.kind === ast.SyntaxKind.AsExpression || node.kind === ast.SyntaxKind.TypeAssertionExpression) && nestedAssertion(node)) {
@@ -187,6 +252,10 @@ function scanText(text, fileName) {
       }
       if (isJsonParse(node) && !isNarrowed(node)) rules.push('JSON_PARSE_UNNARROWED')
       if (isIpcInvoke(node, ipc) && !isNarrowed(node)) rules.push('INVOKE_UNNARROWED')
+      if (isIpcInvoke(node, ipc) && isNarrowed(node)) {
+        const owner = enclosingFunction(node)
+        if (!owner || !functionHasObjectCheck(owner)) rules.push('INVOKE_UNCHECKED')
+      }
     })
   } finally {
     parsed.dispose()

@@ -28,8 +28,9 @@ function fail(message) {
 
 function assertHost() {
   if (process.versions.node !== '24.14.1') fail('node ' + process.versions.node)
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  const npm = spawnSync(npmBin, ['--version'], { encoding: 'utf8' })
+  const npmExec = process.env.npm_execpath
+  if (!npmExec) fail('npm_execpath missing')
+  const npm = spawnSync(process.execPath, [npmExec, '--version'], { encoding: 'utf8' })
   if (npm.error || npm.signal || npm.status !== 0) fail('npm version check failed')
   if (String(npm.stdout || '').trim() !== '11.11.0') fail('npm ' + String(npm.stdout || '').trim())
 }

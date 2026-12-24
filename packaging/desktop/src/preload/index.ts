@@ -35,16 +35,21 @@ const { contextBridge, ipcRenderer } = require('electron')
       if (!channels.includes(command)) {
         return Promise.reject(new Error('bridge denied'))
       }
+      let body: unknown = payload
       if (command === 'shell.openExternal') {
         let url = ''
         if (payload && typeof payload === 'object' && 'url' in payload && typeof payload.url === 'string') {
           url = payload.url
         }
-        const opened: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, { url, gestureToken })
-        return opened
+        body = { url, gestureToken }
       }
-      const forwarded: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, payload)
-      return forwarded
+      const pending: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, body)
+      return pending.then((value: unknown) => {
+        if (typeof value !== 'object' || value === null) {
+          throw new Error('bridge denied')
+        }
+        return value
+      })
     },
   })
 })()

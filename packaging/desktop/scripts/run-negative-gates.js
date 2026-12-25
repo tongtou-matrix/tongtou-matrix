@@ -153,6 +153,8 @@ function main() {
     ['invoke checked', "function run() { const raw: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', 'app.getVersion', null); return raw.then((value: unknown) => { if (typeof value !== 'object' || value === null) throw new Error('bridge denied'); return value }) }\n", []],
     ['value import type only', "import { ContextBridge } from 'electron'\nexport type Alias = ContextBridge\n", ['VALUE_IMPORT_TYPE_ONLY']],
     ['invoke payload only', "function invoke(command: string, payload: unknown): Promise<unknown> { if (payload && typeof payload === 'object') return Promise.reject(new Error('bridge denied')); const pending: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, payload); return pending }\n", ['INVOKE_UNCHECKED']],
+    ['fs readFileSync call', "import * as fs from 'node:fs'\nfs.readFileSync('secret')\n", ['FS_SYNC']],
+    ['fs statSync import', "import { statSync } from 'node:fs'\n", ['FS_SYNC']],
   ]
   for (const [label, text, expected] of hatchCases) {
     assertRules(label, scanText(text, label + '.ts'), expected)

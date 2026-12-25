@@ -561,7 +561,8 @@ async function loadProductionMain(env) {
   try {
     delete require.cache[indexPath]
     fromIndex('./index.js')
-    for (let i = 0; i < 10 && !driven; i++) await new Promise((resolve) => setImmediate(resolve))
+    const readyDeadline = Date.now() + 2000
+    while (!driven && Date.now() < readyDeadline) await new Promise((resolve) => setTimeout(resolve, 10))
     if (!driven) throw new Error('packaged ready path did not finish')
     if (captured && typeof captured.relaunch === 'function') captured.relaunch(['--restored'])
     const report = env && env.TONGTOU_E2E_REPORT
@@ -737,7 +738,7 @@ function runInsideElectron() {
   }
   app.whenReady().then(async () => {
     await session.defaultSession.setProxy({ mode: 'direct' })
-    const childEnv = sanitizeEnv(process.env)
+    const childEnv = await sanitizeEnv(process.env)
     let wired = false
     let win = null
     let generation = 0

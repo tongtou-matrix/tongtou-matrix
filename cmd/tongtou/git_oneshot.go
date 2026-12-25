@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 )
 
 const gitMaintOff = "maintenance.auto=false"
@@ -91,28 +92,60 @@ func gitOptions(extraC []string, args []string) ([]string, error) {
 	return append(opts, args[1:]...), nil
 }
 
+type gitResolvedKey struct{}
+type gitEnvKey struct{}
+
+// Read-only version probe. It takes no repository lock and no caller argv.
+func gitVersionOneShot(ctx context.Context, env []string) (string, string, bool, error) {
+	holder := new(string)
+	ctx = context.WithValue(ctx, gitResolvedKey{}, holder)
+	if len(env) > 0 {
+		ctx = context.WithValue(ctx, gitEnvKey{}, append([]string(nil), env...))
+	}
+	out := &limitedOutputWriter{max: 64 << 10}
+	err := gitOneShotTo(ctx, "", out, nil, nil, "version")
+	return *holder, out.buf.String(), out.truncated, err
+}
+
 func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, extraC []string, args ...string) error {
 	opts, err := gitOptions(extraC, args)
 	if err != nil {
 		return err
 	}
-	mutation := args[0] == "update-ref" || args[0] == "worktree" && !slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"})
-	if mutation && (pin == nil || dir != pin.main.Path) {
-		return errWTChanged
-	}
-	if dir == "" {
-		return errors.New("git_directory_unavailable")
-	}
-	dir, err = packAbsolute(dir)
-	if err != nil || !realWorktreeDir(dir) {
-		if mutation {
+	versionOnly := len(args) == 1 && args[0] == "version"
+	var mutation bool
+	if !versionOnly {
+		mutation = args[0] == "update-ref" || args[0] == "worktree" && !slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"})
+		if mutation && (pin == nil || dir != pin.main.Path) {
 			return errWTChanged
 		}
-		return errors.New("git_directory_unavailable")
+		if dir == "" {
+			return errors.New("git_directory_unavailable")
+		}
+		dir, err = packAbsolute(dir)
+		if err != nil || !realWorktreeDir(dir) {
+			if mutation {
+				return errWTChanged
+			}
+			return errors.New("git_directory_unavailable")
+		}
 	}
 	cmd := exec.CommandContext(ctx, "git", opts...)
-	cmd.Dir, cmd.Stdout = dir, out
-	cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
+	if holder, ok := ctx.Value(gitResolvedKey{}).(*string); ok && holder != nil {
+		*holder = cmd.Path
+	}
+	if !versionOnly {
+		cmd.Dir = dir
+	}
+	cmd.Stdout = out
+	if versionOnly {
+		cmd.WaitDelay = 200 * time.Millisecond
+	}
+	if custom, ok := ctx.Value(gitEnvKey{}).([]string); ok && versionOnly {
+		cmd.Env = custom
+	} else {
+		cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
+	}
 	configureSubprocessGroup(cmd)
 	if mutation && !pin.mutationOK(cmd.Dir, args) {
 		return errWTChanged

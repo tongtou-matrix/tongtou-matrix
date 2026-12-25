@@ -83,18 +83,18 @@ export function windowsPathCandidates(env: EnvMap | null | undefined, extraDirs?
   return candidates
 }
 
-function safePathEntry(dir: string, platform: string): string {
+async function safePathEntry(dir: string, platform: string): Promise<string> {
   const pathApi = platform === 'windows' ? path.win32 : path
   if (!pathApi.isAbsolute(dir)) return ''
   let resolved: string
   try {
-    resolved = fs.realpathSync(dir)
+    resolved = await fs.promises.realpath(dir)
   } catch {
     return ''
   }
   let st: fs.Stats
   try {
-    st = fs.statSync(resolved)
+    st = await fs.promises.stat(resolved)
   } catch {
     return ''
   }
@@ -103,7 +103,7 @@ function safePathEntry(dir: string, platform: string): string {
   return pathApi.resolve(resolved)
 }
 
-export function buildSafePath(goos: string, env: EnvMap | null | undefined, extraDirs?: readonly string[]): string {
+export async function buildSafePath(goos: string, env: EnvMap | null | undefined, extraDirs?: readonly string[]): Promise<string> {
   const platform = goos === 'win32' || goos === 'windows' ? 'windows' : goos
   let candidates: string[] = []
   if (platform === 'darwin') candidates = DARWIN_PATH.slice()
@@ -119,7 +119,7 @@ export function buildSafePath(goos: string, env: EnvMap | null | undefined, extr
   const out: string[] = []
   const delimiter = platform === 'windows' ? path.win32.delimiter : path.delimiter
   for (const dir of candidates) {
-    const clean = safePathEntry(dir, platform)
+    const clean = await safePathEntry(dir, platform)
     if (!clean || seen.has(clean)) continue
     seen.add(clean)
     out.push(clean)
@@ -127,7 +127,7 @@ export function buildSafePath(goos: string, env: EnvMap | null | undefined, extr
   return out.join(delimiter)
 }
 
-export function sanitizeEnv(env?: EnvMap | null, goos: string | undefined = process.platform, extraDirs: readonly string[] = []): Record<string, string> {
+export async function sanitizeEnv(env?: EnvMap | null, goos: string | undefined = process.platform, extraDirs: readonly string[] = []): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
   const seen = new Set<string>()
   for (const [key, value] of Object.entries(env || {})) {
@@ -138,7 +138,7 @@ export function sanitizeEnv(env?: EnvMap | null, goos: string | undefined = proc
     seen.add(key)
     out[key] = String(value)
   }
-  const safe = buildSafePath(goos ?? process.platform, env, extraDirs)
+  const safe = await buildSafePath(goos ?? process.platform, env, extraDirs)
   if (safe) out.PATH = safe
   out.NO_PROXY = PROXY_BYPASS
   out.no_proxy = PROXY_BYPASS

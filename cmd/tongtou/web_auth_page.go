@@ -12,6 +12,7 @@ import (
 type webIdentity struct {
 	session, page [32]byte
 	life          context.Context
+	desktop       bool
 }
 
 type webIdentityKey struct{}

@@ -4,7 +4,18 @@ import * as net from 'net'
 import type { RejectReason } from '../shared/bridge.js'
 
 const file = path.join(__dirname, '..', 'allowlist.json')
-const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+let hostsPromise: Promise<readonly string[]> | null = null
+
+export function loadAllowlist(): Promise<readonly string[]> {
+  if (!hostsPromise) {
+    hostsPromise = fs.promises.readFile(file, 'utf8').then((text) => {
+      const parsed: unknown = JSON.parse(text)
+      if (!isAllowlist(parsed)) throw new Error('allowlist.json must be https hosts only')
+      return Object.freeze(parsed.hosts.slice())
+    })
+  }
+  return hostsPromise
+}
 
 function isAllowlist(value: unknown): value is { scheme: string; hosts: string[] } {
   if (typeof value !== 'object' || value === null) return false
@@ -14,16 +25,12 @@ function isAllowlist(value: unknown): value is { scheme: string; hosts: string[]
   return scheme === 'https' && Array.isArray(hosts) && hosts.length > 0 && hosts.every((host) => typeof host === 'string')
 }
 
-if (!isAllowlist(parsed)) {
-  throw new Error('allowlist.json must be https hosts only')
-}
-const hosts = Object.freeze(parsed.hosts.slice())
-
 export type OpenDecision =
   | { ok: true; host: string; reason?: string }
   | { ok: false; reason: RejectReason; host?: string; audited: true }
 
-export function checkOpenExternal(input: string, options?: { userGesture?: boolean }): OpenDecision {
+export async function checkOpenExternal(input: string, options?: { userGesture?: boolean }): Promise<OpenDecision> {
+  const hosts = await loadAllowlist()
   const gesture = !!(options && options.userGesture)
   if (!gesture) return deny('no-gesture')
   let url: URL
@@ -46,4 +53,4 @@ function deny(reason: RejectReason): OpenDecision {
   return { ok: false, reason, audited: true }
 }
 
-export { hosts }
+

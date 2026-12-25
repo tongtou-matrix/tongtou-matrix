@@ -311,6 +311,40 @@ function enclosingFunction(node) {
   return null
 }
 
+const FS_SYNC_NAMES = new Set([
+  'readFileSync', 'writeFileSync', 'appendFileSync', 'mkdirSync', 'statSync', 'lstatSync', 'fstatSync',
+  'realpathSync', 'existsSync', 'readdirSync', 'unlinkSync', 'rmSync', 'rmdirSync', 'renameSync',
+  'copyFileSync', 'cpSync', 'chmodSync', 'chownSync', 'openSync', 'readSync', 'writeSync', 'closeSync',
+  'fsyncSync', 'fdatasyncSync', 'accessSync', 'truncateSync', 'mkdtempSync', 'symlinkSync', 'readlinkSync',
+  'linkSync',
+])
+
+function fsModuleSpecifier(text) {
+  return text === 'fs' || text === 'node:fs' || text === 'fs/promises' || text === 'node:fs/promises'
+}
+
+function importsFsSync(node) {
+  if (node.kind !== ast.SyntaxKind.ImportDeclaration || !node.moduleSpecifier) return false
+  if (!fsModuleSpecifier(textOf(node.moduleSpecifier))) return false
+  const clause = node.importClause
+  if (!clause || clause.isTypeOnly || !clause.namedBindings || clause.namedBindings.kind !== ast.SyntaxKind.NamedImports) return false
+  for (const spec of clause.namedBindings.elements || []) {
+    if (spec.isTypeOnly) continue
+    const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
+    if (FS_SYNC_NAMES.has(imported)) return true
+  }
+  return false
+}
+
+function destructuresFsSync(node) {
+  if (node.kind !== ast.SyntaxKind.VariableDeclaration || !node.name || node.name.kind !== ast.SyntaxKind.ObjectBindingPattern) return false
+  for (const el of node.name.elements || []) {
+    const bound = el.propertyName ? textOf(el.propertyName) : textOf(el.name)
+    if (FS_SYNC_NAMES.has(bound)) return true
+  }
+  return false
+}
+
 function scanText(text, fileName) {
   const rules = []
   const parsed = parseSource(fileName || 'scan.ts', text)
@@ -335,6 +369,10 @@ function scanText(text, fileName) {
         rules.push('DOUBLE_ASSERTION')
       }
       if (accessName(node) === 'sendSync') rules.push('SEND_SYNC')
+      if (importsFsSync(node) || destructuresFsSync(node) || FS_SYNC_NAMES.has(accessName(node))) rules.push('FS_SYNC')
+      if (node.kind === ast.SyntaxKind.CallExpression && node.expression && node.expression.kind === ast.SyntaxKind.Identifier && FS_SYNC_NAMES.has(textOf(node.expression))) {
+        rules.push('FS_SYNC')
+      }
       if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
         const named = node.importClause.namedBindings
         if (named && named.kind === ast.SyntaxKind.NamedImports) {

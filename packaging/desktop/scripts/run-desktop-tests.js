@@ -72,6 +72,8 @@ const expected = [
   'a missing, zero, or boolean required core pid fails the ledger',
   'a final-only generation and its host with a changed command are not killed',
   'a core token shortened from the staged path fails the first read and a reread',
+  'async audit lines stay in call order after flush',
+  'async path scrub keeps the managed loopback flag',
 ]
 
 function fail(message) {

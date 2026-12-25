@@ -96,7 +96,9 @@ interface AuditRecord {
   phase?: unknown
 }
 
-export function appendAudit(file: string, record: AuditRecord): void {
+let auditChain: Promise<void> = Promise.resolve()
+
+export function appendAudit(file: string, record: AuditRecord): Promise<void> {
   const line = JSON.stringify({
     at: new Date().toISOString(),
     command: record.command || '',
@@ -105,8 +107,16 @@ export function appendAudit(file: string, record: AuditRecord): void {
     host: record.host || '',
     phase: record.phase || '',
   }) + '\n'
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.appendFileSync(file, line, { mode: 0o600 })
+  const job = auditChain.then(async () => {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true })
+    await fs.promises.appendFile(file, line, { mode: 0o600 })
+  })
+  auditChain = job.then(() => undefined, () => undefined)
+  return job
+}
+
+export function flushAudit(): Promise<void> {
+  return auditChain
 }
 
 interface FrameLike {
@@ -177,7 +187,7 @@ async function openExternalResult(
       windowId: event && event.sender && event.sender.id,
       action: 'shell.openExternal',
     }) === true
-  const decision = checkOpenExternal(payload.url, { userGesture: trusted })
+  const decision = await checkOpenExternal(payload.url, { userGesture: trusted })
   audit({
     command: 'shell.openExternal',
     ok: decision.ok,
@@ -239,6 +249,14 @@ async function directoryResult(deps: BridgeDeps, audit: (record: AuditRecord) =>
 }
 
 export async function dispatchBridge(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
+  try {
+    return await dispatchBridgeBody(event, command, payload, deps)
+  } finally {
+    await flushAudit()
+  }
+}
+
+async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
   const audit = (record: AuditRecord) => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
     audit({ command, ok: false, reason: 'origin', phase: 'admit' })

@@ -55,7 +55,7 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
     await session.defaultSession.setProxy({ mode: 'direct' })
     powerMonitor.on('shutdown', () => life.onPower('shutdown'))
     powerMonitor.on('suspend', () => life.onPower('suspend'))
-    const childEnv = sanitizeEnv(process.env)
+    const childEnv = await sanitizeEnv(process.env)
     const launch = () => {
       const controller = new AbortController()
       launchControl.cancel = () => controller.abort()

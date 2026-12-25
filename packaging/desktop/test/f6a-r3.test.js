@@ -479,8 +479,8 @@ test('an exit during load counts once, and spawn registers the child before read
     onSpawn(child) { seen = child },
     spawn() { return early },
   })
-  assert.equal(seen, early)
   await assert.rejects(pendingReady, /ready frame/)
+  assert.equal(seen, early)
 
   let launches = 0
   let first = null
@@ -1070,7 +1070,7 @@ test('a deb symlink entry executes the real program under the install directory'
   fs.rmdirSync(stage)
 })
 
-test('windows PATH candidates are the system dirs plus explicit dirs, never the inherited PATH', () => {
+test('windows PATH candidates are the system dirs plus explicit dirs, never the inherited PATH', async () => {
   const inherited = 'C:\\Users\\evil\\bin;D:\\temp'
   const input = {
     SystemRoot: 'D:\\Win',
@@ -1097,7 +1097,7 @@ test('windows PATH candidates are the system dirs plus explicit dirs, never the 
     'C:\\Program Files\\Git\\cmd',
     'C:\\Program Files\\Git\\usr\\bin',
   ])
-  const out = env.sanitizeEnv(input, 'windows', ['D:\\Approved'])
+  const out = await env.sanitizeEnv(input, 'windows', ['D:\\Approved'])
   const rendered = String(out.PATH || '')
   assert.equal(rendered.includes('evil'), false)
   assert.equal(rendered.includes('D:\\temp'), false)

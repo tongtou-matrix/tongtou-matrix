@@ -43,6 +43,12 @@ type desktopCoreServer struct {
 	auditLog       []string
 	staticFiles    http.Handler
 	extraMux       func(http.ResponseWriter, *http.Request) bool
+	app            *webApp
+	business       http.Handler
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+	desktopSession [32]byte
+	desktopPage    [32]byte
 }
 
 func newDesktopCoreServer(bootstrapToken string, baseEnv []string, extraPathDirs []string, auditWriter io.Writer, highWater, lowWater int64) *desktopCoreServer {
@@ -52,7 +58,7 @@ func newDesktopCoreServer(bootstrapToken string, baseEnv []string, extraPathDirs
 		streams:    newDesktopStreamHub(highWater, lowWater),
 		childEnv:   SanitizeDesktopChildEnv(baseEnv, extraPathDirs),
 		probeAllowlist: map[string]desktopProbeSpec{
-			"git_version": {Name: "git", Args: []string{"--version"}, Timeout: 3 * time.Second},
+			"git_version": {Timeout: 3 * time.Second},
 		},
 		auditCh:     make(chan string, 128),
 		staticFiles: http.FileServer(http.FS(webassets.Assets)),
@@ -124,6 +130,9 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.extraMux != nil && s.extraMux(w, r) {
+		return
+	}
+	if !desktopContractPath(r.URL.Path) && s.serveDesktopBusiness(w, r) {
 		return
 	}
 	switch r.URL.Path {
@@ -209,6 +218,10 @@ func (s *desktopCoreServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unknown probe action", http.StatusForbidden)
 			return
 		}
+		if strings.TrimSpace(req.Action) == "git_version" {
+			s.serveGitVersionProbe(w, r, spec.Timeout)
+			return
+		}
 		resolved, stdout, truncated, err := s.runDesktopSubprocess(r.Context(), spec)
 		if err != nil {
 			code := http.StatusBadGateway
@@ -268,6 +281,10 @@ type desktopCoreRuntimeOpts struct {
 	FlowHighWater   int64
 	FlowLowWater    int64
 	OnServerReady   func(*desktopCoreServer)
+	BindBusiness    bool
+	Locale          string
+	StateDir        string
+	Worktree        string
 }
 
 func runDesktopCore(args []string) error {
@@ -278,9 +295,9 @@ func runDesktopCore(args []string) error {
 	fs := flag.NewFlagSet("desktop-core", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	socketPath := fs.String("socket-path", "", "optional short UDS socket path or dir (<=100 UTF-8 bytes)")
-	_ = fs.String("worktree", "", "workspace directory")
-	_ = fs.String("state-dir", "", "private state directory")
-	_ = fs.String("locale", "zh-CN", "UI locale")
+	worktree := fs.String("worktree", "", "workspace directory")
+	stateDir := fs.String("state-dir", "", "private state directory")
+	locale := fs.String("locale", "zh-CN", "UI locale")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New(desktopCoreUsage)
 	}
@@ -297,6 +314,10 @@ func runDesktopCore(args []string) error {
 		DrainTimeout:   DesktopDrainTimeout,
 		FlowHighWater:  protocol.DesktopFlowHighWaterBytes,
 		FlowLowWater:   protocol.DesktopFlowLowWaterBytes,
+		BindBusiness:   true,
+		Locale:         *locale,
+		StateDir:       strings.TrimSpace(*stateDir),
+		Worktree:       strings.TrimSpace(*worktree),
 	})
 }
 
@@ -318,6 +339,14 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	}
 	if opts.DrainTimeout <= 0 {
 		opts.DrainTimeout = DesktopDrainTimeout
+	}
+	if opts.BindBusiness {
+		if opts.Locale != "" && opts.Locale != "en" && opts.Locale != "zh-CN" {
+			return errors.New("locale must be en or zh-CN")
+		}
+		if err := rejectDesktopWorktree(opts.Worktree); err != nil {
+			return err
+		}
 	}
 
 	br := bufio.NewReader(opts.Stdin)
@@ -359,6 +388,11 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	defer tr.Cleanup()
 
 	coreSrv := newDesktopCoreServer(initFrame.BootstrapToken, opts.BaseEnv, opts.TrustedPathDirs, opts.Stderr, opts.FlowHighWater, opts.FlowLowWater)
+	if opts.BindBusiness {
+		if err := coreSrv.bindDesktopBusiness(opts.Locale, opts.StateDir, opts.Worktree); err != nil {
+			return err
+		}
+	}
 	if opts.OnServerReady != nil {
 		opts.OnServerReady(coreSrv)
 	}
@@ -421,6 +455,7 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 			dl = time.Now().Add(opts.DrainTimeout)
 		}
 		coreSrv.setState(CoreStateDraining)
+		coreSrv.Close()
 		coreSrv.streams.CloseAllStreams()
 		// F6G-02: Reserve force-close headroom inside the SAME shared deadline (never exceed dl!).
 		rem := time.Until(dl)

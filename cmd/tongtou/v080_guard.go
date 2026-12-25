@@ -182,7 +182,19 @@ func (w *trioWatchdog) lockRestartPermission(worktree string) (func(), error) {
 
 // Match allowBriefWrite's exact origin and media rules without consuming the
 // brief quota. A busy brief bridge must never prevent an emergency stop.
+func desktopMTLSWrite(r *http.Request) bool {
+	id := webIdentityFrom(r.Context())
+	return id.desktop && id.session != ([32]byte{}) && id.life != nil && r.TLS != nil && len(r.TLS.PeerCertificates) > 0
+}
+
 func (a *webApp) allowAutonomousWrite(w http.ResponseWriter, r *http.Request) bool {
+	if desktopMTLSWrite(r) {
+		if webMedia(r) == "application/json" {
+			return true
+		}
+		http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+		return false
+	}
 	if !a.exactSource(r) {
 		http.Error(w, "exact loopback Host and Origin required", http.StatusForbidden)
 		return false

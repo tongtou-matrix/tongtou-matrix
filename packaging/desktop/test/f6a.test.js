@@ -17,13 +17,14 @@ const life = require('../dist/main/lifecycle')
 const mtls = require('../dist/main/mtls_client')
 const fuses = require('../scripts/apply-fuses')
 
-test('T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and odd ports', () => {
-  assert.throws(() => allowlist.hosts.push('evil.example'))
-  assert.deepEqual(allowlist.checkOpenExternal('https://github.com/docs', { userGesture: true }), {
+test('T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and odd ports', async () => {
+  const hosts = await allowlist.loadAllowlist()
+  assert.throws(() => hosts.push('evil.example'))
+  assert.deepEqual(await allowlist.checkOpenExternal('https://github.com/docs', { userGesture: true }), {
     ok: true,
     host: 'github.com',
   })
-  assert.equal(allowlist.checkOpenExternal('https://github.com:443/docs', { userGesture: true }).ok, true)
+  assert.equal((await allowlist.checkOpenExternal('https://github.com:443/docs', { userGesture: true })).ok, true)
   for (const [input, reason] of [
     ['https://github.com', 'no-gesture'],
     ['http://github.com', 'scheme'],
@@ -34,15 +35,15 @@ test('T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and od
     ['https://docs.github.com/', 'host'],
     ['https://evil.example/', 'host'],
   ]) {
-    const got = allowlist.checkOpenExternal(input, { userGesture: input !== 'https://github.com' })
+    const got = await allowlist.checkOpenExternal(input, { userGesture: input !== 'https://github.com' })
     assert.equal(got.ok, false, input)
     assert.equal(got.reason, reason, input)
     assert.equal(got.audited, true)
   }
 })
 
-test('environment scrub strips loader variables and rebuilds the allowlisted env', () => {
-  const out = env.sanitizeEnv({
+test('environment scrub strips loader variables and rebuilds the allowlisted env', async () => {
+  const out = await env.sanitizeEnv({
     PATH: '/tmp/untrusted-f6a',
     HOME: '/tmp/home',
     ELECTRON_RUN_AS_NODE: '1',

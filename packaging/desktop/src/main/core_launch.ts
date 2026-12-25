@@ -247,7 +247,7 @@ export async function startPinnedCore(options: LaunchOptions): Promise<{ child: 
   let child: CoreChild | undefined
   try {
     child = launch(options.bin, options.args || ['desktop-core'], {
-      env: sanitizeEnv(options.env ?? process.env, options.goos),
+      env: await sanitizeEnv(options.env ?? process.env, options.goos),
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })

@@ -54,6 +54,14 @@ test('smoke ack requires status 200, a positive frame, and the same stream byte 
     body: JSON.stringify({ ok: true, stream_id: 'e2e', acked_bytes: 1 }),
     requestBody,
   }), /acked bytes/)
+  const unsafe = Number.MAX_SAFE_INTEGER + 1
+  const unsafeAck = {
+    status: 200,
+    body: JSON.stringify({ ok: true, stream_id: 'e2e', acked_bytes: unsafe, paused: false }),
+    requestBody: JSON.stringify({ stream_id: 'e2e', acked_bytes: unsafe }),
+  }
+  assert.throws(() => smoke.confirmAck({ status: 200, bytes: unsafe }, unsafeAck), /zero frame/)
+  assert.throws(() => smoke.noteAck({ status: 200, bytes: unsafe }, unsafeAck), /zero frame/)
 })
 
 test('production main loaded by an electron stand-in writes nothing and still relaunches', async () => {

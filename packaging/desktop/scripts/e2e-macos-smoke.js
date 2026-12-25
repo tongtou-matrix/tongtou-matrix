@@ -24,23 +24,28 @@ function ackBody(ack) {
   return typeof ack.body === 'string' ? JSON.parse(ack.body) : ack.body
 }
 
+function safePositiveInteger(v) {
+  return Number.isSafeInteger(v) && v > 0
+}
+
 function confirmAck(sse, ack) {
   const body = ackBody(ack)
   if (sse.status !== 200) throw new Error('sse status ' + sse.status)
-  if (!(Number.isInteger(sse.bytes) && sse.bytes > 0)) throw new Error('zero frame')
+  if (!safePositiveInteger(sse.bytes)) throw new Error('zero frame')
   if (ack.status !== 200 || !body || body.ok !== true) throw new Error('business failure')
   if (body.stream_id !== 'e2e') throw new Error('wrong stream')
   if (!Object.prototype.hasOwnProperty.call(body, 'acked_bytes')) throw new Error('acked bytes missing')
-  if (!Number.isInteger(body.acked_bytes) || body.acked_bytes !== sse.bytes) throw new Error('acked bytes')
+  if (!safePositiveInteger(body.acked_bytes) || body.acked_bytes !== sse.bytes) throw new Error('acked bytes')
 }
 
 function noteAck(sse, ack) {
   const body = ackBody(ack)
   if (sse.status !== 200) throw new Error('sse status ' + sse.status)
-  if (!(Number.isInteger(sse.bytes) && sse.bytes > 0)) throw new Error('zero frame')
+  if (!safePositiveInteger(sse.bytes)) throw new Error('zero frame')
   if (ack.status !== 200 || !body || body.ok !== true) throw new Error('business failure')
   if (body.stream_id !== 'e2e') throw new Error('wrong stream')
   if (!Object.prototype.hasOwnProperty.call(body, 'acked_bytes')) throw new Error('ack_bytes_echo_gap')
+  if (!safePositiveInteger(body.acked_bytes) || body.acked_bytes !== sse.bytes) throw new Error('acked bytes')
   confirmAck(sse, ack)
   return { ack_bytes_echo_gap: false }
 }

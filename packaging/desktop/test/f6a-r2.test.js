@@ -425,7 +425,11 @@ test('bridge writes an audit line and checks origin, frame, and openExternal', a
 })
 
 test('fuse readback blocks a pack, and linux staging wires AppRun plus the go binary', async () => {
-  const binary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-')), 'electron')
+  const dirs = []
+  try {
+  const binaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-'))
+  dirs.push(binaryDir)
+  const binary = path.join(binaryDir, 'electron')
   fs.writeFileSync(binary, 'elf')
   const api = fakeFuseApi(goodWire())
   const flipped = await fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api })
@@ -440,12 +444,16 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   )
   const missing = JSON.parse(fs.readFileSync(path.join(root, 'fuses.json'), 'utf8'))
   delete missing.LoadBrowserProcessSpecificV8Snapshot
-  const missingFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-fuse-')), 'fuses.json')
+  const missingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-fuse-'))
+  dirs.push(missingDir)
+  const missingFile = path.join(missingDir, 'fuses.json')
   fs.writeFileSync(missingFile, JSON.stringify(missing))
   assert.throws(() => fuses.loadFuses(missingFile), /LoadBrowserProcessSpecificV8Snapshot/)
   const reversed = JSON.parse(fs.readFileSync(path.join(root, 'fuses.json'), 'utf8'))
   reversed.LoadBrowserProcessSpecificV8Snapshot = 'on'
-  const reversedFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-fuse-')), 'fuses.json')
+  const reversedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-fuse-'))
+  dirs.push(reversedDir)
+  const reversedFile = path.join(reversedDir, 'fuses.json')
   fs.writeFileSync(reversedFile, JSON.stringify(reversed))
   assert.throws(() => fuses.loadFuses(reversedFile), /must be off/)
   const snapOn = goodWire()
@@ -460,6 +468,7 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
 
   const product = 'Tongtou Matrix'
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-pack-'))
+  dirs.push(out)
   const macBin = path.join(out, product + '.app', 'Contents', 'MacOS', product)
   fs.mkdirSync(path.dirname(macBin), { recursive: true })
   fs.writeFileSync(macBin, 'elf')
@@ -472,6 +481,7 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   }), /refuse to pack/)
 
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-stage-'))
+  dirs.push(stage)
   const source = path.join(stage, 'source')
   const dest = path.join(stage, 'tongtou')
   fs.writeFileSync(source, 'go-bin')
@@ -513,6 +523,9 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   assert.equal(main.includes('acquireSingleInstanceLock'), true)
   assert.equal(main.includes('interceptQuit'), true)
   assert.equal(fs.readFileSync(path.join(root, 'src', 'main', 'lifecycle.ts'), 'utf8').includes('releaseSingleInstanceLock'), true)
+  } finally {
+    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('a real EventEmitter child restarts once after exit and does not restart after shutdown', async () => {

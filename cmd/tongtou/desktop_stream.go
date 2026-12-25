@@ -187,16 +187,19 @@ func (h *desktopStreamHub) StreamSnapshot(streamID string) (inflight int64, paus
 }
 
 func parseFlowAck(r io.Reader) (protocol.FlowAck, error) {
-	dec := json.NewDecoder(io.LimitReader(r, 4096))
+	data, err := io.ReadAll(io.LimitReader(r, 4097))
+	if err != nil || len(data) == 0 || len(data) > 4096 {
+		if err == nil {
+			err = errors.New("flow ack length")
+		}
+		return protocol.FlowAck{}, err
+	}
 	var raw struct {
 		StreamID   string          `json:"stream_id"`
 		AckedBytes json.RawMessage `json:"acked_bytes"`
 	}
-	if err := dec.Decode(&raw); err != nil {
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return protocol.FlowAck{}, err
-	}
-	if dec.More() {
-		return protocol.FlowAck{}, errors.New("trailing flow ack")
 	}
 	token := strings.TrimSpace(string(raw.AckedBytes))
 	if token == "" || token == "null" || token[0] < '1' || token[0] > '9' {

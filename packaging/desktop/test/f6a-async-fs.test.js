@@ -854,19 +854,23 @@ test('failShutdown waits for an unconfirmed child before exiting', async () => {
     relaunch() { relaunches.push(true) },
     drainAudit: async () => {},
   })
-  lc.acquireSingleInstanceLock()
-  lc.secondInstance(['--again'])
-  lc.beginShutdown('quit')
-  lc.failShutdown(new Error('audit'))
-  await new Promise((resolve) => setTimeout(resolve, 40))
-  assert.deepEqual(exits, [])
-  assert.equal(lc.lockHeld(), true)
-  assert.deepEqual(relaunches, [])
-  onExit()
-  await new Promise((resolve) => setTimeout(resolve, 40))
-  assert.deepEqual(exits, [1])
-  assert.deepEqual(relaunches, [])
-  assert.equal(lc.events().includes('relaunch'), false)
+  try {
+    lc.acquireSingleInstanceLock()
+    lc.secondInstance(['--again'])
+    lc.beginShutdown('quit')
+    lc.failShutdown(new Error('audit'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(exits, [])
+    assert.equal(lc.lockHeld(), true)
+    assert.deepEqual(relaunches, [])
+    onExit()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(exits, [1])
+    assert.deepEqual(relaunches, [])
+    assert.equal(lc.events().includes('relaunch'), false)
+  } finally {
+    host.releaseShutdownAuditAnchor()
+  }
 })
 
 test('an in-flight audit that fails after shutdown rejects the first drain', async () => {
@@ -981,5 +985,110 @@ test('the last launch settlement exits once after the child exits first', async 
     assert.equal(lc.events().includes('relaunch'), false)
   } finally {
     for (const id of timers) clearTimeout(id)
+    host.releaseShutdownAuditAnchor()
+  }
+})
+
+function armLaunchAndChild(drainAudit) {
+  const exits = []
+  const relaunches = []
+  const timers = new Set()
+  let onExit = () => {}
+  const child = {
+    pid: 11,
+    once(event, fn) { if (event === 'exit') onExit = fn },
+    on() {},
+    kill() {},
+    stdin: { end() {} },
+  }
+  const life = require('../dist/main/lifecycle')
+  const lc = life.createLifecycle({
+    timeoutMs: 60000,
+    setTimer(fn, ms) {
+      const id = setTimeout(fn, ms)
+      timers.add(id)
+      return id
+    },
+    clearTimer(id) {
+      timers.delete(id)
+      clearTimeout(id)
+    },
+    app: {
+      requestSingleInstanceLock: () => true,
+      releaseSingleInstanceLock: () => {},
+      exit(code) { exits.push(code) },
+    },
+    getChild: () => child,
+    relaunch() { relaunches.push(true) },
+    drainAudit,
+  })
+  return { exits, relaunches, timers, onExit: () => onExit(), lc }
+}
+
+test('a rejected drain after child exit waits for the in-flight launch', async () => {
+  let releaseDrain = () => {}
+  let markStarted = () => {}
+  const started = new Promise((resolve) => { markStarted = resolve })
+  const armed = armLaunchAndChild(() => new Promise((_resolve, reject) => {
+    markStarted()
+    releaseDrain = () => reject(new Error('audit drain timed out'))
+  }))
+  try {
+    armed.lc.acquireSingleInstanceLock()
+    armed.lc.secondInstance(['--again'])
+    armed.lc.trackLaunch(1)
+    armed.lc.beginShutdown('quit')
+    armed.onExit()
+    await started
+    releaseDrain()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(armed.exits, [])
+    assert.equal(armed.lc.lockHeld(), true)
+    assert.deepEqual(armed.relaunches, [])
+    armed.lc.trackLaunch(-1)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(armed.exits, [1])
+    assert.deepEqual(armed.relaunches, [])
+    assert.equal(armed.lc.events().includes('relaunch'), false)
+    assert.equal(armed.lc.lockHeld(), true)
+  } finally {
+    releaseDrain()
+    for (const id of armed.timers) clearTimeout(id)
+    host.releaseShutdownAuditAnchor()
+  }
+})
+
+test('failShutdown during a successful drain waits for the in-flight launch', async () => {
+  let releaseDrain = () => {}
+  let markStarted = () => {}
+  const started = new Promise((resolve) => { markStarted = resolve })
+  const armed = armLaunchAndChild(() => new Promise((resolve) => {
+    markStarted()
+    releaseDrain = resolve
+  }))
+  try {
+    armed.lc.acquireSingleInstanceLock()
+    armed.lc.secondInstance(['--again'])
+    armed.lc.trackLaunch(1)
+    armed.lc.beginShutdown('quit')
+    armed.onExit()
+    await started
+    armed.lc.failShutdown(new Error('audit'))
+    assert.deepEqual(armed.exits, [])
+    releaseDrain()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(armed.exits, [])
+    assert.equal(armed.lc.lockHeld(), true)
+    assert.deepEqual(armed.relaunches, [])
+    armed.lc.trackLaunch(-1)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(armed.exits, [1])
+    assert.deepEqual(armed.relaunches, [])
+    assert.equal(armed.lc.events().includes('relaunch'), false)
+    assert.equal(armed.lc.lockHeld(), true)
+  } finally {
+    releaseDrain()
+    for (const id of armed.timers) clearTimeout(id)
+    host.releaseShutdownAuditAnchor()
   }
 })

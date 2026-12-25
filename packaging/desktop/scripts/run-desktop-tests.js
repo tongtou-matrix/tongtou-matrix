@@ -97,6 +97,8 @@ const expected = [
   'failShutdown waits for an unconfirmed child before exiting',
   'an in-flight audit that fails after shutdown rejects the first drain',
   'the last launch settlement exits once after the child exits first',
+  'a rejected drain after child exit waits for the in-flight launch',
+  'failShutdown during a successful drain waits for the in-flight launch',
 ]
 
 function fail(message) {

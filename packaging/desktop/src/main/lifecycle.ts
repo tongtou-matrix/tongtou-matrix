@@ -250,8 +250,15 @@ export function createLifecycle(options: LifecycleOptions = {}) {
   let finishing = false
   let shutdownFailed = false
   let failedExitSent = false
+  let auditDrainSettled = false
   function exitFailedOnce(): void {
     if (failedExitSent) return
+    if (liveChild() || launchBusy()) {
+      shutdownFailed = true
+      tripped = true
+      finishing = false
+      return
+    }
     failedExitSent = true
     if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
   }
@@ -263,6 +270,10 @@ export function createLifecycle(options: LifecycleOptions = {}) {
 
   function noteChildExit(child: CoreChild): void {
     child.exited = true
+    if (shutdownFailed && !liveChild() && !launchBusy()) {
+      exitFailedOnce()
+      return
+    }
     finishCoreStopped()
   }
 
@@ -277,13 +288,15 @@ export function createLifecycle(options: LifecycleOptions = {}) {
     finishing = true
     if (timer) clearTimer(timer)
     timer = null
-    if (typeof options.drainAudit === 'function') {
+    if (typeof options.drainAudit === 'function' && !auditDrainSettled) {
       try {
         await options.drainAudit(budgetLeft())
         events.push('audit-drained')
+        auditDrainSettled = true
       } catch {
         shutdownFailed = true
         events.push('audit-drain-timeout')
+        auditDrainSettled = true
         exitFailedOnce()
         return
       }
@@ -473,6 +486,10 @@ export function createLifecycle(options: LifecycleOptions = {}) {
       launchesInFlight += delta
       if (launchesInFlight < 0) launchesInFlight = 0
       if (launchesInFlight !== 0) return
+      if (shutdownFailed && !liveChild() && !launchBusy()) {
+        exitFailedOnce()
+        return
+      }
       if (liveChild() || launchBusy()) return
       if (shutdownFailed || state === 'Draining' || state === 'ExitUnconfirmed') finishCoreStopped(true)
     },

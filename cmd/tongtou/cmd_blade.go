@@ -113,7 +113,7 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 	}
 	channel, modelSlug = "standalone_claude_cli", tier
 	if cliName == "agy" {
-		channel, modelSlug = "agy_builtin_claude", map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}[tier]
+		channel, modelSlug = "agy_builtin_claude", map[string]string{"opus": agyDefaultOpusModel, "sonnet": agyDefaultSonnetModel}[tier]
 	}
 	return
 }
@@ -207,7 +207,7 @@ func runBlade(args []string) error {
 	}
 	if *dryRun && installed && subStatus != "unapproved_relay" {
 		if cliName == "agy" {
-			subStatus = refreshAGYStatus(context.Background(), root, agyTierFromModel(modelSlug))
+			subStatus = refreshAGYStatus(context.Background(), root, resolveAGYModelSlug(modelSlug, eff))
 		} else if cliName == "claude" {
 			subStatus = refreshClaudeStatus(context.Background(), root)
 		}
@@ -336,6 +336,7 @@ func runBlade(args []string) error {
 	if err = bladeStreamRunner(ctx, cliName, seatExecSpec{
 		Role: "blade", Route: execRoute, Model: modelSlug, Effort: eff,
 		System: sysPrompt, Prompt: cleanBrief, Permission: "read_only", WorkDir: root, Locale: "zh-CN",
+		OnSubscriptionVerified: func(st string) { subStatus = st },
 	}, func(chunk string, reasoning bool) {
 		if !reasoning {
 			outBuf.WriteString(chunk)

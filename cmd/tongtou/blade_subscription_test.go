@@ -49,7 +49,7 @@ func subscriptionFixture(t *testing.T) (string, string) {
 		case "claude":
 			status = refreshClaudeStatus(ctx, spec.WorkDir)
 		case "agy":
-			status = refreshAGYStatus(ctx, spec.WorkDir, agyTierFromModel(spec.Model))
+			status = refreshAGYStatus(ctx, spec.WorkDir, resolveAGYModelSlug(spec.Model, spec.Effort))
 		default:
 			t.Fatal("unexpected dispatch")
 			return nil

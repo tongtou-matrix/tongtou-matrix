@@ -20,6 +20,11 @@ var (
 	peerCmdRe    = regexp.MustCompile(`(?:^|[/"'\s])tongtou(?:\.exe)?["']?\s+peer(?:\s|$)`)
 )
 
+const (
+	agyDefaultSonnetModel = "claude-sonnet-5-5"
+	agyDefaultOpusModel   = "claude-opus-5-5"
+)
+
 func agySlugHasEffort(slug string) bool {
 	for _, sfx := range []string{"-low", "-medium", "-high", "-xhigh"} {
 		if strings.HasSuffix(slug, sfx) {
@@ -51,11 +56,11 @@ func resolveAGYModelSlug(model, effort string) string {
 		}
 	}
 	bases := map[string]string{
-		"gemini-4-neon":     "high",
-		"gemini-4-carbon":   "high",
-		"gemini-4-hydrogen": "high",
-		"claude-sonnet-5-5": "medium",
-		"claude-opus-5-5":   "medium",
+		"gemini-4-neon":       "high",
+		"gemini-4-carbon":     "high",
+		"gemini-4-hydrogen":   "high",
+		agyDefaultSonnetModel: "medium",
+		agyDefaultOpusModel:   "medium",
 	}
 	if defEff, ok := bases[base]; ok {
 		eff := effort

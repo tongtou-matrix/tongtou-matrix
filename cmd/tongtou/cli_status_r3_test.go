@@ -68,14 +68,14 @@ func TestClaudeAuthMethodWhitelistAndAGYModels(t *testing.T) {
 		t.Fatalf("second column %s", got)
 	}
 	models = "claude-opus-5-5-medium\n"
-	if got := refreshAGYStatus(context.Background(), "", "sonnet"); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
+	if got := refreshAGYStatus(context.Background(), "", agyDefaultSonnetModel+"-medium"); got != "unverified" || cliSnapshotAllows("agy-claude") {
 		t.Fatalf("tier mismatch %s", got)
 	}
 	models = "claude-sonnet-5-5-medium\nclaude-opus-5-5-medium\n"
 	if got := refreshAGYStatus(context.Background(), "", ""); got != "agy_builtin" || !cliSnapshotAllows("agy") || !cliSnapshotAllows("agy-claude") {
 		t.Fatalf("builtin %s", got)
 	}
-	if got := refreshAGYStatus(context.Background(), "", "opus"); got != "agy_builtin" {
+	if got := refreshAGYStatus(context.Background(), "", agyDefaultOpusModel+"-medium"); got != "agy_builtin" {
 		t.Fatal(got)
 	}
 	set(func(_ context.Context, _ string, argv ...string) (string, int, error) {
@@ -84,7 +84,6 @@ func TestClaudeAuthMethodWhitelistAndAGYModels(t *testing.T) {
 		}
 		return strings.Repeat("x", 80<<10), 0, errCLIStatusTruncated
 	})
-	resetCLISubSnapshots()
 	if got := refreshAGYStatus(context.Background(), "", ""); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
 		t.Fatalf("truncated models %s", got)
 	}
@@ -113,7 +112,7 @@ func TestClaudeAuthMethodWhitelistAndAGYModels(t *testing.T) {
 		t.Fatalf("opus cache %q %v", st, ok)
 	}
 	models = "gemini-4-neon\n"
-	if got := refreshAGYStatus(context.Background(), "", "sonnet"); got == "agy_builtin" {
+	if got := refreshAGYStatus(context.Background(), "", agyDefaultSonnetModel); got == "agy_builtin" {
 		t.Fatal(got)
 	}
 	if st, ok := readCLISubSnapshot("agy-claude:opus"); !ok || st != "agy_builtin" {
@@ -316,7 +315,7 @@ func TestConcurrentProbeCancelDoesNotQueue(t *testing.T) {
 	}
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	defer cancel1()
-	go probeClaudeStatus(ctx1, t.TempDir())
+	go refreshClaudeStatus(ctx1, t.TempDir())
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
@@ -325,7 +324,7 @@ func TestConcurrentProbeCancelDoesNotQueue(t *testing.T) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	cancel2()
 	started := time.Now()
-	if probeClaudeStatus(ctx2, t.TempDir()) != "unverified" || time.Since(started) > time.Second {
+	if refreshClaudeStatus(ctx2, t.TempDir()) != "unverified" || time.Since(started) > time.Second {
 		t.Fatal("second probe waited")
 	}
 	cancel1()

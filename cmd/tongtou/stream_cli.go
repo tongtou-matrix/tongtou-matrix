@@ -195,8 +195,12 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
 		}
-		if err := requireSubscription(name, refreshClaudeStatus(ctx, spec.WorkDir)); err != nil {
+		verified := refreshClaudeStatus(ctx, spec.WorkDir)
+		if err := requireSubscription(name, verified); err != nil {
 			return err
+		}
+		if spec.OnSubscriptionVerified != nil {
+			spec.OnSubscriptionVerified(verified)
 		}
 	}
 	if name == "agy" && (spec.Route == "cli:agy-claude" || isClaudeModelSlug(spec.Model) || isClaudeModelSlug(resolveAGYModelSlug(spec.Model, spec.Effort))) {
@@ -207,8 +211,12 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if slug := resolveAGYModelSlug(spec.Model, spec.Effort); isClaudeModelSlug(slug) {
 			model = slug
 		}
-		if err := requireSubscription(name, refreshAGYStatus(ctx, spec.WorkDir, agyTierFromModel(model))); err != nil {
+		verified := refreshAGYStatus(ctx, spec.WorkDir, model)
+		if err := requireSubscription(name, verified); err != nil {
 			return err
+		}
+		if spec.OnSubscriptionVerified != nil {
+			spec.OnSubscriptionVerified(verified)
 		}
 	}
 	binPath, err := exec.LookPath(name)

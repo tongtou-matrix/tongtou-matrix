@@ -43,14 +43,14 @@ func (s *studioState) rotateCredLocked(name string) {
 	s.usage[name] = u
 }
 
-func (s *studioState) beginBalanceQueryLocked(name string) (uint64, uint64, string) {
+func (s *studioState) beginBalanceQueryLocked(name, key string) (uint64, uint64, string) {
 	if s.usage == nil {
 		s.usage = make(map[string]providerRuntimeUsage)
 	}
 	u := s.usage[name]
 	u.RefreshSeq++
 	s.usage[name] = u
-	return u.CredGen, u.RefreshSeq, balanceKeyHash(s.balanceKeyLocked(name))
+	return u.CredGen, u.RefreshSeq, balanceKeyHash(key)
 }
 
 func (s *studioState) balanceKeyLocked(name string) string {
@@ -75,7 +75,7 @@ func (s *studioState) balanceKeyLocked(name string) string {
 func (a *webApp) queryOfficialAPIBalance(providerName, endpoint string) (bool, providerRuntimeUsage) {
 	a.studio.mu.Lock()
 	key := a.studio.balanceKeyLocked(providerName)
-	credGen, reqSeq, sent := a.studio.beginBalanceQueryLocked(providerName)
+	credGen, reqSeq, sent := a.studio.beginBalanceQueryLocked(providerName, key)
 	a.studio.mu.Unlock()
 	fail := func() (bool, providerRuntimeUsage) {
 		return a.finishBalance(providerName, credGen, reqSeq, sent, "", false)

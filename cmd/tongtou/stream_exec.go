@@ -50,30 +50,31 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
-	confirmOllama adapter.OllamaConfirm
-	MeshLine      string
-	PeerChild     bool
-	DirectChat    bool
-	replayRules   bool
-	leadAlone     bool
-	rootBridge    *peerBridgeSession
-	writeLease    *peerBridgeSession
-	ThreadID      string
-	Role          string
-	Route         string
-	Model         string
-	Effort        string
-	SessionID     string
-	OnSession     func(string)
-	OnUsage       func(seatUsage)
-	System        string
-	Prompt        string
-	History       []chatMessage
-	Permission    string // "read_only" | "workspace"
-	WorkDir       string
-	Locale        string
-	ExtraEnv      []string
-	PeerTool      func(ctx context.Context, to, task string, converge bool) (string, error)
+	confirmOllama          adapter.OllamaConfirm
+	MeshLine               string
+	PeerChild              bool
+	DirectChat             bool
+	replayRules            bool
+	leadAlone              bool
+	rootBridge             *peerBridgeSession
+	writeLease             *peerBridgeSession
+	ThreadID               string
+	Role                   string
+	Route                  string
+	Model                  string
+	Effort                 string
+	SessionID              string
+	OnSession              func(string)
+	OnUsage                func(seatUsage)
+	OnSubscriptionVerified func(string)
+	System                 string
+	Prompt                 string
+	History                []chatMessage
+	Permission             string // "read_only" | "workspace"
+	WorkDir                string
+	Locale                 string
+	ExtraEnv               []string
+	PeerTool               func(ctx context.Context, to, task string, converge bool) (string, error)
 }
 
 type effortReceipt struct {

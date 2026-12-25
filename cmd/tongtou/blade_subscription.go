@@ -175,50 +175,54 @@ func probeClaudeStatus(ctx context.Context, workdir string) string {
 	return "unverified"
 }
 
-func agyClaudeTierFlags(raw string) (sonnet, opus bool) {
+func agyLegalModels(raw string) map[string]bool {
+	out := map[string]bool{}
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
-		match := agyClaudeModelRE.FindStringSubmatch(strings.ToLower(fields[0]))
-		if match == nil {
-			continue
-		}
-		switch match[1] {
-		case "sonnet":
-			sonnet = true
-		case "opus":
-			opus = true
+		id := strings.ToLower(fields[0])
+		if agyClaudeModelRE.MatchString(id) {
+			out[id] = true
 		}
 	}
-	return sonnet, opus
+	return out
 }
 
 func probeAGYSubscription() string {
 	return probeAGYStatus(context.Background(), "", "")
 }
 
-// probeAGYStatus reports agy_signed_in after login --status.
-// A tier is agy_builtin only when its own full model id is present.
-func probeAGYStatus(ctx context.Context, workdir, tier string) string {
+// probeAGYStatus checks the normalized target model. An empty target checks
+// the product default Sonnet and Opus families. External commands run unlocked.
+func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	targetModel = strings.ToLower(strings.TrimSpace(targetModel))
+	op := beginCLISubOp()
 	_, code, err := bladeExecStatus(ctx, workdir, "agy", "login", "--status")
 	if err != nil || code != 0 {
-		writeCLISubSnapshot("agy", "unverified")
-		writeCLISubSnapshot("agy-claude:sonnet", "unverified")
-		writeCLISubSnapshot("agy-claude:opus", "unverified")
-		return "unverified"
+		if commitAGY(op, invalidateAGYLocked) {
+			return "unverified"
+		}
+		return agyObserved(targetModel)
 	}
 	raw, code, err := bladeExecStatus(ctx, workdir, "agy", "models")
 	if err != nil || code != 0 {
-		writeCLISubSnapshot("agy", "agy_signed_in")
-		return "agy_signed_in"
+		var ret string
+		if commitAGY(op, func() { ret = failAGYModelsLocked(targetModel) }) {
+			return ret
+		}
+		return agyObserved(targetModel)
 	}
-	sonnet, opus := agyClaudeTierFlags(raw)
-	return applyAGYModelTiers(sonnet, opus, tier)
+	listed := agyLegalModels(raw)
+	var ret string
+	if commitAGY(op, func() { ret = publishAGYModelsLocked(targetModel, listed) }) {
+		return ret
+	}
+	return agyObserved(targetModel)
 }
 
 func standaloneStatus(worktree string) string {

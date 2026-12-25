@@ -286,7 +286,7 @@ func (s *studioState) setKey(name, apiKey, model string, persistKeychain bool) e
 	}
 	cur.inKeychain = storedInKC
 	s.creds[name] = cur
-	s.clearBalanceLocked(name)
+	s.rotateCredLocked(name)
 	s.saveKeychainIndexLocked()
 	return nil
 }
@@ -296,7 +296,7 @@ func (s *studioState) clearKey(name string) {
 	v := s.vault
 	wasKC := s.creds[name].inKeychain
 	delete(s.creds, name)
-	s.clearBalanceLocked(name)
+	s.rotateCredLocked(name)
 	s.saveKeychainIndexLocked()
 	s.mu.Unlock()
 	if wasKC && v != nil && v.Supported() {
@@ -336,6 +336,9 @@ func (a *webApp) registerStudio(mux webRoutes) {
 }
 
 func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("rescan") == "1" && strings.TrimSpace(r.Header.Get("X-Tongtou-User-Initiated")) == "1" {
+		refreshOfficialCLISnapshots(r.Context(), "")
+	}
 	snippets, _ := a.mcpSnippets()
 	jsonReply(w, map[string]any{
 		"models":             a.studio.models(),

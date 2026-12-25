@@ -16,7 +16,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		return "", 1, nil
 	}
 	os.Exit(m.Run())
@@ -24,7 +24,10 @@ func TestMain(m *testing.M) {
 
 func mockAGYLogin(t *testing.T) {
 	old := bladeAGYSubProbe
-	t.Cleanup(func() { bladeAGYSubProbe = old })
+	t.Cleanup(func() {
+		bladeAGYSubProbe = old
+		resetCLISubSnapshots()
+	})
 	bladeAGYSubProbe = func() string { return "verified" }
 }
 
@@ -286,7 +289,7 @@ func TestOfficialStatusParsers(t *testing.T) {
 	old := bladeExecStatus
 	t.Cleanup(func() { bladeExecStatus = old })
 	calls := 0
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(_ context.Context, _ string, argv ...string) (string, int, error) {
 		calls++
 		switch strings.Join(argv, " ") {
 		case "agy login --status":
@@ -297,31 +300,31 @@ func TestOfficialStatusParsers(t *testing.T) {
 			return "", 1, nil
 		}
 	}
-	if probeAGYSubscription() != "verified" || strings.Contains(probeAGYSubscription(), "secret") {
+	if probeAGYSubscription() != "agy_signed_in" || strings.Contains(probeAGYSubscription(), "secret") {
 		t.Fatal("agy status")
 	}
 	if probeStandaloneClaudeSubscription() != "verified" {
 		t.Fatal("claude first party")
 	}
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		return `{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}`, 0, nil
 	}
 	if probeStandaloneClaudeSubscription() != "unverified" {
 		t.Fatal("logged out")
 	}
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		return `{"loggedIn":true,"authMethod":"api","apiProvider":"other"}`, 0, nil
 	}
 	if probeStandaloneClaudeSubscription() != "unapproved_relay" {
 		t.Fatal("provider")
 	}
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		return "{", 0, nil
 	}
 	if probeStandaloneClaudeSubscription() != "unverified" {
 		t.Fatal("bad json")
 	}
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		return "", -1, errors.New("timeout")
 	}
 	if probeAGYSubscription() != "unverified" || probeStandaloneClaudeSubscription() != "unverified" {
@@ -329,7 +332,7 @@ func TestOfficialStatusParsers(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "https://example.invalid")
 	calls = 0
-	bladeExecStatus = func(argv ...string) (string, int, error) {
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		calls++
 		return `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}`, 0, nil
 	}

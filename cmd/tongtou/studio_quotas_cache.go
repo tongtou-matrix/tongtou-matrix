@@ -29,17 +29,28 @@ func balanceKeyHash(key string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func (s *studioState) clearBalanceLocked(name string) {
+func (s *studioState) rotateCredLocked(name string) {
 	if s.usage == nil {
-		return
+		s.usage = make(map[string]providerRuntimeUsage)
 	}
 	u := s.usage[name]
+	u.CredGen++
 	u.BalanceText = ""
 	u.BalanceAt = time.Time{}
 	u.BalanceKeyHash = ""
 	u.BalanceFailed = false
 	u.BalanceValid = false
 	s.usage[name] = u
+}
+
+func (s *studioState) beginBalanceQueryLocked(name string) (uint64, uint64, string) {
+	if s.usage == nil {
+		s.usage = make(map[string]providerRuntimeUsage)
+	}
+	u := s.usage[name]
+	u.RefreshSeq++
+	s.usage[name] = u
+	return u.CredGen, u.RefreshSeq, balanceKeyHash(s.balanceKeyLocked(name))
 }
 
 func (s *studioState) balanceKeyLocked(name string) string {
@@ -61,22 +72,24 @@ func (s *studioState) balanceKeyLocked(name string) string {
 	return v
 }
 
-func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) string {
-	sent := balanceKeyHash(key)
-	if key == "" {
-		a.finishBalance(providerName, sent, "", false)
-		return ""
+func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) bool {
+	a.studio.mu.Lock()
+	credGen, reqSeq, sent := a.studio.beginBalanceQueryLocked(providerName)
+	a.studio.mu.Unlock()
+	fail := func() bool {
+		return a.finishBalance(providerName, credGen, reqSeq, sent, "", false)
+	}
+	if key == "" || sent == "" {
+		return fail()
 	}
 	client, err := newQuotaHTTPClient(endpoint, a.listenAddr)
 	if err != nil {
-		a.finishBalance(providerName, sent, "", false)
-		return ""
+		return fail()
 	}
 	client.Timeout = 2500 * time.Millisecond
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
-		a.finishBalance(providerName, sent, "", false)
-		return ""
+		return fail()
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := client.Do(req)
@@ -84,32 +97,30 @@ func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) str
 		if resp != nil {
 			resp.Body.Close()
 		}
-		a.finishBalance(providerName, sent, "", false)
-		return ""
+		return fail()
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8193))
 	resp.Body.Close()
-	label, ok := parseOfficialBalance(providerName, raw)
-	if !ok || !a.finishBalance(providerName, sent, label, true) {
-		if ok {
-			return ""
-		}
-		a.finishBalance(providerName, sent, "", false)
-		return ""
+	if readErr != nil || len(raw) > 8192 {
+		return fail()
 	}
-	return label
+	label, ok := parseOfficialBalance(providerName, raw)
+	if !ok {
+		return fail()
+	}
+	return a.finishBalance(providerName, credGen, reqSeq, sent, label, true)
 }
 
-func (a *webApp) finishBalance(name, sent, label string, ok bool) bool {
+func (a *webApp) finishBalance(name string, credGen, reqSeq uint64, sent, label string, ok bool) bool {
 	a.studio.mu.Lock()
 	defer a.studio.mu.Unlock()
-	if balanceKeyHash(a.studio.balanceKeyLocked(name)) != sent {
-		return false
-	}
 	if a.studio.usage == nil {
 		a.studio.usage = make(map[string]providerRuntimeUsage)
 	}
 	u := a.studio.usage[name]
+	if u.CredGen != credGen || u.RefreshSeq != reqSeq || balanceKeyHash(a.studio.balanceKeyLocked(name)) != sent {
+		return false
+	}
 	u.BalanceKeyHash = sent
 	u.BalanceAt = time.Now()
 	if !ok {
@@ -122,7 +133,7 @@ func (a *webApp) finishBalance(name, sent, label string, ok bool) bool {
 		u.BalanceValid = true
 	}
 	a.studio.usage[name] = u
-	return ok
+	return true
 }
 
 func parseOfficialBalance(provider string, raw []byte) (string, bool) {
@@ -165,11 +176,15 @@ func (a *webApp) balanceQuota(m studioModel, key string, u providerRuntimeUsage,
 	}
 	srcOverride := ""
 	if refresh && key != "" {
-		_ = a.queryOfficialAPIBalance(provider, endpoint, key)
+		wrote := a.queryOfficialAPIBalance(provider, endpoint, key)
 		a.studio.mu.RLock()
 		u = a.studio.usage[m.Name]
 		a.studio.mu.RUnlock()
 		switch {
+		case !wrote:
+			srcOverride = "not_queried"
+			u.BalanceText = ""
+			u.BalanceValid = false
 		case u.BalanceValid && u.BalanceKeyHash == hash && !u.BalanceFailed:
 			srcOverride = "balance_api"
 		case u.BalanceFailed && u.BalanceKeyHash == hash:

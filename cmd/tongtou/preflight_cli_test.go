@@ -163,10 +163,10 @@ func TestDoctorMatchesPreflightInventory(t *testing.T) {
 	prevO, prevF := preflightOut, preflightFacts
 	t.Cleanup(func() { preflightOut, preflightFacts = prevO, prevF })
 	preflightFacts = func() adapter.LocalFacts { return adapter.LocalFacts{} }
-	t.Setenv("HTTP_PROXY", "http://user:secret-token@203.0.113.9:9")
-	for _, key := range []string{"http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", desktopManagedLoopbackKey} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("HTTP_PROXY", "http://user:secret-token@203.0.113.9:9")
 	t.Setenv("NO_PROXY", desktopNoProxyValue)
 	t.Setenv("no_proxy", desktopNoProxyValue)
 	var doctor, pre bytes.Buffer

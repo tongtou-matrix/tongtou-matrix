@@ -34,6 +34,8 @@ type providerRuntimeUsage struct {
 	BalanceKeyHash string
 	BalanceFailed  bool
 	BalanceValid   bool
+	CredGen        uint64
+	RefreshSeq     uint64
 }
 
 func formatResetCountdown(sec int64) string {

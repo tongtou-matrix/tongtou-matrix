@@ -41,7 +41,7 @@ func (p studioCLIProbe) annotate(m *studioModel) {
 			return
 		}
 	case "agy", "agy-claude":
-		if agyStatus() == "agy_builtin" {
+		if cliSnapshotAllows(m.Name) {
 			p.markCLIReady(m)
 			return
 		}

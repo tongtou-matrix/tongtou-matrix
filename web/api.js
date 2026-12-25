@@ -31,7 +31,7 @@ function makeError(status, detail) {
 
 export async function api(path, body, opts = {}) {
   const method = opts.method || (body !== undefined ? 'POST' : 'GET');
-  const headers = {};
+  const headers = { ...(opts.headers || {}) };
   let payload = body;
   if (payload !== undefined && !(payload instanceof FormData)) {
     headers['Content-Type'] = 'application/json';

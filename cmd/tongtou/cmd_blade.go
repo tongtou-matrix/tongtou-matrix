@@ -103,12 +103,12 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 		if !installed {
 			subStatus = "unverified"
 		} else if subStatus == "" {
-			subStatus = agyStatus()
+			subStatus = refreshAGYStatus(context.Background(), tier)
 		}
 	case "claude":
 		cliName, installed, subStatus = "claude", claudeErr == nil, "unverified"
 		if installed {
-			subStatus = standaloneStatus(root)
+			subStatus = refreshClaudeStatus(context.Background(), root)
 		}
 	default:
 		return "", "", "", "", "", false, errors.New("--via must be agy or claude")

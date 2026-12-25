@@ -257,7 +257,7 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const securityCard = renderSecurityAuditCard(ctx, container, focusProvider);
 
   const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
-    const res = await api('/models');
+    const res = await api('/models?rescan=1', undefined, { headers: { 'X-Tongtou-User-Initiated': '1' } });
     ctx.updateModels(res.models || []);
     if (Array.isArray(res.guidance)) ctx.guidance = res.guidance;
     notify(['已刷新本机 CLI 状态', 'Refreshed local CLI status']);

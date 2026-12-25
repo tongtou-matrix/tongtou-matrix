@@ -218,8 +218,9 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
         : '';
       let note = '';
       if (state === 'missing') note = t(' (未安装)', ' (install)');
-      if (state === 'needs_auth') {
-        if (m.group === 'cli') note = t(' (需登录)', ' (sign in)');
+      if (state === 'needs_auth' || state === 'api_env_present') {
+        if (m.group === 'cli') note = t(' (已安装 · 登录未核实)', ' (installed, login unverified)');
+        else if (state === 'api_env_present') note = t(' (已安装 · 登录未核实)', ' (installed, login unverified)');
         else if (m.group === 'local') note = t(' (待验证)', ' (verify)');
         else note = m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)');
       }

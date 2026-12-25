@@ -1,17 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func isApprovedAnthropicBaseURL(raw string) bool {
@@ -120,59 +116,35 @@ func claudeSettingsStatus(root string) string {
 	return ""
 }
 
-// bladeExecStatus runs one official status command. Tests replace it.
-// Production discards AGY stdout after the exit code and keeps Claude JSON only in memory.
-var bladeExecStatus = runOfficialCLIStatus
-
-func runOfficialCLIStatus(argv ...string) (string, int, error) {
-	if len(argv) == 0 || argv[0] == "" {
-		return "", -1, errors.New("missing status command")
+func approvedClaudeAuthMethod(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "claudeai", "oauth", "claude.ai":
+		return true
+	default:
+		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Stdin = bytes.NewReader(nil)
-	var buf bytes.Buffer
-	cmd.Stdout = &capWriter{dst: &buf, lim: 64 << 10}
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	if err == nil {
-		return buf.String(), 0, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return buf.String(), exitErr.ExitCode(), nil
-	}
-	return "", -1, err
 }
 
-type capWriter struct {
-	dst *bytes.Buffer
-	n   int
-	lim int
-}
-
-func (w *capWriter) Write(p []byte) (int, error) {
-	if remain := w.lim - w.n; remain > 0 {
-		chunk := p
-		if len(chunk) > remain {
-			chunk = chunk[:remain]
+func claudeLocalBlock(worktree string) string {
+	for _, k := range claudeOverrides {
+		if unsafeClaudeOverride(k, os.Getenv(k)) {
+			return "unapproved_relay"
 		}
-		_, _ = w.dst.Write(chunk)
-		w.n += len(chunk)
 	}
-	return len(p), nil
+	return claudeSettingsStatus(worktree)
 }
 
 // probeStandaloneClaudeSubscription uses the official status command.
 // Override environment and a non-firstParty provider stay blocked.
+// Only claudeai, oauth, and claude.ai count as an official subscription login.
 func probeStandaloneClaudeSubscription() string {
 	for _, k := range claudeOverrides {
 		if unsafeClaudeOverride(k, os.Getenv(k)) {
 			return "unapproved_relay"
 		}
 	}
-	raw, code, err := bladeExecStatus("claude", "auth", "status", "--json")
+	scope := currentCLIProbeScope()
+	raw, code, err := bladeExecStatus(scope.ctx, scope.dir, "claude", "auth", "status", "--json")
 	if err != nil || code != 0 {
 		return "unverified"
 	}
@@ -187,30 +159,55 @@ func probeStandaloneClaudeSubscription() string {
 	if st.APIProvider != "" && st.APIProvider != "firstParty" {
 		return "unapproved_relay"
 	}
-	if st.LoggedIn && st.AuthMethod != "" && st.AuthMethod != "none" && st.APIProvider == "firstParty" {
+	if st.LoggedIn && approvedClaudeAuthMethod(st.AuthMethod) && st.APIProvider == "firstParty" {
 		return "verified"
 	}
 	return "unverified"
 }
 
+func agyModelsHaveClaude(raw, tier string) bool {
+	want := []string{"claude-sonnet-", "claude-opus-"}
+	if tier == "sonnet" || tier == "opus" {
+		want = []string{"claude-" + tier + "-"}
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		col := strings.ToLower(fields[0])
+		for _, needle := range want {
+			if strings.Contains(col, needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// probeAGYSubscription reports agy_signed_in after login --status.
+// agy_builtin additionally requires an untruncated agy models listing.
 func probeAGYSubscription() string {
-	_, code, err := bladeExecStatus("agy", "login", "--status")
+	scope := currentCLIProbeScope()
+	_, code, err := bladeExecStatus(scope.ctx, scope.dir, "agy", "login", "--status")
 	if err != nil || code != 0 {
 		return "unverified"
 	}
-	return "verified"
+	raw, code, err := bladeExecStatus(scope.ctx, scope.dir, "agy", "models")
+	if err != nil || code != 0 || !agyModelsHaveClaude(raw, scope.tier) {
+		return "agy_signed_in"
+	}
+	return "agy_builtin"
 }
 
 func standaloneStatus(worktree string) string {
-	for _, k := range claudeOverrides {
-		if unsafeClaudeOverride(k, os.Getenv(k)) {
-			return "unapproved_relay"
-		}
+	if blocked := claudeLocalBlock(worktree); blocked != "" {
+		return blocked
 	}
-	if status := claudeSettingsStatus(worktree); status != "" {
-		return status
+	if st, ok := readCLISubSnapshot("claude"); ok {
+		return st
 	}
-	return bladeClaudeSubProbe()
+	return "unverified"
 }
 
 func requireSubscription(name, status string) error {
@@ -224,9 +221,11 @@ func requireSubscription(name, status string) error {
 }
 
 func agyStatus() string {
-	status := bladeAGYSubProbe()
-	if status == "verified" {
+	if st, ok := readCLISubSnapshot("agy-claude"); ok && st == "agy_builtin" {
 		return "agy_builtin"
 	}
-	return status
+	if st, ok := readCLISubSnapshot("agy"); ok {
+		return st
+	}
+	return "unverified"
 }

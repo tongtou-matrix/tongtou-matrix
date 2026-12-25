@@ -28,6 +28,7 @@ func checkModelHealth(t *testing.T, m studioModel, want string) {
 }
 
 func TestStudioCLIProbeEnv(t *testing.T) {
+	resetCLISubSnapshots()
 	for name, keys := range map[string][]string{
 		"agy": {"GEMINI_API_KEY", "GOOGLE_API_KEY"}, "gemini": {"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 		"codex": {"OPENAI_API_KEY"}, "grok": {"XAI_API_KEY", "GROK_API_KEY"},
@@ -131,6 +132,7 @@ func TestStudioCLIProbeRejectsSymlink(t *testing.T) {
 }
 
 func TestStudioCLIHealthCatalog(t *testing.T) {
+	resetCLISubSnapshots()
 	home, work := subscriptionFixture(t)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("PATH", home)
@@ -177,9 +179,15 @@ func TestStudioCLIHealthCatalog(t *testing.T) {
 	checkModelHealth(t, fromFiles["api:deepseek"], "ready")
 	checkModelHealth(t, fromFiles["sub:glm-coding"], "ready")
 	oldA, oldC := bladeAGYSubProbe, bladeClaudeSubProbe
-	t.Cleanup(func() { bladeAGYSubProbe, bladeClaudeSubProbe = oldA, oldC })
+	t.Cleanup(func() {
+		bladeAGYSubProbe, bladeClaudeSubProbe = oldA, oldC
+		resetCLISubSnapshots()
+	})
 	bladeAGYSubProbe = func() string { return "verified" }
 	bladeClaudeSubProbe = func() string { return "verified" }
+	writeCLISubSnapshot("agy", "agy_signed_in")
+	writeCLISubSnapshot("agy-claude", "agy_builtin")
+	writeCLISubSnapshot("claude", "verified")
 	last := models()
 	for _, route := range []string{"cli:agy", "cli:agy-claude", "cli:claude"} {
 		checkModelHealth(t, last[route], "ready")

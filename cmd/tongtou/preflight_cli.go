@@ -21,11 +21,12 @@ const preflightUsage = `usage:
 `
 
 var (
-	preflightOut      io.Writer           = os.Stdout
-	preflightProbe    adapter.RouteProber = adapter.LiveRouteProber{}
-	preflightFacts                        = adapter.LiveLocalFacts
-	runConfirmedProbe                     = adapter.RunUserTriggeredConnectivityCheck
-	preflightBaseCtx                      = func() context.Context { return context.Background() }
+	preflightOut       io.Writer           = os.Stdout
+	preflightNoticeOut io.Writer           = os.Stderr
+	preflightProbe     adapter.RouteProber = adapter.LiveRouteProber{}
+	preflightFacts                         = adapter.LiveLocalFacts
+	runConfirmedProbe                      = adapter.RunUserTriggeredConnectivityCheck
+	preflightBaseCtx                       = func() context.Context { return context.Background() }
 )
 
 // runPreflightCmd serves a zero-egress inventory, and a single-route check only after --user-confirm.
@@ -237,7 +238,21 @@ func exposePreflightSentinel(err error) error {
 }
 
 func writeDisclosureText(d map[string]string) error {
-	_, err := fmt.Fprintf(preflightOut, "disclosure destination=%s method=%s egress_ip=%s cost=%s extra=%s\n%s\n", d["destination"], d["method"], d["egress_ip_visibility"], d["cost"], d["extra_host"], d["notice"])
+	return writeDisclosureTo(preflightOut, d)
+}
+
+func writeDisclosureNotice(d map[string]string) error {
+	if preflightNoticeOut == nil {
+		return errors.New("preflight: notice stream missing")
+	}
+	return writeDisclosureTo(preflightNoticeOut, d)
+}
+
+func writeDisclosureTo(w io.Writer, d map[string]string) error {
+	if w == nil {
+		return errors.New("preflight: disclosure stream missing")
+	}
+	_, err := fmt.Fprintf(w, "disclosure destination=%s method=%s egress_ip=%s cost=%s extra=%s\n%s\n", d["destination"], d["method"], d["egress_ip_visibility"], d["cost"], d["extra_host"], d["notice"])
 	return err
 }
 
@@ -277,10 +292,12 @@ func writePreflightCheck(id string, jsonOut, confirmed bool) error {
 		return adapter.ErrUserConfirmationRequired
 	}
 	disclosure["confirmation"] = "accepted"
-	if !jsonOut {
-		if err := writeDisclosureText(disclosure); err != nil {
+	if jsonOut {
+		if err := writeDisclosureNotice(disclosure); err != nil {
 			return err
 		}
+	} else if err := writeDisclosureText(disclosure); err != nil {
+		return err
 	}
 	parent := preflightBaseCtx()
 	if parent == nil {

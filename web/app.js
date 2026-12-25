@@ -195,13 +195,16 @@ async function start() {
   function updateRailBadges() {
     const clis = ctx.models.filter(m => m.group === 'cli');
     const cliReady = clis.filter(m => modelHealth(m) === 'ready').length;
-    const pending = clis.filter(m => modelHealth(m) === 'needs_auth').length;
+    const pending = clis.filter(m => {
+      const health = modelHealth(m);
+      return health === 'needs_auth' || health === 'api_env_present';
+    }).length;
     const missing = clis.length - cliReady - pending;
     const total = ctx.models.filter(m => m.group !== 'simulated').length;
     const badge = el('span', 'rail-count', `CLI ●${cliReady} ▲${pending} ○${missing}`);
     localize(badge, 'title', [
-      `${cliReady} 就绪 · ${pending} 需登录 · ${missing} 未安装（共 ${total} 个模型通道）`,
-      `${cliReady} ready · ${pending} need sign-in · ${missing} not installed (${total} model channels)`
+      `${cliReady} 就绪 · ${pending} 已安装（登录未核实） · ${missing} 未安装（共 ${total} 个模型通道）`,
+      `${cliReady} ready · ${pending} installed, login unverified · ${missing} not installed (${total} model channels)`
     ]);
     find('open-models').replaceChildren(
       icon('sliders'),

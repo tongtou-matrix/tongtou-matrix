@@ -195,7 +195,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
 		}
-		if err := requireSubscription(name, standaloneStatus(spec.WorkDir)); err != nil {
+		if err := requireSubscription(name, refreshClaudeStatus(ctx, spec.WorkDir)); err != nil {
 			return err
 		}
 	}
@@ -203,7 +203,11 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if err := validateClaudeExecEnv("agy-claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
 		}
-		if err := requireSubscription(name, agyStatus()); err != nil {
+		model := spec.Model
+		if slug := resolveAGYModelSlug(spec.Model, spec.Effort); isClaudeModelSlug(slug) {
+			model = slug
+		}
+		if err := requireSubscription(name, refreshAGYStatus(ctx, agyTierFromModel(model))); err != nil {
 			return err
 		}
 	}

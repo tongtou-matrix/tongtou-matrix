@@ -248,12 +248,14 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	startClearSeq := a.studio.snapshotClearSeqs(threadID)
 	execID := runID + ":handoff:" + in.ToRole
 	if !a.studio.tryAcquireSeatRun(threadID, in.ToRole, execID) {
+		_ = failDelivery(a.studio.stateDir, &admitted.Delivery)
 		http.Error(w, "seat "+in.ToRole+" is currently busy", http.StatusConflict)
 		return
 	}
 	defer a.studio.releaseSeatRun(threadID, in.ToRole, execID)
 	flush, ok := w.(http.Flusher)
 	if !ok {
+		_ = failDelivery(a.studio.stateDir, &admitted.Delivery)
 		http.Error(w, "streaming unavailable", 500)
 		return
 	}
@@ -261,6 +263,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	case a.studio.streamSem <- struct{}{}:
 		defer func() { <-a.studio.streamSem }()
 	default:
+		_ = failDelivery(a.studio.stateDir, &admitted.Delivery)
 		http.Error(w, "too many concurrent streams", 429)
 		return
 	}
@@ -277,23 +280,20 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	sse := &sseWriter{w: w, flush: flush}
 	var envs []protocol.Envelope
 	env, minted := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", body)
-	if minted && admitted.Delivery.SpillRel != "" {
-		env.ArtifactRef = admitted.Delivery.SpillRel
-	}
-	if minted && admitted.Delivery.IsSanitizedDerivative && admitted.Delivery.DerivativeSHA256 != "" {
-		env.ArtifactSHA256 = admitted.Delivery.DerivativeSHA256
+	if minted {
+		bindOriginalArtifact(&env, admitted.Delivery)
 	}
 	if !minted || env.Validate() != nil {
-		admitted.Delivery.Staged = false
-		admitted.Delivery.Delivered = false
-		admitted.Delivery.Failed = true
-		_ = saveDeliveryRecord(a.studio.stateDir, admitted.Delivery)
+		if derr := failDelivery(a.studio.stateDir, &admitted.Delivery); derr != nil {
+			sse.send("error", map[string]string{"message": derr.Error()})
+			sse.send("done", map[string]any{"ok": false, "complete": false, "persisted": false, "thread_id": threadID, "run_id": runID})
+			return
+		}
 		sse.send("error", map[string]string{"message": "handoff envelope rejected"})
 		sse.send("delivery", admitted.Delivery)
 		return
 	}
 	envs = append(envs, env)
-	sse.send("delivery", admitted.Delivery)
 	sse.send("envelope", env)
 
 	var prompt strings.Builder
@@ -306,6 +306,17 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		prompt.WriteString("附加追问：" + in.Note + "\n\n")
 	}
 	prompt.WriteString(body)
+	finalPrompt := a.studio.pendingSwapContext(threadID, in.ToRole, false) + prompt.String()
+	if perr := screenFinalHandoffPrompt(finalPrompt); perr != nil {
+		if derr := failDelivery(a.studio.stateDir, &admitted.Delivery); derr != nil {
+			sse.send("error", map[string]string{"message": derr.Error()})
+			sse.send("done", map[string]any{"ok": false, "complete": false, "persisted": false, "thread_id": threadID, "run_id": runID})
+			return
+		}
+		sse.send("error", map[string]string{"message": perr.Error()})
+		sse.send("delivery", admitted.Delivery)
+		return
+	}
 
 	perm := capabilityAwarePermission("read_only", in.ToRoute, 1, 0, in.ToRole)
 	if in.Permission == "workspace" && workDir != "" {
@@ -334,7 +345,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 			applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 		},
 		System:     roleSystemPromptForSeat(in.ToRole, in.ToRoute, "trio", perm, locale, false),
-		Prompt:     a.studio.pendingSwapContext(threadID, in.ToRole, false) + prompt.String(),
+		Prompt:     finalPrompt,
 		Permission: perm,
 		WorkDir:    workDir,
 		Locale:     locale,
@@ -357,11 +368,12 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		status, errMsg = "error", redact.RedactCrashText(err.Error())
 	}
-	admitted.Delivery.Staged = false
-	admitted.Delivery.Delivered = err == nil && !hStopped
-	admitted.Delivery.Failed = !admitted.Delivery.Delivered
-	if persistErr := saveDeliveryRecord(a.studio.stateDir, admitted.Delivery); persistErr != nil {
+	deliveryPersisted := true
+	if persistErr := settleDelivery(a.studio.stateDir, &admitted.Delivery, err == nil && !hStopped); persistErr != nil {
+		deliveryPersisted = false
 		sse.send("error", map[string]string{"message": persistErr.Error()})
+	} else {
+		sse.send("delivery", admitted.Delivery)
 	}
 	if outBuf.Len() > 0 {
 		if replyEnv, ok := mintBusEnvelope(runID, "handoff-reply", in.ToRole, in.FromRole, "critique", outBuf.String()); ok {
@@ -375,13 +387,13 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		Error: errMsg, ElapsedMS: elapsed, Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[in.ToRole],
 	}}
 	handoffTitle := "[⇄ " + in.FromRole + " → " + in.ToRole + "] " + truncateTitle(body)
-	complete := status == "done" && strings.TrimSpace(outBuf.String()) != ""
+	complete := deliveryPersisted && status == "done" && strings.TrimSpace(outBuf.String()) != ""
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, "trio", workDir, threadTurn{
 		ID: "turn-" + rand.Text()[:10], RunID: runID, Worktree: workDir, Prompt: handoffTitle, Mode: "trio",
 		Pipeline: "handoff", Grade: "assisted_review", CreatedAt: time.Now().UTC(),
 		Seats: seatRes, Envelopes: envs,
 	}, startClearSeq)
-	allPersisted := saveErr == nil
+	allPersisted := deliveryPersisted && saveErr == nil
 	lc := *newDefaultLifecycle()
 	if saveErr != nil {
 		complete = false

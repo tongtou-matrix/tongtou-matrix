@@ -20,12 +20,12 @@ func classifyDeliveryBytes(original, effective []byte) (deliveryBytes, error) {
 	if original == nil {
 		return deliveryBytes{}, evidenceGapErr("original bytes missing")
 	}
+	if err := verifyBytesWithRedactFinal(effective); err != nil {
+		return deliveryBytes{}, evidenceGapErr("redaction verification failed")
+	}
 	rec := deliveryBytes{OriginalBytes: len(original), OriginalSHA256: digestHex(original)}
 	if bytes.Equal(original, effective) {
 		return rec, nil
-	}
-	if err := verifyBytesWithRedactFinal(effective); err != nil {
-		return deliveryBytes{}, evidenceGapErr("redaction verification failed")
 	}
 	rec.IsSanitizedDerivative = true
 	rec.DerivativeSHA256 = digestHex(effective)

@@ -44,7 +44,6 @@ func gateVoteMaterial(stateDir, synthesis string) (string, bool) {
 		if rerr != nil || len(got) != len(synthesis) || digestHex(got) != spill.OriginalSHA256 {
 			return "EVIDENCE_GAP: spill readback failed", false
 		}
-		return "EVIDENCE_GAP: recoverable attachment rel=" + spill.RelPath + " sha256=" + spill.OriginalSHA256, false
 	}
 	full := wholeFileDigest(synthesis)
 	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, full, nil, []byte(synthesis), full); err != nil {

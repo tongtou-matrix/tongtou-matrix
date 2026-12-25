@@ -425,9 +425,12 @@ func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 		resp["files"] = files
 	}
 	if diff, err := runGit("diff", "--no-ext-diff", "--no-textconv", "--no-color"); err == nil {
+		diffCut := false
 		if len(diff) > 128<<10 {
+			diffCut = true
 			diff = diff[:128<<10] + "\n[TRUNCATED diff at 128 KiB]"
 		}
+		resp["diff_incomplete"] = diffCut
 		resp["diff"] = redact.RedactCrashText(strings.ReplaceAll(diff, dir, "[workspace]"))
 	}
 	return resp

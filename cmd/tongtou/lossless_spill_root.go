@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -59,7 +61,7 @@ func spillIntoRoot(root *os.Root, raw []byte) (spilledBytes, error) {
 		if digestHex(existing) != sum || !bytes.Equal(existing, raw) {
 			return spilledBytes{}, evidenceGapErr("lossless spill checksum mismatch")
 		}
-		return spilledBytes{RelPath: filepath.Join("lossless", name), OriginalBytes: len(raw), OriginalSHA256: sum}, nil
+		return spilledBytes{RelPath: path.Join("lossless", name), OriginalBytes: len(raw), OriginalSHA256: sum}, nil
 	} else if !errors.Is(rerr, os.ErrNotExist) {
 		return spilledBytes{}, rerr
 	}
@@ -100,7 +102,7 @@ func publishSpillExclusive(root *os.Root, tmp, name string, raw []byte, sum stri
 	if err != nil || digestHex(got) != sum || !bytes.Equal(got, raw) {
 		return spilledBytes{}, evidenceGapErr("lossless spill checksum mismatch")
 	}
-	return spilledBytes{RelPath: filepath.Join("lossless", name), OriginalBytes: len(raw), OriginalSHA256: sum}, nil
+	return spilledBytes{RelPath: path.Join("lossless", name), OriginalBytes: len(raw), OriginalSHA256: sum}, nil
 }
 
 func readSpilledBytes(stateDir, rel, expectSHA string) ([]byte, error) {
@@ -157,16 +159,26 @@ func spillBaseName(rel string) (string, error) {
 }
 
 func readSpillFile(root *os.Root, name string) ([]byte, error) {
+	linfo, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
+	}
 	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	finfo, err := f.Stat()
+	if err != nil || !os.SameFile(linfo, finfo) || !finfo.Mode().IsRegular() {
+		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
 	}
-	if !info.Mode().IsRegular() || info.Mode()&0o077 != 0 || info.Size() > maxLosslessSpillBytes {
+	if runtime.GOOS != "windows" && finfo.Mode()&0o077 != 0 {
+		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
+	}
+	if finfo.Size() > maxLosslessSpillBytes {
 		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxLosslessSpillBytes+1))

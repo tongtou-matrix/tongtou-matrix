@@ -364,6 +364,8 @@ func (s *studioState) setCritiques(threadID, runID string, critiques []threadSea
 	defer s.mu.Unlock()
 	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
 		t.Critiques = clean
+		stampReviewGaps(&t.Gaps, "", "", "", nil, clean)
+		t.Truncated = t.Gaps.blocksAccept()
 		return true
 	})
 }

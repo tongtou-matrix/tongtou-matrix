@@ -131,6 +131,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		gitInfo := inspectWorkspaceGit(r.Context(), workDir)
 		if diff, _ := gitInfo["diff"].(string); strings.TrimSpace(diff) != "" {
 			shown, cut := takePreview(diff, maxLosslessPreviewBytes)
+			if upstream, _ := gitInfo["diff_incomplete"].(bool); upstream {
+				cut = true
+			}
 			diffCut = cut
 			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + shown + "\n```"
 		}
@@ -428,6 +431,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Envelopes: initEnvelopes,
 	}
 	turn.Gaps.Diff = diffCut
+	stampReviewGaps(&turn.Gaps, cleanPrompt, "", "", results, nil)
 	turn.Truncated = turn.Gaps.blocksAccept()
 	freezeStreamQuorum(peerBridge, in, &turn)
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)

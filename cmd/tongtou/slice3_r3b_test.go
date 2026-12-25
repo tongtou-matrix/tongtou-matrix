@@ -18,8 +18,12 @@ func TestOversizeVoteGapKeepsRecoverableSpill(t *testing.T) {
 	dir := testStateDir(t)
 	text := strings.Repeat("Q", maxLosslessPreviewBytes+32)
 	note, ok := gateVoteMaterial(dir, text)
-	if ok || !strings.Contains(note, "rel=lossless/spill-") || !strings.Contains(note, "sha256=") {
-		t.Fatalf("gap %q ok=%v", note, ok)
+	if !ok || note != "" {
+		t.Fatalf("verified spill was not accepted: %q ok=%v", note, ok)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "lossless", "spill-*"))
+	if len(matches) != 1 {
+		t.Fatalf("spill files: %v", matches)
 	}
 }
 

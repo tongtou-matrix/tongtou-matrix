@@ -23,3 +23,24 @@ func takePreview(text string, cap int) (string, bool) {
 	}
 	return truncatePreviewWithMarker(text, cap), true
 }
+
+func stampReviewGaps(g *materialGaps, prompt, topic, synthesis string, drafts, critiques []threadSeatTurn) {
+	if g == nil {
+		return
+	}
+	markGap(&g.Prompt, prompt, maxLosslessReviewItemBytes)
+	markGap(&g.QuorumTopic, topic, maxLosslessReviewItemBytes)
+	markGap(&g.Synthesis, synthesis, maxLosslessReviewItemBytes)
+	for _, st := range drafts {
+		markGap(&g.Drafts, st.Output, maxLosslessReviewItemBytes)
+	}
+	for _, st := range critiques {
+		markGap(&g.Critiques, st.Output, maxLosslessReviewItemBytes)
+	}
+}
+
+func markGap(flag *bool, text string, cap int) {
+	if flag != nil && cap > 0 && len(text) > cap {
+		*flag = true
+	}
+}

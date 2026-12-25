@@ -30,9 +30,12 @@ func (s *studioState) setSynthesis(threadID, runID, text string) error {
 		t.WholeFileSHA16 = sha16
 		t.SynthesisSHA16 = sha16
 		t.SynthesisOriginalSHA256 = classed.OriginalSHA256
+		t.SynthesisDerivativeSHA256 = ""
 		if classed.IsSanitizedDerivative {
 			t.SynthesisDerivativeSHA256 = classed.DerivativeSHA256
 		}
+		stampReviewGaps(&t.Gaps, "", "", clean, nil, nil)
+		t.Truncated = t.Gaps.blocksAccept()
 		t.Votes = nil
 		t.Converged = false
 		return true

@@ -27,8 +27,11 @@ type deliveryRecord struct {
 	InstanceID            string `json:"instance_id"`
 	OriginalBytes         int    `json:"original_bytes"`
 	OriginalSHA256        string `json:"original_sha256"`
+	DerivativeBytes       int    `json:"derivative_bytes,omitempty"`
 	DerivativeSHA256      string `json:"derivative_sha256,omitempty"`
 	IsSanitizedDerivative bool   `json:"is_sanitized_derivative"`
+	NoteOriginalBytes     int    `json:"note_original_bytes,omitempty"`
+	NoteDerivativeBytes   int    `json:"note_derivative_bytes,omitempty"`
 	NoteSHA256            string `json:"note_sha256,omitempty"`
 	NoteOriginalSHA256    string `json:"note_original_sha256,omitempty"`
 	NoteDerivativeSHA256  string `json:"note_derivative_sha256,omitempty"`
@@ -111,11 +114,16 @@ func admitHandoff(a *webApp, in handoffRequest) (handoffAdmitted, int, error) {
 		IsSanitizedDerivative: classed.IsSanitizedDerivative, DerivativeSHA256: classed.DerivativeSHA256,
 		SpillRel: spillRel, NoteSpillRel: noteRel, Staged: true,
 	}
+	if classed.IsSanitizedDerivative {
+		rec.DerivativeBytes = len(body)
+	}
 	if len(originalNote) > 0 {
+		rec.NoteOriginalBytes = len(originalNote)
 		rec.NoteOriginalSHA256 = noteClassed.OriginalSHA256
 		rec.NoteSHA256 = noteClassed.OriginalSHA256
 		if noteClassed.IsSanitizedDerivative {
 			rec.NoteDerivativeSHA256 = noteClassed.DerivativeSHA256
+			rec.NoteDerivativeBytes = len(note)
 		}
 	}
 	if err := writeDeliveryRecord(root, rec); err != nil {

@@ -159,7 +159,6 @@ func (a *webApp) runCrossExamAndVerdict(
 		if !reasoning && synthBuf.Len() < 2<<20 {
 			synthBuf.WriteString(chunk)
 		}
-		sse.send("delta", map[string]any{"role": chair.Role, "chunk": a.studio.scrubLocalText(chunk), "reasoning": reasoning, "phase": "verdict", "exec_id": vExecID})
 	})
 	vStopped := !a.endSeat(vCtx, err) || vCtx.Err() != nil || ctx.Err() != nil
 	cancelV()
@@ -175,11 +174,10 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
 		return false, nil
 	}
-	if serr := screenSynthesisBeforeTransform(rawSynthesis); serr != nil {
-		sse.send("error", map[string]string{"message": serr.Error()})
+	synthesis, serr := emitScreenedVerdict(sse, a.studio, chair.Role, vExecID, rawSynthesis)
+	if serr != nil {
 		return false, serr
 	}
-	synthesis := a.studio.scrubText(rawSynthesis)
 	sha16, evasions, serr := sealCaliberASynthesis(runID, synthesis)
 	if serr != nil || sha16 == "" {
 		sse.send("error", map[string]string{"message": "caliber seal failed"})

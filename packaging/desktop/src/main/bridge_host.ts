@@ -40,15 +40,13 @@ export function createGestureBroker(options: { ttlMs?: number; now?: () => numbe
       }
       return token
     },
+    peek(token: unknown, spec: GestureSpec | null | undefined) {
+      return gestureLive(current, token, spec, now)
+    },
     consume(token: unknown, spec: GestureSpec | null | undefined) {
       const saved = current
       current = null
-      if (!saved || !spec) return false
-      if (typeof token !== 'string' || token.length === 0 || token !== saved.token) return false
-      if (saved.windowId !== spec.windowId) return false
-      if (saved.action !== spec.action) return false
-      if (now() >= saved.expires) return false
-      return true
+      return gestureLive(saved, token, spec, now)
     },
     invalidate(windowId: number | null | undefined) {
       if (!current) return
@@ -97,7 +95,33 @@ interface AuditRecord {
 }
 
 let auditChain: Promise<void> = Promise.resolve()
+let lastAuditJob: Promise<void> = Promise.resolve()
 let bridgeOpen = true
+const inFlightActions = new Set<Promise<void>>()
+let activeExclude: Promise<void> | undefined
+
+function gestureLive(saved: SavedGesture | null, token: unknown, spec: GestureSpec | null | undefined, now: () => number): boolean {
+  if (!saved || !spec) return false
+  if (typeof token !== 'string' || token.length === 0 || token !== saved.token) return false
+  if (saved.windowId !== spec.windowId) return false
+  if (saved.action !== spec.action) return false
+  if (now() >= saved.expires) return false
+  return true
+}
+
+function watchAdmitted<T>(start: () => Promise<T>, excludeSelf: boolean): Promise<T> {
+  let release = () => {}
+  const marker = new Promise<void>((resolve) => { release = resolve })
+  inFlightActions.add(marker)
+  const previous = activeExclude
+  if (excludeSelf) activeExclude = marker
+  const work = start()
+  work.then(() => release(), () => release())
+  return work.finally(() => {
+    inFlightActions.delete(marker)
+    if (activeExclude === marker) activeExclude = previous
+  })
+}
 
 export function appendAudit(file: string, record: AuditRecord): Promise<void> {
   const line = JSON.stringify({
@@ -112,6 +136,7 @@ export function appendAudit(file: string, record: AuditRecord): Promise<void> {
     await fs.promises.mkdir(path.dirname(file), { recursive: true })
     await fs.promises.appendFile(file, line, { mode: 0o600 })
   })
+  lastAuditJob = job
   auditChain = job.then(() => undefined, () => undefined)
   job.catch(() => undefined)
   return job
@@ -125,13 +150,15 @@ export function closeBridgeIntake(): void {
   bridgeOpen = false
 }
 
-export async function drainAudit(timeoutMs: number): Promise<void> {
+export async function drainAudit(timeoutMs: number, excludeCurrent?: Promise<void>): Promise<void> {
+  const skip = excludeCurrent || activeExclude
+  const pending = [...inFlightActions].filter((item) => item !== skip)
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('audit drain timed out')), Math.max(0, timeoutMs))
   })
   try {
-    await Promise.race([flushAudit(), timeout])
+    await Promise.race([Promise.all(pending).then(() => lastAuditJob), timeout])
   } finally {
     if (timer) clearTimeout(timer)
   }
@@ -178,6 +205,7 @@ export function payloadAllowed(command: string, payload: unknown): boolean {
 
 interface BridgeDeps {
   auditFile: string
+  peekGesture?: (token: unknown, spec: GestureSpec) => boolean
   consumeGesture?: (token: unknown, spec: GestureSpec) => boolean
   openExternal: (url: string) => unknown
   getVersion: () => string
@@ -207,11 +235,14 @@ async function openExternalResult(
   } catch {
     loaded = false
   }
-  const trusted = loaded && typeof deps.consumeGesture === 'function' &&
-    deps.consumeGesture(payload.gestureToken, {
-      windowId: event && event.sender && event.sender.id,
-      action: 'shell.openExternal',
-    }) === true
+  const gestureSpec = {
+    windowId: event && event.sender && event.sender.id,
+    action: 'shell.openExternal',
+  }
+  const hasPeek = typeof deps.peekGesture === 'function'
+  let trusted = false
+  if (loaded && hasPeek) trusted = deps.peekGesture!(payload.gestureToken, gestureSpec) === true
+  else if (loaded && typeof deps.consumeGesture === 'function') trusted = deps.consumeGesture(payload.gestureToken, gestureSpec) === true
   let decision: Awaited<ReturnType<typeof checkOpenExternal>>
   if (!loaded) {
     decision = { ok: false, reason: 'allowlist-unavailable', audited: true }
@@ -234,6 +265,19 @@ async function openExternalResult(
     return { ok: false, reason: 'audit-failed' }
   }
   if (!decision.ok) return { ok: false, reason: decision.reason }
+  if (hasPeek) {
+    const frameOK = isMainFrame(event) && isTongtouAppURL(frameURL(event))
+    const live = frameOK && typeof deps.consumeGesture === 'function' && deps.consumeGesture(payload.gestureToken, gestureSpec) === true
+    if (!live) {
+      const reason = frameOK ? 'no-gesture' : 'origin'
+      try {
+        await audit({ command: 'shell.openExternal', ok: false, reason, host: decision.host || '', phase: 'execution' })
+      } catch {
+        return { ok: false, reason: 'audit-failed' }
+      }
+      return { ok: false, reason }
+    }
+  }
   try {
     await deps.openExternal(payload.url)
   } catch {
@@ -247,7 +291,7 @@ async function openExternalResult(
   try {
     await audit({ command: 'shell.openExternal', ok: true, host: decision.host || '', phase: 'execution' })
   } catch {
-    return { ok: false, reason: 'audit-failed' }
+    return { ok: false, reason: 'audit-failed', executed: true }
   }
   return { ok: true, host: decision.host || '' }
 }
@@ -269,12 +313,30 @@ async function windowResult(
   deps: BridgeDeps,
   audit: (record: AuditRecord) => Promise<void>,
 ): Promise<BridgeResult<typeof command>> {
-  const acted = await deps.windowAction(command.slice('window.'.length))
-  if (acted !== true) {
-    await audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+  let acted = false
+  try {
+    acted = await deps.windowAction(command.slice('window.'.length)) === true
+  } catch {
+    try {
+      await audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })
+    } catch {
+      return { ok: false, reason: 'audit-failed' }
+    }
+    return { ok: false, reason: 'execution-failed' }
+  }
+  if (!acted) {
+    try {
+      await audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+    } catch {
+      return { ok: false, reason: 'audit-failed' }
+    }
     return { ok: false, reason: 'unavailable' }
   }
-  await audit({ command, ok: true, phase: 'execution' })
+  try {
+    await audit({ command, ok: true, phase: 'execution' })
+  } catch {
+    return { ok: false, reason: 'audit-failed', executed: true }
+  }
   return { ok: true }
 }
 
@@ -352,7 +414,7 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
     'core.status': (_request: NoArgRequest) => statusResult(deps, audit),
   } satisfies BridgeHandlers
   if (command === 'shell.openExternal') {
-    const response: BridgeResult<'shell.openExternal'> = await handlers['shell.openExternal'](openFields(payload))
+    const response: BridgeResult<'shell.openExternal'> = await watchAdmitted(() => handlers['shell.openExternal'](openFields(payload)), false)
     return response
   }
   try {
@@ -361,7 +423,8 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
     return { ok: false, reason: 'audit-failed' }
   }
   try {
-    switch (command) {
+    return await watchAdmitted(async () => {
+      switch (command) {
       case 'app.getVersion': {
         const response: BridgeResult<'app.getVersion'> = await handlers['app.getVersion'](noArg(payload))
         return response
@@ -399,6 +462,7 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
         return exhaustive
       }
     }
+    }, command === 'window.close')
   } catch {
     try {
       await audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })

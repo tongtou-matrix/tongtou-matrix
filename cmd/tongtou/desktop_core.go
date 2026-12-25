@@ -50,7 +50,8 @@ type desktopCoreServer struct {
 	desktopSession [32]byte
 	desktopPage    [32]byte
 	routes         map[string]map[string]http.HandlerFunc
-	drained        bool
+	drainStarted   bool
+	drainDone      chan struct{}
 	drainErr       error
 }
 
@@ -93,8 +94,11 @@ func (s *desktopCoreServer) recordAudit(entry string) {
 
 func (s *desktopCoreServer) setState(st DesktopCoreState) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == CoreStateExit {
+		return
+	}
 	s.state = st
-	s.mu.Unlock()
 }
 
 func (s *desktopCoreServer) currentState() DesktopCoreState {
@@ -348,7 +352,7 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		if opts.Locale != "" && opts.Locale != "en" && opts.Locale != "zh-CN" {
 			return errors.New("locale must be en or zh-CN")
 		}
-		if _, err := canonicalDesktopWorktree(opts.Worktree, opts.StateDir); err != nil {
+		if _, err := canonicalDesktopWorktree(opts.Worktree); err != nil {
 			return err
 		}
 	}
@@ -436,8 +440,11 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		}
 	}()
 	if err := ipc.WriteDesktopReadyFrame(opts.Stdout, readyFrame); err != nil {
-		_ = coreSrv.shutdownBusiness(time.Now().Add(opts.DrainTimeout))
+		bizErr := coreSrv.shutdownBusiness(time.Now().Add(opts.DrainTimeout))
 		_ = httpSrv.Close()
+		if bizErr != nil {
+			return errors.Join(err, bizErr)
+		}
 		return err
 	}
 
@@ -462,13 +469,12 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		deadlineMu.Lock()
 		dl := drainDeadline
 		deadlineMu.Unlock()
-		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, dl)
+		if dl.IsZero() {
+			dl = time.Now().Add(opts.DrainTimeout)
+		}
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, nil, false, dl)
 	case serr := <-serveErrCh:
 		dl := time.Now().Add(opts.DrainTimeout)
-		bizErr := finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, dl)
-		if bizErr != nil {
-			return errors.Join(serr, bizErr)
-		}
-		return serr
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, serr, true, dl)
 	}
 }

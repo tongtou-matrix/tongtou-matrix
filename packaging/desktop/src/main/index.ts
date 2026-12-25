@@ -86,6 +86,7 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
           const auditFile = path.join(app.getPath('userData'), 'bridge-audit.log')
           ipcMain.handle('tongtou:bridge', (event, command, payload) => dispatchBridge(event, command, payload, {
             auditFile,
+            peekGesture: (token, spec) => gesture.peek(token, spec),
             consumeGesture: (token, spec) => gesture.consume(token, spec),
             openExternal: (url) => shell.openExternal(url),
             getVersion: () => app.getVersion(),
@@ -99,11 +100,8 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
                 else focused.maximize()
               } else if (name === 'close') {
                 closeBridgeIntake()
-                try {
-                  await drainAudit(3000)
-                } catch {
-                  process.stderr.write('audit drain timed out\n')
-                }
+                const budget = life.shutdownBudget()
+                await drainAudit(budget ? budget.timeoutMs : 3000)
                 focused.close()
               } else return false
               return true
@@ -155,6 +153,7 @@ const life = createLifecycle({
   },
   cancelLaunch: () => launchControl.cancel(),
   launchInFlight: () => launchControl.inFlight === true,
+  closeIntake: closeBridgeIntake,
   drainAudit: async (timeoutMs: number) => {
     closeBridgeIntake()
     await drainAudit(timeoutMs)

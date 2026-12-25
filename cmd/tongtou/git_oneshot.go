@@ -129,15 +129,16 @@ func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, ex
 			return errors.New("git_directory_unavailable")
 		}
 	}
-	cmd := exec.CommandContext(ctx, "git", opts...)
+	name := "git"
+	bin := name
 	if desktopVersion {
-		resolved, rerr := ResolveDesktopSubprocessBinary(cmd.Args[0], envValue(desktopEnv, "PATH"))
+		resolved, rerr := ResolveDesktopSubprocessBinary(name, envValue(desktopEnv, "PATH"))
 		if rerr != nil {
 			return rerr
 		}
-		cmd.Path = resolved
-		cmd.Err = nil
+		bin = resolved
 	}
+	cmd := exec.CommandContext(ctx, bin, opts...)
 	if holder, ok := ctx.Value(gitResolvedKey{}).(*string); ok && holder != nil {
 		*holder = cmd.Path
 	}

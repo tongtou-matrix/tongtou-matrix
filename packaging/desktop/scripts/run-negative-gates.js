@@ -160,6 +160,12 @@ function main() {
     ['fs assign rename', "import * as f from 'node:fs'\n;({ writevSync: w } = f)\n", ['FS_SYNC']],
     ['fs template index', "import f from 'node:fs'\nf[`opendirSync`]()\n", ['FS_SYNC']],
     ['fs require rename', "const { opendirSync: od } = require('node:fs')\nod('.')\n", ['FS_SYNC']],
+    ['fs alias call', "import * as fs from 'node:fs'\nconst local = fs\nlocal.statSync('a')\n", ['FS_SYNC']],
+    ['fs later assign', "import * as fs from 'node:fs'\nlet a\na = fs\na.opendirSync('.')\n", ['FS_SYNC']],
+    ['fs direct require member', "require('node:fs').ftruncateSync(1)\n", ['FS_SYNC']],
+    ['fs require element', "require('fs')['opendirSync']('.')\n", ['FS_SYNC']],
+    ['fs static key', "import * as fs from 'node:fs'\nconst k = 'utimesSync'\nfs[k]('a')\n", ['FS_SYNC']],
+    ['non fs destructure', 'const obj = { readFileSync: () => 1 }\nconst { readFileSync } = obj\n', []],
     ['fs promises read', "import * as fs from 'node:fs'\nawait fs.promises.readFile('a')\n", []],
     ['crypto memory sync', "import * as crypto from 'crypto'\ncrypto.generateKeyPairSync('ed25519')\n", []],
   ]

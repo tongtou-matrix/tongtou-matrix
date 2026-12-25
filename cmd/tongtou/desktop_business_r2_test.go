@@ -193,8 +193,13 @@ func TestDesktopBusinessZeroCallsStopAndEOF(t *testing.T) {
 	idCtx := context.WithValue(context.Background(), webIdentityKey{}, webIdentity{
 		session: srv.desktopSession, page: srv.desktopPage, life: srv.shutdownCtx, desktop: true,
 	})
-	runCtx, cancel := context.WithCancel(idCtx)
-	execCtx := srv.app.controls.register(runCtx, managedProcess{ID: "seat-1", RunID: "run-r2", Role: "lead", State: "running", ExitCode: -1}, cancel)
+	runCtx, cancelRun := context.WithCancel(idCtx)
+	var execCtx context.Context
+	released := make(chan struct{})
+	execCtx = srv.app.controls.register(runCtx, managedProcess{ID: "seat-1", RunID: "run-r2", Role: "lead", State: "running", ExitCode: -1}, func() {
+		cancelRun()
+		close(released)
+	})
 	defer func() {
 		if e := currentExecution(execCtx); e != nil {
 			e.hub.mu.Lock()
@@ -221,6 +226,11 @@ func TestDesktopBusinessZeroCallsStopAndEOF(t *testing.T) {
 	frame := make([]byte, 64)
 	if _, err := io.ReadAtLeast(events.Body, frame, 12); err != nil || !bytes.Contains(frame, []byte("data:")) {
 		t.Fatalf("frame %q %v", frame, err)
+	}
+	select {
+	case <-released:
+	case <-time.After(time.Second):
+		t.Fatal("stop did not cancel the seat")
 	}
 	if e := currentExecution(execCtx); e != nil {
 		e.hub.mu.Lock()

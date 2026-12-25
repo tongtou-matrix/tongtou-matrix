@@ -19,18 +19,35 @@ func desktopParentCtx(opts desktopCoreRuntimeOpts) context.Context {
 
 func (s *desktopCoreServer) businessStopped() bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.drained
+	done := s.drainDone
+	s.mu.Unlock()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *desktopCoreServer) shutdownBusiness(deadline time.Time) error {
 	s.mu.Lock()
-	if s.drained {
+	if s.drainStarted {
+		done := s.drainDone
+		s.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		s.mu.Lock()
 		err := s.drainErr
 		s.mu.Unlock()
 		return err
 	}
-	s.drained = true
+	s.drainStarted = true
+	done := make(chan struct{})
+	s.drainDone = done
 	cancel := s.shutdownCancel
 	s.shutdownCancel = nil
 	app := s.app
@@ -49,6 +66,7 @@ func (s *desktopCoreServer) shutdownBusiness(deadline time.Time) error {
 	s.mu.Lock()
 	s.drainErr = err
 	s.mu.Unlock()
+	close(done)
 	return err
 }
 
@@ -84,9 +102,24 @@ func (h *controlHub) shutdownBounded(deadline time.Time) error {
 	}
 }
 
-func finishDesktopCoreDrain(core *desktopCoreServer, httpSrv *http.Server, serveErr <-chan error, dl time.Time) error {
+func readServeErr(serveErr <-chan error, dl time.Time) error {
+	wait := time.Until(dl)
+	if wait < 0 {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case err := <-serveErr:
+		return err
+	case <-timer.C:
+		return nil
+	}
+}
+
+func finishDesktopCoreDrain(core *desktopCoreServer, httpSrv *http.Server, serveErr <-chan error, knownServe error, haveServe bool, dl time.Time) error {
 	if dl.IsZero() {
-		dl = time.Now().Add(DesktopDrainTimeout)
+		dl = time.Now()
 	}
 	bizErr := core.shutdownBusiness(dl)
 	gracefulEnd := dl
@@ -96,32 +129,21 @@ func finishDesktopCoreDrain(core *desktopCoreServer, httpSrv *http.Server, serve
 	shutCtx, cancel := context.WithDeadline(context.Background(), gracefulEnd)
 	shutErr := httpSrv.Shutdown(shutCtx)
 	cancel()
+	var serveProblem error
+	if haveServe {
+		serveProblem = knownServe
+	} else {
+		serveProblem = readServeErr(serveErr, dl)
+	}
 	if shutErr != nil {
 		_ = httpSrv.Close()
 		core.recordAudit("drain_forced_close:" + shutErr.Error())
-		if waitRem := time.Until(dl); waitRem > 0 {
-			timer := time.NewTimer(waitRem)
-			select {
-			case <-serveErr:
-				timer.Stop()
-			case <-timer.C:
-			}
-		}
 		core.setState(CoreStateExit)
-		return fmt.Errorf("%w", errors.Join(ErrDesktopDrainForcedClose, bizErr, shutErr))
+		return fmt.Errorf("%w", errors.Join(ErrDesktopDrainForcedClose, bizErr, shutErr, serveProblem))
 	}
-	if waitRem := time.Until(dl); waitRem > 0 {
-		timer := time.NewTimer(waitRem)
-		select {
-		case <-serveErr:
-			timer.Stop()
-		case <-timer.C:
-		}
+	if bizErr == nil {
+		core.setState(CoreStateCoreStopped)
 	}
-	core.setState(CoreStateCoreStopped)
 	core.setState(CoreStateExit)
-	if bizErr != nil {
-		return bizErr
-	}
-	return nil
+	return errors.Join(bizErr, serveProblem)
 }

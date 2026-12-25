@@ -64,6 +64,11 @@ func TestDesktopShutdownParentCancelSlowTaskAndReady(t *testing.T) {
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("slow drain wall %s", time.Since(start))
 	}
+	select {
+	case <-stuck.Done():
+	default:
+		t.Fatal("slow task was not cancelled")
+	}
 	if e := currentExecution(execCtx); e != nil {
 		e.hub.mu.Lock()
 		e.finishLocked()

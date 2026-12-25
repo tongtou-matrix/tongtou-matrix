@@ -45,6 +45,9 @@ func desktopPathRejected(r *http.Request) bool {
 }
 
 func rejectDesktopWorktree(dir string) error {
+	if err := rejectRawDesktopWorktree(dir); err != nil {
+		return err
+	}
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return nil
@@ -71,7 +74,7 @@ func (s *desktopCoreServer) bindDesktopBusiness(locale, stateDir, worktree strin
 	if locale != "en" && locale != "zh-CN" {
 		return errors.New("locale must be en or zh-CN")
 	}
-	canonical, err := canonicalDesktopWorktree(worktree, stateDir)
+	canonical, err := canonicalDesktopWorktree(worktree)
 	if err != nil {
 		return err
 	}
@@ -79,7 +82,7 @@ func (s *desktopCoreServer) bindDesktopBusiness(locale, stateDir, worktree strin
 	if err != nil {
 		return err
 	}
-	if err := alignDesktopWorkspace(app, canonical, stateDir); err != nil {
+	if err := alignDesktopWorkspace(app, canonical); err != nil {
 		return err
 	}
 	app.ensureRunnerInit()

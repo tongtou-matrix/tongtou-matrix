@@ -55,7 +55,7 @@ export interface BridgeCommandMap {
 export type BridgeCommand = keyof BridgeCommandMap
 
 export type BridgeResult<C extends BridgeCommand> = C extends unknown
-  ? BridgeCommandMap[C]['success'] | { ok: false; reason: BridgeCommandMap[C]['reject'] }
+  ? BridgeCommandMap[C]['success'] | { ok: false; reason: BridgeCommandMap[C]['reject']; executed?: boolean }
   : never
 
 export type BridgeResponse = { [C in BridgeCommand]: BridgeResult<C> }[BridgeCommand]

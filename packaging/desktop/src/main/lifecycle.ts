@@ -1,4 +1,5 @@
 import { spawn as spawnProcess } from 'child_process'
+import { closeBridgeIntake } from './bridge_host.js'
 
 const SHUTDOWN_MS = 3000
 const FAILURE_LIMIT = 5
@@ -71,6 +72,7 @@ interface LifecycleOptions {
   cancelLaunch?: () => void
   launchInFlight?: () => boolean
   drainAudit?: (timeoutMs: number) => Promise<void>
+  closeIntake?: () => void
   reclaim?: (child: CoreChild, deps: KillDeps) => boolean | Promise<boolean>
 }
 
@@ -258,6 +260,8 @@ export function createLifecycle(options: LifecycleOptions = {}) {
         events.push('audit-drained')
       } catch {
         events.push('audit-drain-timeout')
+        if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
+        return
       }
     }
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
@@ -383,6 +387,8 @@ export function createLifecycle(options: LifecycleOptions = {}) {
         events.push('repeat-shutdown-blocked')
         return
       }
+      const stopIntake = options.closeIntake
+      if (stopIntake === closeBridgeIntake || typeof stopIntake === 'function') stopIntake()
       state = 'Draining'
       events.push('Draining')
       events.push('reason:' + (reason || 'quit'))
@@ -436,6 +442,10 @@ export function createLifecycle(options: LifecycleOptions = {}) {
     trackLaunch(delta: number) {
       launchesInFlight += delta
       if (launchesInFlight < 0) launchesInFlight = 0
+      if (launchesInFlight !== 0) return
+      if (state !== 'ExitUnconfirmed') return
+      if (currentChild()) return
+      finishCoreStopped()
     },
     shutdownBudget(): ShutdownBudget | null {
       if (!stopDeadline) return null

@@ -78,6 +78,15 @@ const expected = [
   'a slow allowlist load rejects a stale gesture and a bad file can recover',
   'abort during sanitizeEnv does not spawn or record a launch failure',
   'bridge shutdown waits for a slow audit and reports a drain timeout',
+  'a slow admitted action is drained through its final audit line',
+  'a window action that lands keeps audit failure off execution-failed',
+  'window close drain does not wait on itself',
+  'an audit drain timeout does not exit 0 or relaunch',
+  'a blur during admit audit does not open the external link',
+  'a navigation during admit audit does not open the external link',
+  'an expired gesture during admit audit does not open the external link',
+  'a late cancelled launch releases the lock when no child remains',
+  'an unconfirmed child keeps the single instance lock',
 ]
 
 function fail(message) {

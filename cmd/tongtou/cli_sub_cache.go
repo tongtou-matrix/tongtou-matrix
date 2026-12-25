@@ -299,7 +299,7 @@ func applyAGYTarget(op uint64, target string, listed map[string]bool, ok bool) b
 	base, eff := agySplitEffort(target)
 	tkey := agyTierKey(base)
 	if eff != "" {
-		if op < agyLoginFailSeq || op < agyCommittedSeq["model:"+target] || (tkey != "" && op < agyCommittedSeq[tkey]) {
+		if op < agyLoginFailSeq || op < agyCommittedSeq["model:"+base] || op < agyCommittedSeq["model:"+target] || (tkey != "" && op < agyCommittedSeq[tkey]) {
 			return false
 		}
 		if !agySetModelLocked(op, target, ok) {
@@ -309,26 +309,51 @@ func applyAGYTarget(op uint64, target string, listed map[string]bool, ok bool) b
 		agyWriteTierLocked(op, tkey, ok)
 		return true
 	}
+	if op < agyLoginFailSeq || op < agyCommittedSeq["model:"+base] || (tkey != "" && op < agyCommittedSeq[tkey]) {
+		return false
+	}
 	if !ok {
-		agySetModelLocked(op, target, false)
+		agySetModelLocked(op, base, false)
 		for _, effort := range agyEffortSuffixes {
-			agySetModelLocked(op, target+"-"+effort, false)
+			agySetModelLocked(op, base+"-"+effort, false)
 		}
+		agyCommittedSeq["model:"+base] = op
 		agyNoteSignedInLocked(op)
+		agyWriteTierLocked(op, tkey, false)
 		return true
 	}
 	accepted := 0
+	seen := map[string]struct{}{}
+	var miss []string
+	note := func(id string) {
+		if _, done := seen[id]; done {
+			return
+		}
+		seen[id] = struct{}{}
+		if listed[id] {
+			if agySetModelLocked(op, id, true) {
+				accepted++
+			}
+			return
+		}
+		miss = append(miss, id)
+	}
+	note(base)
+	for _, effort := range agyEffortSuffixes {
+		note(base + "-" + effort)
+	}
 	for id := range listed {
-		if got, _ := agySplitEffort(id); got == target && agySetModelLocked(op, id, true) {
-			accepted++
+		if got, _ := agySplitEffort(id); got == base {
+			note(id)
 		}
 	}
 	if accepted == 0 {
 		return false
 	}
-	if op >= agyCommittedSeq["model:"+target] && op >= agyLoginFailSeq {
-		agyCommittedSeq["model:"+target] = op
+	for _, id := range miss {
+		agySetModelLocked(op, id, false)
 	}
+	agyCommittedSeq["model:"+base] = op
 	agyNoteSignedInLocked(op)
 	agyWriteTierLocked(op, tkey, true)
 	return true

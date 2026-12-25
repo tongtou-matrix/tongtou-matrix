@@ -19,9 +19,10 @@ func checkModelHealth(t *testing.T, m studioModel, want string) {
 		hint = "auth_unverified"
 	}
 	if m.HealthHint != hint {
-		t.Fatalf("%s: unexpected health hint", m.Name)
+		t.Fatalf("%s: unexpected health hint %q", m.Name, m.HealthHint)
 	}
-	if m.Group == "cli" && (m.Installed != (want != "missing") || m.KeyConfigured != m.Ready) {
+	wantKey := want == "ready" || want == "api_env_present"
+	if m.Group == "cli" && (m.Installed != (want != "missing") || m.KeyConfigured != wantKey) {
 		t.Fatalf("%s: inconsistent installation or credential status", m.Name)
 	}
 }
@@ -45,7 +46,11 @@ func TestStudioCLIProbeEnv(t *testing.T) {
 				checkModelHealth(t, m, "missing")
 				m.Installed = true
 				p.annotate(&m)
-				checkModelHealth(t, m, "ready")
+				want := "api_env_present"
+				if name == "agy" {
+					want = "needs_auth"
+				}
+				checkModelHealth(t, m, want)
 			})
 		}
 	}
@@ -53,24 +58,24 @@ func TestStudioCLIProbeEnv(t *testing.T) {
 
 func TestStudioCLIProbeFiles(t *testing.T) {
 	for _, tc := range []struct{ name, path, content, want string }{
-		{"grok", ".grok/auth.json", `{"access_token":"fixture"}`, "ready"},
-		{"grok", ".grok/credentials.json", `{"oauth":{"accessToken":"fixture"}}`, "ready"},
-		{"grok", ".grok/config.toml", "api_key = \"fixture\" # local\r\n", "ready"},
+		{"grok", ".grok/auth.json", `{"access_token":"fixture"}`, "needs_auth"},
+		{"grok", ".grok/credentials.json", `{"oauth":{"accessToken":"fixture"}}`, "needs_auth"},
+		{"grok", ".grok/config.toml", "api_key = \"fixture\" # local\r\n", "needs_auth"},
 		{"grok", ".grok/config.toml", "# token = 'old'\napi_key = ''\nmodel = 'fixture'", "needs_auth"},
 		{"grok", ".grok/config.toml", "[mcp_servers.example]\ntoken = 'fixture'", "needs_auth"},
 		{"grok", ".grok/auth.json", `{"OPENAI_API_KEY":"fixture"}`, "needs_auth"},
 		{"grok", ".grok/credentials.json", `{"token":"  "}`, "needs_auth"},
 		{"grok", ".grok/auth.json", `{"token":"fixture","expires_at":1}`, "needs_auth"},
 		{"grok", ".grok/auth.json", `{"token":"fixture","expiry_date":"bad"}`, "needs_auth"},
-		{"codex", ".codex/auth.json", `{"tokens":{"access_token":"fixture"}}`, "ready"},
-		{"codex", ".codex/auth.json", `{"OPENAI_API_KEY":"fixture"}`, "ready"},
+		{"codex", ".codex/auth.json", `{"tokens":{"access_token":"fixture"}}`, "needs_auth"},
+		{"codex", ".codex/auth.json", `{"OPENAI_API_KEY":"fixture"}`, "needs_auth"},
 		{"codex", ".codex/auth.json", `{"account_id":"fixture"}`, "needs_auth"},
 		{"codex", ".codex/auth.json", `{"access_token":"fixture"`, "needs_auth"},
 		{"codex", ".codex/auth.json", `{"access_token":"fixture"}` + strings.Repeat(" ", 512<<10), "needs_auth"},
-		{"gemini", ".gemini/oauth_creds.json", `{"access_token":"fixture","expiry_date":4102444800000}`, "ready"},
-		{"qwen", ".qwen/oauth_creds.json", `{"access_token":"fixture"}`, "ready"},
-		{"kimi", ".kimi/credentials.json", `{"api_key":"fixture"}`, "ready"},
-		{"kimi", ".kimi-code/auth.json", `{"token":"fixture"}`, "ready"},
+		{"gemini", ".gemini/oauth_creds.json", `{"access_token":"fixture","expiry_date":4102444800000}`, "needs_auth"},
+		{"qwen", ".qwen/oauth_creds.json", `{"access_token":"fixture"}`, "needs_auth"},
+		{"kimi", ".kimi/credentials.json", `{"api_key":"fixture"}`, "needs_auth"},
+		{"kimi", ".kimi-code/auth.json", `{"token":"fixture"}`, "needs_auth"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			home := t.TempDir()
@@ -78,10 +83,7 @@ func TestStudioCLIProbeFiles(t *testing.T) {
 			p := studioCLIProbe{homeDir: home, getenv: func(string) string { return "" }}
 			m := studioModel{Group: "cli", Name: tc.name, Installed: true}
 			p.annotate(&m)
-			if tc.want != "ready" && tc.want != "needs_auth" {
-				t.Fatal(tc.want)
-			}
-			checkModelHealth(t, m, "needs_auth")
+			checkModelHealth(t, m, tc.want)
 			b, err := json.Marshal(m)
 			if err != nil || strings.Contains(string(b), "fixture") || strings.Contains(string(b), home) {
 				t.Fatal("credential or path exposed in model")
@@ -160,8 +162,9 @@ func TestStudioCLIHealthCatalog(t *testing.T) {
 	checkModelHealth(t, first["local:ollama"], "ready")
 	t.Setenv("GEMINI_API_KEY", "fixture")
 	env := models()
-	checkModelHealth(t, env["cli:agy"], "ready")
+	checkModelHealth(t, env["cli:agy"], "needs_auth")
 	checkModelHealth(t, env["cli:agy-claude"], "needs_auth")
+	checkModelHealth(t, env["cli:gemini"], "api_env_present")
 	t.Setenv("GEMINI_API_KEY", "")
 	authFixture(t, home, ".gemini/antigravity-cli/oauth_creds.json", `{"access_token":"fixture","expiry_date":4102444800000}`)
 	authFixture(t, home, ".claude/.credentials.json", liveClaudeFixture)

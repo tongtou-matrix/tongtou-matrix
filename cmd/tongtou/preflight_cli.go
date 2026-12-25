@@ -25,6 +25,7 @@ var (
 	preflightProbe    adapter.RouteProber = adapter.LiveRouteProber{}
 	preflightFacts                        = adapter.LiveLocalFacts
 	runConfirmedProbe                     = adapter.RunUserTriggeredConnectivityCheck
+	preflightBaseCtx                      = func() context.Context { return context.Background() }
 )
 
 // runPreflightCmd serves a zero-egress inventory, and a single-route check only after --user-confirm.
@@ -39,6 +40,7 @@ func runPreflightCmd(args []string) error {
 	jsonOut := false
 	confirm := false
 	checkID := ""
+	seenRoute := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -46,17 +48,25 @@ func runPreflightCmd(args []string) error {
 			jsonOut = true
 		case a == "--user-confirm":
 			confirm = true
-		case a == "--check-route":
-			if i+1 >= len(args) {
+		case a == "--check-route" || strings.HasPrefix(a, "--check-route="):
+			if seenRoute {
+				return errors.New("preflight: repeated --check-route")
+			}
+			seenRoute = true
+			id := ""
+			if a == "--check-route" {
+				if i+1 >= len(args) {
+					return errors.New("preflight: --check-route requires a route id")
+				}
+				i++
+				id = args[i]
+			} else {
+				id = strings.TrimPrefix(a, "--check-route=")
+			}
+			if id == "" {
 				return errors.New("preflight: --check-route requires a route id")
 			}
-			i++
-			checkID = args[i]
-		case strings.HasPrefix(a, "--check-route="):
-			checkID = strings.TrimPrefix(a, "--check-route=")
-			if checkID == "" {
-				return errors.New("preflight: --check-route requires a route id")
-			}
+			checkID = id
 		default:
 			return fmt.Errorf("preflight: unknown argument %q", a)
 		}
@@ -67,10 +77,7 @@ func runPreflightCmd(args []string) error {
 		}
 		return writePreflightInventory(jsonOut)
 	}
-	if !confirm {
-		return errors.New("preflight: --check-route requires --user-confirm")
-	}
-	return writePreflightCheck(checkID, jsonOut)
+	return writePreflightCheck(checkID, jsonOut, confirm)
 }
 
 func writePreflightInventory(jsonOut bool) error {
@@ -84,7 +91,7 @@ func writePreflightInventory(jsonOut bool) error {
 	report := struct {
 		adapter.FirstScreenView
 		LocalTransport localTransportReport `json:"local_transport"`
-	}{FirstScreenView: view, LocalTransport: currentLocalTransport()}
+	}{FirstScreenView: view, LocalTransport: buildLocalTransportReport(os.Getenv, nil, nil)}
 	if jsonOut {
 		enc := json.NewEncoder(preflightOut)
 		enc.SetEscapeHTML(false)
@@ -124,42 +131,52 @@ type localTransportReport struct {
 	Guidance        []string `json:"guidance"`
 }
 
-func currentLocalTransport() localTransportReport {
-	noProxy := proxyBypassState("NO_PROXY")
-	lower := proxyBypassState("no_proxy")
+func buildLocalTransportReport(getenv func(string) string, activeIPv4, activeIPv6 *bool) localTransportReport {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
 	desktop := "not_managed"
-	if os.Getenv("NO_PROXY") == desktopNoProxyValue && os.Getenv("no_proxy") == desktopNoProxyValue {
+	if getenv(desktopManagedLoopbackKey) == "1" && getenv("NO_PROXY") == desktopNoProxyValue && getenv("no_proxy") == desktopNoProxyValue {
 		desktop = "managed_by_app"
 	}
 	return localTransportReport{
-		HTTPProxy:       proxyPresence("HTTP_PROXY", "http_proxy"),
-		HTTPSProxy:      proxyPresence("HTTPS_PROXY", "https_proxy"),
-		AllProxy:        proxyPresence("ALL_PROXY", "all_proxy"),
-		NOProxy:         noProxy,
-		NoProxy:         lower,
+		HTTPProxy:       proxyPresence(getenv, "HTTP_PROXY", "http_proxy"),
+		HTTPSProxy:      proxyPresence(getenv, "HTTPS_PROXY", "https_proxy"),
+		AllProxy:        proxyPresence(getenv, "ALL_PROXY", "all_proxy"),
+		NOProxy:         proxyBypassState(getenv("NO_PROXY")),
+		NoProxy:         proxyBypassState(getenv("no_proxy")),
 		DesktopLoopback: desktop,
-		LoopbackIPv4:    "not_checked",
-		LoopbackIPv6:    "not_applicable",
+		LoopbackIPv4:    loopbackFamily(activeIPv4),
+		LoopbackIPv6:    loopbackFamily(activeIPv6),
 		EnvAloneIsFault: false,
-		Guidance: []string{
-			adapter.GuidanceLocalBlankZH,
-			adapter.GuidanceAdvancedCheckZH,
-			adapter.GuidanceNoAutoChangeZH,
-		},
+		Guidance:        sharedGuidanceLines(),
 	}
 }
 
-func proxyPresence(keys ...string) string {
+func sharedGuidanceLines() []string {
+	return []string{adapter.GuidanceLocalBlankZH, adapter.GuidanceAdvancedCheckZH, adapter.GuidanceNoAutoChangeZH}
+}
+
+func loopbackFamily(active *bool) string {
+	if active == nil {
+		return "not_checked"
+	}
+	if *active {
+		return "listening"
+	}
+	return "not_applicable"
+}
+
+func proxyPresence(getenv func(string) string, keys ...string) string {
 	for _, key := range keys {
-		if strings.TrimSpace(os.Getenv(key)) != "" {
+		if strings.TrimSpace(getenv(key)) != "" {
 			return "present"
 		}
 	}
 	return "absent"
 }
 
-func proxyBypassState(key string) string {
-	value := os.Getenv(key)
+func proxyBypassState(value string) string {
 	if value == "" {
 		return "absent"
 	}
@@ -184,58 +201,125 @@ func writeLocalTransportText(rep localTransportReport) error {
 	return nil
 }
 
-func writePreflightCheck(id string, jsonOut bool) error {
-	route, ok := adapter.FindRoute(id)
-	if !ok {
-		return adapter.ErrUnknownPreflightRoute
-	}
+func buildProbeDisclosure(route adapter.CatalogRoute) map[string]string {
+	dest := route.ProbeHost
+	egress := "destination_sees_egress_ip_not_recorded_by_app"
 	extra := ""
-	if route.ProbeGstatic {
+	if route.LoopbackURL != "" {
+		dest = route.LoopbackURL
+		egress = "loopback_only_no_egress"
+	} else if route.ProbeGstatic {
 		extra = "gstatic.com"
 	}
-	disclosure := map[string]string{
-		"destination":          route.ProbeHost,
+	return map[string]string{
+		"destination":          dest,
 		"method":               "GET",
-		"egress_ip_visibility": "not_recorded",
+		"egress_ip_visibility": egress,
 		"cost":                 "zero",
 		"notice":               adapter.ProbeDisclosureNoticeZH,
 		"extra_host":           extra,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	rep, err := runConfirmedProbe(ctx, adapter.CheckRequest{
-		RouteID:       id,
-		UserInitiated: true,
-		Seq:           1,
-	}, preflightProbe)
-	if err != nil {
-		if errors.Is(err, adapter.ErrUnknownPreflightRoute) || errors.Is(err, adapter.ErrUserConfirmationRequired) || errors.Is(err, adapter.ErrPreflightProberMissing) {
-			return err
-		}
+}
+
+func exposePreflightSentinel(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, adapter.ErrUnknownPreflightRoute):
+		return adapter.ErrUnknownPreflightRoute
+	case errors.Is(err, adapter.ErrUserConfirmationRequired):
+		return adapter.ErrUserConfirmationRequired
+	case errors.Is(err, adapter.ErrPreflightProberMissing):
+		return adapter.ErrPreflightProberMissing
+	default:
 		return errors.New("preflight: probe failed")
 	}
-	if err := rep.Event.Validate(); err != nil {
+}
+
+func writeDisclosureText(d map[string]string) error {
+	_, err := fmt.Fprintf(preflightOut, "disclosure destination=%s method=%s egress_ip=%s cost=%s extra=%s\n%s\n", d["destination"], d["method"], d["egress_ip_visibility"], d["cost"], d["extra_host"], d["notice"])
+	return err
+}
+
+func writeDisclosureJSON(d map[string]string, rep *adapter.DiagReport, errText string) error {
+	payload := struct {
+		adapter.DiagReport
+		Disclosure map[string]string `json:"disclosure"`
+		Error      string            `json:"error,omitempty"`
+	}{Disclosure: d, Error: errText}
+	if rep != nil {
+		payload.DiagReport = *rep
+	}
+	enc := json.NewEncoder(preflightOut)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(payload)
+}
+
+func writePreflightCheck(id string, jsonOut, confirmed bool) error {
+	route, ok := adapter.FindRoute(id)
+	if !ok {
+		return adapter.ErrUnknownPreflightRoute
+	}
+	disclosure := buildProbeDisclosure(route)
+	if !confirmed {
+		disclosure["confirmation"] = "--user-confirm required"
+		var err error
+		if jsonOut {
+			err = writeDisclosureJSON(disclosure, nil, adapter.ErrUserConfirmationRequired.Error())
+		} else {
+			if err = writeDisclosureText(disclosure); err == nil {
+				_, err = fmt.Fprintln(preflightOut, "confirmation=--user-confirm required")
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return adapter.ErrUserConfirmationRequired
+	}
+	disclosure["confirmation"] = "accepted"
+	if !jsonOut {
+		if err := writeDisclosureText(disclosure); err != nil {
+			return err
+		}
+	}
+	parent := preflightBaseCtx()
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		err := errors.New("preflight: probe canceled")
+		if jsonOut {
+			_ = writeDisclosureJSON(disclosure, nil, err.Error())
+		}
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	rep, err := runConfirmedProbe(ctx, adapter.CheckRequest{RouteID: id, UserInitiated: true, Seq: 1}, preflightProbe)
+	if err != nil {
+		err = exposePreflightSentinel(err)
+		if jsonOut {
+			_ = writeDisclosureJSON(disclosure, nil, err.Error())
+		}
+		return err
+	}
+	if err = rep.Event.Validate(); err != nil {
+		err = errors.New("preflight: probe failed")
+		if jsonOut {
+			_ = writeDisclosureJSON(disclosure, nil, err.Error())
+		}
 		return err
 	}
 	if jsonOut {
-		enc := json.NewEncoder(preflightOut)
-		enc.SetEscapeHTML(false)
-		return enc.Encode(struct {
-			adapter.DiagReport
-			Disclosure map[string]string `json:"disclosure"`
-		}{DiagReport: rep, Disclosure: disclosure})
-	}
-	if _, err := fmt.Fprintf(preflightOut, "disclosure destination=%s method=%s egress_ip=not_recorded cost=zero extra=%s\n%s\n", disclosure["destination"], disclosure["method"], disclosure["extra_host"], disclosure["notice"]); err != nil {
-		return err
+		return writeDisclosureJSON(disclosure, &rep, "")
 	}
 	for _, seg := range rep.Segments {
-		if _, err := fmt.Fprintf(preflightOut, "%s %s %s\n", seg.Name, seg.Code, seg.DetailZH); err != nil {
+		if _, err = fmt.Fprintf(preflightOut, "%s %s %s\n", seg.Name, seg.Code, seg.DetailZH); err != nil {
 			return err
 		}
 	}
 	if rep.AdvancedDetailZH != "" {
-		_, err := fmt.Fprintln(preflightOut, rep.AdvancedDetailZH)
-		return err
+		_, err = fmt.Fprintln(preflightOut, rep.AdvancedDetailZH)
 	}
-	return nil
+	return err
 }

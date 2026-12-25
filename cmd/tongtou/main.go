@@ -36,7 +36,7 @@ Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
   peer [--to all|lead|deputy_a|deputy_b|blade] [--converge] "<message or neutral brief>"
                             Direct all-seat A<->B<->C live mesh bridge (--converge escalates to single-pass 5-step sign-off)
-  blade [--mode audit|plan] [--via auto|agy|claude] [--diff] [--file PATH] [--out FILE]
+  blade [--mode audit|plan] --via agy|claude [--diff] [--file PATH] [--out FILE]
                             Invoke the on-demand 4th Challenger Blade (Claude Sonnet/Opus 5.5 slim-feed specialist)
   update [--check] [--source auto|global|cn] [--json]
                             Dual-origin (Global + China mirror) Ed25519-verified atomic self-upgrade

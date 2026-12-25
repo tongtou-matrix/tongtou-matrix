@@ -20,7 +20,7 @@ import (
 const (
 	bladeMaxDiffBytes          = 18000
 	bladeMaxUntrackedFileBytes = 6144
-	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via agy|claude] [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
+	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] --via agy|claude [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
                      [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-file FILE] [--target-sha16 HEX16] [--task-id ID]
                      [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]`
 )

@@ -9,6 +9,10 @@ import (
 
 const desktopNoProxyValue = "127.0.0.1,localhost,.internal"
 
+// desktopManagedLoopbackKey is set only by the desktop child sanitizer.
+// A matching NO_PROXY value without this key is not application-managed.
+const desktopManagedLoopbackKey = "TONGTOU_DESKTOP_MANAGED_LOOPBACK"
+
 // desktopAllowedEnvKeys is the strict §4.5 allowlist rebuilt for Go-spawned child processes.
 // All ELECTRON_*, NODE_OPTIONS, NODE_DEBUG, INSPECT*, V8_*, DYLD_*, LD_* are stripped.
 var desktopAllowedEnvKeys = map[string]bool{
@@ -80,7 +84,7 @@ func SanitizeDesktopChildEnv(baseEnv []string, extraTrustedPathDirs []string) []
 	if safePath != "" {
 		out = append(out, "PATH="+safePath)
 	}
-	out = append(out, "NO_PROXY="+desktopNoProxyValue, "no_proxy="+desktopNoProxyValue)
+	out = append(out, "NO_PROXY="+desktopNoProxyValue, "no_proxy="+desktopNoProxyValue, desktopManagedLoopbackKey+"=1")
 	return out
 }
 

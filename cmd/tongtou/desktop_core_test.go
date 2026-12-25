@@ -477,8 +477,8 @@ func TestDesktopEnvSanitizationAndSafePath(t *testing.T) {
 			t.Fatalf("dirty env leaked %q in %s", banned, joined)
 		}
 	}
-	if !strings.Contains(joined, "NO_PROXY="+desktopNoProxyValue) || !strings.Contains(joined, "no_proxy="+desktopNoProxyValue) {
-		t.Fatalf("missing both-case NO_PROXY/no_proxy in %s", joined)
+	if !strings.Contains(joined, "NO_PROXY="+desktopNoProxyValue) || !strings.Contains(joined, "no_proxy="+desktopNoProxyValue) || !strings.Contains(joined, desktopManagedLoopbackKey+"=1") {
+		t.Fatalf("missing managed loopback marker in %s", joined)
 	}
 }
 

@@ -15,6 +15,13 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
+func TestMain(m *testing.M) {
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		return "", 1, nil
+	}
+	os.Exit(m.Run())
+}
+
 func mockAGYLogin(t *testing.T) {
 	old := bladeAGYSubProbe
 	t.Cleanup(func() { bladeAGYSubProbe = old })
@@ -226,7 +233,7 @@ func TestThirdPartyCredentialFilesStayUnread(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	for _, rel := range []string{".codex/auth.json", ".grok/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json", ".gemini/antigravity-cli/oauth_creds.json"} {
+	for _, rel := range []string{".codex/auth.json", ".grok/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json", ".gemini/antigravity-cli/oauth_creds.json", "codex-home/auth.json", "grok-home/auth.json"} {
 		path := filepath.Join(home, rel)
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
@@ -250,5 +257,83 @@ func TestThirdPartyCredentialFilesStayUnread(t *testing.T) {
 	case <-done:
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("a credential file open blocked")
+	}
+}
+
+func repoFile(rel string) string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return rel
+	}
+	return filepath.Join(filepath.Dir(file), "..", "..", rel)
+}
+
+func TestProductionSourcesDoNotNameCredentialFiles(t *testing.T) {
+	for _, rel := range []string{"cmd/tongtou/studio_cli_probe.go", "cmd/tongtou/blade_subscription.go", "internal/adapter/preflight_diag.go"} {
+		b, err := os.ReadFile(repoFile(rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, needle := range []string{".credentials.json", "oauth_creds.json", "auth.json"} {
+			if strings.Contains(string(b), needle) {
+				t.Fatalf("%s contains %s", rel, needle)
+			}
+		}
+	}
+}
+
+func TestOfficialStatusParsers(t *testing.T) {
+	old := bladeExecStatus
+	t.Cleanup(func() { bladeExecStatus = old })
+	calls := 0
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		calls++
+		switch strings.Join(argv, " ") {
+		case "agy login --status":
+			return "secret-account", 0, nil
+		case "claude auth status --json":
+			return `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}`, 0, nil
+		default:
+			return "", 1, nil
+		}
+	}
+	if probeAGYSubscription() != "verified" || strings.Contains(probeAGYSubscription(), "secret") {
+		t.Fatal("agy status")
+	}
+	if probeStandaloneClaudeSubscription() != "verified" {
+		t.Fatal("claude first party")
+	}
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		return `{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}`, 0, nil
+	}
+	if probeStandaloneClaudeSubscription() != "unverified" {
+		t.Fatal("logged out")
+	}
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		return `{"loggedIn":true,"authMethod":"api","apiProvider":"other"}`, 0, nil
+	}
+	if probeStandaloneClaudeSubscription() != "unapproved_relay" {
+		t.Fatal("provider")
+	}
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		return "{", 0, nil
+	}
+	if probeStandaloneClaudeSubscription() != "unverified" {
+		t.Fatal("bad json")
+	}
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		return "", -1, errors.New("timeout")
+	}
+	if probeAGYSubscription() != "unverified" || probeStandaloneClaudeSubscription() != "unverified" {
+		t.Fatal("timeout")
+	}
+	t.Setenv("ANTHROPIC_BASE_URL", "https://example.invalid")
+	calls = 0
+	bladeExecStatus = func(argv ...string) (string, int, error) {
+		calls++
+		return `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}`, 0, nil
+	}
+	if probeStandaloneClaudeSubscription() != "unapproved_relay" || calls != 0 {
+		t.Fatalf("override calls=%d", calls)
 	}
 }

@@ -19,8 +19,11 @@ import (
 )
 
 func TestBladeDryRunRoutingAndSeparation(t *testing.T) {
-	if code, out, _ := captureRun(t, "help", "blade"); code != 0 || !strings.Contains(out, "tongtou blade") {
+	if code, out, _ := captureRun(t, "help", "blade"); code != 0 || !strings.Contains(out, "--via agy|claude") || strings.Contains(out, "--via auto") || strings.Contains(out, "[--via") {
 		t.Fatalf("help blade failed: %d %q", code, out)
+	}
+	if code, out, _ := captureRun(t, "--help"); code != 0 || !strings.Contains(out, "--via agy|claude") || strings.Contains(out, "--via auto") || strings.Contains(out, "[--via") {
+		t.Fatalf("top help failed: %d %q", code, out)
 	}
 	// Default audit mode -> Sonnet 5.5 medium
 	code, out, diag := captureRun(t, "blade", "--via", "agy", "--dry-run", "--json")

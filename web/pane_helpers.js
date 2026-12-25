@@ -56,7 +56,7 @@ export function defaultVariantFor(modelObj) {
 // separate from permission to try an installed CLI.
 export function modelHealth(m) {
   if (m?.group === 'cli' && m.installed === false) return 'missing';
-  if (['ready', 'needs_auth', 'missing'].includes(m?.health_state)) return m.health_state;
+  if (['ready', 'needs_auth', 'api_env_present', 'missing'].includes(m?.health_state)) return m.health_state;
   if (m?.ready) return 'ready';
   return !m || (m.group === 'cli' && !m.installed) ? 'missing' : 'needs_auth';
 }
@@ -68,9 +68,10 @@ export function canSubmitModel(m) {
 
 export function modelBadge(m) {
   const state = modelHealth(m);
-  if (state === 'ready') return { state, mark: '●', text: ['席位就绪', 'Ready'] };
+  if (state === 'ready') return { state, mark: '●', text: ['已就绪', 'Ready'] };
+  if (state === 'api_env_present') return { state, mark: '▲', text: ['已安装 · API 环境变量（登录未核）', 'Installed · API env present, CLI login unverified'] };
   if (state === 'missing') return { state, mark: '○', text: ['未安装', 'Not installed'] };
-  const text = m.group === 'cli' ? ['需先登录', 'Sign in needed']
+  const text = m.group === 'cli' ? ['已安装 · 登录未核实', 'Installed · Login unverified']
     : m.route === 'local:ollama' ? ['待验证', 'Unverified'] : ['需配置密钥', 'Key needed'];
   return { state, mark: '▲', text };
 }

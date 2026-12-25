@@ -71,6 +71,7 @@ test('environment scrub strips loader variables and rebuilds the allowlisted env
   assert.equal(env.PROXY_BYPASS, '127.0.0.1,localhost,.internal')
   assert.equal(out.NO_PROXY, env.PROXY_BYPASS)
   assert.equal(out.no_proxy, env.PROXY_BYPASS)
+  assert.equal(out[env.MANAGED_LOOPBACK], '1')
 })
 
 test('eight fuses match the frozen on/off map', () => {

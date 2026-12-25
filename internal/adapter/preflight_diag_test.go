@@ -157,7 +157,7 @@ func TestPreflightGstaticEnvironment(t *testing.T) {
 	if rep.SoftwareFault || rep.Segments[1].Code != "gstatic_environment" {
 		t.Fatalf("%+v", rep.Segments[1])
 	}
-	if rep.Segments[1].DetailZH != NeutralProbeFailureZH || rep.AdvancedDetailZH != GuidanceAdvancedCheckZH {
+	if rep.Segments[1].DetailZH != "本次资源探测失败，原因未确定" || rep.AdvancedDetailZH != "高级排查可逐项核对回环绕过例外、TUN 分流与安全 DNS 策略（每次只对照一项并可还原）。" {
 		t.Fatalf("detail %q advanced %q", rep.Segments[1].DetailZH, rep.AdvancedDetailZH)
 	}
 	if strings.Contains(rep.Segments[1].DetailZH, "DoH") || strings.Contains(rep.Segments[1].DetailZH, "Fake-IP") {
@@ -418,6 +418,23 @@ func TestCLILoginFileTrace(t *testing.T) {
 }
 
 func runtimeGOOSNotWindows() bool { return runtime.GOOS != "windows" }
+
+func TestSharedGuidanceLiterals(t *testing.T) {
+	got := []string{GuidanceLocalBlankZH, GuidanceAdvancedCheckZH, GuidanceNoAutoChangeZH}
+	want := []string{
+		"本地页面白屏先从应用重开本地地址，第三方登录页裂图或按钮无反应先在同一浏览器重试并核对代理分流与浏览器安全 DNS。",
+		"高级排查可逐项核对回环绕过例外、TUN 分流与安全 DNS 策略（每次只对照一项并可还原）。",
+		"本程序绝不会自动修改系统代理、hosts、DNS、证书或安全开关。",
+	}
+	if len(got) != len(want) {
+		t.Fatal(len(got))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("guidance %d %q", i, got[i])
+		}
+	}
+}
 
 func assertCodexLogin(t *testing.T, p homeLoginProbe, login bool, label, code string, configEntry bool) {
 	t.Helper()

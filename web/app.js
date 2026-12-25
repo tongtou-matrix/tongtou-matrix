@@ -124,6 +124,7 @@ async function start() {
     models: modelsResp.models || [],
     lineup: modelsResp.lineup || {},
     keychainSupported: Boolean(modelsResp.keychain_supported),
+    guidance: Array.isArray(modelsResp.guidance) ? modelsResp.guidance : [],
     mcp: modelsResp.mcp || {},
     workspace: wsResp,
     windowTitle: savedTabTitle,

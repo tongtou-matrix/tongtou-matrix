@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 
 const PROXY_BYPASS = '127.0.0.1,localhost,.internal'
+const MANAGED_LOOPBACK = 'TONGTOU_DESKTOP_MANAGED_LOOPBACK'
 
 const ALLOWED: Record<string, true> = {
   HOME: true,
@@ -132,7 +133,7 @@ export function sanitizeEnv(env?: EnvMap | null, goos: string | undefined = proc
   for (const [key, value] of Object.entries(env || {})) {
     if (!key || shouldStrip(key)) continue
     const upper = key.toUpperCase()
-    if (upper === 'PATH' || upper === 'NO_PROXY') continue
+    if (upper === 'PATH' || upper === 'NO_PROXY' || key === MANAGED_LOOPBACK) continue
     if (!keyAllowed(key) || seen.has(key)) continue
     seen.add(key)
     out[key] = String(value)
@@ -141,7 +142,8 @@ export function sanitizeEnv(env?: EnvMap | null, goos: string | undefined = proc
   if (safe) out.PATH = safe
   out.NO_PROXY = PROXY_BYPASS
   out.no_proxy = PROXY_BYPASS
+  out[MANAGED_LOOPBACK] = '1'
   return out
 }
 
-export { PROXY_BYPASS, ALLOWED }
+export { PROXY_BYPASS, MANAGED_LOOPBACK, ALLOWED }

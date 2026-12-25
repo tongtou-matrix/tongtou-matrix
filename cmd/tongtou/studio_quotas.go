@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 type routeQuotaInfo struct {
@@ -23,15 +21,19 @@ type routeQuotaInfo struct {
 	DetailZH    string `json:"detail_zh,omitempty"`
 	DetailEN    string `json:"detail_en,omitempty"`
 	UsedPctMax  int    `json:"used_pct_max"` // highest bucket used% for green/warn/danger coloring
-	Source      string `json:"source"`       // "local_snapshot" | "balance_api" | "not_queried" | "ratelimit_header" | "session_meter"
+	Source      string `json:"source"`       // "local_snapshot" | "balance_api" | "balance_api_cached" | "not_queried" | "expired" | "balance_failed" | "ratelimit_header" | "session_meter"
 	UsageSource string `json:"usage_source,omitempty"`
+	SampledAt   string `json:"sampled_at,omitempty"`
 }
 
 type providerRuntimeUsage struct {
-	SessionTokens int
-	RemainingReqs string
-	BalanceText   string
-	BalanceAt     time.Time
+	SessionTokens  int
+	RemainingReqs  string
+	BalanceText    string
+	BalanceAt      time.Time
+	BalanceKeyHash string
+	BalanceFailed  bool
+	BalanceValid   bool
 }
 
 func formatResetCountdown(sec int64) string {
@@ -294,81 +296,6 @@ func (s *studioState) recordHTTPQuotaHeaders(providerName string, h http.Header,
 	s.mu.Unlock()
 }
 
-// quotaBalanceQuery is the only official balance dial used by GET /api/v1/quotas.
-// The default handler calls it only after an explicit user request.
-var quotaBalanceQuery = func(a *webApp, providerName, endpoint, key string) string {
-	return a.queryOfficialAPIBalance(providerName, endpoint, key)
-}
-
-func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) string {
-	if key == "" {
-		return ""
-	}
-	a.studio.mu.RLock()
-	cached := a.studio.usage[providerName]
-	a.studio.mu.RUnlock()
-	if cached.BalanceText != "" && time.Since(cached.BalanceAt) < 90*time.Second {
-		return cached.BalanceText
-	}
-	client, err := adapter.NewHardenedGatewayClient(endpoint, false, a.listenAddr)
-	if err != nil {
-		return ""
-	}
-	client.Timeout = 2500 * time.Millisecond
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return ""
-	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-	resp.Body.Close()
-
-	var label string
-	if providerName == "deepseek" {
-		var ds struct {
-			BalanceInfos []struct {
-				Currency     string `json:"currency"`
-				TotalBalance string `json:"total_balance"`
-			} `json:"balance_infos"`
-		}
-		if json.Unmarshal(raw, &ds) == nil && len(ds.BalanceInfos) > 0 && ds.BalanceInfos[0].TotalBalance != "" {
-			sym := "¥"
-			if ds.BalanceInfos[0].Currency == "USD" {
-				sym = "$"
-			}
-			label = sym + ds.BalanceInfos[0].TotalBalance
-		}
-	} else if providerName == "kimi" {
-		var km struct {
-			Data struct {
-				AvailableBalance float64 `json:"available_balance"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(raw, &km) == nil && km.Data.AvailableBalance > 0 {
-			label = fmt.Sprintf("¥%.2f", km.Data.AvailableBalance)
-		}
-	}
-	if label != "" {
-		a.studio.mu.Lock()
-		if a.studio.usage == nil {
-			a.studio.usage = make(map[string]providerRuntimeUsage)
-		}
-		u := a.studio.usage[providerName]
-		u.BalanceText = label
-		u.BalanceAt = time.Now()
-		a.studio.usage[providerName] = u
-		a.studio.mu.Unlock()
-	}
-	return label
-}
-
 func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
 	refreshBalance := r.URL.Query().Get("refresh_balance") == "1" && strings.TrimSpace(r.Header.Get("X-Tongtou-User-Initiated")) == "1"
@@ -423,24 +350,12 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 		a.studio.mu.RLock()
 		u := a.studio.usage[m.Name]
 		a.studio.mu.RUnlock()
-
-		bal := u.BalanceText
-		balanceRoute := m.Route == "api:deepseek" || m.Route == "api:kimi"
-		if balanceRoute && refreshBalance && key != "" {
-			endpoint := "https://api.deepseek.com/user/balance"
-			provider := "deepseek"
-			if m.Route == "api:kimi" {
-				endpoint = "https://api.moonshot.cn/v1/users/me/balance"
-				provider = "kimi"
-			}
-			bal = quotaBalanceQuery(a, provider, endpoint, key)
+		if m.Route == "api:deepseek" || m.Route == "api:kimi" {
+			quotas[m.Route] = a.balanceQuota(m, key, u, refreshBalance)
+			continue
 		}
 
 		var partsZH, partsEN []string
-		if bal != "" {
-			partsZH = append(partsZH, "余额 "+bal)
-			partsEN = append(partsEN, "Bal "+bal)
-		}
 		if u.RemainingReqs != "" {
 			if _, err := strconv.Atoi(u.RemainingReqs); err == nil {
 				partsZH = append(partsZH, "余 "+u.RemainingReqs+"次")
@@ -453,17 +368,10 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 			partsEN = append(partsEN, kTok)
 		}
 		src := "session_meter"
-		if bal != "" {
-			src = "balance_api"
-		} else if balanceRoute && !refreshBalance {
-			src = "not_queried"
-		} else if u.RemainingReqs != "" {
+		if u.RemainingReqs != "" {
 			src = "ratelimit_header"
 		}
-		detailZH, detailEN := m.Label+" 实时用量与窗口状态", m.Label+" live usage & rate-limit status"
-		if src == "not_queried" {
-			detailZH, detailEN = m.Label+" 余额未查询", m.Label+" balance not queried"
-		}
+		detailZH, detailEN := m.Label+" 窗口状态", m.Label+" window status"
 		quotas[m.Route] = routeQuotaInfo{
 			Route:    m.Route,
 			BadgeZH:  strings.Join(partsZH, " · "),

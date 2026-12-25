@@ -239,6 +239,15 @@ function gatewayCard(ctx, container, focusProvider) {
   return card;
 }
 
+function renderReadOnlyGuidance(lines) {
+  const list = Array.isArray(lines) ? lines.filter(line => typeof line === 'string' && line) : [];
+  if (!list.length) return null;
+  const box = el('details', 'drawer-section');
+  box.append(el('summary', '', ['只读排查指引', 'Read-only guidance']));
+  for (const line of list) box.append(el('p', 'muted small no-margin', line));
+  return box;
+}
+
 export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const models = ctx.models || [];
   const clis = models.filter(m => m.group === 'cli');
@@ -250,6 +259,7 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
     const res = await api('/models');
     ctx.updateModels(res.models || []);
+    if (Array.isArray(res.guidance)) ctx.guidance = res.guidance;
     notify(['已刷新本机 CLI 状态', 'Refreshed local CLI status']);
     renderModelsDrawer(container, ctx, focusProvider);
   }, 'btn-ghost btn-sm', 'refresh');
@@ -262,14 +272,15 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         el('span', 'badge-pill', `${clis.filter(c => modelHealth(c) === 'ready').length}/${clis.length} `, ['就绪', 'ready']),
         rescanBtn)),
     el('p', 'muted small no-margin', [
-      '仅检查本机安装和凭据迹象，不联网验证登录或额度。系统钥匙串中的登录可能无法识别。',
-      'Local installation and credential checks only. Sign-in and quota are not verified online. OS keychain credentials may be undetected.'
+      '只区分已安装、API 环境变量和官方登录核实。登录未核实不是要求重新登录。',
+      'This list separates install state, API environment, and verified official login. Unverified login is not a request to sign in again.'
     ]));
 
   const cliGrid = el('div', 'stack-sm');
   for (const m of clis) {
     const { state, mark, text } = modelBadge(m);
-    const label = state === 'needs_auth' ? ['已安装 · 需先登录', 'Installed · Sign in needed']
+    const label = state === 'needs_auth' ? ['已安装 · 登录未核实', 'Installed · Login unverified']
+      : state === 'api_env_present' ? ['已安装 · 有 API 环境变量（登录未核）', 'Installed · API env present, CLI login unverified']
       : state === 'ready' ? ['已就绪', 'Ready'] : text;
     const badge = el('span', 'status-pill is-' + state, mark + ' ', label);
     const chanLabel = m.name === 'agy-claude'
@@ -291,10 +302,10 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         'Channel: Anthropic · CLI (cli:claude) — uses your standalone Anthropic Claude Code CLI subscription (billed separately from AGY; provider=anthropic).'
       ]));
     }
-    if (state === 'needs_auth') {
+    if (state === 'needs_auth' || state === 'api_env_present') {
       card.append(el('p', 'muted xs no-margin', [
-        '请在终端打开该 CLI 完成登录，再点“重新检测本机 CLI”。已登录的用户可直接尝试发送。',
-        'Sign in through the CLI in your terminal, then re-scan. Already signed in? You can try sending now.'
+        '已安装 · 登录未核实（非需重登，若已在终端登录可直接试发）。',
+        'Installed, login not verified. This does not require signing in again. If the terminal session is already signed in, try sending.'
       ]));
     }
     if (state === 'missing' && m.install_command) {
@@ -350,6 +361,6 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   apiSection.append(apiGrid);
 
-  container.replaceChildren(securityCard, gatewayCard(ctx, container, focusProvider), cliSection, subSection, apiSection);
+  container.replaceChildren(...[renderReadOnlyGuidance(ctx.guidance), securityCard, gatewayCard(ctx, container, focusProvider), cliSection, subSection, apiSection].filter(Boolean));
   if (focusProvider) container.querySelector('.model-card.is-focused')?.scrollIntoView({ block: 'nearest' });
 }

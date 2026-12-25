@@ -8,42 +8,63 @@ import (
 
 // Health reflects local evidence only. An OS vault can be invisible to this
 // probe, so needs_auth must not be treated as a failed execution grant.
+// An API environment variable does not prove a CLI login.
 type studioCLIProbe struct {
 	homeDir string
 	getenv  func(string) string
 }
 
 func (p studioCLIProbe) annotate(m *studioModel) {
-	if m.Group == "cli" {
-		m.Ready = m.Installed && p.hasAuth(m)
-		m.KeyConfigured = m.Ready
-		m.KeySource = ""
+	if m.Group != "cli" {
 		if m.Ready {
-			m.KeySource = "cli"
+			m.HealthState, m.HealthHint = "ready", "ready"
+			return
 		}
-	}
-	switch {
-	case m.Group == "cli" && !m.Installed:
-		m.HealthState, m.HealthHint = "missing", "missing"
-	case m.Ready:
-		m.HealthState, m.HealthHint = "ready", "ready"
-	default:
 		m.HealthState, m.HealthHint = "needs_auth", "auth_unverified"
+		return
 	}
-}
-
-func (p studioCLIProbe) hasAuth(m *studioModel) bool {
+	m.KeySource = ""
+	m.KeyConfigured = false
+	m.Ready = false
+	if !m.Installed {
+		m.HealthState, m.HealthHint = "missing", "missing"
+		return
+	}
 	switch m.Name {
 	case "claude":
 		status := standaloneStatus("")
 		if status == "unapproved_relay" {
 			m.ProviderTrust = provenance.ProviderTrustUnverifiedRelay
 		}
-		return status == "verified"
-	case "agy-claude":
-		return agyStatus() == "agy_builtin"
-	case "agy":
-		return p.envKey("GEMINI_API_KEY", "GOOGLE_API_KEY") || agyStatus() == "agy_builtin"
+		if status == "verified" {
+			p.markCLIReady(m)
+			return
+		}
+	case "agy", "agy-claude":
+		if agyStatus() == "agy_builtin" {
+			p.markCLIReady(m)
+			return
+		}
+	default:
+		if p.hasAPIEnv(m.Name) {
+			m.KeyConfigured = true
+			m.KeySource = "env"
+			m.HealthState, m.HealthHint = "api_env_present", "api_env_present"
+			return
+		}
+	}
+	m.HealthState, m.HealthHint = "needs_auth", "auth_unverified"
+}
+
+func (p studioCLIProbe) markCLIReady(m *studioModel) {
+	m.Ready = true
+	m.KeyConfigured = true
+	m.KeySource = "cli"
+	m.HealthState, m.HealthHint = "ready", "ready"
+}
+
+func (p studioCLIProbe) hasAPIEnv(name string) bool {
+	switch name {
 	case "gemini":
 		return p.envKey("GEMINI_API_KEY", "GOOGLE_API_KEY")
 	case "grok":

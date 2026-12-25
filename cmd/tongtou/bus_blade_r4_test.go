@@ -142,7 +142,7 @@ func TestBusB07R4RealThreeSeatManifestAndBladeReceiptCrossVendor(t *testing.T) {
 	}
 
 	// 3. Real blade invocation persists <stateDir>/blade-receipts/<session>.json WITHOUT touching trio/!
-	code, bOut, diag := captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, bOut, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", sha16, "--task-id", "t-real",
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
@@ -216,7 +216,7 @@ func TestBladeB11R4GitRepoRootConsistencyFromSubdir(t *testing.T) {
 	}
 
 	for label, wd := range map[string]string{"repo_root": repo, "subdir": subDir} {
-		code, dryOut, diag := captureRun(t, "blade", "--worktree", wd, "--diff", "--dry-run", "--json")
+		code, dryOut, diag := captureRun(t, "blade", "--via", "agy", "--worktree", wd, "--diff", "--dry-run", "--json")
 		if code != 0 {
 			t.Fatalf("%s dry-run failed: code=%d diag=%q", label, code, diag)
 		}
@@ -267,7 +267,7 @@ func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
 		_ = os.WriteFile(tf, []byte(tc.body), 0o600)
 		rawSHA, _ := sealCaliberASynthesis("bus-verdict", tc.body)
 
-		code, out, diag := captureRun(t, "blade", "--worktree", repo,
+		code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo,
 			"--target-file", tf, "--target-sha16", rawSHA, "--task-id", "t-"+tc.name,
 			"--state-dir", sdir, "--bus-session", sid, "--json")
 		if code != 0 {
@@ -301,7 +301,7 @@ func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
 
 	// 2. Also verify --prompt with redaction-altered content cannot bind --target-sha16!
 	ordersRawSHA, _ := sealCaliberASynthesis("bus-verdict", "GET /v1/orders")
-	code, out, diag := captureRun(t, "blade", "--worktree", repo,
+	code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo,
 		"--prompt", "GET /v1/orders", "--target-sha16", ordersRawSHA, "--task-id", "t-prompt-redact",
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
@@ -326,7 +326,7 @@ func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
 	_ = os.WriteFile(cleanFile, []byte(cleanBody), 0o600)
 	cleanSHA, _ := sealCaliberASynthesis("bus-verdict", cleanBody)
 
-	code, out, diag = captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, out, diag = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", cleanFile, "--target-sha16", cleanSHA, "--task-id", "t-clean",
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {

@@ -23,7 +23,7 @@ func TestBladeDryRunRoutingAndSeparation(t *testing.T) {
 		t.Fatalf("help blade failed: %d %q", code, out)
 	}
 	// Default audit mode -> Sonnet 5.5 medium
-	code, out, diag := captureRun(t, "blade", "--dry-run", "--json")
+	code, out, diag := captureRun(t, "blade", "--via", "agy", "--dry-run", "--json")
 	if code != 0 {
 		t.Fatalf("blade dry-run failed: %d %q %q", code, out, diag)
 	}

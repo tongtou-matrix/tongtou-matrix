@@ -8,21 +8,23 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 const preflightUsage = `usage:
-  tongtou preflight [--json]
-  tongtou preflight --check-route ID --user-confirm [--json]
-  tongtou preflight --check-route=ID --user-confirm [--json]
-  tongtou preflight --help
+  tongtou preflight | doctor [--json]
+  tongtou preflight | doctor --check-route ID --user-confirm [--json]
+  tongtou preflight | doctor --check-route=ID --user-confirm [--json]
+  tongtou preflight | doctor --help
 `
 
 var (
-	preflightOut   io.Writer           = os.Stdout
-	preflightProbe adapter.RouteProber = adapter.LiveRouteProber{}
-	preflightFacts                     = adapter.LiveLocalFacts
+	preflightOut      io.Writer           = os.Stdout
+	preflightProbe    adapter.RouteProber = adapter.LiveRouteProber{}
+	preflightFacts                        = adapter.LiveLocalFacts
+	runConfirmedProbe                     = adapter.RunUserTriggeredConnectivityCheck
 )
 
 // runPreflightCmd serves a zero-egress inventory, and a single-route check only after --user-confirm.
@@ -79,10 +81,14 @@ func writePreflightInventory(jsonOut bool) error {
 		}
 	}
 	view := adapter.BuildFirstScreen(routes)
+	report := struct {
+		adapter.FirstScreenView
+		LocalTransport localTransportReport `json:"local_transport"`
+	}{FirstScreenView: view, LocalTransport: currentLocalTransport()}
 	if jsonOut {
 		enc := json.NewEncoder(preflightOut)
 		enc.SetEscapeHTML(false)
-		return enc.Encode(view)
+		return enc.Encode(report)
 	}
 	if _, err := fmt.Fprintln(preflightOut, view.HeadlineZH); err != nil {
 		return err
@@ -91,6 +97,9 @@ func writePreflightInventory(jsonOut bool) error {
 		if _, err := fmt.Fprintf(preflightOut, "%s %s %s\n", r.Entry.ID, r.Entry.LabelZH, adapter.DisclosureTextZH(r.Entry.Disclosure)); err != nil {
 			return err
 		}
+	}
+	if err := writeLocalTransportText(report.LocalTransport); err != nil {
+		return err
 	}
 	if view.ShowDirectConfigEntry {
 		if _, err := fmt.Fprintln(preflightOut, view.ConfigEntryLabelZH); err != nil {
@@ -102,14 +111,108 @@ func writePreflightInventory(jsonOut bool) error {
 	return nil
 }
 
+type localTransportReport struct {
+	HTTPProxy       string   `json:"http_proxy"`
+	HTTPSProxy      string   `json:"https_proxy"`
+	AllProxy        string   `json:"all_proxy"`
+	NOProxy         string   `json:"NO_PROXY"`
+	NoProxy         string   `json:"no_proxy"`
+	DesktopLoopback string   `json:"desktop_loopback"`
+	LoopbackIPv4    string   `json:"loopback_ipv4"`
+	LoopbackIPv6    string   `json:"loopback_ipv6"`
+	EnvAloneIsFault bool     `json:"env_alone_is_fault"`
+	Guidance        []string `json:"guidance"`
+}
+
+func currentLocalTransport() localTransportReport {
+	noProxy := proxyBypassState("NO_PROXY")
+	lower := proxyBypassState("no_proxy")
+	desktop := "not_managed"
+	if os.Getenv("NO_PROXY") == desktopNoProxyValue && os.Getenv("no_proxy") == desktopNoProxyValue {
+		desktop = "managed_by_app"
+	}
+	return localTransportReport{
+		HTTPProxy:       proxyPresence("HTTP_PROXY", "http_proxy"),
+		HTTPSProxy:      proxyPresence("HTTPS_PROXY", "https_proxy"),
+		AllProxy:        proxyPresence("ALL_PROXY", "all_proxy"),
+		NOProxy:         noProxy,
+		NoProxy:         lower,
+		DesktopLoopback: desktop,
+		LoopbackIPv4:    "not_checked",
+		LoopbackIPv6:    "not_applicable",
+		EnvAloneIsFault: false,
+		Guidance: []string{
+			adapter.GuidanceLocalBlankZH,
+			adapter.GuidanceAdvancedCheckZH,
+			adapter.GuidanceNoAutoChangeZH,
+		},
+	}
+}
+
+func proxyPresence(keys ...string) string {
+	for _, key := range keys {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return "present"
+		}
+	}
+	return "absent"
+}
+
+func proxyBypassState(key string) string {
+	value := os.Getenv(key)
+	if value == "" {
+		return "absent"
+	}
+	if value == desktopNoProxyValue {
+		return "match"
+	}
+	return "present"
+}
+
+func writeLocalTransportText(rep localTransportReport) error {
+	lines := []string{
+		"proxy http=" + rep.HTTPProxy + " https=" + rep.HTTPSProxy + " all=" + rep.AllProxy,
+		"bypass NO_PROXY=" + rep.NOProxy + " no_proxy=" + rep.NoProxy + " desktop_loopback=" + rep.DesktopLoopback,
+		"loopback ipv4=" + rep.LoopbackIPv4 + " ipv6=" + rep.LoopbackIPv6,
+	}
+	lines = append(lines, rep.Guidance...)
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(preflightOut, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func writePreflightCheck(id string, jsonOut bool) error {
-	rep, err := adapter.RunUserTriggeredConnectivityCheck(context.Background(), adapter.CheckRequest{
+	route, ok := adapter.FindRoute(id)
+	if !ok {
+		return adapter.ErrUnknownPreflightRoute
+	}
+	extra := ""
+	if route.ProbeGstatic {
+		extra = "gstatic.com"
+	}
+	disclosure := map[string]string{
+		"destination":          route.ProbeHost,
+		"method":               "GET",
+		"egress_ip_visibility": "not_recorded",
+		"cost":                 "zero",
+		"notice":               adapter.ProbeDisclosureNoticeZH,
+		"extra_host":           extra,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	rep, err := runConfirmedProbe(ctx, adapter.CheckRequest{
 		RouteID:       id,
 		UserInitiated: true,
 		Seq:           1,
 	}, preflightProbe)
 	if err != nil {
-		return err
+		if errors.Is(err, adapter.ErrUnknownPreflightRoute) || errors.Is(err, adapter.ErrUserConfirmationRequired) || errors.Is(err, adapter.ErrPreflightProberMissing) {
+			return err
+		}
+		return errors.New("preflight: probe failed")
 	}
 	if err := rep.Event.Validate(); err != nil {
 		return err
@@ -117,7 +220,13 @@ func writePreflightCheck(id string, jsonOut bool) error {
 	if jsonOut {
 		enc := json.NewEncoder(preflightOut)
 		enc.SetEscapeHTML(false)
-		return enc.Encode(rep)
+		return enc.Encode(struct {
+			adapter.DiagReport
+			Disclosure map[string]string `json:"disclosure"`
+		}{DiagReport: rep, Disclosure: disclosure})
+	}
+	if _, err := fmt.Fprintf(preflightOut, "disclosure destination=%s method=%s egress_ip=not_recorded cost=zero extra=%s\n%s\n", disclosure["destination"], disclosure["method"], disclosure["extra_host"], disclosure["notice"]); err != nil {
+		return err
 	}
 	for _, seg := range rep.Segments {
 		if _, err := fmt.Fprintf(preflightOut, "%s %s %s\n", seg.Name, seg.Code, seg.DetailZH); err != nil {

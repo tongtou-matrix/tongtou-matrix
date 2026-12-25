@@ -20,7 +20,7 @@ import (
 const (
 	bladeMaxDiffBytes          = 18000
 	bladeMaxUntrackedFileBytes = 6144
-	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
+	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via agy|claude] [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
                      [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-file FILE] [--target-sha16 HEX16] [--task-id ID]
                      [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]`
 )
@@ -87,23 +87,15 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 	if validEffort(eff) == "" {
 		return "", "", "", "", "", false, errors.New("--effort must be low, medium, high, xhigh, or max")
 	}
-	if via = strings.ToLower(strings.TrimSpace(via)); via == "" {
-		via = "auto"
+	via = strings.ToLower(strings.TrimSpace(via))
+	if via == "" || via == "auto" {
+		return "", "", "", "", "", false, evidenceGapErr("blade --via must be agy or claude")
 	}
 	_, agyErr := bladeLookPath("agy")
 	_, claudeErr := bladeLookPath("claude")
 	root := ""
 	if len(roots) > 0 {
 		root = roots[0]
-	}
-	if via == "auto" {
-		via = "agy"
-		if agyErr == nil {
-			subStatus = agyStatus()
-		}
-		if subStatus != "agy_builtin" && claudeErr == nil {
-			via = "claude"
-		}
 	}
 	switch via {
 	case "agy":
@@ -119,7 +111,7 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 			subStatus = standaloneStatus(root)
 		}
 	default:
-		return "", "", "", "", "", false, errors.New("--via must be auto, agy, or claude")
+		return "", "", "", "", "", false, errors.New("--via must be agy or claude")
 	}
 	channel, modelSlug = "standalone_claude_cli", tier
 	if cliName == "agy" {

@@ -245,7 +245,7 @@ func TestCodexR4B07BladeReceiptIsolationFromTeamBladeManifest(t *testing.T) {
 
 		// Repeated publishes for "team" across two tasks must NEVER touch trio/team.json or trio/team-blade.json!
 		for _, tid := range []string{"round1", "round2"} {
-			code, out, diag := captureRun(t, "blade", "--worktree", repo,
+			code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo,
 				"--target-file", synthFile, "--target-sha16", sha16, "--task-id", tid,
 				"--state-dir", sdir, "--bus-session", "team", "--json")
 			if code != 0 {
@@ -318,7 +318,7 @@ func TestCodexR4B12PromptFileExactIndentationAndVisibleSHA16(t *testing.T) {
 		seenSHAs[wantSHA] = true
 
 		capturedPrompt = ""
-		code, out, diag := captureRun(t, "blade", "--worktree", repo,
+		code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo,
 			"--prompt-file", pf, "--target-sha16", wantSHA, "--task-id", tc.taskID,
 			"--state-dir", sdir, "--bus-session", sid, "--json")
 		if code != 0 {

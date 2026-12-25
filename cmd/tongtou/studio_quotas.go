@@ -23,7 +23,7 @@ type routeQuotaInfo struct {
 	DetailZH    string `json:"detail_zh,omitempty"`
 	DetailEN    string `json:"detail_en,omitempty"`
 	UsedPctMax  int    `json:"used_pct_max"` // highest bucket used% for green/warn/danger coloring
-	Source      string `json:"source"`       // "local_snapshot" | "balance_api" | "ratelimit_header" | "session_meter"
+	Source      string `json:"source"`       // "local_snapshot" | "balance_api" | "not_queried" | "ratelimit_header" | "session_meter"
 	UsageSource string `json:"usage_source,omitempty"`
 }
 
@@ -294,6 +294,12 @@ func (s *studioState) recordHTTPQuotaHeaders(providerName string, h http.Header,
 	s.mu.Unlock()
 }
 
+// quotaBalanceQuery is the only official balance dial used by GET /api/v1/quotas.
+// The default handler calls it only after an explicit user request.
+var quotaBalanceQuery = func(a *webApp, providerName, endpoint, key string) string {
+	return a.queryOfficialAPIBalance(providerName, endpoint, key)
+}
+
 func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) string {
 	if key == "" {
 		return ""
@@ -365,6 +371,7 @@ func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) str
 
 func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
+	refreshBalance := r.URL.Query().Get("refresh_balance") == "1" && strings.TrimSpace(r.Header.Get("X-Tongtou-User-Initiated")) == "1"
 	var lc *threadLifecycle
 	if threadID != "" {
 		if th := a.studio.getThread(threadID); th != nil {
@@ -417,11 +424,16 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 		u := a.studio.usage[m.Name]
 		a.studio.mu.RUnlock()
 
-		bal := ""
-		if m.Route == "api:deepseek" {
-			bal = a.queryOfficialAPIBalance("deepseek", "https://api.deepseek.com/user/balance", key)
-		} else if m.Route == "api:kimi" {
-			bal = a.queryOfficialAPIBalance("kimi", "https://api.moonshot.cn/v1/users/me/balance", key)
+		bal := u.BalanceText
+		balanceRoute := m.Route == "api:deepseek" || m.Route == "api:kimi"
+		if balanceRoute && refreshBalance && key != "" {
+			endpoint := "https://api.deepseek.com/user/balance"
+			provider := "deepseek"
+			if m.Route == "api:kimi" {
+				endpoint = "https://api.moonshot.cn/v1/users/me/balance"
+				provider = "kimi"
+			}
+			bal = quotaBalanceQuery(a, provider, endpoint, key)
 		}
 
 		var partsZH, partsEN []string
@@ -443,15 +455,21 @@ func (a *webApp) serveQuotas(w http.ResponseWriter, r *http.Request) {
 		src := "session_meter"
 		if bal != "" {
 			src = "balance_api"
+		} else if balanceRoute && !refreshBalance {
+			src = "not_queried"
 		} else if u.RemainingReqs != "" {
 			src = "ratelimit_header"
+		}
+		detailZH, detailEN := m.Label+" 实时用量与窗口状态", m.Label+" live usage & rate-limit status"
+		if src == "not_queried" {
+			detailZH, detailEN = m.Label+" 余额未查询", m.Label+" balance not queried"
 		}
 		quotas[m.Route] = routeQuotaInfo{
 			Route:    m.Route,
 			BadgeZH:  strings.Join(partsZH, " · "),
 			BadgeEN:  strings.Join(partsEN, " · "),
-			DetailZH: m.Label + " 实时用量与窗口状态",
-			DetailEN: m.Label + " live usage & rate-limit status",
+			DetailZH: detailZH,
+			DetailEN: detailEN,
 			Source:   src,
 		}
 	}

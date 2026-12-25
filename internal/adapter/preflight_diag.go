@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,11 +9,23 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/ipc"
+)
+
+const (
+	// GuidanceLocalBlankZH is the first shared read-only hint for CLI, web, and desktop.
+	GuidanceLocalBlankZH = "本地页面白屏先从应用重开本地地址，第三方登录页裂图或按钮无反应先在同一浏览器重试并核对代理分流与浏览器安全 DNS。"
+	// GuidanceAdvancedCheckZH is the second shared hint. One item at a time, and each item can be undone.
+	GuidanceAdvancedCheckZH = "高级排查可逐项核对回环绕过例外、TUN 分流与安全 DNS 策略（每次只对照一项并可还原）。"
+	// GuidanceNoAutoChangeZH is the third shared hint.
+	GuidanceNoAutoChangeZH = "本程序绝不会自动修改系统代理、hosts、DNS、证书或安全开关。"
+	// NeutralProbeFailureZH does not attribute a failed resource probe to DoH, Fake-IP, or a missing bypass.
+	NeutralProbeFailureZH = "本次资源探测失败，原因未确定"
+	// ProbeDisclosureNoticeZH is the fixed sentence shown before a user-confirmed route probe.
+	ProbeDisclosureNoticeZH = "不向目标站发送模型密钥、登录凭据或业务内容；已配置代理可能执行其自身认证"
 )
 
 var (
@@ -143,11 +154,11 @@ func probeNetwork(ctx context.Context, route CatalogRoute, p RouteProber) (Segme
 	if route.ProbeGstatic && !p.HostReachable(ctx, "gstatic.com") {
 		return SegmentReport{
 			Name: "network", OK: false, Code: "gstatic_environment",
-			DetailZH: "gstatic.com 不可达。这是网络、代理或 DoH 环境问题，不要归因到本程序。",
-		}, "高级诊断：检查系统代理、DNS over HTTPS，以及到 gstatic.com 的连通性。首屏不写代理拓扑。"
+			DetailZH: NeutralProbeFailureZH,
+		}, GuidanceAdvancedCheckZH
 	}
 	if route.ProbeHost == "" || !p.HostReachable(ctx, route.ProbeHost) {
-		return SegmentReport{Name: "network", OK: false, Code: "route_network", DetailZH: "所选路线的端点主机不可达。先核对网络与代理，再重试。"}, "高级诊断：只诊断当前这条路线的主机。首屏不写代理拓扑。"
+		return SegmentReport{Name: "network", OK: false, Code: "route_network", DetailZH: NeutralProbeFailureZH}, GuidanceAdvancedCheckZH
 	}
 	return SegmentReport{Name: "network", OK: true, Code: "route_reachable", DetailZH: "所选路线的端点主机可达。"}, ""
 }
@@ -194,7 +205,7 @@ func classifyDomestic(status int) SegmentReport {
 func diagSummary(rep DiagReport) string {
 	for _, seg := range rep.Segments {
 		if seg.Code == "gstatic_environment" {
-			return "用户已确认的连通诊断：gstatic.com 不可达，属于网络、代理或 DoH 环境"
+			return "用户已确认的连通诊断：" + NeutralProbeFailureZH
 		}
 	}
 	return "用户已确认的连通诊断已完成"
@@ -224,15 +235,6 @@ var authEnv = map[string]string{
 	"api:doubao":   "ARK_API_KEY",
 }
 
-// cliCredFiles are regular JSON files that can show a login trace.
-// config.toml, settings.json, an empty directory, and a keychain-only login are absent.
-// gemini, qwen, and kimi have no confirmed separate credential file here, so they stay false.
-var cliCredFiles = map[string][]string{
-	"cli:grok":   {".grok/auth.json"},
-	"cli:codex":  {".codex/auth.json"},
-	"cli:claude": {".claude/.credentials.json"},
-}
-
 // LiveRouteProber is the production prober. Callers must not use it until the user confirms.
 type LiveRouteProber struct{}
 
@@ -249,7 +251,7 @@ func (LiveRouteProber) APIEnvPresent(_ context.Context, routeID string) bool {
 	return name != "" && strings.TrimSpace(os.Getenv(name)) != ""
 }
 
-// LiveLocalFacts reads commands, login files, and environment variables. It does not dial.
+// LiveLocalFacts reads commands and environment variables. It does not open credential files and it does not dial.
 func LiveLocalFacts() LocalFacts {
 	p := LiveRouteProber{}
 	return LocalFacts{
@@ -259,92 +261,9 @@ func LiveLocalFacts() LocalFacts {
 	}
 }
 
-// CLILoginPresent is true only when a listed file is JSON with a non-empty login field.
-// The read is capped and cleared. An API environment variable does not count.
-func (LiveRouteProber) CLILoginPresent(_ context.Context, routeID string) bool {
-	rels := cliCredFiles[routeID]
-	if len(rels) == 0 {
-		return false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return false
-	}
-	for _, rel := range rels {
-		if credentialFileHasLogin(filepath.Join(home, rel)) {
-			return true
-		}
-	}
-	return false
-}
-
-func credentialFileHasLogin(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 {
-		return false
-	}
-	buf, err := io.ReadAll(io.LimitReader(f, 64<<10))
-	defer clear(buf)
-	if err != nil || len(buf) == 0 {
-		return false
-	}
-	return jsonHasLoginTrace(buf)
-}
-
-func jsonHasLoginTrace(buf []byte) bool {
-	var v any
-	if err := json.Unmarshal(buf, &v); err != nil {
-		return false
-	}
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	return valueHasLogin(obj, 0)
-}
-
-func valueHasLogin(v any, depth int) bool {
-	if depth > 4 {
-		return false
-	}
-	switch n := v.(type) {
-	case map[string]any:
-		for key, child := range n {
-			if loginLeaf(key) && nonEmptyLoginString(child) {
-				return true
-			}
-			if valueHasLogin(child, depth+1) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range n {
-			if valueHasLogin(child, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func loginLeaf(key string) bool {
-	switch key {
-	case "access_token", "refresh_token", "id_token", "api_key", "accessToken", "refreshToken", "apiKey":
-		return true
-	default:
-		return false
-	}
-}
-
-func nonEmptyLoginString(v any) bool {
-	s, ok := v.(string)
-	return ok && strings.TrimSpace(s) != ""
-}
+// CLILoginPresent does not open, read, or hash any third-party credential file.
+// False means the login was not confirmed. It does not mean the user is logged out.
+func (LiveRouteProber) CLILoginPresent(context.Context, string) bool { return false }
 
 func (LiveRouteProber) LoopbackStatus(ctx context.Context, rawURL string) (int, error) {
 	u, err := url.Parse(rawURL)

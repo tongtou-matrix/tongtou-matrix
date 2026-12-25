@@ -7,9 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 )
 
 func isApprovedAnthropicBaseURL(raw string) bool {
@@ -118,55 +116,6 @@ func claudeSettingsStatus(root string) string {
 	return ""
 }
 
-func authExpiry(value any) (time.Time, bool) {
-	var n int64
-	switch x := value.(type) {
-	case float64:
-		n = int64(x)
-		if float64(n) != x {
-			return time.Time{}, false
-		}
-	case string:
-		if t, err := time.Parse(time.RFC3339, x); err == nil {
-			return t, true
-		}
-		var err error
-		n, err = strconv.ParseInt(x, 10, 64)
-		if err != nil {
-			return time.Time{}, false
-		}
-	default:
-		return time.Time{}, false
-	}
-	if n >= 1e12 {
-		return time.UnixMilli(n), true
-	}
-	return time.Unix(n, 0), true
-}
-
-func oauthStatus(oauth map[string]any, tokenKey string) string {
-	token, _ := oauth[tokenKey].(string)
-	if strings.TrimSpace(token) == "" {
-		return "unverified"
-	}
-	status := "unverified"
-	for _, key := range []string{"expiresAt", "expires_at", "expiry_date", "expiry", "expiresAtMs"} {
-		value, present := oauth[key]
-		if !present {
-			continue
-		}
-		expires, ok := authExpiry(value)
-		if !ok {
-			return "unverified"
-		}
-		if !expires.After(time.Now()) {
-			return "expired"
-		}
-		status = "verified"
-	}
-	return status
-}
-
 // Account labels and an installed CLI alone cannot establish a live login.
 // A keychain-only account without readable expiry evidence stays unverified.
 func probeStandaloneClaudeSubscription() string {
@@ -175,41 +124,17 @@ func probeStandaloneClaudeSubscription() string {
 			return "unapproved_relay"
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
-		return "unverified"
-	}
-	home = filepath.Clean(home)
-	if status := claudeSettingsStatus(home); status != "" {
-		return status
-	}
-	obj, err := subscriptionJSON(home, ".claude/.credentials.json", 512<<10)
-	if err != nil {
-		return "unverified"
-	}
-	oauth, _ := obj["claudeAiOauth"].(map[string]any)
-	return oauthStatus(oauth, "accessToken")
-}
-
-func probeAGYSubscription() string {
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return "unverified"
-	}
-	for _, path := range []string{".gemini/antigravity-cli/oauth_creds.json", ".gemini/oauth_creds.json"} {
-		obj, err := subscriptionJSON(filepath.Clean(home), path, 512<<10)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "unverified"
-		}
-		return oauthStatus(obj, "access_token")
-	}
 	return "unverified"
 }
 
+func probeAGYSubscription() string { return "unverified" }
+
 func standaloneStatus(worktree string) string {
+	for _, k := range claudeOverrides {
+		if unsafeClaudeOverride(k, os.Getenv(k)) {
+			return "unapproved_relay"
+		}
+	}
 	if status := claudeSettingsStatus(worktree); status != "" {
 		return status
 	}

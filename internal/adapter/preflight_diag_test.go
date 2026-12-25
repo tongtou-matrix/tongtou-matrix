@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
@@ -155,13 +157,11 @@ func TestPreflightGstaticEnvironment(t *testing.T) {
 	if rep.SoftwareFault || rep.Segments[1].Code != "gstatic_environment" {
 		t.Fatalf("%+v", rep.Segments[1])
 	}
-	if rep.Segments[1].DetailZH == "" || rep.AdvancedDetailZH == "" {
-		t.Fatal("missing environment detail")
+	if rep.Segments[1].DetailZH != NeutralProbeFailureZH || rep.AdvancedDetailZH != GuidanceAdvancedCheckZH {
+		t.Fatalf("detail %q advanced %q", rep.Segments[1].DetailZH, rep.AdvancedDetailZH)
 	}
-	for _, part := range []string{"gstatic.com", "网络", "代理", "DoH"} {
-		if !strings.Contains(rep.Segments[1].DetailZH, part) {
-			t.Fatalf("detail %q missing %s", rep.Segments[1].DetailZH, part)
-		}
+	if strings.Contains(rep.Segments[1].DetailZH, "DoH") || strings.Contains(rep.Segments[1].DetailZH, "Fake-IP") {
+		t.Fatalf("neutral detail attributed a cause: %q", rep.Segments[1].DetailZH)
 	}
 	if rep.Segments[2].Code != "skipped" {
 		t.Fatalf("endpoint %+v", rep.Segments[2])
@@ -379,8 +379,45 @@ func TestCLILoginFileTrace(t *testing.T) {
 	if err := os.WriteFile(auth, []byte(synthetic), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	assertCodexLogin(t, p, true, "可用", "local_ready", false)
+	grok := filepath.Join(home, ".grok", "auth.json")
+	if err := os.Mkdir(filepath.Join(home, ".grok"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(grok, []byte(synthetic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(home, ".claude", ".credentials.json")
+	if err := os.WriteFile(claude, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cli:codex", "cli:grok", "cli:claude"} {
+		if (LiveRouteProber{}).CLILoginPresent(context.Background(), id) {
+			t.Fatalf("%s login was reported from a credential file", id)
+		}
+	}
+	assertCodexLogin(t, p, false, "需配置", "cli_unverified", true)
+	if runtimeGOOSNotWindows() {
+		fifo := filepath.Join(home, ".codex", "auth.json")
+		if err := os.Remove(fifo); err != nil {
+			t.Fatal(err)
+		}
+		if err := exec.Command("mkfifo", fifo).Run(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			_ = (LiveRouteProber{}).CLILoginPresent(context.Background(), "cli:codex")
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(300 * time.Millisecond):
+			t.Fatal("CLILoginPresent blocked on a credential fifo")
+		}
+	}
 }
+
+func runtimeGOOSNotWindows() bool { return runtime.GOOS != "windows" }
 
 func assertCodexLogin(t *testing.T, p homeLoginProbe, login bool, label, code string, configEntry bool) {
 	t.Helper()

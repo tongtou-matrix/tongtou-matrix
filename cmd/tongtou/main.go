@@ -69,7 +69,7 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
                             Report the native worktree gate (Git >= 2.54.0)
   session recover --wal PATH --key-fd N --session ID [--worktree DIR] [--state-meta PATH] [--json]
                             Run F2 WAL replay, bounded drift scan, and ResumePacket v1 recovery
-  preflight [--json] [--check-route ID --user-confirm]
+  preflight | doctor [--json] [--check-route ID --user-confirm]
                             Inspect 11-family zero-egress readiness or run a user-confirmed 3-segment probe
   desktop-core [--socket-path PATH] [--worktree DIR] [--state-dir DIR] [--locale zh-CN|en]
                             Run the Contract L desktop sidecar over local UDS/Pipe TLS 1.3 mTLS (zero TCP)
@@ -192,7 +192,7 @@ func run(args []string) int {
 		err = runWorktreeCmd(args[1:])
 	case "session":
 		return runSessionCmd(args[1:])
-	case "preflight":
+	case "preflight", "doctor":
 		err = runPreflightCmd(args[1:])
 	case "desktop-core":
 		err = runDesktopCore(args[1:])

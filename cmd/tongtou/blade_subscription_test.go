@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 func mockAGYLogin(t *testing.T) {
@@ -57,15 +62,21 @@ func TestSubscriptionRoutingAndEffort(t *testing.T) {
 		}
 	}
 	authFixture(t, home, path, `{"claudeAiOauth":{"accessToken":"fixture","expires_at":1234567890}}`)
-	if got := standaloneStatus(work); got != "expired" {
-		t.Fatal(got)
+	if got := probeStandaloneClaudeSubscription(); got != "unverified" {
+		t.Fatalf("credential file changed claude probe: %s", got)
 	}
 	authFixture(t, home, path, liveClaudeFixture)
-	cli, _, _, _, status, _, err := resolveBladeRoute("audit", "auto", "", "", work)
-	if err != nil || cli != "claude" || status != "verified" {
-		t.Fatal(cli, status, err)
+	if _, _, _, _, _, _, err := resolveBladeRoute("audit", "auto", "", "", work); !errors.Is(err, errEvidenceGap) {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, _, err := resolveBladeRoute("audit", "", "", "", work); !errors.Is(err, errEvidenceGap) {
+		t.Fatal(err)
 	}
 	authFixture(t, home, ".gemini/antigravity-cli/oauth_creds.json", `{"access_token":"fixture","expiry_date":4102444800000}`)
+	if got := probeAGYSubscription(); got != "unverified" {
+		t.Fatalf("oauth file changed agy probe: %s", got)
+	}
+	mockAGYLogin(t)
 	authFixture(t, home, path, `{}`)
 	bladeStreamRunner = func(_ context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
 		if name != "agy" || spec.Effort != "high" {
@@ -79,7 +90,7 @@ func TestSubscriptionRoutingAndEffort(t *testing.T) {
 		return nil
 	}
 	for _, requested := range []string{"xhigh", "max"} {
-		code, out, diag := captureRun(t, "blade", "--worktree", work, "--effort", requested, "--prompt", "test", "--json")
+		code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", work, "--effort", requested, "--prompt", "test", "--json")
 		var got effortReceipt
 		if code != 0 || json.Unmarshal([]byte(out), &got) != nil || got.RequestedEffort != requested || got.EffectiveEffort != "high" || got.EffortNote == "" {
 			t.Fatal(code, diag, got)
@@ -108,8 +119,8 @@ func TestSubscriptionOverrides(t *testing.T) {
 			authFixture(t, root, path, "{}")
 		}
 	}
-	if standaloneStatus(work) != "verified" {
-		t.Fatal("valid settings blocked")
+	if standaloneStatus(work) != "unverified" {
+		t.Fatal("home credential file must not verify claude")
 	}
 	if err := os.Rename(filepath.Join(work, ".claude"), filepath.Join(work, "backup")); err != nil {
 		t.Fatal(err)
@@ -169,5 +180,75 @@ func TestSubscriptionUnsafeFilesAndURL(t *testing.T) {
 	}
 	if probeStandaloneClaudeSubscription() == "verified" {
 		t.Fatal("directory accepted")
+	}
+}
+
+func TestThirdPartyCredentialFilesStayUnread(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-home"))
+	t.Setenv("GROK_HOME", filepath.Join(home, "grok-home"))
+	for _, key := range append(append([]string{}, claudeOverrides...), "CLAUDE_CONFIG_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GROK_API_KEY", "XAI_API_KEY", "OPENAI_API_KEY", "QWEN_API_KEY", "DASHSCOPE_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY") {
+		t.Setenv(key, "")
+	}
+	oldA, oldC := bladeAGYSubProbe, bladeClaudeSubProbe
+	t.Cleanup(func() { bladeAGYSubProbe, bladeClaudeSubProbe = oldA, oldC })
+	bladeAGYSubProbe = probeAGYSubscription
+	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
+	const body = `{"access_token":"fixture","tokens":{"access_token":"fixture"},"expiry_date":4102444800000}`
+	for _, rel := range []string{
+		".codex/auth.json", ".grok/auth.json", ".claude/.credentials.json",
+		".gemini/oauth_creds.json", ".gemini/antigravity-cli/oauth_creds.json",
+		".qwen/oauth_creds.json", ".kimi/credentials.json",
+		"codex-home/auth.json", "grok-home/auth.json",
+	} {
+		authFixture(t, home, rel, body)
+	}
+	authFixture(t, home, ".claude/.credentials.json", "{")
+	for _, id := range []string{"cli:codex", "cli:grok", "cli:claude", "cli:gemini"} {
+		if (adapter.LiveRouteProber{}).CLILoginPresent(context.Background(), id) {
+			t.Fatalf("%s reported a login from a credential file", id)
+		}
+	}
+	if got := probeStandaloneClaudeSubscription(); got != "unverified" {
+		t.Fatalf("claude probe %s", got)
+	}
+	if got := probeAGYSubscription(); got != "unverified" {
+		t.Fatalf("agy probe %s", got)
+	}
+	p := studioCLIProbe{homeDir: home, getenv: os.Getenv}
+	for _, name := range []string{"codex", "grok", "gemini", "qwen", "kimi", "agy", "claude", "agy-claude"} {
+		m := studioModel{Group: "cli", Name: name, Installed: true}
+		p.annotate(&m)
+		checkModelHealth(t, m, "needs_auth")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, rel := range []string{".codex/auth.json", ".grok/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json", ".gemini/antigravity-cli/oauth_creds.json"} {
+		path := filepath.Join(home, rel)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := exec.Command("mkfifo", path).Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = (adapter.LiveRouteProber{}).CLILoginPresent(context.Background(), "cli:codex")
+		_ = probeStandaloneClaudeSubscription()
+		_ = probeAGYSubscription()
+		for _, name := range []string{"codex", "grok", "gemini", "claude", "agy"} {
+			m := studioModel{Group: "cli", Name: name, Installed: true}
+			p.annotate(&m)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("a credential file open blocked")
 	}
 }

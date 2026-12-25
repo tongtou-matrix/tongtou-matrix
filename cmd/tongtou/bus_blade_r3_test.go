@@ -253,7 +253,7 @@ func TestBladeB11RawGitPathsLeadingSpaceBinaryAndNumstatError(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(repo, "x.go"), []byte("package base\nfunc X() int { return 1 }\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(repo, " x.go"), []byte{0x00, 0x01, 0xff, 0xfe, 0x00}, 0o600)
 
-	code, dryOut, diag := captureRun(t, "blade", "--worktree", repo, "--diff", "--dry-run", "--json")
+	code, dryOut, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff", "--dry-run", "--json")
 	if code != 0 {
 		t.Fatalf("blade dry-run failed: %d %s", code, diag)
 	}
@@ -317,11 +317,11 @@ func TestBladeB12StrictVerdictGrammarAndTargetSynthesisBinding(t *testing.T) {
 
 	// 1. --target-sha16 WITHOUT matching --target-file MUST fail closed before calling model or voting.
 	stubOutput = "All good.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	if code, _, diag := captureRun(t, "blade", "--worktree", repo, "--prompt", "review layout only",
+	if code, _, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--prompt", "review layout only",
 		"--target-sha16", targetSHA, "--task-id", "r3", "--state-dir", sdir, "--bus-session", sid, "--json"); code == 0 || !strings.Contains(diag, "ERR_TARGET_SYNTHESIS_REQUIRED") {
 		t.Fatalf("expected ERR_TARGET_SYNTHESIS_REQUIRED without --target-file, got code=%d diag=%q", code, diag)
 	}
-	if code, _, diag := captureRun(t, "blade", "--worktree", repo, "--diff",
+	if code, _, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", otherFile, "--target-sha16", targetSHA, "--task-id", "r3", "--state-dir", sdir, "--bus-session", sid, "--json"); code == 0 || !strings.Contains(diag, "ERR_TARGET_SHA16_MISMATCH") {
 		t.Fatalf("expected ERR_TARGET_SHA16_MISMATCH for mismatched --target-file, got code=%d diag=%q", code, diag)
 	}
@@ -352,7 +352,7 @@ func TestBladeB12StrictVerdictGrammarAndTargetSynthesisBinding(t *testing.T) {
 	}
 	for _, tc := range badCases {
 		stubOutput = tc.body
-		code, out, diag := captureRun(t, "blade", "--worktree", repo, "--diff",
+		code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 			"--target-file", synthFile, "--target-sha16", targetSHA, "--task-id", "r3",
 			"--state-dir", sdir, "--bus-session", sid, "--json")
 		if code != 0 {
@@ -386,7 +386,7 @@ func TestBladeB12StrictVerdictGrammarAndTargetSynthesisBinding(t *testing.T) {
 	}
 
 	stubOutput = "Verified Target Synthesis B12.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	code, out, diag := captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", targetSHA, "--task-id", "r3",
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {

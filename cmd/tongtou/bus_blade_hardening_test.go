@@ -356,7 +356,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 
 	// 3. Non-git directory and clean git repo MUST fail closed on --diff
 	nonGitDir := t.TempDir()
-	if code, _, diag := captureRun(t, "blade", "--worktree", nonGitDir, "--diff"); code == 0 || !strings.Contains(diag, "no staged, unstaged, or untracked changes found for --diff") {
+	if code, _, diag := captureRun(t, "blade", "--via", "agy", "--worktree", nonGitDir, "--diff"); code == 0 || !strings.Contains(diag, "no staged, unstaged, or untracked changes found for --diff") {
 		t.Fatalf("expected non-git --diff rejection, got code=%d diag=%q", code, diag)
 	}
 
@@ -366,7 +366,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	runGitTest(t, repo, "add", "app.go")
 	runGitTest(t, repo, "commit", "-q", "-m", "init")
 
-	if code, _, diag := captureRun(t, "blade", "--worktree", repo, "--diff"); code == 0 || !strings.Contains(diag, "no staged, unstaged, or untracked changes found for --diff") {
+	if code, _, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff"); code == 0 || !strings.Contains(diag, "no staged, unstaged, or untracked changes found for --diff") {
 		t.Fatalf("expected clean repo --diff rejection, got code=%d diag=%q", code, diag)
 	}
 
@@ -376,7 +376,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(repo, "new_helper.go"), []byte("package app\n"), 0o600)
 
 	stubOutput = "## Plan\n1. Keep atomic locks.\n2. Verify race tests.\n"
-	code, out, diag := captureRun(t, "blade", "--mode", "plan", "--worktree", repo, "--diff", "--json")
+	code, out, diag := captureRun(t, "blade", "--via", "agy", "--mode", "plan", "--worktree", repo, "--diff", "--json")
 	if code != 0 {
 		t.Fatalf("blade plan --diff failed: %d %s", code, diag)
 	}
@@ -389,7 +389,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 
 	// 5. CONTEST verdict must NEVER claim Sealed or ok=true
 	stubOutput = "Found lock ordering bug at app.go:2.\nVERDICT: CONTEST\nBLOCKERS: 2\n"
-	code, out, diag = captureRun(t, "blade", "--worktree", repo, "--diff", "--json")
+	code, out, diag = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff", "--json")
 	if code != 0 {
 		t.Fatalf("blade contest json failed: %d %s", code, diag)
 	}
@@ -409,14 +409,14 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	if !bResp.ExecOK || bResp.OK || bResp.Sealed || bResp.Verdict != "CONTEST" || bResp.Blockers != 2 {
 		t.Fatalf("unexpected CONTEST blade json: %+v", bResp)
 	}
-	code, textOut, _ := captureRun(t, "blade", "--worktree", repo, "--diff")
+	code, textOut, _ := captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff")
 	if code != 0 || strings.Contains(textOut, "4th Blade Sealed") {
 		t.Fatalf("CONTEST text output must NEVER say Sealed: %q", textOut)
 	}
 
 	// 6. Evasion phrase prevents sealing even if VERDICT: ACCEPT
 	stubOutput = "整体可以求同存异。\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff", "--json")
+	code, out, _ = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff", "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || !bResp.ExecOK || bResp.Sealed || bResp.OK || bResp.EvasionsCount == 0 {
 		t.Fatalf("evasion output must NOT seal: %+v", bResp)
@@ -426,7 +426,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	sdir := testStateDir(t)
 	outFile := filepath.Join(t.TempDir(), "audit-out.md")
 	stubOutput = "No blockers found.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	code, out, diag = captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, out, diag = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--out", outFile, "--state-dir", sdir, "--bus-session", "tongtou-blade-01", "--json")
 	if code != 0 {
 		t.Fatalf("clean blade run failed: %d %s", code, diag)
@@ -447,7 +447,7 @@ func TestBladeDiffUTF8VerdictEvasionsAndOutSeal(t *testing.T) {
 	}
 
 	// Invalid --bus-session must return explicit error instead of discarding it
-	if code, _, diag = captureRun(t, "blade", "--worktree", repo, "--diff", "--state-dir", sdir, "--bus-session", "../bad"); code == 0 || !strings.Contains(diag, "cannot publish blade result to bus") {
+	if code, _, diag = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff", "--state-dir", sdir, "--bus-session", "../bad"); code == 0 || !strings.Contains(diag, "cannot publish blade result to bus") {
 		t.Fatalf("expected explicit bus publish error, got code=%d diag=%q", code, diag)
 	}
 }

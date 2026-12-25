@@ -301,7 +301,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 
 	// 1. Pure untracked text file: actual content is included and coverage == "full"
 	_ = os.WriteFile(filepath.Join(repo, "brand_new.go"), []byte("package base\nfunc SecretCheck() bool { return true }\n"), 0o600)
-	code, dryOut, diag := captureRun(t, "blade", "--mode", "  AUDIT  ", "--worktree", repo, "--diff", "--dry-run", "--json")
+	code, dryOut, diag := captureRun(t, "blade", "--via", "agy", "--mode", "  AUDIT  ", "--worktree", repo, "--diff", "--dry-run", "--json")
 	if code != 0 {
 		t.Fatalf("blade dry-run failed: %d %s", code, diag)
 	}
@@ -325,7 +325,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 
 	outFile := filepath.Join(t.TempDir(), "blade-audit.md")
 	stubOutput = "Verified SecretCheck in brand_new.go.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	code, out, diag := captureRun(t, "blade", "--mode", "  audit ", "--worktree", repo, "--diff",
+	code, out, diag := captureRun(t, "blade", "--via", "agy", "--mode", "  audit ", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", targetSHA, "--task-id", "round-e2e", "--out", outFile,
 		"--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
@@ -381,7 +381,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 		{"multiple_blockers", "VERDICT: ACCEPT\nBLOCKERS: 1\nBLOCKERS: 0\n", "CONFLICTING"},
 	} {
 		stubOutput = tc.body
-		code, out, diag = captureRun(t, "blade", "--worktree", repo, "--diff",
+		code, out, diag = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 			"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 		if code != 0 {
 			t.Fatalf("%s run failed: %d %s", tc.name, code, diag)
@@ -394,7 +394,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 
 	// 4. Plan mode emits proposal (NEVER a vote with Verdict) even if output mentions VERDICT
 	stubOutput = "# Plan\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	code, out, diag = captureRun(t, "blade", "--mode", " Plan ", "--worktree", repo, "--diff",
+	code, out, diag = captureRun(t, "blade", "--via", "agy", "--mode", " Plan ", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 	if code != 0 {
 		t.Fatalf("plan mode run failed: %d %s", code, diag)
@@ -408,13 +408,13 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 
 	// 5. Partial coverage (binary untracked file or >18KB truncated diff) blocks sealed=true and positive ACCEPT vote!
 	_ = os.WriteFile(filepath.Join(repo, "blob.bin"), []byte{0x00, 0x01, 0xff, 0xfe}, 0o600)
-	code, dryOut, _ = captureRun(t, "blade", "--worktree", repo, "--diff", "--dry-run", "--json")
+	code, dryOut, _ = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff", "--dry-run", "--json")
 	_ = json.Unmarshal([]byte(dryOut), &plan)
 	if code != 0 || plan.Coverage != "partial" || len(plan.OmittedFiles) == 0 {
 		t.Fatalf("expected partial coverage in dry-run for binary file, got %+v", plan)
 	}
 	stubOutput = "All good.\nVERDICT: ACCEPT\nBLOCKERS: 0\n"
-	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, out, _ = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || bResp.Sealed || bResp.Coverage != "partial" || bResp.BusKind != "critique" {
@@ -423,12 +423,12 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	// Truncated >18KB staged diff (with Chinese runes) also marks coverage=partial & blocks sealed=true
 	_ = os.Remove(filepath.Join(repo, "blob.bin"))
 	_ = os.WriteFile(filepath.Join(repo, "base.go"), []byte("package base\n// "+strings.Repeat("中文截断测试", 1500)+"\n"), 0o600)
-	code, dryOut, _ = captureRun(t, "blade", "--worktree", repo, "--diff", "--dry-run", "--json")
+	code, dryOut, _ = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff", "--dry-run", "--json")
 	_ = json.Unmarshal([]byte(dryOut), &plan)
 	if code != 0 || !plan.DiffTruncated || plan.Coverage != "partial" {
 		t.Fatalf("expected truncated partial coverage in dry-run, got %+v", plan)
 	}
-	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, out, _ = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", targetSHA, "--state-dir", sdir, "--bus-session", sid, "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || bResp.Sealed || bResp.Coverage != "partial" || bResp.BusKind != "critique" {
@@ -436,7 +436,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	}
 	// Explicit CONTEST with --target-file + --target-sha16 publishes formal CONTEST vote that blocks bus seal
 	stubOutput = "Race found.\nVERDICT: CONTEST\nBLOCKERS: 1\n"
-	code, out, _ = captureRun(t, "blade", "--worktree", repo, "--diff",
+	code, out, _ = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", synthFile, "--target-sha16", targetSHA, "--task-id", "round-e2e", "--state-dir", sdir, "--bus-session", sid, "--json")
 	_ = json.Unmarshal([]byte(out), &bResp)
 	if code != 0 || bResp.Sealed || bResp.BusKind != "vote" || bResp.Verdict != "CONTEST" {

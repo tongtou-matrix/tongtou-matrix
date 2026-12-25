@@ -78,7 +78,10 @@ func TestStudioCLIProbeFiles(t *testing.T) {
 			p := studioCLIProbe{homeDir: home, getenv: func(string) string { return "" }}
 			m := studioModel{Group: "cli", Name: tc.name, Installed: true}
 			p.annotate(&m)
-			checkModelHealth(t, m, tc.want)
+			if tc.want != "ready" && tc.want != "needs_auth" {
+				t.Fatal(tc.want)
+			}
+			checkModelHealth(t, m, "needs_auth")
 			b, err := json.Marshal(m)
 			if err != nil || strings.Contains(string(b), "fixture") || strings.Contains(string(b), home) {
 				t.Fatal("credential or path exposed in model")
@@ -103,7 +106,7 @@ func TestStudioCLIProbeHomeOverride(t *testing.T) {
 		checkModelHealth(t, m, "needs_auth")
 		authFixture(t, other, "auth.json", `{"token":"fixture"}`)
 		p.annotate(&m)
-		checkModelHealth(t, m, "ready")
+		checkModelHealth(t, m, "needs_auth")
 		dir = "."
 		p.annotate(&m)
 		checkModelHealth(t, m, "needs_auth")
@@ -164,8 +167,18 @@ func TestStudioCLIHealthCatalog(t *testing.T) {
 	authFixture(t, home, ".claude/.credentials.json", liveClaudeFixture)
 	t.Setenv("TONGTOU_DEEPSEEK_API_KEY", "fixture")
 	t.Setenv("TONGTOU_GLM_CODING_KEY", "fixture")
+	fromFiles := models()
+	for _, route := range []string{"cli:agy", "cli:agy-claude", "cli:claude"} {
+		checkModelHealth(t, fromFiles[route], "needs_auth")
+	}
+	checkModelHealth(t, fromFiles["api:deepseek"], "ready")
+	checkModelHealth(t, fromFiles["sub:glm-coding"], "ready")
+	oldA, oldC := bladeAGYSubProbe, bladeClaudeSubProbe
+	t.Cleanup(func() { bladeAGYSubProbe, bladeClaudeSubProbe = oldA, oldC })
+	bladeAGYSubProbe = func() string { return "verified" }
+	bladeClaudeSubProbe = func() string { return "verified" }
 	last := models()
-	for _, route := range []string{"cli:agy", "cli:agy-claude", "cli:claude", "api:deepseek", "sub:glm-coding"} {
+	for _, route := range []string{"cli:agy", "cli:agy-claude", "cli:claude"} {
 		checkModelHealth(t, last[route], "ready")
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "https://example.invalid")

@@ -44,13 +44,20 @@ type managedProcessRegistry struct {
 	command  func(context.Context, string, ...string) *exec.Cmd
 }
 
-func (a *webApp) registerRunner(mux webRoutes) {
+func (a *webApp) ensureRunnerInit() {
 	a.runnerOnce.Do(func() {
 		if a.runner == nil {
-			a.runner = &managedProcessRegistry{active: make(map[string]*managedProcess)}
+			a.runner = &managedProcessRegistry{}
+		}
+		if a.runner.active == nil {
+			a.runner.active = make(map[string]*managedProcess)
 		}
 		a.runner.controls = &a.controls
 	})
+}
+
+func (a *webApp) registerRunner(mux webRoutes) {
+	a.ensureRunnerInit()
 	for _, prefix := range []string{"/api/v1/", "/api/"} {
 		mux.HandleFunc("GET "+prefix+"processes", a.serveProcesses)
 		mux.HandleFunc("POST "+prefix+"processes/kill", a.serveProcessKill)

@@ -25,6 +25,7 @@ interface LaunchOptions {
   env?: Record<string, string | undefined> | null
   goos?: string
   signal?: AbortSignal
+  launchEpoch?: { current: number }
   spawn?: (bin: string, args: string[], options: object) => CoreChild
   onSpawn?: (child: CoreChild) => void
   readyTimeoutMs?: number
@@ -240,6 +241,11 @@ export function resolveTongtouBin(options: {
 export async function startPinnedCore(options: LaunchOptions): Promise<{ child: CoreChild; agent: unknown; ready: ReturnType<typeof parseReadyFrame>; key: EphemeralKey }> {
   if (!options || !options.bin) throw new Error('TONGTOU_BIN missing')
   if (options.signal && options.signal.aborted) throw new Error('restart cancelled')
+  const epochAtStart = options.launchEpoch ? options.launchEpoch.current : 0
+  const childEnv = await sanitizeEnv(options.env ?? process.env, options.goos)
+  if (options.signal?.aborted || (options.launchEpoch && options.launchEpoch.current !== epochAtStart)) {
+    throw new Error('restart cancelled')
+  }
   const built = (options.buildBootstrapFrame || buildBootstrapFrame)()
   const launch = options.spawn || ((bin: string, args: string[], spawnOptions: object) => {
     return spawn(bin, args, spawnOptions as Parameters<typeof spawn>[2]) as CoreChild
@@ -247,7 +253,7 @@ export async function startPinnedCore(options: LaunchOptions): Promise<{ child: 
   let child: CoreChild | undefined
   try {
     child = launch(options.bin, options.args || ['desktop-core'], {
-      env: await sanitizeEnv(options.env ?? process.env, options.goos),
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })

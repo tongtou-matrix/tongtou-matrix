@@ -71,26 +71,23 @@ func (s *desktopCoreServer) bindDesktopBusiness(locale, stateDir, worktree strin
 	if locale != "en" && locale != "zh-CN" {
 		return errors.New("locale must be en or zh-CN")
 	}
-	if err := rejectDesktopWorktree(worktree); err != nil {
-		return err
-	}
-	app, err := newConfiguredWebApp(locale, stateDir, worktree, false)
+	canonical, err := canonicalDesktopWorktree(worktree, stateDir)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(worktree) != "" {
-		checked, verr := app.studio.validateWorkspacePath(worktree)
-		if verr != nil || checked == "" || !realWorktreeDir(checked) {
-			return errors.New("invalid worktree")
-		}
+	app, err := newConfiguredWebApp(locale, stateDir, canonical, false)
+	if err != nil {
+		return err
 	}
+	if err := alignDesktopWorkspace(app, canonical, stateDir); err != nil {
+		return err
+	}
+	app.ensureRunnerInit()
 	session, page := newDesktopIdentity()
 	ctx, cancel := context.WithCancel(context.Background())
-	mux := http.NewServeMux()
-	registerDesktopBusiness(mux, app)
 	s.mu.Lock()
 	s.app = app
-	s.business = mux
+	s.routes = desktopBusinessRoutes(app)
 	s.desktopSession = session
 	s.desktopPage = page
 	s.shutdownCtx = ctx
@@ -100,58 +97,7 @@ func (s *desktopCoreServer) bindDesktopBusiness(locale, stateDir, worktree strin
 }
 
 func (s *desktopCoreServer) Close() {
-	s.mu.Lock()
-	cancel := s.shutdownCancel
-	s.shutdownCancel = nil
-	app := s.app
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if app != nil {
-		app.controls.shutdown()
-	}
-}
-
-func (s *desktopCoreServer) serveDesktopBusiness(w http.ResponseWriter, r *http.Request) bool {
-	p := r.URL.Path
-	if !strings.HasPrefix(p, "/api/") || desktopContractPath(p) {
-		return false
-	}
-	s.mu.Lock()
-	app := s.app
-	handler := s.business
-	life := s.shutdownCtx
-	session, page := s.desktopSession, s.desktopPage
-	s.mu.Unlock()
-	if app == nil || handler == nil || life == nil {
-		http.NotFound(w, r)
-		return true
-	}
-	if desktopPathRejected(r) {
-		http.Error(w, "invalid local request", http.StatusForbidden)
-		return true
-	}
-	if desktopBrowserOnly(p) {
-		http.NotFound(w, r)
-		return true
-	}
-	id := webIdentity{session: session, page: page, life: life, desktop: true}
-	ctx, cancel := id.watch(r.Context())
-	defer cancel()
-	if ctx.Err() != nil {
-		http.Error(w, "desktop core stopped", http.StatusServiceUnavailable)
-		return true
-	}
-	r = r.WithContext(ctx)
-	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
-		if !validWebMedia(w, r) {
-			return true
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))
-	}
-	handler.ServeHTTP(w, r)
-	return true
+	_ = s.shutdownBusiness(time.Now().Add(DesktopDrainTimeout))
 }
 
 func (s *desktopCoreServer) serveGitVersionProbe(w http.ResponseWriter, r *http.Request, timeout time.Duration) {
@@ -162,6 +108,10 @@ func (s *desktopCoreServer) serveGitVersionProbe(w http.ResponseWriter, r *http.
 	defer cancel()
 	resolved, stdout, truncated, err := gitVersionOneShot(ctx, s.childEnv)
 	if err != nil {
+		if ctx.Err() != nil {
+			http.Error(w, ctx.Err().Error(), http.StatusGatewayTimeout)
+			return
+		}
 		code := http.StatusBadGateway
 		switch {
 		case errors.Is(err, os.ErrPermission):
@@ -183,66 +133,4 @@ func (s *desktopCoreServer) serveGitVersionProbe(w http.ResponseWriter, r *http.
 		"ok": true, "action": "git_version", "resolved": resolved,
 		"first_line": firstLine, "truncated": truncated,
 	})
-}
-
-func registerDesktopBusiness(mux *http.ServeMux, a *webApp) {
-	routes := []struct {
-		method string
-		path   string
-		handle http.HandlerFunc
-	}{
-		{http.MethodGet, "/api/v1/models", a.serveModels},
-		{http.MethodGet, "/api/v1/lineup", a.serveLineup},
-		{http.MethodGet, "/api/v1/charter", a.serveCharter},
-		{http.MethodGet, "/api/v1/quotas", a.serveQuotas},
-		{http.MethodGet, "/api/v1/security/selfcheck", a.serveSecuritySelfCheck},
-		{http.MethodGet, "/api/v1/workspace", a.serveWorkspace},
-		{http.MethodGet, "/api/v1/studio/git/hunks", a.serveWorkspaceHunks},
-		{http.MethodGet, "/api/v1/workspace/files", a.serveWorkspaceFiles},
-		{http.MethodGet, "/api/v1/workspace/browse", a.serveWorkspaceBrowse},
-		{http.MethodGet, "/api/v1/threads", a.serveThreads},
-		{http.MethodGet, "/api/v1/threads/get", a.serveThreadGet},
-		{http.MethodGet, "/api/v1/worktrees", a.serveWorktrees},
-		{http.MethodGet, "/api/v1/processes", a.serveProcesses},
-		{http.MethodGet, "/api/v1/tests/evidence", a.serveTestEvidence},
-		{http.MethodGet, "/api/v1/catalog", a.serveCatalog},
-		{http.MethodGet, "/api/v1/history", a.serveHistory},
-		{http.MethodGet, "/api/v1/snapshot", a.serveSnapshot},
-		{http.MethodGet, "/api/v1/diff", a.serveDiff},
-		{http.MethodGet, "/api/v1/events", a.serveEvents},
-		{http.MethodGet, "/api/v1/models/gateways", a.serveCustomGateways},
-		{http.MethodPost, "/api/v1/seat/swap", a.serveSeatSwap},
-		{http.MethodPost, "/api/v1/session/keys", a.serveSetSessionKey},
-		{http.MethodPost, "/api/v1/security/panic-wipe", a.servePanicWipeKeys},
-		{http.MethodPost, "/api/v1/workspace", a.serveSetWorkspace},
-		{http.MethodPost, "/api/v1/workspace/revert", a.serveWorkspaceRevert},
-		{http.MethodPost, "/api/v1/studio/git/hunk/revert", a.serveWorkspaceHunkRevert},
-		{http.MethodPost, "/api/v1/threads/delete", a.serveThreadDelete},
-		{http.MethodPost, "/api/v1/threads/clear-seat", a.serveThreadClearSeat},
-		{http.MethodPost, "/api/v1/stream", a.serveStream},
-		{http.MethodPost, "/api/v1/stream/stop", a.serveStopSeat},
-		{http.MethodPost, "/api/v1/crossexam", a.serveCrossExam},
-		{http.MethodPost, "/api/v1/handoff", a.serveHandoff},
-		{http.MethodPost, "/api/v1/synthesize", a.serveSynthesize},
-		{http.MethodPost, "/api/v1/decompose", a.serveDecompose},
-		{http.MethodPost, "/api/v1/lifecycle/close-step", a.serveCloseStep},
-		{http.MethodPost, "/api/v1/worktrees", a.createWorktree},
-		{http.MethodPost, "/api/v1/processes/kill", a.serveProcessKill},
-		{http.MethodPost, "/api/v1/tests/run", a.serveTestRun},
-		{http.MethodPost, "/api/v1/run/preview", a.servePreview},
-		{http.MethodPost, "/api/v1/run/commit", a.serveCommit},
-		{http.MethodPost, "/api/v1/run/seal", a.serveRunSeal},
-		{http.MethodPost, "/api/v1/pack", a.servePack},
-		{http.MethodPost, "/api/v1/verify", a.serveVerify},
-		{http.MethodPost, "/api/v1/models/gateways", a.serveCustomGateways},
-		{http.MethodPost, "/api/v1/autonomous", a.servePostAutonomous},
-		{http.MethodPost, "/api/v1/autonomous/kill-all", a.serveKillAll},
-		{http.MethodPost, "/api/v1/ollama/confirm", a.serveOllamaConfirm},
-		{http.MethodDelete, "/api/v1/session/keys", a.serveClearSessionKey},
-		{http.MethodDelete, "/api/v1/worktrees", a.deleteWorktree},
-		{http.MethodDelete, "/api/v1/models/gateways", a.serveCustomGateways},
-	}
-	for _, rt := range routes {
-		mux.HandleFunc(rt.method+" "+rt.path, rt.handle)
-	}
 }

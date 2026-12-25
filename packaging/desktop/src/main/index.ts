@@ -7,7 +7,7 @@ import type { CoreChild } from './lifecycle.js'
 import { allowNavigation, allowRequest, cspHeader } from './bridge_policy.js'
 import { resolveTongtouBin, startPinnedCore } from './core_launch.js'
 import { forwardAppRequest } from './app_forward.js'
-import { bindGestureInputs, bindSessionEnd, createGestureBroker, dispatchBridge } from './bridge_host.js'
+import { bindGestureInputs, bindSessionEnd, closeBridgeIntake, createGestureBroker, dispatchBridge, drainAudit } from './bridge_host.js'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -56,9 +56,14 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
     powerMonitor.on('shutdown', () => life.onPower('shutdown'))
     powerMonitor.on('suspend', () => life.onPower('suspend'))
     const childEnv = await sanitizeEnv(process.env)
+    const launchEpoch = { current: 0 }
     const launch = () => {
+      launchEpoch.current += 1
       const controller = new AbortController()
-      launchControl.cancel = () => controller.abort()
+      launchControl.cancel = () => {
+        launchEpoch.current += 1
+        controller.abort()
+      }
       launchControl.inFlight = true
       return startPinnedCore({
         bin: desktopBin(),
@@ -66,6 +71,7 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
         spawn: (bin, args, spawnOptions) => spawn(bin, args, spawnOptions as Parameters<typeof spawn>[2]) as CoreChild,
         env: childEnv,
         signal: controller.signal,
+        launchEpoch,
         shutdownBudget: () => life.shutdownBudget(),
         onSpawn(child) { currentChild = child },
       }).finally(() => { launchControl.inFlight = false })
@@ -84,15 +90,22 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
             openExternal: (url) => shell.openExternal(url),
             getVersion: () => app.getVersion(),
             coreStatus: () => life.state(),
-            windowAction: (name) => {
+            windowAction: async (name) => {
               const focused = BrowserWindow.getFocusedWindow()
               if (!focused || !name) return false
               if (name === 'minimize') focused.minimize()
               else if (name === 'maximize') {
                 if (focused.isMaximized()) focused.unmaximize()
                 else focused.maximize()
-              } else if (name === 'close') focused.close()
-              else return false
+              } else if (name === 'close') {
+                closeBridgeIntake()
+                try {
+                  await drainAudit(3000)
+                } catch {
+                  process.stderr.write('audit drain timed out\n')
+                }
+                focused.close()
+              } else return false
               return true
             },
             pickDirectory: async () => {
@@ -142,6 +155,10 @@ const life = createLifecycle({
   },
   cancelLaunch: () => launchControl.cancel(),
   launchInFlight: () => launchControl.inFlight === true,
+  drainAudit: async (timeoutMs: number) => {
+    closeBridgeIntake()
+    await drainAudit(timeoutMs)
+  },
 })
 if (!life.acquireSingleInstanceLock()) {
   app.exit(0)

@@ -29,7 +29,7 @@ export interface WindowResponse {
   ok: true
 }
 
-export type AdmitReason = 'origin' | 'command' | 'no-gesture' | 'bad-url' | 'scheme' | 'userinfo' | 'port' | 'ip' | 'host'
+export type AdmitReason = 'origin' | 'command' | 'no-gesture' | 'bad-url' | 'scheme' | 'userinfo' | 'port' | 'ip' | 'host' | 'audit-failed' | 'allowlist-unavailable' | 'shutting-down'
 
 export type ExecutionReason = 'execution-failed' | 'unavailable'
 

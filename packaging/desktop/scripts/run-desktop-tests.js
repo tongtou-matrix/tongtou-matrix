@@ -74,6 +74,10 @@ const expected = [
   'a core token shortened from the staged path fails the first read and a reread',
   'async audit lines stay in call order after flush',
   'async path scrub keeps the managed loopback flag',
+  'a failed audit write blocks open and the next line still lands',
+  'a slow allowlist load rejects a stale gesture and a bad file can recover',
+  'abort during sanitizeEnv does not spawn or record a launch failure',
+  'bridge shutdown waits for a slow audit and reports a drain timeout',
 ]
 
 function fail(message) {

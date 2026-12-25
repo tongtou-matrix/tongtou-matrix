@@ -75,7 +75,7 @@ func startTestDesktopCore(t *testing.T, extraOpts func(*desktopCoreRuntimeOpts))
 		extraOpts(&opts)
 	}
 	ch := make(chan error, 1)
-	go func() { ch <- runDesktopCoreWithIO(context.Background(), opts) }()
+	go func() { ch <- runDesktopCoreWithIO(desktopParentCtx(opts), opts) }()
 
 	initBytes, _ := json.Marshal(ipc.DesktopInitFrame{
 		ProtoVer:        ipc.DesktopProtoV1,

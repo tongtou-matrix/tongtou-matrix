@@ -2,7 +2,7 @@ import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import type { BrowserWindow } from 'electron'
-import { checkOpenExternal } from './allowlist.js'
+import { checkOpenExternal, loadAllowlist } from './allowlist.js'
 import { COMMAND_SPECS, isAllowedCommand, isTongtouAppURL } from './bridge_policy.js'
 import type { BridgeCommand, BridgeHandlers, BridgeResponse, BridgeResult, NoArgRequest, OpenExternalRequest } from '../shared/bridge.js'
 
@@ -97,6 +97,7 @@ interface AuditRecord {
 }
 
 let auditChain: Promise<void> = Promise.resolve()
+let bridgeOpen = true
 
 export function appendAudit(file: string, record: AuditRecord): Promise<void> {
   const line = JSON.stringify({
@@ -112,11 +113,28 @@ export function appendAudit(file: string, record: AuditRecord): Promise<void> {
     await fs.promises.appendFile(file, line, { mode: 0o600 })
   })
   auditChain = job.then(() => undefined, () => undefined)
+  job.catch(() => undefined)
   return job
 }
 
 export function flushAudit(): Promise<void> {
   return auditChain
+}
+
+export function closeBridgeIntake(): void {
+  bridgeOpen = false
+}
+
+export async function drainAudit(timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('audit drain timed out')), Math.max(0, timeoutMs))
+  })
+  try {
+    await Promise.race([flushAudit(), timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 interface FrameLike {
@@ -164,7 +182,7 @@ interface BridgeDeps {
   openExternal: (url: string) => unknown
   getVersion: () => string
   coreStatus: () => string
-  windowAction: (name: string) => boolean
+  windowAction: (name: string) => boolean | Promise<boolean>
   pickDirectory: () => Promise<string>
 }
 
@@ -180,55 +198,83 @@ async function openExternalResult(
   event: BridgeEvent | null | undefined,
   payload: OpenExternalRequest,
   deps: BridgeDeps,
-  audit: (record: AuditRecord) => void,
+  audit: (record: AuditRecord) => Promise<void>,
 ): Promise<BridgeResult<'shell.openExternal'>> {
-  const trusted = typeof deps.consumeGesture === 'function' &&
+  let loaded = false
+  try {
+    await loadAllowlist()
+    loaded = true
+  } catch {
+    loaded = false
+  }
+  const trusted = loaded && typeof deps.consumeGesture === 'function' &&
     deps.consumeGesture(payload.gestureToken, {
       windowId: event && event.sender && event.sender.id,
       action: 'shell.openExternal',
     }) === true
-  const decision = await checkOpenExternal(payload.url, { userGesture: trusted })
-  audit({
-    command: 'shell.openExternal',
-    ok: decision.ok,
-    reason: decision.reason || '',
-    host: decision.host || '',
-    phase: 'admit',
-  })
+  let decision: Awaited<ReturnType<typeof checkOpenExternal>>
+  if (!loaded) {
+    decision = { ok: false, reason: 'allowlist-unavailable', audited: true }
+  } else {
+    try {
+      decision = await checkOpenExternal(payload.url, { userGesture: trusted })
+    } catch {
+      decision = { ok: false, reason: 'allowlist-unavailable', audited: true }
+    }
+  }
+  try {
+    await audit({
+      command: 'shell.openExternal',
+      ok: decision.ok,
+      reason: decision.reason || '',
+      host: decision.host || '',
+      phase: 'admit',
+    })
+  } catch {
+    return { ok: false, reason: 'audit-failed' }
+  }
   if (!decision.ok) return { ok: false, reason: decision.reason }
   try {
     await deps.openExternal(payload.url)
   } catch {
-    audit({ command: 'shell.openExternal', ok: false, reason: 'execution-failed', host: decision.host || '', phase: 'execution' })
+    try {
+      await audit({ command: 'shell.openExternal', ok: false, reason: 'execution-failed', host: decision.host || '', phase: 'execution' })
+    } catch {
+      return { ok: false, reason: 'audit-failed' }
+    }
     return { ok: false, reason: 'execution-failed' }
   }
-  audit({ command: 'shell.openExternal', ok: true, host: decision.host || '', phase: 'execution' })
+  try {
+    await audit({ command: 'shell.openExternal', ok: true, host: decision.host || '', phase: 'execution' })
+  } catch {
+    return { ok: false, reason: 'audit-failed' }
+  }
   return { ok: true, host: decision.host || '' }
 }
 
-function versionResult(deps: BridgeDeps, audit: (record: AuditRecord) => void): BridgeResult<'app.getVersion'> {
+async function versionResult(deps: BridgeDeps, audit: (record: AuditRecord) => Promise<void>): Promise<BridgeResult<'app.getVersion'>> {
   const version = deps.getVersion()
-  audit({ command: 'app.getVersion', ok: true, phase: 'execution' })
+  await audit({ command: 'app.getVersion', ok: true, phase: 'execution' })
   return { ok: true, version }
 }
 
-function statusResult(deps: BridgeDeps, audit: (record: AuditRecord) => void): BridgeResult<'core.status'> {
+async function statusResult(deps: BridgeDeps, audit: (record: AuditRecord) => Promise<void>): Promise<BridgeResult<'core.status'>> {
   const coreState = deps.coreStatus()
-  audit({ command: 'core.status', ok: true, phase: 'execution' })
+  await audit({ command: 'core.status', ok: true, phase: 'execution' })
   return { ok: true, state: coreState }
 }
 
-function windowResult(
+async function windowResult(
   command: 'window.minimize' | 'window.maximize' | 'window.close',
   deps: BridgeDeps,
-  audit: (record: AuditRecord) => void,
-): BridgeResult<typeof command> {
-  const acted = deps.windowAction(command.slice('window.'.length))
+  audit: (record: AuditRecord) => Promise<void>,
+): Promise<BridgeResult<typeof command>> {
+  const acted = await deps.windowAction(command.slice('window.'.length))
   if (acted !== true) {
-    audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
+    await audit({ command, ok: false, reason: 'unavailable', phase: 'execution' })
     return { ok: false, reason: 'unavailable' }
   }
-  audit({ command, ok: true, phase: 'execution' })
+  await audit({ command, ok: true, phase: 'execution' })
   return { ok: true }
 }
 
@@ -237,18 +283,30 @@ function noArg(payload: unknown): NoArgRequest {
   return {}
 }
 
-async function directoryResult(deps: BridgeDeps, audit: (record: AuditRecord) => void): Promise<BridgeResult<'dialog.pickDirectory'>> {
+async function directoryResult(deps: BridgeDeps, audit: (record: AuditRecord) => Promise<void>): Promise<BridgeResult<'dialog.pickDirectory'>> {
+  let dir = ''
+  let failed = false
   try {
-    const dir = await deps.pickDirectory()
-    audit({ command: 'dialog.pickDirectory', ok: true, phase: 'execution' })
-    return { ok: true, dir: dir || '' }
+    dir = await deps.pickDirectory()
   } catch {
-    audit({ command: 'dialog.pickDirectory', ok: false, reason: 'execution-failed', phase: 'execution' })
-    return { ok: false, reason: 'execution-failed' }
+    failed = true
   }
+  try {
+    await audit({
+      command: 'dialog.pickDirectory',
+      ok: !failed,
+      reason: failed ? 'execution-failed' : '',
+      phase: 'execution',
+    })
+  } catch {
+    return { ok: false, reason: 'audit-failed' }
+  }
+  if (failed) return { ok: false, reason: 'execution-failed' }
+  return { ok: true, dir: dir || '' }
 }
 
 export async function dispatchBridge(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
+  if (!bridgeOpen) return { ok: false, reason: 'shutting-down' }
   try {
     return await dispatchBridgeBody(event, command, payload, deps)
   } finally {
@@ -257,13 +315,21 @@ export async function dispatchBridge(event: BridgeEvent | null | undefined, comm
 }
 
 async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
-  const audit = (record: AuditRecord) => appendAudit(deps.auditFile, record)
+  const audit = (record: AuditRecord): Promise<void> => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
-    audit({ command, ok: false, reason: 'origin', phase: 'admit' })
+    try {
+      await audit({ command, ok: false, reason: 'origin', phase: 'admit' })
+    } catch {
+      return { ok: false, reason: 'audit-failed' }
+    }
     return { ok: false, reason: 'origin' }
   }
   if (typeof command !== 'string' || !isAllowedCommand(command) || !payloadAllowed(command, payload)) {
-    audit({ command: String(command), ok: false, reason: 'command', phase: 'admit' })
+    try {
+      await audit({ command: String(command), ok: false, reason: 'command', phase: 'admit' })
+    } catch {
+      return { ok: false, reason: 'audit-failed' }
+    }
     return { ok: false, reason: 'command' }
   }
   const handlers = {
@@ -273,13 +339,13 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
     'window.close': (_request: NoArgRequest) => windowResult('window.close', deps, audit),
     'dialog.pickDirectory': (_request: NoArgRequest) => directoryResult(deps, audit),
     'shell.openExternal': (request: OpenExternalRequest) => openExternalResult(event, request, deps, audit),
-    'update.check': (_request: NoArgRequest) => {
-      audit({ command: 'update.check', ok: false, reason: 'unavailable', phase: 'execution' })
+    'update.check': async (_request: NoArgRequest) => {
+      await audit({ command: 'update.check', ok: false, reason: 'unavailable', phase: 'execution' })
       const denied: BridgeResult<'update.check'> = { ok: false, reason: 'unavailable' }
       return denied
     },
-    'update.apply': (_request: NoArgRequest) => {
-      audit({ command: 'update.apply', ok: false, reason: 'unavailable', phase: 'execution' })
+    'update.apply': async (_request: NoArgRequest) => {
+      await audit({ command: 'update.apply', ok: false, reason: 'unavailable', phase: 'execution' })
       const denied: BridgeResult<'update.apply'> = { ok: false, reason: 'unavailable' }
       return denied
     },
@@ -289,7 +355,11 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
     const response: BridgeResult<'shell.openExternal'> = await handlers['shell.openExternal'](openFields(payload))
     return response
   }
-  audit({ command, ok: true, phase: 'admit' })
+  try {
+    await audit({ command, ok: true, phase: 'admit' })
+  } catch {
+    return { ok: false, reason: 'audit-failed' }
+  }
   try {
     switch (command) {
       case 'app.getVersion': {
@@ -330,7 +400,11 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
       }
     }
   } catch {
-    audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })
+    try {
+      await audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })
+    } catch {
+      return { ok: false, reason: 'audit-failed' }
+    }
     return { ok: false, reason: 'execution-failed' }
   }
 }

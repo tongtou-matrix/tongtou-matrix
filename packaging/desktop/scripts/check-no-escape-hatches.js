@@ -52,8 +52,7 @@ function accessName(node) {
   if (!node) return ''
   if (node.kind === ast.SyntaxKind.PropertyAccessExpression) return textOf(node.name)
   if (node.kind === ast.SyntaxKind.ElementAccessExpression) {
-    const arg = node.argumentExpression
-    if (arg && arg.kind === ast.SyntaxKind.StringLiteral) return textOf(arg)
+    return staticComputedName(node.argumentExpression)
   }
   return ''
 }
@@ -316,33 +315,99 @@ const FS_SYNC_NAMES = new Set([
   'realpathSync', 'existsSync', 'readdirSync', 'unlinkSync', 'rmSync', 'rmdirSync', 'renameSync',
   'copyFileSync', 'cpSync', 'chmodSync', 'chownSync', 'openSync', 'readSync', 'writeSync', 'closeSync',
   'fsyncSync', 'fdatasyncSync', 'accessSync', 'truncateSync', 'mkdtempSync', 'symlinkSync', 'readlinkSync',
-  'linkSync',
+  'linkSync', 'opendirSync', 'ftruncateSync', 'utimesSync', 'futimesSync', 'lutimesSync', 'writevSync',
+  'readvSync', 'statfsSync',
 ])
+
+function staticComputedName(node) {
+  if (!node) return ''
+  if (node.kind === ast.SyntaxKind.StringLiteral || node.kind === ast.SyntaxKind.NoSubstitutionTemplateLiteral) return textOf(node)
+  return ''
+}
+
+function isFsSyncAPI(name) {
+  return !!name && name !== 'generateKeyPairSync' && (FS_SYNC_NAMES.has(name) || /Sync$/.test(name))
+}
+
+function fsSyncUsed(sourceFile) {
+  const modules = new Set()
+  const syncFns = new Set()
+  let hit = false
+  const specifier = (node) => {
+    if (!node || node.kind !== ast.SyntaxKind.CallExpression) return ''
+    const callee = node.expression
+    if (!callee || callee.kind !== ast.SyntaxKind.Identifier || textOf(callee) !== 'require') return ''
+    return staticComputedName(node.arguments && node.arguments[0]) || textOf(node.arguments && node.arguments[0])
+  }
+  const notePattern = (pattern) => {
+    if (!pattern || pattern.kind !== ast.SyntaxKind.ObjectBindingPattern) return
+    for (const el of pattern.elements || []) {
+      const prop = el.propertyName ? textOf(el.propertyName) : textOf(el.name)
+      const local = textOf(el.name)
+      if (isFsSyncAPI(prop)) {
+        hit = true
+        if (local) syncFns.add(local)
+      }
+    }
+  }
+  walk(sourceFile, (node) => {
+    if (node.kind === ast.SyntaxKind.ImportDeclaration && node.moduleSpecifier && fsModuleSpecifier(textOf(node.moduleSpecifier))) {
+      const clause = node.importClause
+      if (!clause || clause.isTypeOnly) return
+      if (clause.name) modules.add(textOf(clause.name))
+      const named = clause.namedBindings
+      if (named && named.kind === ast.SyntaxKind.NamespaceImport) modules.add(textOf(named.name))
+      if (named && named.kind === ast.SyntaxKind.NamedImports) {
+        for (const spec of named.elements || []) {
+          if (spec.isTypeOnly) continue
+          const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
+          if (isFsSyncAPI(imported)) {
+            hit = true
+            syncFns.add(textOf(spec.name))
+          }
+        }
+      }
+    }
+    if (node.kind === ast.SyntaxKind.VariableDeclaration) {
+      const required = specifier(node.initializer)
+      if (fsModuleSpecifier(required)) {
+        if (node.name && node.name.kind === ast.SyntaxKind.Identifier) modules.add(textOf(node.name))
+        notePattern(node.name)
+      } else notePattern(node.name)
+    }
+    if (node.kind === ast.SyntaxKind.Parameter) notePattern(node.name)
+    if (node.kind === ast.SyntaxKind.BinaryExpression && node.operatorToken && node.operatorToken.kind === ast.SyntaxKind.EqualsToken && node.left && node.left.kind === ast.SyntaxKind.ObjectLiteralExpression) {
+      for (const prop of node.left.properties || []) {
+        const key = prop.name ? textOf(prop.name) : ''
+        if (!isFsSyncAPI(key)) continue
+        hit = true
+        if (prop.kind === ast.SyntaxKind.PropertyAssignment && prop.initializer && prop.initializer.kind === ast.SyntaxKind.Identifier) {
+          syncFns.add(textOf(prop.initializer))
+        }
+        if (prop.kind === ast.SyntaxKind.ShorthandPropertyAssignment) syncFns.add(key)
+      }
+    }
+  })
+  const fromFs = (node) => {
+    if (!node) return false
+    if (node.kind === ast.SyntaxKind.Identifier) return modules.has(textOf(node))
+    if (node.kind === ast.SyntaxKind.PropertyAccessExpression) return fromFs(node.expression) && (textOf(node.name) === 'promises' || isFsSyncAPI(textOf(node.name)))
+    if (node.kind === ast.SyntaxKind.ElementAccessExpression) return fromFs(node.expression)
+    if (node.kind === ast.SyntaxKind.ParenthesizedExpression) return fromFs(node.expression)
+    return false
+  }
+  walk(sourceFile, (node) => {
+    if (node.kind === ast.SyntaxKind.Identifier && syncFns.has(textOf(node)) && (!node.parent || node.parent.kind === ast.SyntaxKind.CallExpression)) hit = true
+    if (node.kind === ast.SyntaxKind.CallExpression && node.expression && node.expression.kind === ast.SyntaxKind.Identifier && syncFns.has(textOf(node.expression))) hit = true
+    const member = accessName(node)
+    if (isFsSyncAPI(member) && node.expression && fromFs(node.expression)) hit = true
+    if (node.kind === ast.SyntaxKind.CallExpression && node.expression && isFsSyncAPI(accessName(node.expression)) && fromFs(node.expression.expression || node.expression)) hit = true
+  })
+  return hit
+}
 
 function fsModuleSpecifier(text) {
   return text === 'fs' || text === 'node:fs' || text === 'fs/promises' || text === 'node:fs/promises'
-}
-
-function importsFsSync(node) {
-  if (node.kind !== ast.SyntaxKind.ImportDeclaration || !node.moduleSpecifier) return false
-  if (!fsModuleSpecifier(textOf(node.moduleSpecifier))) return false
-  const clause = node.importClause
-  if (!clause || clause.isTypeOnly || !clause.namedBindings || clause.namedBindings.kind !== ast.SyntaxKind.NamedImports) return false
-  for (const spec of clause.namedBindings.elements || []) {
-    if (spec.isTypeOnly) continue
-    const imported = spec.propertyName ? textOf(spec.propertyName) : textOf(spec.name)
-    if (FS_SYNC_NAMES.has(imported)) return true
-  }
-  return false
-}
-
-function destructuresFsSync(node) {
-  if (node.kind !== ast.SyntaxKind.VariableDeclaration || !node.name || node.name.kind !== ast.SyntaxKind.ObjectBindingPattern) return false
-  for (const el of node.name.elements || []) {
-    const bound = el.propertyName ? textOf(el.propertyName) : textOf(el.name)
-    if (FS_SYNC_NAMES.has(bound)) return true
-  }
-  return false
 }
 
 function scanText(text, fileName) {
@@ -359,6 +424,7 @@ function scanText(text, fileName) {
     if (trivia.includes('@ts-expect-error')) rules.push('TS_EXPECT_ERROR')
     const { ipc, event, typeOnly } = bindingSets(parsed.sourceFile)
     if (valueImportTypeOnly(parsed.sourceFile)) rules.push('VALUE_IMPORT_TYPE_ONLY')
+    if (fsSyncUsed(parsed.sourceFile)) rules.push('FS_SYNC')
     walk(parsed.sourceFile, (node) => {
       if (node.kind === ast.SyntaxKind.Identifier && typeOnly.has(textOf(node)) && !isTypePosition(node)) {
         rules.push('TYPE_ONLY_VALUE')
@@ -369,10 +435,6 @@ function scanText(text, fileName) {
         rules.push('DOUBLE_ASSERTION')
       }
       if (accessName(node) === 'sendSync') rules.push('SEND_SYNC')
-      if (importsFsSync(node) || destructuresFsSync(node) || FS_SYNC_NAMES.has(accessName(node))) rules.push('FS_SYNC')
-      if (node.kind === ast.SyntaxKind.CallExpression && node.expression && node.expression.kind === ast.SyntaxKind.Identifier && FS_SYNC_NAMES.has(textOf(node.expression))) {
-        rules.push('FS_SYNC')
-      }
       if (node.kind === ast.SyntaxKind.ImportDeclaration && node.importClause && !node.importClause.isTypeOnly) {
         const named = node.importClause.namedBindings
         if (named && named.kind === ast.SyntaxKind.NamedImports) {

@@ -96,12 +96,11 @@ type gitResolvedKey struct{}
 type gitEnvKey struct{}
 
 // Read-only version probe. It takes no repository lock and no caller argv.
+// The env value is always installed so the probe cannot fall back to the parent PATH.
 func gitVersionOneShot(ctx context.Context, env []string) (string, string, bool, error) {
 	holder := new(string)
 	ctx = context.WithValue(ctx, gitResolvedKey{}, holder)
-	if len(env) > 0 {
-		ctx = context.WithValue(ctx, gitEnvKey{}, append([]string(nil), env...))
-	}
+	ctx = context.WithValue(ctx, gitEnvKey{}, append([]string(nil), env...))
 	out := &limitedOutputWriter{max: 64 << 10}
 	err := gitOneShotTo(ctx, "", out, nil, nil, "version")
 	return *holder, out.buf.String(), out.truncated, err
@@ -112,9 +111,9 @@ func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, ex
 	if err != nil {
 		return err
 	}
-	versionOnly := len(args) == 1 && args[0] == "version"
+	desktopEnv, desktopVersion := desktopGitVersionEnv(ctx, args)
 	var mutation bool
-	if !versionOnly {
+	if !(desktopVersion && dir == "") {
 		mutation = args[0] == "update-ref" || args[0] == "worktree" && !slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"})
 		if mutation && (pin == nil || dir != pin.main.Path) {
 			return errWTChanged
@@ -131,26 +130,42 @@ func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, ex
 		}
 	}
 	cmd := exec.CommandContext(ctx, "git", opts...)
+	if desktopVersion {
+		resolved, rerr := ResolveDesktopSubprocessBinary(cmd.Args[0], envValue(desktopEnv, "PATH"))
+		if rerr != nil {
+			return rerr
+		}
+		cmd.Path = resolved
+		cmd.Err = nil
+	}
 	if holder, ok := ctx.Value(gitResolvedKey{}).(*string); ok && holder != nil {
 		*holder = cmd.Path
 	}
-	if !versionOnly {
+	if !(desktopVersion && dir == "") {
 		cmd.Dir = dir
 	}
 	cmd.Stdout = out
-	if versionOnly {
-		cmd.WaitDelay = 200 * time.Millisecond
-	}
-	if custom, ok := ctx.Value(gitEnvKey{}).([]string); ok && versionOnly {
-		cmd.Env = custom
+	if desktopVersion {
+		cmd.Env = append([]string(nil), desktopEnv...)
 	} else {
 		cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
 	}
 	configureSubprocessGroup(cmd)
+	if desktopVersion {
+		cmd.WaitDelay = 200 * time.Millisecond
+	}
 	if mutation && !pin.mutationOK(cmd.Dir, args) {
 		return errWTChanged
 	}
 	return cmd.Run()
+}
+
+func desktopGitVersionEnv(ctx context.Context, args []string) ([]string, bool) {
+	custom, ok := ctx.Value(gitEnvKey{}).([]string)
+	if !ok || len(args) != 1 || args[0] != "version" {
+		return nil, false
+	}
+	return custom, true
 }
 
 func worktreeGitBytes(ctx context.Context, dir string, args ...string) ([]byte, error) {

@@ -70,6 +70,7 @@ interface LifecycleOptions {
   relaunch?: (argv: string[]) => void
   cancelLaunch?: () => void
   launchInFlight?: () => boolean
+  drainAudit?: (timeoutMs: number) => Promise<void>
   reclaim?: (child: CoreChild, deps: KillDeps) => boolean | Promise<boolean>
 }
 
@@ -244,10 +245,22 @@ export function createLifecycle(options: LifecycleOptions = {}) {
     return Math.max(0, stopDeadline - Date.now())
   }
 
-  function finishCoreStopped(): void {
+  let finishing = false
+  async function finishCoreStopped(): Promise<void> {
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
+    if (finishing) return
+    finishing = true
     if (timer) clearTimer(timer)
     timer = null
+    if (typeof options.drainAudit === 'function') {
+      try {
+        await options.drainAudit(budgetLeft())
+        events.push('audit-drained')
+      } catch {
+        events.push('audit-drain-timeout')
+      }
+    }
+    if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
     state = 'CoreStopped'
     events.push('CoreStopped')
     if (options.app && typeof options.app.releaseSingleInstanceLock === 'function') {

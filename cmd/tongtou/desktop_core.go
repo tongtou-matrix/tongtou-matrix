@@ -49,6 +49,9 @@ type desktopCoreServer struct {
 	shutdownCancel context.CancelFunc
 	desktopSession [32]byte
 	desktopPage    [32]byte
+	routes         map[string]map[string]http.HandlerFunc
+	drained        bool
+	drainErr       error
 }
 
 func newDesktopCoreServer(bootstrapToken string, baseEnv []string, extraPathDirs []string, auditWriter io.Writer, highWater, lowWater int64) *desktopCoreServer {
@@ -285,6 +288,7 @@ type desktopCoreRuntimeOpts struct {
 	Locale          string
 	StateDir        string
 	Worktree        string
+	Parent          context.Context
 }
 
 func runDesktopCore(args []string) error {
@@ -344,7 +348,7 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		if opts.Locale != "" && opts.Locale != "en" && opts.Locale != "zh-CN" {
 			return errors.New("locale must be en or zh-CN")
 		}
-		if err := rejectDesktopWorktree(opts.Worktree); err != nil {
+		if _, err := canonicalDesktopWorktree(opts.Worktree, opts.StateDir); err != nil {
 			return err
 		}
 	}
@@ -425,7 +429,14 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		ServerCertFingerprint: caBundle.ServerCertFingerprint,
 		SignedClientCertPEM:   caBundle.SignedClientCertPEM,
 	}
+	defer func() {
+		if !coreSrv.businessStopped() {
+			_ = coreSrv.shutdownBusiness(time.Now().Add(opts.DrainTimeout))
+			_ = httpSrv.Close()
+		}
+	}()
 	if err := ipc.WriteDesktopReadyFrame(opts.Stdout, readyFrame); err != nil {
+		_ = coreSrv.shutdownBusiness(time.Now().Add(opts.DrainTimeout))
 		_ = httpSrv.Close()
 		return err
 	}
@@ -451,48 +462,13 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		deadlineMu.Lock()
 		dl := drainDeadline
 		deadlineMu.Unlock()
-		if dl.IsZero() {
-			dl = time.Now().Add(opts.DrainTimeout)
-		}
-		coreSrv.setState(CoreStateDraining)
-		coreSrv.Close()
-		coreSrv.streams.CloseAllStreams()
-		// F6G-02: Reserve force-close headroom inside the SAME shared deadline (never exceed dl!).
-		rem := time.Until(dl)
-		gracefulEnd := dl
-		if rem > 40*time.Millisecond {
-			gracefulEnd = dl.Add(-30 * time.Millisecond)
-		}
-		shutCtx, shutCancel := context.WithDeadline(context.Background(), gracefulEnd)
-		shutErr := httpSrv.Shutdown(shutCtx)
-		shutCancel()
-		if shutErr != nil {
-			_ = httpSrv.Close()
-			coreSrv.recordAudit("drain_forced_close:" + shutErr.Error())
-			if waitRem := time.Until(dl); waitRem > 0 {
-				t := time.NewTimer(waitRem)
-				select {
-				case <-serveErrCh:
-					t.Stop()
-				case <-t.C:
-				}
-			}
-			coreSrv.setState(CoreStateExit)
-			return fmt.Errorf("%w: %v", ErrDesktopDrainForcedClose, shutErr)
-		}
-		if waitRem := time.Until(dl); waitRem > 0 {
-			t := time.NewTimer(waitRem)
-			select {
-			case <-serveErrCh:
-				t.Stop()
-			case <-t.C:
-			}
-		}
-		coreSrv.setState(CoreStateCoreStopped)
-		coreSrv.setState(CoreStateExit)
-		return nil
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, dl)
 	case serr := <-serveErrCh:
-		coreSrv.setState(CoreStateExit)
+		dl := time.Now().Add(opts.DrainTimeout)
+		bizErr := finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, dl)
+		if bizErr != nil {
+			return errors.Join(serr, bizErr)
+		}
 		return serr
 	}
 }

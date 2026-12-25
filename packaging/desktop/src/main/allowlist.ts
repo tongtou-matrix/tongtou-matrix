@@ -8,13 +8,21 @@ let hostsPromise: Promise<readonly string[]> | null = null
 
 export function loadAllowlist(): Promise<readonly string[]> {
   if (!hostsPromise) {
-    hostsPromise = fs.promises.readFile(file, 'utf8').then((text) => {
+    const pending = fs.promises.readFile(file, 'utf8').then((text) => {
       const parsed: unknown = JSON.parse(text)
       if (!isAllowlist(parsed)) throw new Error('allowlist.json must be https hosts only')
       return Object.freeze(parsed.hosts.slice())
     })
+    hostsPromise = pending
+    pending.catch(() => {
+      if (hostsPromise === pending) hostsPromise = null
+    })
   }
   return hostsPromise
+}
+
+export function resetAllowlistCache(): void {
+  hostsPromise = null
 }
 
 function isAllowlist(value: unknown): value is { scheme: string; hosts: string[] } {

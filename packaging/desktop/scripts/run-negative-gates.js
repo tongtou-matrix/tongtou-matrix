@@ -155,6 +155,13 @@ function main() {
     ['invoke payload only', "function invoke(command: string, payload: unknown): Promise<unknown> { if (payload && typeof payload === 'object') return Promise.reject(new Error('bridge denied')); const pending: Promise<unknown> = ipcRenderer.invoke('tongtou:bridge', command, payload); return pending }\n", ['INVOKE_UNCHECKED']],
     ['fs readFileSync call', "import * as fs from 'node:fs'\nfs.readFileSync('secret')\n", ['FS_SYNC']],
     ['fs statSync import', "import { statSync } from 'node:fs'\n", ['FS_SYNC']],
+    ['fs opendirSync call', "import * as fs from 'fs'\nfs.opendirSync('.')\n", ['FS_SYNC']],
+    ['fs param rename', 'function run({ utimesSync: u }) { return u() }\n', ['FS_SYNC']],
+    ['fs assign rename', "import * as f from 'node:fs'\n;({ writevSync: w } = f)\n", ['FS_SYNC']],
+    ['fs template index', "import f from 'node:fs'\nf[`opendirSync`]()\n", ['FS_SYNC']],
+    ['fs require rename', "const { opendirSync: od } = require('node:fs')\nod('.')\n", ['FS_SYNC']],
+    ['fs promises read', "import * as fs from 'node:fs'\nawait fs.promises.readFile('a')\n", []],
+    ['crypto memory sync', "import * as crypto from 'crypto'\ncrypto.generateKeyPairSync('ed25519')\n", []],
   ]
   for (const [label, text, expected] of hatchCases) {
     assertRules(label, scanText(text, label + '.ts'), expected)

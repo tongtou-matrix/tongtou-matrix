@@ -207,20 +207,30 @@ func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 	}
 	_, code, err := bladeExecStatus(ctx, workdir, "agy", "login", "--status")
 	if err != nil || code != 0 {
-		commitAGYLane(op, "all", invalidateAGYLocked)
+		commitAGYLoginFailure(op)
 		return "unverified"
 	}
 	raw, code, err := bladeExecStatus(ctx, workdir, "agy", "models")
 	if err != nil || code != 0 {
-		commitAGYLane(op, agyCommitLane(targetModel), func() { failAGYModelsLocked(targetModel) })
 		if targetModel == "" {
+			commitAGYFullRescan(op, nil, false)
 			return "agy_signed_in"
 		}
+		commitAGYTarget(op, targetModel, nil, false)
 		return "unverified"
 	}
 	listed := agyLegalModels(raw)
 	own := agyProbeVerdict(targetModel, listed)
-	if !commitAGYLane(op, agyCommitLane(targetModel), func() { publishAGYModelsLocked(targetModel, listed) }) && own == "agy_builtin" {
+	if targetModel == "" {
+		if own == "agy_builtin" && !commitAGYFullRescan(op, listed, true) {
+			return "unverified"
+		}
+		if own != "agy_builtin" {
+			commitAGYFullRescan(op, listed, true)
+		}
+		return own
+	}
+	if !commitAGYTarget(op, targetModel, listed, own == "agy_builtin") && own == "agy_builtin" {
 		return "unverified"
 	}
 	return own

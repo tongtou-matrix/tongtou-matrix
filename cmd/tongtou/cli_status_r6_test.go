@@ -216,3 +216,148 @@ func TestAGYVerifiedModelTTL(t *testing.T) {
 		t.Fatal("expired model still allowed")
 	}
 }
+
+func agyVerifiedCallbacks(status string) int {
+	if requireSubscription("agy", status) == nil {
+		return 1
+	}
+	return 0
+}
+
+func TestAGYThreeRequestKeepsNewerOpus(t *testing.T) {
+	old := bladeExecStatus
+	t.Cleanup(func() {
+		bladeExecStatus = old
+		resetCLISubSnapshots()
+	})
+	sonnet := agyDefaultSonnetModel + "-medium"
+	opus := agyDefaultOpusModel + "-medium"
+	run := func(t *testing.T, loginFail bool, bModels string, bCode int) {
+		t.Helper()
+		resetCLISubSnapshots()
+		var loginN, modelsN atomic.Int32
+		enteredA, enteredB := make(chan struct{}), make(chan struct{})
+		releaseA, releaseB := make(chan struct{}), make(chan struct{})
+		var onceA, onceB sync.Once
+		openA := func() { onceA.Do(func() { close(releaseA) }) }
+		openB := func() { onceB.Do(func() { close(releaseB) }) }
+		t.Cleanup(func() { openA(); openB() })
+		bladeExecStatus = func(_ context.Context, _ string, argv ...string) (string, int, error) {
+			switch strings.Join(argv, " ") {
+			case "agy login --status":
+				if loginFail && loginN.Add(1) == 2 {
+					close(enteredB)
+					<-releaseB
+					return "", 1, nil
+				}
+				if !loginFail {
+					loginN.Add(1)
+				}
+				return "", 0, nil
+			case "agy models":
+				id := modelsN.Add(1)
+				if id == 1 {
+					close(enteredA)
+					<-releaseA
+					return sonnet + "\n", 0, nil
+				}
+				if !loginFail && id == 2 {
+					close(enteredB)
+					<-releaseB
+					return bModels, bCode, nil
+				}
+				return opus + "\n", 0, nil
+			default:
+				return "", 1, nil
+			}
+		}
+		aDone, bDone := make(chan string, 1), make(chan string, 1)
+		go func() { aDone <- refreshAGYStatus(context.Background(), "", sonnet) }()
+		select {
+		case <-enteredA:
+		case <-time.After(2 * time.Second):
+			t.Fatal("A did not start")
+		}
+		go func() { bDone <- refreshAGYStatus(context.Background(), "", "") }()
+		select {
+		case <-enteredB:
+		case <-time.After(2 * time.Second):
+			t.Fatal("B did not start")
+		}
+		if c := refreshAGYStatus(context.Background(), "", opus); c != "agy_builtin" {
+			t.Fatalf("C %s", c)
+		}
+		openB()
+		select {
+		case <-bDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("B stuck")
+		}
+		openA()
+		select {
+		case a := <-aDone:
+			if a != "unverified" || agyVerifiedCallbacks(a) != 0 {
+				t.Fatalf("A %s callbacks=%d", a, agyVerifiedCallbacks(a))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("A stuck")
+		}
+		if st, ok := readCLISubSnapshot("agy-claude:opus"); !ok || st != "agy_builtin" {
+			t.Fatalf("opus %q %v", st, ok)
+		}
+		if st, ok := readCLISubSnapshot("agy-claude:sonnet"); !ok || st != "unverified" {
+			t.Fatalf("sonnet %q %v", st, ok)
+		}
+	}
+	t.Run("login", func(t *testing.T) { run(t, true, "", 1) })
+	t.Run("models", func(t *testing.T) { run(t, false, "", 1) })
+	t.Run("nosonnet", func(t *testing.T) { run(t, false, opus+"\n", 0) })
+}
+
+func TestAGYNonDefaultReverseDoesNotRevive(t *testing.T) {
+	old := bladeExecStatus
+	t.Cleanup(func() {
+		bladeExecStatus = old
+		resetCLISubSnapshots()
+	})
+	target := "claude-sonnet-4-5-medium"
+	var n atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	bladeExecStatus = func(_ context.Context, _ string, argv ...string) (string, int, error) {
+		switch strings.Join(argv, " ") {
+		case "agy login --status":
+			return "", 0, nil
+		case "agy models":
+			if n.Add(1) == 1 {
+				close(entered)
+				<-release
+				return target + "\n", 0, nil
+			}
+			return "gemini-4-neon\n", 0, nil
+		default:
+			return "", 1, nil
+		}
+	}
+	done := make(chan string, 1)
+	go func() { done <- refreshAGYStatus(context.Background(), "", target) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("old probe did not start")
+	}
+	if newer := refreshAGYStatus(context.Background(), "", target); newer != "unverified" || agyVerifiedCallbacks(newer) != 0 {
+		t.Fatalf("newer %s", newer)
+	}
+	open()
+	select {
+	case older := <-done:
+		if older != "unverified" || agyVerifiedCallbacks(older) != 0 || agyModelVerified(target) {
+			t.Fatalf("revived %s verified=%v", older, agyModelVerified(target))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("old probe stuck")
+	}
+}

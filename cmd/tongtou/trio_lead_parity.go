@@ -181,12 +181,13 @@ func deliverTrioLead(plan trioPlan, stateDir, target, pending string) error {
 	if pending == "" {
 		return nil
 	}
-	switch readTrioPhase(stateDir, plan.Session) {
+	phase, err := readTrioPhase(stateDir, plan.Session, pending)
+	if err != nil {
+		return err
+	}
+	switch phase {
 	case "maybe_delivered", "connect_failed":
 		return errors.New("ERR_NO_AUTO_RESEND: delivery may already have reached the seat")
-	}
-	if err := writeTrioPhase(stateDir, plan.Session, "maybe_delivered"); err != nil {
-		return err
 	}
 	root, err := resolveStateDir(stateDir)
 	if err != nil {
@@ -203,6 +204,9 @@ func deliverTrioLead(plan trioPlan, stateDir, target, pending string) error {
 	fmt.Fprintf(os.Stderr, "左席启动简报 %q\n", path)
 	if err := waitForTrioLead(plan, target); err != nil {
 		return fmt.Errorf("左席未就绪，请在 %q 中手动读取简报 %q (%w)", target, path, err)
+	}
+	if err := writeTrioPhase(stateDir, plan.Session, pending, "maybe_delivered"); err != nil {
+		return err
 	}
 	msg := trioLeadBriefReference(path)
 	if sanitizeDispatchMessage(msg) != msg {

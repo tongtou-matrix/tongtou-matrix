@@ -40,29 +40,32 @@ type threadSeatTurn struct {
 }
 
 type threadTurn struct {
-	FormalStarted  bool                `json:"formal_started,omitempty"`
-	Quorum         *convergenceQuorum  `json:"quorum,omitempty"`
-	ID             string              `json:"turn_id"`
-	RunID          string              `json:"run_id"`
-	Worktree       string              `json:"worktree,omitempty"`
-	Prompt         string              `json:"prompt"`
-	Files          []string            `json:"files,omitempty"`
-	Redacted       bool                `json:"redacted"`
-	Mode           string              `json:"mode"`
-	Pipeline       string              `json:"pipeline,omitempty"`
-	Grade          string              `json:"independence_grade"`
-	CreatedAt      time.Time           `json:"created_at"`
-	Seats          []threadSeatTurn    `json:"seats"`
-	ConvergeSeats  []threadSeatTurn    `json:"converge_seats,omitempty"`
-	Critiques      []threadSeatTurn    `json:"critiques,omitempty"`
-	Synthesis      string              `json:"synthesis,omitempty"`
-	SynthesisSHA16 string              `json:"synthesis_sha256_16,omitempty"`
-	Votes          []seatVoteRecord    `json:"votes,omitempty"`
-	Envelopes      []protocol.Envelope `json:"envelopes,omitempty"`
-	Sealed         bool                `json:"sealed"`
-	PackID         string              `json:"pack_id,omitempty"`
-	Converged      bool                `json:"converged,omitempty"`
-	Truncated      bool                `json:"truncated,omitempty"`
+	FormalStarted   bool                `json:"formal_started,omitempty"`
+	Quorum          *convergenceQuorum  `json:"quorum,omitempty"`
+	ID              string              `json:"turn_id"`
+	RunID           string              `json:"run_id"`
+	Worktree        string              `json:"worktree,omitempty"`
+	Prompt          string              `json:"prompt"`
+	Files           []string            `json:"files,omitempty"`
+	Redacted        bool                `json:"redacted"`
+	Mode            string              `json:"mode"`
+	Pipeline        string              `json:"pipeline,omitempty"`
+	Grade           string              `json:"independence_grade"`
+	CreatedAt       time.Time           `json:"created_at"`
+	Seats           []threadSeatTurn    `json:"seats"`
+	ConvergeSeats   []threadSeatTurn    `json:"converge_seats,omitempty"`
+	Critiques       []threadSeatTurn    `json:"critiques,omitempty"`
+	Synthesis       string              `json:"synthesis,omitempty"`
+	SynthesisSHA16  string              `json:"synthesis_sha256_16,omitempty"`
+	CaliberASHA16   string              `json:"caliber_a_sha16,omitempty"`
+	WholeFileSHA256 string              `json:"whole_file_sha256,omitempty"`
+	WholeFileSHA16  string              `json:"whole_file_sha16,omitempty"`
+	Votes           []seatVoteRecord    `json:"votes,omitempty"`
+	Envelopes       []protocol.Envelope `json:"envelopes,omitempty"`
+	Sealed          bool                `json:"sealed"`
+	PackID          string              `json:"pack_id,omitempty"`
+	Converged       bool                `json:"converged,omitempty"`
+	Truncated       bool                `json:"truncated,omitempty"`
 }
 
 type studioThread struct {

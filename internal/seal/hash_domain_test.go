@@ -1,6 +1,7 @@
 package seal
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -44,6 +45,36 @@ func TestHashDomainsRejectCrossUseAndWriterSelfVote(t *testing.T) {
 	}
 	if err := RejectWriterVote("stranger", "codex"); err == nil {
 		t.Fatal("unknown identity accepted")
+	}
+	if err := VerifyDomainDigestWithPath(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, prefix, sealed, wholeHex, "/tmp/seal.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyDomainDigestWithPath(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, prefix, sealed, wholeHex, "/tmp/other.md"); err == nil {
+		t.Fatal("unexpected path was accepted")
+	}
+}
+
+func TestCaliberRejectsDuplicateAnchorsAndOversize(t *testing.T) {
+	sealed, res, err := SealBytes([]byte("body\n"), "/tmp/seal.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wholeHex := hex.EncodeToString(func() []byte { sum := sha256.Sum256(sealed); return sum[:] }())
+	dup := append([]byte("sha256_16: 0123456789abcdef\n"), sealed...)
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, nil, dup, wholeHex); err == nil {
+		t.Fatal("duplicate anchor accepted")
+	}
+	big := bytes.Repeat([]byte("A"), MaxArtifactBytes+1)
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, nil, big, wholeHex); err == nil {
+		t.Fatal("oversize artifact accepted")
+	}
+	for _, raw := range []string{"openai", "cli:openai", "xai", "sub:xai", "google", "antigravity", "api:anthropic", "local:deepseek-reasoner", "blade"} {
+		if _, err := CanonicalIdentity(raw); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	if got, err := CanonicalIdentity("cli:openai"); err != nil || got != "codex" {
+		t.Fatalf("openai alias: %q %v", got, err)
 	}
 }
 

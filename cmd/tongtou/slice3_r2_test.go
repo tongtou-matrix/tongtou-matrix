@@ -57,7 +57,7 @@ func TestRollbackAcceptsRoleSuffixAndRefusesUnsafeName(t *testing.T) {
 func TestDeliveryPhaseRefusesAutomaticResend(t *testing.T) {
 	dir := testStateDir(t)
 	plan := trioPlan{Session: "task-window-01", TmuxPath: "/bin/echo"}
-	if err := writeTrioPhase(dir, plan.Session, "maybe_delivered"); err != nil {
+	if err := writeTrioPhase(dir, plan.Session, "please do the task", "maybe_delivered"); err != nil {
 		t.Fatal(err)
 	}
 	err := deliverTrioLead(plan, dir, plan.Session, "please do the task")

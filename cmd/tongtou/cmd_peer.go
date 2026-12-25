@@ -196,7 +196,7 @@ func (s *studioState) commitConvergenceOutcome(
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
-				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy) != nil || matrixBlocksClose(s.stateDir, runID) != nil || !voteIdentitiesAllow(votesCopy) {
+				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy) != nil || matrixBlocksClose(s.stateDir, runID) != nil || !voteIdentitiesAllow(votesCopy, writerIdentitySet(thCopy.Turns[i])) {
 					execConfirmed = false
 				}
 				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i]) {

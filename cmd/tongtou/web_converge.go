@@ -347,7 +347,7 @@ func (a *webApp) crossExamConflict(turn *threadTurn) string {
 	if a.controls.isRunStopped(turn.RunID) {
 		return "run_stopped"
 	}
-	if turn.FormalStarted || turn.Converged {
+	if (turn.FormalStarted || turn.Converged) && !staleWholeFileBallot(turn) {
 		return "review_already_started"
 	}
 	if turn.Truncated || len(turn.Seats) == 0 {

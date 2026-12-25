@@ -6,14 +6,14 @@ import (
 	"time"
 )
 
-func waitAndVerifyPlan(plan trioPlan, targets map[string]string, timeout time.Duration) error {
+func waitAndVerifyPlan(plan trioPlan, targets map[string]string, timeout time.Duration) ([]trioSeatCheck, error) {
 	if len(plan.Panes) != 3 {
-		return fmt.Errorf("expected exactly 3 seats, got %d", len(plan.Panes))
+		return nil, fmt.Errorf("expected exactly 3 seats, got %d", len(plan.Panes))
 	}
 	roles := map[string]bool{}
 	for _, pane := range plan.Panes {
 		if roles[pane.Role] || (pane.Role != "lead" && pane.Role != "deputy_a" && pane.Role != "deputy_b") {
-			return fmt.Errorf("seat role %q is not a unique trio role", pane.Role)
+			return nil, fmt.Errorf("seat role %q is not a unique trio role", pane.Role)
 		}
 		roles[pane.Role] = true
 	}
@@ -22,10 +22,11 @@ func waitAndVerifyPlan(plan trioPlan, targets map[string]string, timeout time.Du
 	for {
 		ready := 0
 		failed := error(nil)
+		checks := make([]trioSeatCheck, 0, 3)
 		for _, pane := range plan.Panes {
 			target := targets[pane.Role]
 			if target == "" {
-				target = plan.Session
+				return nil, fmt.Errorf("%s target is empty", pane.Role)
 			}
 			probe := probeTmuxSeat(plan.TmuxPath, target, plan.Session, pane.Role, pane.CLI)
 			state, err := classifySeatBoot(probe, pane.CLI, plan.Worktree)
@@ -34,22 +35,26 @@ func waitAndVerifyPlan(plan trioPlan, targets map[string]string, timeout time.Du
 				break
 			}
 			if state == "ready" {
+				_, badge := trioSeatDefaultArgs(pane.CLI)
+				checks = append(checks, trioSeatCheck{
+					Role: pane.Role, CLI: pane.CLI, ModeBadge: badge, Session: target, Status: probe.Status, Detail: probe.Detail,
+				})
 				ready++
 			} else {
 				last = fmt.Errorf("%s still starting: %s", pane.Role, probe.Status)
 			}
 		}
 		if failed != nil {
-			return failed
+			return nil, failed
 		}
 		if ready == 3 {
-			return nil
+			return checks, nil
 		}
 		if !time.Now().Before(deadline) {
 			if last == nil {
 				last = fmt.Errorf("seat readiness timed out")
 			}
-			return last
+			return nil, last
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -68,9 +73,11 @@ func classifySeatBoot(probe seatLiveProbe, cli, worktree string) (string, error)
 	switch probe.Status {
 	case seatStatusShellOnly, seatStatusUnknown, seatStatusOffline, "":
 		return "starting", nil
-	case seatStatusReadyIdle, seatStatusBusy, seatStatusHasDraft:
+	case seatStatusHasDraft:
+		return "failed", fmt.Errorf("seat has uncommitted draft; not dispatch-ready")
+	case seatStatusReadyIdle, seatStatusBusy:
 		_, badge := trioSeatDefaultArgs(cli)
-		screen := strings.ToLower(probe.ScreenText + " " + badge)
+		screen := strings.ToLower(probe.ScreenText)
 		if strings.Contains(screen, strings.ToLower(cli)) || (badge != "" && strings.Contains(probe.ScreenText, badge)) {
 			if probe.WatermarkWT == "" || !sameWorktreePath(probe.WatermarkWT, worktree) {
 				return "failed", fmt.Errorf("%s worktree watermark missing", cli)

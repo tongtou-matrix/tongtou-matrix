@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -148,51 +147,7 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 	if reusedLive {
 		return finishReusedTrioLead(plan, stateDirOverride, rawMode, initialPrompt)
 	}
-	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("tmux new-session failed: %s", strings.TrimSpace(string(newOut)))
-	}
-	p0 := strings.TrimSpace(string(newOut))
-	rollback := func(reason string) error {
-		_ = exec.Command(plan.TmuxPath, "kill-session", "-t", "="+plan.Session).Run()
-		return errors.New(reason)
-	}
-
-	var stderr bytes.Buffer
-	split1 := exec.Command(plan.TmuxPath, "split-window", "-h", "-l", "48%", "-P", "-F", "#{pane_id}", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(plan.Panes[1].Command))
-	split1.Stderr = &stderr
-	p1Raw, err := split1.Output()
-	if err != nil {
-		return rollback("failed to split right-top reviewer pane: " + strings.TrimSpace(stderr.String()))
-	}
-	p1 := strings.TrimSpace(string(p1Raw))
-
-	stderr.Reset()
-	split2 := exec.Command(plan.TmuxPath, "split-window", "-v", "-l", "50%", "-P", "-F", "#{pane_id}", "-t", p1, "-c", plan.Worktree, wrapTmuxShellFallback(plan.Panes[2].Command))
-	split2.Stderr = &stderr
-	p2Raw, err := split2.Output()
-	if err != nil {
-		return rollback("failed to split right-bottom reviewer pane: " + strings.TrimSpace(stderr.String()))
-	}
-	p2 := strings.TrimSpace(string(p2Raw))
-
-	panesOut, err := exec.Command(plan.TmuxPath, "list-panes", "-t", "="+plan.Session).Output()
-	if err != nil || len(strings.Split(strings.TrimSpace(string(panesOut)), "\n")) != 3 {
-		return rollback("post-launch verification failed: expected exact 3 panes")
-	}
-	subMap := map[string]string{"lead": p0, "deputy_a": p1, "deputy_b": p2}
-	configureTmuxTrioLayout(plan.TmuxPath, plan, [3]string{p0, p1, p2})
-
-	hold, pending := stageTrioLeadHold(plan, subMap, rawMode, contMode, initialPrompt)
-	if respOut, rerr := exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(hold)).CombinedOutput(); rerr != nil {
-		return rollback("failed to launch lead pane: " + strings.TrimSpace(string(respOut)))
-	}
-	token := fmt.Sprintf("inst-%d", time.Now().UnixNano())
-	if err := stampTrioInstance(plan.TmuxPath, plan.Session, token); err != nil {
-		return errors.Join(err, rollback(err.Error()))
-	}
-	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
-	return finishTmuxTrioLead(plan, stateDirOverride, p0, pending, contMode, true, subMap, token, rollback)
+	return launchFreshTmuxTrio(plan, stateDirOverride, rawMode, contMode, initialPrompt)
 }
 
 func loadTrioManifestFromState(stateDirOverride, session string) (trioSessionManifest, error) {

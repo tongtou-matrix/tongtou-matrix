@@ -106,14 +106,26 @@ func runTrioDeliveryGate(scope firstTurnScope, scopeErr error, crossWindow func(
 
 func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, raw bool, prompt string, created []string, targets map[string]string, token string) error {
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
+	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
-		return waitAndVerifyPlan(plan, targets, 12*time.Second)
+		var err error
+		checks, err = waitAndVerifyPlan(plan, targets, 12*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := requireStartupChecks(checks); err != nil {
+			return err
+		}
+		if len(created) == 0 {
+			return nil
+		}
+		return publishTrioManifest(stateDir, plan, targets)
 	}, func() error {
-		if err := publishTrioManifest(stateDir, plan, targets); err != nil {
+		if err := requireStartupChecks(checks); err != nil {
 			return err
 		}
 		if !cont && !raw && strings.TrimSpace(prompt) == "" {
-			fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, nil, nil))
+			fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
 		}
 		return deliverTrioLead(plan, stateDir, target, pending)
 	}, func() error {
@@ -124,21 +136,45 @@ func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, 
 }
 
 func finishReusedTrioLead(plan trioPlan, stateDir string, raw bool, prompt string) error {
+	targets, terr := distinctReusedTargets(stateDir, plan)
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
-	targets := map[string]string{"lead": plan.Session, "deputy_a": plan.Session, "deputy_b": plan.Session}
+	if terr != nil && scopeErr == nil {
+		scopeErr = terr
+	}
+	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
-		return waitAndVerifyPlan(plan, targets, 12*time.Second)
+		var err error
+		checks, err = waitAndVerifyPlan(plan, targets, 12*time.Second)
+		if err != nil {
+			return err
+		}
+		return requireStartupChecks(checks)
 	}, func() error {
+		if err := requireStartupChecks(checks); err != nil {
+			return err
+		}
 		return reattachTrioLead(plan, stateDir, raw, prompt)
 	}, nil, nil)
 }
 
-func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool, created bool, targets map[string]string, token string, rollback func(string) error) error {
+func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool, created bool, targets map[string]string, rollback func(string) error) error {
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
+	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
-		return waitAndVerifyPlan(plan, targets, 12*time.Second)
+		var err error
+		checks, err = waitAndVerifyPlan(plan, targets, 12*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := requireStartupChecks(checks); err != nil {
+			return err
+		}
+		if !created {
+			return nil
+		}
+		return publishTrioManifest(stateDir, plan, targets)
 	}, func() error {
-		if err := publishTrioManifest(stateDir, plan, targets); err != nil {
+		if err := requireStartupChecks(checks); err != nil {
 			return err
 		}
 		return startTmuxTrioBrief(plan, stateDir, lead, pending, cont)
@@ -148,10 +184,7 @@ func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool
 		if !created || rollback == nil {
 			return nil
 		}
-		if err := rollback("trio verify failed before dispatch"); err != nil {
-			return errors.Join(err, rollbackCreatedTrioSessions(plan.TmuxPath, []string{plan.Session}, token))
-		}
-		return nil
+		return rollback("")
 	})
 }
 
@@ -161,7 +194,7 @@ func attachRecorded(plan trioPlan, stateDir, target string) error {
 	if err != nil {
 		phase = "connect_failed"
 	}
-	if werr := writeTrioPhase(stateDir, plan.Session, phase); werr != nil {
+	if werr := writeTrioConnectPhase(stateDir, plan.Session, phase); werr != nil {
 		return errors.Join(err, werr)
 	}
 	return err

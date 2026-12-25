@@ -18,12 +18,16 @@ type iTermSetup struct {
 	created     []string
 	deputies    []trioDeferredSeat
 	leadCreated bool
+	token       string
 	previous    trioSessionManifest
 }
 
 func newITermSetup(plan trioPlan, dir string, cont bool) *iTermSetup {
 	plan.Panes = slices.Clone(plan.Panes)
-	setup := &iTermSetup{plan: plan, dir: dir, cont: cont, targets: make(map[string]string)}
+	setup := &iTermSetup{
+		plan: plan, dir: dir, cont: cont, targets: make(map[string]string),
+		token: fmt.Sprintf("inst-%d", timeNowUnix()),
+	}
 	if cont {
 		setup.previous, _ = loadTrioManifestFromState(dir, plan.Session)
 	}
@@ -31,9 +35,7 @@ func newITermSetup(plan trioPlan, dir string, cont bool) *iTermSetup {
 }
 
 func (s *iTermSetup) rollback() {
-	for _, target := range s.created {
-		_ = exec.Command(s.plan.TmuxPath, "kill-session", "-t", "="+target).Run()
-	}
+	_ = rollbackCreatedTrioSessions(s.plan.TmuxPath, s.created, s.token)
 }
 
 func (s *iTermSetup) prepare(i int) (string, error) {
@@ -52,6 +54,9 @@ func (s *iTermSetup) prepare(i int) (string, error) {
 	s.targets[p.Role] = target
 	if created {
 		s.created = append(s.created, target)
+		if err := stampTrioInstance(s.plan.TmuxPath, target, s.token); err != nil {
+			return "", err
+		}
 		if i == 0 {
 			s.leadCreated = true
 		} else {

@@ -367,7 +367,7 @@ func runBusSeal(rest []string) error {
 	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, wholeFileDigest(raw), nil, []byte(raw), wholeFileDigest(raw)); err != nil {
 		return err
 	}
-	if err := checkPostCommitSnapshot(*dir); err != nil {
+	if err := checkPostCommitSnapshot(*dir); err != nil && !errors.Is(err, errD09Unconfigured) {
 		return err
 	}
 	sha16 = wholeFileSHA16(raw)
@@ -420,6 +420,9 @@ func runBusSeal(rest []string) error {
 			return rerr
 		}
 		if len(requiredVoters) > 0 {
+			if err := rejectAuthorRequiredVoters(*from, requiredVoters); err != nil {
+				return failOut(err)
+			}
 			if eval, err = evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, *dir, sid); err != nil {
 				return failOut(err)
 			}

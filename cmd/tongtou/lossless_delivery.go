@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
@@ -48,8 +50,14 @@ func sealCaliberAChecked(runID, synthesis string) (string, []string, error) {
 			lines[i] = " " + ln
 		}
 	}
-	_, res, err := seal.SealBytes([]byte(strings.Join(lines, "\n")), "/tongtou/verdict/"+runID+".md")
+	path := "/tongtou/verdict/" + runID + ".md"
+	artifact, res, err := seal.SealBytes([]byte(strings.Join(lines, "\n")), path)
 	if err != nil {
+		return "", evasions, evidenceGapErr("caliber seal failed")
+	}
+	fullSum := sha256.Sum256(artifact)
+	full := hex.EncodeToString(fullSum[:])
+	if err := seal.VerifyDomainDigestWithPath(seal.DomainCaliberAPrefix, seal.DomainCaliberAPrefix, res.SHA256_16, nil, artifact, full, path); err != nil {
 		return "", evasions, evidenceGapErr("caliber seal failed")
 	}
 	return res.SHA256_16, evasions, nil

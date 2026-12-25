@@ -8,10 +8,10 @@ import (
 )
 
 func withDeclaredVoteDigest(prompt, body string) string {
-	if declaredVoteDigest.MatchString(body) {
+	if len(anchoredVoteDigest.FindStringSubmatch(body)) >= 2 {
 		return body
 	}
-	m := declaredVoteDigest.FindStringSubmatch(prompt)
+	m := anchoredVoteDigest.FindStringSubmatch(prompt)
 	if len(m) < 2 || len(m[1]) != 16 {
 		return body
 	}
@@ -65,8 +65,12 @@ func gateVoteMaterial(stateDir, synthesis string) (string, bool) {
 }
 
 func bindDeclaredVote(rec seatVoteRecord, raw, expected string) seatVoteRecord {
-	m := declaredVoteDigest.FindStringSubmatch(raw)
-	if len(m) < 2 || !strings.EqualFold(m[1], expected) {
+	lines := anchoredVoteDigest.FindAllStringSubmatch(raw, -1)
+	hex := ""
+	if len(lines) == 1 {
+		hex = lines[0][1]
+	}
+	if len(lines) != 1 || !strings.EqualFold(hex, expected) {
 		rec.Verdict = "CONTEST"
 		if rec.Blockers < 1 {
 			rec.Blockers = 1
@@ -78,18 +82,34 @@ func bindDeclaredVote(rec seatVoteRecord, raw, expected string) seatVoteRecord {
 		} else if !strings.Contains(note, gap) {
 			rec.Note = gap + "; " + note
 		}
-		if len(m) >= 2 {
-			rec.SHA25616 = strings.ToLower(m[1])
+		if len(lines) == 1 {
+			rec.SHA25616 = strings.ToLower(hex)
 		}
 		return rec
 	}
-	rec.SHA25616 = strings.ToLower(m[1])
+	rec.SHA25616 = strings.ToLower(hex)
 	return rec
 }
 
+func isVotePlaceholder(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "simulated", "offline":
+		return true
+	default:
+		return false
+	}
+}
+
 func voterIdentity(v seatVoteRecord) (string, error) {
-	for _, raw := range []string{v.Provider, v.Label, v.Role} {
-		if strings.TrimSpace(raw) == "" {
+	if p := strings.TrimSpace(v.Provider); p != "" && !isVotePlaceholder(p) {
+		id, err := seal.CanonicalIdentity(p)
+		if err != nil {
+			return "", evidenceGapErr("unknown voter identity")
+		}
+		return id, nil
+	}
+	for _, raw := range []string{v.Label, v.Role} {
+		if strings.TrimSpace(raw) == "" || isVotePlaceholder(raw) {
 			continue
 		}
 		if id, err := seal.CanonicalIdentity(raw); err == nil {
@@ -99,10 +119,31 @@ func voterIdentity(v seatVoteRecord) (string, error) {
 	return "", evidenceGapErr("unknown voter identity")
 }
 
-func countIndependentAccepts(votes []seatVoteRecord, writer string) (int, error) {
-	writerID, err := seal.CanonicalIdentity(writer)
+func canonicalWriterSet(writers []string) (map[string]bool, error) {
+	set := map[string]bool{}
+	for _, raw := range writers {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || isVotePlaceholder(raw) {
+			continue
+		}
+		id, err := seal.CanonicalIdentity(raw)
+		if err != nil {
+			return nil, err
+		}
+		set[id] = true
+	}
+	return set, nil
+}
+
+func countIndependentAccepts(votes []seatVoteRecord, writers []string) (int, error) {
+	set, err := canonicalWriterSet(writers)
 	if err != nil {
 		return 0, err
+	}
+	if len(set) == 0 && len(votes) > 0 {
+		if id, idErr := seal.CanonicalIdentity(votes[0].Role); idErr == nil {
+			set[id] = true
+		}
 	}
 	seen := map[string]bool{}
 	n := 0
@@ -110,12 +151,16 @@ func countIndependentAccepts(votes []seatVoteRecord, writer string) (int, error)
 		if v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 == "" {
 			continue
 		}
-		id, err := voterIdentity(v)
+		excluded, err := voteMatchesWriter(v, set)
 		if err != nil {
 			return 0, err
 		}
-		if err := seal.RejectWriterVote(writerID, id); err != nil {
+		if excluded {
 			continue
+		}
+		id, err := voterIdentity(v)
+		if err != nil {
+			return 0, err
 		}
 		if seen[id] {
 			continue
@@ -126,10 +171,110 @@ func countIndependentAccepts(votes []seatVoteRecord, writer string) (int, error)
 	return n, nil
 }
 
-func voteIdentitiesAllow(votes []seatVoteRecord) bool {
+func voteMatchesWriter(v seatVoteRecord, writers map[string]bool) (bool, error) {
+	id, err := voterIdentity(v)
+	if err != nil {
+		return false, err
+	}
+	if writers[id] {
+		return true, nil
+	}
+	if role, roleErr := seal.CanonicalIdentity(v.Role); roleErr == nil && writers[role] {
+		return true, nil
+	}
+	for _, raw := range []string{v.Provider} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || isVotePlaceholder(raw) {
+			continue
+		}
+		canon, cerr := seal.CanonicalIdentity(raw)
+		if cerr != nil {
+			return false, evidenceGapErr("unknown voter identity")
+		}
+		if writers[canon] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func voteIdentitiesAllow(votes []seatVoteRecord, writers []string) bool {
 	if len(votes) < 2 {
 		return false
 	}
-	n, err := countIndependentAccepts(votes, votes[0].Role)
+	if len(writers) == 0 {
+		writers = []string{votes[0].Role, votes[0].Provider}
+	}
+	n, err := countIndependentAccepts(votes, writers)
 	return err == nil && n >= len(votes)-1
+}
+
+func writerIdentitySet(turn threadTurn) []string {
+	role, provider, route := "", "", ""
+	if turn.Quorum != nil && strings.TrimSpace(turn.Quorum.ChairRole) != "" {
+		role = turn.Quorum.ChairRole
+		for _, group := range [][]threadSeatTurn{turn.ConvergeSeats, turn.Seats} {
+			for _, st := range group {
+				if st.Role == role {
+					return compactWriterIDs(role, st.Provider, st.Route)
+				}
+			}
+		}
+		return compactWriterIDs(role, "", "")
+	}
+	seats := turn.ConvergeSeats
+	if len(seats) == 0 {
+		seats = turn.Seats
+	}
+	if len(seats) > 0 {
+		provider, route, role = seats[0].Provider, seats[0].Route, seats[0].Role
+		return compactWriterIDs(role, provider, route)
+	}
+	if len(turn.Votes) > 0 {
+		return compactWriterIDs(turn.Votes[0].Role, turn.Votes[0].Provider, "")
+	}
+	return nil
+}
+
+func compactWriterIDs(role, provider, route string) []string {
+	var out []string
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || isVotePlaceholder(raw) {
+			return
+		}
+		id, err := seal.CanonicalIdentity(raw)
+		if err != nil {
+			return
+		}
+		for _, existing := range out {
+			if existing == id {
+				return
+			}
+		}
+		out = append(out, id)
+	}
+	add(role)
+	add(provider)
+	add(route)
+	return out
+}
+
+func staleWholeFileBallot(turn *threadTurn) bool {
+	if turn == nil {
+		return false
+	}
+	current := turn.WholeFileSHA16
+	if current == "" {
+		current = turn.SynthesisSHA16
+	}
+	if current == "" {
+		return false
+	}
+	for _, v := range turn.Votes {
+		if strings.EqualFold(v.Verdict, "ACCEPT") && v.SHA25616 != "" && !strings.EqualFold(v.SHA25616, current) {
+			return true
+		}
+	}
+	return false
 }

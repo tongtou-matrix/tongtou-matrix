@@ -9,10 +9,14 @@ import (
 	"sync"
 )
 
-var declaredVoteDigest = regexp.MustCompile("(?i)sha256_16[ \t]*[:=：][ \t]*[`'\"]?([a-z0-9_-]+)")
+var anchoredVoteDigest = regexp.MustCompile(`(?m)^sha256_16:[ \t]*([0-9a-fA-F]{16})[ \t]*$`)
 
 func mismatchedVoteDigest(raw, expected string) bool {
-	for _, m := range declaredVoteDigest.FindAllStringSubmatch(raw, -1) {
+	lines := anchoredVoteDigest.FindAllStringSubmatch(raw, -1)
+	if len(lines) == 0 {
+		return false
+	}
+	for _, m := range lines {
 		if !strings.EqualFold(m[1], expected) {
 			return true
 		}
@@ -71,7 +75,7 @@ func (a *webApp) pollSignOffVotes(
 			vCtx, cancel := a.beginSeat(ctx, runID, execID, rev.Role, rev.Route)
 			vErr := ledger.exec(vCtx, a, seatExecSpec{
 				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
-				Effort: "low", System: "Cast an explicit sign-off vote on the full Caliber-A sealed synthesis.\n" + singlePassReviewRule(locale),
+				Effort: "low", System: "Cast an explicit sign-off vote on the sealed whole-file synthesis.\n" + singlePassReviewRule(locale),
 				Prompt: votePrompt(locale, sha16, synthesis), Permission: "read_only",
 				WorkDir: workDir, Locale: locale,
 			}, func(chunk string, reasoning bool) {

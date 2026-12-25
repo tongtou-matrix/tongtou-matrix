@@ -223,6 +223,41 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 	if !paused || inflight < 80 {
 		t.Fatalf("F6G-01 failed: expected slow-1 paused at >=80B, got inflight=%d paused=%t", inflight, paused)
 	}
+	before, _, snapOK := srvRef.streams.StreamSnapshot("slow-1")
+	if !snapOK || before < 80 {
+		t.Fatalf("F6G-01 snapshot %d ok=%t", before, snapOK)
+	}
+	host := ready.ServerName
+	for _, body := range []string{
+		`{"stream_id":"slow-1"}`,
+		`{"stream_id":"slow-1","acked_bytes":0}`,
+		`{"stream_id":"slow-1","acked_bytes":-1}`,
+		`{"stream_id":"slow-1","acked_bytes":1.5}`,
+		`{"stream_id":"slow-1","acked_bytes":"10"}`,
+		`{"stream_id":"slow-1","acked_bytes":1}{}`,
+		`{"stream_id":"missing","acked_bytes":1}`,
+		`{"stream_id":"slow-1","acked_bytes":` + jsonInt(before+1) + `}`,
+	} {
+		code, _ := postDesktopAck(t, mkClient(), host, body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("F6G-01 bad ack %s status %d", body, code)
+		}
+	}
+	if got, _, _ := srvRef.streams.StreamSnapshot("slow-1"); got != before {
+		t.Fatalf("F6G-01 bad ack moved window %d -> %d", before, got)
+	}
+	code, ackBody := postDesktopAck(t, mkClient(), host, `{"stream_id":"slow-1","acked_bytes":40}`)
+	if code != http.StatusOK || ackBody["ok"] != true || ackBody["stream_id"] != "slow-1" || ackBody["paused"] != true || ackBody["acked_bytes"] != float64(40) {
+		t.Fatalf("F6G-01 partial ack %#v %d", ackBody, code)
+	}
+	if got, _, _ := srvRef.streams.StreamSnapshot("slow-1"); got != before-40 {
+		t.Fatalf("F6G-01 partial delta %d -> %d", before, got)
+	}
+	rest := before - 40
+	code, ackBody = postDesktopAck(t, mkClient(), host, `{"stream_id":"slow-1","acked_bytes":`+jsonInt(rest)+`}`)
+	if code != http.StatusOK || ackBody["ok"] != true || ackBody["stream_id"] != "slow-1" || ackBody["paused"] != false || ackBody["acked_bytes"] != float64(rest) {
+		t.Fatalf("F6G-01 low water %#v %d", ackBody, code)
+	}
 	// Independent oneshot stream reads real history only (Last-Event-ID: 3 -> id:4).
 	reqFast, _ := http.NewRequest(http.MethodGet, "https://"+ready.ServerName+"/events/stream?stream_id=fast-2&oneshot=1", nil)
 	reqFast.Header.Set("Last-Event-ID", "3")
@@ -247,6 +282,13 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 					strings.NewReader(`{"stream_id":"slow-1","acked_bytes":`+jsonInt(inf)+`}`))
 				if aerr != nil || ackResp.StatusCode != http.StatusOK {
 					t.Fatalf("F6G-01 ack failed: resp=%v err=%v", ackResp, aerr)
+				}
+				var liveAck map[string]any
+				if json.NewDecoder(ackResp.Body).Decode(&liveAck) != nil || liveAck["ok"] != true || liveAck["stream_id"] != "slow-1" || liveAck["acked_bytes"] != float64(inf) {
+					t.Fatalf("F6G-01 live ack %#v", liveAck)
+				}
+				if _, isBool := liveAck["paused"].(bool); !isBool {
+					t.Fatalf("F6G-01 live ack paused %#v", liveAck["paused"])
 				}
 				_ = ackResp.Body.Close()
 			}
@@ -397,6 +439,18 @@ func TestDesktopCoreF6G02BlockingAuditAndStuckRequestForcedCloseTimeout(t *testi
 	case <-time.After(time.Second):
 		t.Fatal("F6G-02 failed: blocking audit/stuck request hung shutdown")
 	}
+}
+
+func postDesktopAck(t *testing.T, client *http.Client, host, body string) (int, map[string]any) {
+	t.Helper()
+	resp, err := client.Post("https://"+host+"/api/v1/flow/ack", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&got)
+	return resp.StatusCode, got
 }
 
 func jsonInt(v int64) string {

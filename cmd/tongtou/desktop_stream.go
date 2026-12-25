@@ -186,9 +186,37 @@ func (h *desktopStreamHub) StreamSnapshot(streamID string) (inflight int64, paus
 	return inflight, paused, true
 }
 
+func parseFlowAck(r io.Reader) (protocol.FlowAck, error) {
+	dec := json.NewDecoder(io.LimitReader(r, 4096))
+	var raw struct {
+		StreamID   string          `json:"stream_id"`
+		AckedBytes json.RawMessage `json:"acked_bytes"`
+	}
+	if err := dec.Decode(&raw); err != nil {
+		return protocol.FlowAck{}, err
+	}
+	if dec.More() {
+		return protocol.FlowAck{}, errors.New("trailing flow ack")
+	}
+	token := strings.TrimSpace(string(raw.AckedBytes))
+	if token == "" || token == "null" || token[0] < '1' || token[0] > '9' {
+		return protocol.FlowAck{}, errors.New("acked_bytes not positive")
+	}
+	for _, c := range token {
+		if c < '0' || c > '9' {
+			return protocol.FlowAck{}, errors.New("acked_bytes not integer")
+		}
+	}
+	n, err := strconv.ParseInt(token, 10, 64)
+	if err != nil || n <= 0 {
+		return protocol.FlowAck{}, err
+	}
+	return protocol.FlowAck{StreamID: raw.StreamID, AckedBytes: n}, nil
+}
+
 func (s *desktopCoreServer) handleFlowAck(w http.ResponseWriter, r *http.Request) {
-	var ack protocol.FlowAck
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&ack); err != nil {
+	ack, err := parseFlowAck(r.Body)
+	if err != nil {
 		http.Error(w, "invalid flow ack", http.StatusBadRequest)
 		return
 	}
@@ -198,7 +226,9 @@ func (s *desktopCoreServer) handleFlowAck(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "stream_id": ack.StreamID, "paused": paused})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok": true, "stream_id": ack.StreamID, "paused": paused, "acked_bytes": ack.AckedBytes,
+	})
 }
 
 func (s *desktopCoreServer) handleSSEStream(w http.ResponseWriter, r *http.Request) {

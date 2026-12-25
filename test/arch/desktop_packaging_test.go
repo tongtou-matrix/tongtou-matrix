@@ -272,7 +272,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		"EnableCookieEncryption":                "on",
 		"EnableEmbeddedAsarIntegrityValidation": "on",
 		"OnlyLoadAppFromAsar":                   "on",
-		"LoadBrowserProcessSpecificV8Snapshot":  "on",
+		"LoadBrowserProcessSpecificV8Snapshot":  "off",
 		"GrantFileProtocolExtraPrivileges":      "off",
 	}
 	if len(fuses) != len(wantFuses) {

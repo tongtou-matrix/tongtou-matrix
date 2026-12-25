@@ -79,6 +79,42 @@ test('eight fuses match the frozen on/off map', () => {
   assert.equal(Object.keys(loaded).length, 8)
 })
 
+test('a missing or reversed snapshot fuse is rejected', async () => {
+  const raw = JSON.parse(fs.readFileSync(path.join(root, 'fuses.json'), 'utf8'))
+  assert.equal(raw.LoadBrowserProcessSpecificV8Snapshot, 'off')
+  assert.equal(raw.RunAsNode, 'off')
+  assert.equal(raw.EnableNodeOptionsEnvironmentVariable, 'off')
+  assert.equal(raw.EnableNodeCliInspectArguments, 'off')
+  assert.equal(raw.EnableCookieEncryption, 'on')
+  assert.equal(raw.EnableEmbeddedAsarIntegrityValidation, 'on')
+  assert.equal(raw.OnlyLoadAppFromAsar, 'on')
+  assert.equal(raw.GrantFileProtocolExtraPrivileges, 'off')
+  function write(next) {
+    const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-literal-')), 'fuses.json')
+    fs.writeFileSync(dest, JSON.stringify(next))
+    return dest
+  }
+  const missing = Object.assign({}, raw)
+  delete missing.LoadBrowserProcessSpecificV8Snapshot
+  assert.throws(() => fuses.loadFuses(write(missing)), /LoadBrowserProcessSpecificV8Snapshot/)
+  assert.throws(() => fuses.loadFuses(write(Object.assign({}, raw, { LoadBrowserProcessSpecificV8Snapshot: 'on' }))), /must be off/)
+  const binary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-wire-')), 'electron')
+  fs.writeFileSync(binary, 'elf')
+  const wire = { 0: 0x30, 1: 0x31, 2: 0x30, 3: 0x30, 4: 0x31, 5: 0x31, 6: 0x31, 7: 0x30 }
+  await assert.rejects(() => fuses.applyFuses(binary, path.join(root, 'fuses.json'), {
+    api: {
+      FuseVersion: { V1: '1' },
+      FuseV1Options: {
+        RunAsNode: 0, EnableCookieEncryption: 1, EnableNodeOptionsEnvironmentVariable: 2,
+        EnableNodeCliInspectArguments: 3, EnableEmbeddedAsarIntegrityValidation: 4,
+        OnlyLoadAppFromAsar: 5, LoadBrowserProcessSpecificV8Snapshot: 6, GrantFileProtocolExtraPrivileges: 7,
+      },
+      async flipFuses() {},
+      async getCurrentFuseWire() { return wire },
+    },
+  }), /LoadBrowserProcessSpecificV8Snapshot/)
+})
+
 test('bridge, app scheme, and CSP stay on the frozen lists', () => {
   for (const command of bridge.COMMANDS) assert.equal(bridge.isAllowedCommand(command), true)
   assert.equal(bridge.isAllowedCommand('fs.readFile'), false)

@@ -9,6 +9,7 @@ const expected = [
   'T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and odd ports',
   'environment scrub strips loader variables and rebuilds the allowlisted env',
   'eight fuses match the frozen on/off map',
+  'a missing or reversed snapshot fuse is rejected',
   'bridge, app scheme, and CSP stay on the frozen lists',
   'shutdown walks four states in 3s and releases the lock last',
   'session end and power events enter the same machine; five failures trip',

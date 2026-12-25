@@ -431,11 +431,28 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   const flipped = await fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api })
   assert.deepEqual(api.order, ['flip', 'read'])
   assert.equal(flipped.fuses.RunAsNode, 'off')
+  assert.equal(flipped.fuses.LoadBrowserProcessSpecificV8Snapshot, 'off')
   const bad = goodWire()
   bad[0] = fuses.FUSE_ON
   await assert.rejects(
     () => fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api: fakeFuseApi(bad) }),
     /fuse readback mismatch: RunAsNode/,
+  )
+  const missing = JSON.parse(fs.readFileSync(path.join(root, 'fuses.json'), 'utf8'))
+  delete missing.LoadBrowserProcessSpecificV8Snapshot
+  const missingFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-fuse-')), 'fuses.json')
+  fs.writeFileSync(missingFile, JSON.stringify(missing))
+  assert.throws(() => fuses.loadFuses(missingFile), /LoadBrowserProcessSpecificV8Snapshot/)
+  const reversed = JSON.parse(fs.readFileSync(path.join(root, 'fuses.json'), 'utf8'))
+  reversed.LoadBrowserProcessSpecificV8Snapshot = 'on'
+  const reversedFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r2-fuse-')), 'fuses.json')
+  fs.writeFileSync(reversedFile, JSON.stringify(reversed))
+  assert.throws(() => fuses.loadFuses(reversedFile), /must be off/)
+  const snapOn = goodWire()
+  snapOn[6] = 0x31
+  await assert.rejects(
+    () => fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api: fakeFuseApi(snapOn) }),
+    /fuse readback mismatch: LoadBrowserProcessSpecificV8Snapshot/,
   )
   await assert.rejects(() => fuses.applyFuses(binary, undefined, {
     load() { throw new Error('injected missing @electron/fuses') },

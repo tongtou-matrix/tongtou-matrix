@@ -10,7 +10,7 @@ const REQUIRED = Object.freeze({
   EnableCookieEncryption: 'on',
   EnableEmbeddedAsarIntegrityValidation: 'on',
   OnlyLoadAppFromAsar: 'on',
-  LoadBrowserProcessSpecificV8Snapshot: 'on',
+  LoadBrowserProcessSpecificV8Snapshot: 'off',
   GrantFileProtocolExtraPrivileges: 'off',
 })
 

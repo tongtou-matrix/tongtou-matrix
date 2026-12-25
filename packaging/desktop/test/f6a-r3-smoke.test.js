@@ -16,9 +16,13 @@ test('smoke ack requires status 200, a positive frame, and the same stream byte 
   const missing = JSON.stringify({ ok: true, stream_id: 'e2e', paused: false })
   assert.doesNotThrow(() => smoke.confirmAck(sse, { status: 200, body, requestBody }))
   assert.equal(smoke.noteAck(sse, { status: 200, body, requestBody }).ack_bytes_echo_gap, false)
-  const gap = smoke.noteAck(sse, { status: 200, body: missing, requestBody })
-  assert.equal(gap.ack_bytes_echo_gap, true)
+  assert.throws(() => smoke.noteAck(sse, { status: 200, body: missing, requestBody }), /ack_bytes_echo_gap/)
   assert.throws(() => smoke.confirmAck(sse, { status: 200, body: missing, requestBody }), /acked bytes missing/)
+  assert.throws(() => smoke.noteAck(sse, {
+    status: 200,
+    body: JSON.stringify({ ok: true, stream_id: 'e2e', acked_bytes: 0, paused: false }),
+    requestBody,
+  }), /acked bytes/)
   assert.throws(() => smoke.noteAck(sse, {
     status: 200,
     body: JSON.stringify({ ok: true, stream_id: 'e2e', acked_bytes: '47', paused: false }),

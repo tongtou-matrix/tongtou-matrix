@@ -40,7 +40,7 @@ function noteAck(sse, ack) {
   if (!(Number.isInteger(sse.bytes) && sse.bytes > 0)) throw new Error('zero frame')
   if (ack.status !== 200 || !body || body.ok !== true) throw new Error('business failure')
   if (body.stream_id !== 'e2e') throw new Error('wrong stream')
-  if (!Object.prototype.hasOwnProperty.call(body, 'acked_bytes')) return { ack_bytes_echo_gap: true }
+  if (!Object.prototype.hasOwnProperty.call(body, 'acked_bytes')) throw new Error('ack_bytes_echo_gap')
   confirmAck(sse, ack)
   return { ack_bytes_echo_gap: false }
 }
@@ -1057,17 +1057,24 @@ function waitForExit(child, timeoutMs, tracked) {
 async function loosenBootFuses(binary) {
   const { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } = require('@electron/fuses')
   const frozen = JSON.parse(fs.readFileSync(path.join(desk, 'fuses.json'), 'utf8'))
-  const off = ['OnlyLoadAppFromAsar', 'EnableEmbeddedAsarIntegrityValidation', 'LoadBrowserProcessSpecificV8Snapshot']
+  const off = ['OnlyLoadAppFromAsar', 'EnableEmbeddedAsarIntegrityValidation']
   const cfg = { version: FuseVersion.V1, resetAdHocDarwinSignature: true }
+  const expect = {}
   for (const [name, want] of Object.entries(frozen)) {
     const index = FuseV1Options[name]
     if (typeof index !== 'number') throw new Error('fuse api missing ' + name)
-    cfg[index] = off.includes(name) ? false : want === 'on'
+    const enabled = off.includes(name) ? false : want === 'on'
+    cfg[index] = enabled
+    expect[name] = enabled ? 0x31 : 0x30
   }
+  if (Object.keys(expect).length !== 8) throw new Error('fuse count ' + Object.keys(expect).length)
   await flipFuses(binary, cfg)
   const wire = await getCurrentFuseWire(binary)
-  for (const name of off) {
-    if (wire[FuseV1Options[name]] !== 0x30) throw new Error('smoke fuse stayed on: ' + name)
+  for (const [name, want] of Object.entries(expect)) {
+    if (wire[FuseV1Options[name]] !== want) throw new Error('smoke fuse mismatch: ' + name)
+  }
+  if (wire[FuseV1Options.LoadBrowserProcessSpecificV8Snapshot] !== 0x30) {
+    throw new Error('smoke fuse stayed on: LoadBrowserProcessSpecificV8Snapshot')
   }
   return off
 }

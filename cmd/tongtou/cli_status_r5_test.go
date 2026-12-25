@@ -122,7 +122,10 @@ func TestAGYExactModelFailureAndSeq(t *testing.T) {
 	}
 	openRelease()
 	select {
-	case <-done:
+	case old := <-done:
+		if old != "unverified" || requireSubscription("agy", old) == nil {
+			t.Fatalf("old return %s", old)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("old probe stuck")
 	}

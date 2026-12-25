@@ -202,27 +202,28 @@ func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 	}
 	targetModel = strings.ToLower(strings.TrimSpace(targetModel))
 	op := beginCLISubOp()
+	if ctx.Err() != nil {
+		return "unverified"
+	}
 	_, code, err := bladeExecStatus(ctx, workdir, "agy", "login", "--status")
 	if err != nil || code != 0 {
-		if commitAGY(op, invalidateAGYLocked) {
-			return "unverified"
-		}
-		return agyObserved(targetModel)
+		commitAGYLane(op, "all", invalidateAGYLocked)
+		return "unverified"
 	}
 	raw, code, err := bladeExecStatus(ctx, workdir, "agy", "models")
 	if err != nil || code != 0 {
-		var ret string
-		if commitAGY(op, func() { ret = failAGYModelsLocked(targetModel) }) {
-			return ret
+		commitAGYLane(op, agyCommitLane(targetModel), func() { failAGYModelsLocked(targetModel) })
+		if targetModel == "" {
+			return "agy_signed_in"
 		}
-		return agyObserved(targetModel)
+		return "unverified"
 	}
 	listed := agyLegalModels(raw)
-	var ret string
-	if commitAGY(op, func() { ret = publishAGYModelsLocked(targetModel, listed) }) {
-		return ret
+	own := agyProbeVerdict(targetModel, listed)
+	if !commitAGYLane(op, agyCommitLane(targetModel), func() { publishAGYModelsLocked(targetModel, listed) }) && own == "agy_builtin" {
+		return "unverified"
 	}
-	return agyObserved(targetModel)
+	return own
 }
 
 func standaloneStatus(worktree string) string {

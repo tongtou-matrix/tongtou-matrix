@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,11 +18,13 @@ type cliSubSnap struct {
 var (
 	cliSubMu           sync.Mutex
 	cliSubCache        = map[string]cliSubSnap{}
-	agyVerifiedModels  = map[string]string{}
+	agyVerifiedModels  = map[string]time.Time{}
 	cliSubNow          = time.Now
 	cliSubSeq          uint64
-	agyCommittedSeq    uint64
-	claudeCommittedSeq uint64
+	agyLoginSeq        uint64
+	agySonnetSeq       uint64
+	agyOpusSeq         uint64
+	claudeCommittedSeq = map[string]uint64{}
 )
 
 var agyEffortSuffixes = []string{"xhigh", "medium", "high", "low", "max"}
@@ -45,7 +48,9 @@ func writeCLISubSnapshot(name, status string) {
 func resetCLISubSnapshots() {
 	cliSubMu.Lock()
 	cliSubCache = map[string]cliSubSnap{}
-	agyVerifiedModels = map[string]string{}
+	agyVerifiedModels = map[string]time.Time{}
+	claudeCommittedSeq = map[string]uint64{}
+	agyLoginSeq, agySonnetSeq, agyOpusSeq = 0, 0, 0
 	cliSubMu.Unlock()
 }
 
@@ -57,26 +62,71 @@ func beginCLISubOp() uint64 {
 	return op
 }
 
-func commitClaudeStatus(op uint64, status string) bool {
+func claudeCacheKey(worktree string) string {
+	worktree = strings.TrimSpace(worktree)
+	if worktree == "" {
+		return "claude"
+	}
+	if abs, err := filepath.Abs(worktree); err == nil {
+		worktree = filepath.Clean(abs)
+	}
+	return "claude@" + worktree
+}
+
+func commitClaudeStatus(op uint64, key, status string) bool {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
-	if op < claudeCommittedSeq {
+	if op < claudeCommittedSeq[key] {
 		return false
 	}
-	claudeCommittedSeq = op
-	cliSubCache["claude"] = cliSubSnap{status: status, at: cliSubNow()}
+	claudeCommittedSeq[key] = op
+	cliSubCache[key] = cliSubSnap{status: status, at: cliSubNow()}
 	return true
 }
 
-func commitAGY(op uint64, apply func()) bool {
+// commitAGYLane publishes one lane. "all" is login failure or a full rescan.
+// A single tier cannot block the other tier.
+func commitAGYLane(op uint64, lane string, apply func()) bool {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
-	if op < agyCommittedSeq {
-		return false
+	switch lane {
+	case "all":
+		if op < agyLoginSeq || op < agySonnetSeq || op < agyOpusSeq {
+			return false
+		}
+		agyLoginSeq, agySonnetSeq, agyOpusSeq = op, op, op
+	case "sonnet":
+		if op < agyLoginSeq || op < agySonnetSeq {
+			return false
+		}
+		agySonnetSeq = op
+	case "opus":
+		if op < agyLoginSeq || op < agyOpusSeq {
+			return false
+		}
+		agyOpusSeq = op
+	default:
+		if op < agyLoginSeq {
+			return false
+		}
 	}
-	agyCommittedSeq = op
 	apply()
 	return true
+}
+
+func agyCommitLane(target string) string {
+	if target == "" {
+		return "all"
+	}
+	base, _ := agySplitEffort(target)
+	switch base {
+	case agyDefaultSonnetModel:
+		return "sonnet"
+	case agyDefaultOpusModel:
+		return "opus"
+	default:
+		return "model"
+	}
 }
 
 func cliSnapshotAllows(name string) bool {
@@ -168,10 +218,18 @@ func noteAGYModelLocked(id, state string) {
 	if !agyClaudeModelRE.MatchString(id) {
 		return
 	}
-	if agyVerifiedModels == nil {
-		agyVerifiedModels = map[string]string{}
+	if state != "agy_builtin" {
+		delete(agyVerifiedModels, id)
+		return
 	}
-	agyVerifiedModels[id] = state
+	agyVerifiedModels[id] = cliSubNow()
+}
+
+func agyModelVerified(id string) bool {
+	cliSubMu.Lock()
+	defer cliSubMu.Unlock()
+	at, ok := agyVerifiedModels[strings.ToLower(strings.TrimSpace(id))]
+	return ok && !at.IsZero() && cliSubNow().Sub(at) < cliSubTTL
 }
 
 func noteAGYTargetLocked(target, state string, listed map[string]bool) {
@@ -196,7 +254,7 @@ func invalidateAGYLocked() {
 	for _, name := range []string{"agy", "agy-claude", "agy-claude:sonnet", "agy-claude:opus"} {
 		cliSubCache[name] = cliSubSnap{status: "unverified", at: now}
 	}
-	agyVerifiedModels = map[string]string{}
+	agyVerifiedModels = map[string]time.Time{}
 }
 
 func failAGYModelsLocked(target string) string {
@@ -206,7 +264,7 @@ func failAGYModelsLocked(target string) string {
 		setAGYTierLocked("agy-claude:sonnet", false)
 		setAGYTierLocked("agy-claude:opus", false)
 		setAGYTierLocked("agy-claude", false)
-		agyVerifiedModels = map[string]string{}
+		agyVerifiedModels = map[string]time.Time{}
 		return "agy_signed_in"
 	}
 	base, _ := agySplitEffort(target)
@@ -229,11 +287,12 @@ func publishAGYModelsLocked(target string, listed map[string]bool) string {
 		setAGYTierLocked("agy-claude:sonnet", sonnetOK)
 		setAGYTierLocked("agy-claude:opus", opusOK)
 		setAGYTierLocked("agy-claude", sonnetOK)
-		agyVerifiedModels = map[string]string{}
+		agyVerifiedModels = map[string]time.Time{}
+		now := cliSubNow()
 		for id := range listed {
 			base, _ := agySplitEffort(id)
 			if base == agyDefaultSonnetModel || base == agyDefaultOpusModel {
-				agyVerifiedModels[id] = "agy_builtin"
+				agyVerifiedModels[id] = now
 			}
 		}
 		if sonnetOK {
@@ -260,36 +319,27 @@ func publishAGYModelsLocked(target string, listed map[string]bool) string {
 	return "unverified"
 }
 
-func agyObserved(target string) string {
+func agyProbeVerdict(target string, listed map[string]bool) string {
 	target = strings.ToLower(strings.TrimSpace(target))
-	cliSubMu.Lock()
-	defer cliSubMu.Unlock()
 	if target == "" {
-		if snap := cliSubCache["agy-claude:sonnet"]; snap.status == "agy_builtin" {
+		if agyFamilyPresent(listed, agyDefaultSonnetModel) {
 			return "agy_builtin"
 		}
-		if snap := cliSubCache["agy"]; snap.status != "" {
-			return snap.status
-		}
-		return "unverified"
+		return "agy_signed_in"
 	}
-	if agyVerifiedModels[target] == "agy_builtin" {
+	if agyTargetPresent(listed, target) {
 		return "agy_builtin"
-	}
-	if _, eff := agySplitEffort(target); eff == "" {
-		for _, e := range agyEffortSuffixes {
-			if agyVerifiedModels[target+"-"+e] == "agy_builtin" {
-				return "agy_builtin"
-			}
-		}
 	}
 	return "unverified"
 }
 
 func refreshClaudeStatus(ctx context.Context, worktree string) string {
 	op := beginCLISubOp()
-	status := ""
-	if blocked := claudeLocalBlock(worktree); blocked != "" {
+	key := claudeCacheKey(worktree)
+	status := "unverified"
+	if ctx != nil && ctx.Err() != nil {
+		status = "unverified"
+	} else if blocked := claudeLocalBlock(worktree); blocked != "" {
 		status = blocked
 	} else {
 		status = bladeClaudeSubProbe(ctx, worktree)
@@ -297,10 +347,7 @@ func refreshClaudeStatus(ctx context.Context, worktree string) string {
 			status = "unverified"
 		}
 	}
-	if !commitClaudeStatus(op, status) {
-		if st, ok := readCLISubSnapshot("claude"); ok {
-			return st
-		}
+	if !commitClaudeStatus(op, key, status) && status == "verified" {
 		return "unverified"
 	}
 	return status

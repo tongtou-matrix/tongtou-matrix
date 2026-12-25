@@ -158,3 +158,28 @@ func errorsIsGap(err error) bool {
 func jsonMarshalD09(s seal.D09Seal) ([]byte, error) {
 	return json.Marshal(s)
 }
+
+func TestCustomRelaySkipsRouteIdentity(t *testing.T) {
+	seats := []threadSeatTurn{{Role: "deputy_a", Provider: "openai", Route: "custom:relay", Status: "done", Output: "a"}}
+	match := []seatVoteRecord{{Role: "deputy_a", Provider: "openai", Verdict: "ACCEPT"}}
+	if !votesMatchFrozenSeats(match, seats) {
+		t.Fatal("custom relay matching provider rejected")
+	}
+	seats[0].Route = "Custom:Relay"
+	if !votesMatchFrozenSeats(match, seats) {
+		t.Fatal("custom prefix case rejected")
+	}
+	forged := []seatVoteRecord{{Role: "deputy_a", Provider: "xai", Verdict: "ACCEPT"}}
+	if votesMatchFrozenSeats(forged, seats) {
+		t.Fatal("custom relay forged provider accepted")
+	}
+	empty := []seatVoteRecord{{Role: "deputy_a", Provider: "", Verdict: "ACCEPT"}}
+	if votesMatchFrozenSeats(empty, seats) {
+		t.Fatal("empty provider accepted")
+	}
+	strictSeat := []threadSeatTurn{{Role: "deputy_a", Provider: "google", Route: "cli:openai", Status: "done", Output: "a"}}
+	strictVote := []seatVoteRecord{{Role: "deputy_a", Provider: "google", Verdict: "ACCEPT"}}
+	if votesMatchFrozenSeats(strictVote, strictSeat) {
+		t.Fatal("non-custom route mismatch accepted")
+	}
+}

@@ -14,9 +14,13 @@ func frozenMeshTurn(chair string, roles ...string) threadTurn {
 	q := &convergenceQuorum{ChairRole: chair, Topic: "frozen task", ConvergeBatchID: "batch", ExpectedRoles: roles}
 	q.TopicSHA16 = digestHex([]byte(q.Topic))[:16]
 	turn := threadTurn{RunID: "run-frozen", Prompt: "independent user prompt", Pipeline: "converge", Quorum: q}
+	id := map[string][2]string{
+		"lead": {"cli:agy", "google"}, "deputy_a": {"cli:grok", "xai"},
+		"deputy_b": {"cli:codex", "openai"}, "blade": {"cli:claude", "anthropic"},
+	}
 	for _, role := range roles {
 		turn.Seats = append(turn.Seats, threadSeatTurn{
-			Role: role, Route: "sim:offline", Status: "done", Output: "draft by " + role,
+			Role: role, Route: id[role][0], Provider: id[role][1], Status: "done", Output: "draft by " + role,
 			ConvergeBatchID: q.ConvergeBatchID, TopicSHA16: q.TopicSHA16, Phase: "converge_draft",
 		})
 	}

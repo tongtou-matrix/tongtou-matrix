@@ -189,13 +189,13 @@ func CanonicalIdentity(raw string) (string, error) {
 	}
 mapped:
 	switch tok {
-	case "grok", "codex", "agy", "claude", "gemini", "qwen", "kimi", "deepseek", "glm", "minimax", "lead", "deputy_a", "deputy_b", "blade":
+	case "grok", "codex", "agy", "claude", "qwen", "kimi", "deepseek", "glm", "minimax", "lead", "deputy_a", "deputy_b", "blade":
 		return tok, nil
 	case "xai":
 		return "grok", nil
 	case "openai":
 		return "codex", nil
-	case "google", "antigravity":
+	case "google", "antigravity", "gemini":
 		return "agy", nil
 	case "anthropic":
 		return "claude", nil

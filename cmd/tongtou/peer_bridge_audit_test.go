@@ -454,16 +454,16 @@ func TestMidTurnClearEpochOversizedTurnStorageAndHandoffLock(t *testing.T) {
 	app.studio.upsertTurnWithWorktree(convTID, "trio", ws, threadTurn{
 		ID: "turn-c1", RunID: "run-c1", Prompt: "test",
 		Seats: []threadSeatTurn{
-			{Role: "lead", Status: "done", Output: "L"},
-			{Role: "deputy_a", Status: "done", Output: "A"},
+			{Role: "lead", Provider: "google", Status: "done", Output: "L"},
+			{Role: "deputy_a", Provider: "xai", Status: "done", Output: "A"},
 		},
 	})
 	app.studio.setSynthesis(convTID, "run-c1", "First clean synthesis")
 	shaFirst := app.studio.getThread(convTID).Turns[0].SynthesisSHA16
-	freezeEmptyMatrix(t, app.studio.stateDir, "run-c1", app.studio.getThread(convTID).Turns[0].WholeFileSHA256, voteBallotSHA16([]seatVoteRecord{{Role: "lead", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst}, {Role: "deputy_a", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst}}))
+	freezeEmptyMatrix(t, app.studio.stateDir, "run-c1", app.studio.getThread(convTID).Turns[0].WholeFileSHA256, voteBallotSHA16([]seatVoteRecord{{Role: "lead", Provider: "google", AuthorAdopt: true, Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst}, {Role: "deputy_a", Provider: "xai", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst}}))
 	app.studio.setVotes(convTID, "run-c1", []seatVoteRecord{
-		{Role: "lead", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
-		{Role: "deputy_a", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
+		{Role: "lead", Provider: "google", AuthorAdopt: true, Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
+		{Role: "deputy_a", Provider: "xai", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
 	})
 	if !app.studio.getThread(convTID).Turns[0].Converged {
 		t.Fatal("expected clean unanimous synthesis to mark Converged=true")

@@ -68,8 +68,8 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 		"locale":"zh-CN",
 		"seats":[{"role":"lead","route":"cli:agy","model":"gemini-4-neon"}],
 		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
-			{"role":"deputy_a","route":"sim:offline","model":"offline"},
-			{"role":"deputy_b","route":"sim:offline","model":"offline"}
+			{"role":"deputy_a","route":"cli:grok","model":"offline"},
+			{"role":"deputy_b","route":"cli:codex","model":"offline"}
 		]
 	}`
 	rec := httptest.NewRecorder()
@@ -150,8 +150,8 @@ func TestNaturalLeadConvergeEscalationViaNativeToolEN(t *testing.T) {
 		"locale":"en",
 		"seats":[{"role":"lead","route":"api:deepseek"}],
 		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
-			{"role":"deputy_a","route":"sim:offline","model":"offline"},
-			{"role":"deputy_b","route":"sim:offline","model":"offline"}
+			{"role":"deputy_a","route":"api:glm","model":"offline"},
+			{"role":"deputy_b","route":"api:minimax","model":"offline"}
 		]
 	}`
 	rec := httptest.NewRecorder()

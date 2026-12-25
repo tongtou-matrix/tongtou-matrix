@@ -272,7 +272,7 @@ func TestMeshMissingRosterAndFrozenBusy(t *testing.T) {
 			a.listenAddr = "127.0.0.1:0"
 			in := streamRequest{ThreadID: "th-test-frozen", Mode: "trio", Prompt: "test", Pipeline: "blind",
 				Seats: []streamSeatReq{{Role: "deputy_a", Route: "api:deepseek"}}, ConfiguredRoles: []string{"lead", "deputy_a", "deputy_b"},
-				PeerSeats: []streamSeatReq{{Role: "deputy_b", Route: "sim:offline"}, {Role: "lead", Route: "sim:offline"}}}
+				PeerSeats: []streamSeatReq{{Role: "deputy_b", Route: "api:glm"}, {Role: "lead", Route: "api:minimax"}}}
 			if tc == "missing" {
 				in.ConfiguredRoles = nil
 				in.PeerSeats = in.PeerSeats[:1]

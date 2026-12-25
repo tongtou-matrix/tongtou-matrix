@@ -159,11 +159,14 @@ func TestBoundedMultiRoundConvergenceAndEarlyExit(t *testing.T) {
 			t.Fatal(err)
 		}
 		seats := []threadSeatTurn{
-			{Role: "lead", Route: "sim:offline", Label: "Lead", Provider: "google", Status: "done", Output: "Lead draft"},
-			{Role: "deputy_a", Route: "sim:offline", Label: "Deputy A", Provider: "xai", Status: "done", Output: "Deputy A draft"},
+			{Role: "lead", Route: "cli:agy", Label: "Lead", Provider: "google", Status: "done", Output: "Lead draft"},
+			{Role: "deputy_a", Route: "cli:grok", Label: "Deputy A", Provider: "xai", Status: "done", Output: "Deputy A draft"},
 		}
 		app.studio.upsertTurn(tid, "trio", threadTurn{ID: "turn-1", RunID: runID, Prompt: "Audit boundary", Seats: seats})
-		byRoute := map[string]studioModel{"sim:offline": {Route: "sim:offline", Label: "Sim", Provider: "simulated"}}
+		byRoute := map[string]studioModel{
+			"cli:agy":  {Route: "cli:agy", Label: "Lead", Provider: "google"},
+			"cli:grok": {Route: "cli:grok", Label: "Deputy A", Provider: "xai"},
+		}
 		return app, seats, byRoute
 	}
 

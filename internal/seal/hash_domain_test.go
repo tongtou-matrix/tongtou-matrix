@@ -88,6 +88,12 @@ func TestCaliberRejectsDuplicateAnchorsAndOversize(t *testing.T) {
 	if got, err := CanonicalIdentity("cli:openai"); err != nil || got != "codex" {
 		t.Fatalf("openai alias: %q %v", got, err)
 	}
+	if got, err := CanonicalIdentity("api:gemini"); err != nil || got != "agy" {
+		t.Fatalf("gemini fold: %q %v", got, err)
+	}
+	if err := RejectWriterVote("google", "api:gemini"); err == nil {
+		t.Fatal("same-vendor gemini accepted")
+	}
 }
 
 func TestD09SealRejectsStaleBinding(t *testing.T) {

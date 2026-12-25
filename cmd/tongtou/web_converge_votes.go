@@ -43,7 +43,8 @@ func (a *webApp) pollSignOffVotes(
 		return votes, false
 	}
 	execFailed := make([]bool, len(draftSeats))
-	votes[0] = seatVoteRecord{Role: chair.Role, Label: chair.Label, Provider: chair.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, AuthorAdopt: true, Note: "Chair synthesis sealed"}
+	chairModel := byRoute[chair.Route]
+	votes[0] = seatVoteRecord{Role: chair.Role, Label: firstNonEmpty(chair.Label, chairModel.Label), Provider: firstNonEmpty(chair.Provider, chairModel.Provider), Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, AuthorAdopt: true, Note: "Chair synthesis sealed"}
 	if lVote, ok := mintBusEnvelope(runID, "vote", chair.Role, chair.Role, "vote", "ACCEPT blockers=0 sha256_16="+sha16); ok {
 		ledger.append(a.studio, threadID, runID, lVote)
 		sse.send("envelope", lVote)
@@ -52,6 +53,8 @@ func (a *webApp) pollSignOffVotes(
 	for i := 1; i < len(draftSeats); i++ {
 		i, rev := i, draftSeats[i]
 		m := byRoute[rev.Route]
+		label := firstNonEmpty(rev.Label, m.Label)
+		provider := firstNonEmpty(rev.Provider, m.Provider)
 		voteWG.Add(1)
 		go func() {
 			defer voteWG.Done()
@@ -85,10 +88,10 @@ func (a *webApp) pollSignOffVotes(
 				} else if vErr != nil {
 					note = a.studio.scrubText(vErr.Error())
 				}
-				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, Note: note}
+				votes[i] = seatVoteRecord{Role: rev.Role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1, Note: note}
 				return
 			}
-			rec := bindDeclaredVote(parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, raw), raw, sha16)
+			rec := bindDeclaredVote(parseVoteOutput(rev.Role, label, provider, sha16, raw), raw, sha16)
 			votes[i] = rec
 			envBody := rec.Verdict
 			if rec.SHA25616 != "" {

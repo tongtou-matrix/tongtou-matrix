@@ -76,6 +76,9 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 		if strings.TrimSpace(st.Route) == "" {
 			continue
 		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(st.Route)), "custom:") {
+			continue
+		}
 		routeID, rerr := seal.CanonicalIdentity(st.Route)
 		if rerr != nil {
 			if !isVotePlaceholder(seatP) {

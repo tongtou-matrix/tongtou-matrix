@@ -136,7 +136,21 @@ func openLosslessRoot(stateDir string) (*os.Root, error) {
 	if err := privateDirectory(dir); err != nil {
 		return nil, err
 	}
-	return os.OpenRoot(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	linfo, lerr := os.Lstat(dir)
+	rinfo, rerr := root.Stat(".")
+	if lerr != nil || rerr != nil || !os.SameFile(linfo, rinfo) || !rinfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0 {
+		root.Close()
+		return nil, evidenceGapErr("lossless spill root changed during open")
+	}
+	if runtime.GOOS != "windows" && rinfo.Mode()&0o077 != 0 {
+		root.Close()
+		return nil, evidenceGapErr("lossless spill root permissions")
+	}
+	return root, nil
 }
 
 func spillBaseName(rel string) (string, error) {

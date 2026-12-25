@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -81,6 +82,9 @@ func classifySeatBoot(probe seatLiveProbe, cli, worktree string) (string, error)
 		if !observedProcessIsCLI(probe, cli) {
 			return "failed", fmt.Errorf("process %q is not %s", observedProcess(probe), cli)
 		}
+		if probe.MatchedProcess != "" && processArgsContradict(probe.MatchedProcess, cli) {
+			return "failed", fmt.Errorf("process args contradict configured model or effort for %s", cli)
+		}
 		if !screenShowsModelAndEffort(probe.ScreenText, cli) {
 			return "starting", nil
 		}
@@ -127,17 +131,70 @@ func seatModelEffort(cli string) (string, string) {
 	return model, effort
 }
 
+func foldModelText(s string) string {
+	r := strings.NewReplacer("(", " ", ")", " ", "·", " ", "-", " ", "_", " ")
+	return strings.Join(strings.Fields(strings.ToLower(r.Replace(s))), " ")
+}
+
+func effortWordMatches(text, effort string) bool {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort == "" {
+		return true
+	}
+	re := regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(effort) + `([^a-z0-9]|$)`)
+	return re.MatchString(text)
+}
+
+func parseObservedModelEffort(raw string) (model string, hasModel bool, effort string, hasEffort bool) {
+	fields := strings.Fields(raw)
+	for i := 0; i < len(fields); i++ {
+		f := strings.Trim(fields[i], `"'`)
+		switch {
+		case f == "--model" || f == "-m":
+			if i+1 < len(fields) {
+				model, hasModel = strings.Trim(fields[i+1], `"'`), true
+				i++
+			}
+		case f == "--effort":
+			if i+1 < len(fields) {
+				effort, hasEffort = strings.Trim(fields[i+1], `"'`), true
+				i++
+			}
+		default:
+			if rest, ok := strings.CutPrefix(f, "model_reasoning_effort="); ok {
+				effort, hasEffort = strings.Trim(rest, `"'`), true
+			}
+		}
+	}
+	return model, hasModel, effort, hasEffort
+}
+
+func processArgsContradict(raw, cli string) bool {
+	model, effort := seatModelEffort(cli)
+	if model == "" && effort == "" {
+		return false
+	}
+	seenModel, hasModel, seenEffort, hasEffort := parseObservedModelEffort(raw)
+	if hasModel && model != "" && foldModelText(seenModel) != foldModelText(model) {
+		return true
+	}
+	if hasEffort && effort != "" && foldModelText(seenEffort) != foldModelText(effort) {
+		return true
+	}
+	return false
+}
+
 func screenShowsModelAndEffort(screen, cli string) bool {
 	model, effort := seatModelEffort(cli)
 	if model == "" {
-		return false
-	}
-	folded := strings.ReplaceAll(strings.ToLower(screen), "-", " ")
-	if !strings.Contains(folded, strings.ReplaceAll(strings.ToLower(model), "-", " ")) {
-		return false
-	}
-	if effort == "" || strings.Contains(strings.ToLower(model), strings.ToLower(effort)) {
 		return true
 	}
-	return strings.Contains(strings.ToLower(screen), strings.ToLower(effort))
+	foldedScreen, foldedModel := foldModelText(screen), foldModelText(model)
+	if !strings.Contains(foldedScreen, foldedModel) {
+		return false
+	}
+	if effort == "" || effortWordMatches(foldedModel, effort) {
+		return true
+	}
+	return effortWordMatches(screen, effort)
 }

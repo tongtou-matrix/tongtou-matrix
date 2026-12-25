@@ -105,6 +105,7 @@ func runTrioDeliveryGate(scope firstTurnScope, scopeErr error, crossWindow func(
 }
 
 func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, raw bool, prompt string, created []string, targets map[string]string, token string) error {
+	plan.Continue = plan.Continue || cont
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
 	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
@@ -138,6 +139,7 @@ func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, 
 }
 
 func finishReusedTrioLead(plan trioPlan, stateDir string, raw bool, prompt string) error {
+	plan.Continue = true
 	targets, terr := distinctReusedTargets(stateDir, plan)
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
 	if terr != nil && scopeErr == nil {
@@ -160,6 +162,7 @@ func finishReusedTrioLead(plan trioPlan, stateDir string, raw bool, prompt strin
 }
 
 func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending, token string, cont bool, created bool, targets map[string]string, rollback func(string) error) error {
+	plan.Continue = plan.Continue || cont
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
 	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {

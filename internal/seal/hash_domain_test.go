@@ -94,6 +94,9 @@ func TestCaliberRejectsDuplicateAnchorsAndOversize(t *testing.T) {
 	if err := RejectWriterVote("google", "api:gemini"); err == nil {
 		t.Fatal("same-vendor gemini accepted")
 	}
+	if _, _, err := ParseCaliberArtifact(nil); err == nil {
+		t.Fatal("empty caliber artifact")
+	}
 }
 
 func TestD09SealRejectsStaleBinding(t *testing.T) {

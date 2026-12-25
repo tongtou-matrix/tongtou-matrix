@@ -202,8 +202,12 @@ func deliverTrioLead(plan trioPlan, stateDir, target, pending, token string) err
 	if err != nil {
 		return err
 	}
-	switch phase {
-	case "maybe_delivered", "delivered", "connect_failed":
+	connectPhase, cerr := readTrioConnectPhase(stateDir, plan.Session)
+	if cerr != nil {
+		return cerr
+	}
+	switch {
+	case phase == "maybe_delivered" || phase == "delivered" || phase == "connect_failed" || connectPhase == "connect_failed":
 		return errors.New("ERR_NO_AUTO_RESEND: delivery may already have reached the seat")
 	}
 	root, err := resolveStateDir(stateDir)

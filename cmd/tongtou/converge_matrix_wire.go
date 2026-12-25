@@ -11,21 +11,41 @@ func trackConvergenceMatrix(dir, runID string, round int, st *convergeRoundState
 	if strings.TrimSpace(st.synthesis) == "" || manuscript == "" || strings.TrimSpace(st.reviewBase) == "" {
 		return evidenceGapErr("baseline commit missing")
 	}
-	initial := st.issues == nil
-	entries, err := collectIssueEntries(initial, st.drafts, st.critiques, st.synthesis, st.votes)
-	if err != nil {
-		return err
-	}
 	ballot := voteBallotSHA16(st.votes)
-	if initial {
+	if st.issues == nil {
+		baseTexts := make([]string, 0, len(st.drafts)+len(st.critiques))
+		for _, seat := range st.drafts {
+			baseTexts = append(baseTexts, seat.Output)
+		}
+		for _, seat := range st.critiques {
+			baseTexts = append(baseTexts, seat.Output)
+		}
+		base, err := parseIssueTexts(baseTexts)
+		if err != nil {
+			return err
+		}
 		m := &IssueMatrix{RunID: runID, WholeFileSHA: manuscript, SynthesisSHA: manuscript, BallotSHA16: ballot}
-		if err := m.FreezeRound1(st.reviewBase, entries); err != nil {
+		if err := m.FreezeRound1(st.reviewBase, base); err != nil {
 			return err
 		}
 		st.issues = m
+		overlay, err := roundIssueOverlay(0, st)
+		if err != nil {
+			return err
+		}
+		if len(overlay) > 0 {
+			if err := st.issues.ApplyRound(2, st.reviewBase, overlay); err != nil {
+				return err
+			}
+		}
 		return saveIssueMatrix(dir, runID, m)
 	}
-	if err := st.issues.ApplyRound(round+1, st.reviewBase, entries); err != nil {
+	overlay, err := roundIssueOverlay(round, st)
+	if err != nil {
+		return err
+	}
+	entries := append(closeAcceptedSynthetics(st.issues, st.votes), overlay...)
+	if err := st.issues.ApplyRound(st.issues.LastRound+1, st.reviewBase, entries); err != nil {
 		return err
 	}
 	st.issues.RunID = runID

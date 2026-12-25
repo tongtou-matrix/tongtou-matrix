@@ -424,6 +424,11 @@ func runBusSeal(rest []string) error {
 			if err := rejectAuthorRequiredVoters(*from, requiredVoters); err != nil {
 				return failOut(err)
 			}
+			if *requireCrossVendor {
+				if err := rejectAuthorVendorVotes(*dir, sid, strings.TrimSpace(*from), requiredVoters, recs, tid); err != nil {
+					return failOut(err)
+				}
+			}
 			if eval, err = evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, *dir, sid); err != nil {
 				return failOut(err)
 			}

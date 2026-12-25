@@ -21,7 +21,7 @@ func TestSlice3R4dParseReviseReload(t *testing.T) {
 	if err := trackConvergenceMatrix(dir, "run-r4d", 0, &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.issues == nil || st.issues.OpenBlockers() != 2 || st.issues.CurrentBaseline != review || st.issues.SynthesisSHA != wholeFileDigest(first) {
+	if st.issues == nil || st.issues.OpenBlockers() != 3 || st.issues.CurrentBaseline != review || st.issues.SynthesisSHA != wholeFileDigest(first) {
 		t.Fatalf("freeze baseline=%s synthesis=%s open=%d", st.issues.CurrentBaseline, st.issues.SynthesisSHA, st.issues.OpenBlockers())
 	}
 	if err := matrixBlocksClose(dir, "run-r4d", wholeFileDigest(first), voteBallotSHA16(st.votes)); err == nil {
@@ -37,7 +37,7 @@ func TestSlice3R4dParseReviseReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.OpenBlockers() != 0 || loaded.CurrentBaseline != review || loaded.SynthesisSHA != wholeFileDigest(revised) || loaded.QuestionCount != 1 || loaded.CodeReviewCount != 1 {
+	if loaded.OpenBlockers() != 0 || loaded.CurrentBaseline != review || loaded.SynthesisSHA != wholeFileDigest(revised) || loaded.QuestionCount != 1 || loaded.CodeReviewCount != 2 {
 		t.Fatalf("reload base=%s synthesis=%s q=%d c=%d open=%d", loaded.CurrentBaseline, loaded.SynthesisSHA, loaded.QuestionCount, loaded.CodeReviewCount, loaded.OpenBlockers())
 	}
 	if err := matrixBlocksClose(dir, "run-r4d", wholeFileDigest(revised), voteBallotSHA16(st.votes)); err != nil {

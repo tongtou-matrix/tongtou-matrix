@@ -22,11 +22,8 @@ var d09CommitRe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func gateBusD09(rawDir string, require bool) error {
 	rawDir = strings.TrimSpace(rawDir)
-	if rawDir == "" || rawDir == "." {
-		if require {
-			return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
-		}
-		return nil
+	if rawDir == "." {
+		return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
 	}
 	stateDir, err := resolveStateDir(rawDir)
 	if err != nil {

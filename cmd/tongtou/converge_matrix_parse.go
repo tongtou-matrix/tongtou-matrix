@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -27,6 +28,9 @@ func voteBallotSHA16(votes []seatVoteRecord) string {
 }
 
 func parseIssueLine(line string) (IssueEntry, bool, error) {
+	if line == "ISSUE" || strings.HasPrefix(line, "ISSUE\t") {
+		return IssueEntry{}, false, evidenceGapErr("issue line malformed")
+	}
 	if !strings.HasPrefix(line, "ISSUE ") {
 		return IssueEntry{}, false, nil
 	}
@@ -105,6 +109,125 @@ func dropEmptyBaselineProof(entries []IssueEntry) ([]IssueEntry, string) {
 		rest = append(rest, entry)
 	}
 	return rest, proof
+}
+
+func parseIssueTexts(texts []string) ([]IssueEntry, error) {
+	var out []IssueEntry
+	seen := map[string]struct{}{}
+	for _, text := range texts {
+		for _, line := range strings.Split(text, "\n") {
+			entry, ok, err := parseIssueLine(strings.TrimSpace(line))
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			if _, dup := seen[entry.ID]; dup {
+				return nil, evidenceGapErr("conflicting issue " + entry.ID)
+			}
+			seen[entry.ID] = struct{}{}
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+func noteHasStructuredIssue(note string) bool {
+	for _, line := range strings.Split(note, "\n") {
+		_, ok, err := parseIssueLine(strings.TrimSpace(line))
+		if err != nil || ok {
+			return true
+		}
+	}
+	return false
+}
+
+func syntheticVoteLine(round int, vote seatVoteRecord) (string, bool) {
+	if strings.EqualFold(vote.Verdict, "ACCEPT") && vote.Blockers == 0 {
+		return "", false
+	}
+	if noteHasStructuredIssue(vote.Note) {
+		return "", false
+	}
+	note := strings.TrimSpace(vote.Note)
+	if note == "" {
+		note = "contested"
+	}
+	note = strings.Join(strings.Fields(note), " ")
+	return fmt.Sprintf("ISSUE VOTE-%s-R%d code_review open reason=%s %s", vote.Role, round, reopenNewRegression, note), true
+}
+
+func voteIssueTexts(round int, votes []seatVoteRecord) []string {
+	out := make([]string, 0, len(votes))
+	for _, vote := range votes {
+		out = append(out, vote.Note)
+		if line, ok := syntheticVoteLine(round, vote); ok {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func mergeVoteOverSynthesis(synthesis, votes []IssueEntry) []IssueEntry {
+	order := make([]string, 0, len(synthesis)+len(votes))
+	byID := map[string]IssueEntry{}
+	for _, entry := range synthesis {
+		if _, ok := byID[entry.ID]; !ok {
+			order = append(order, entry.ID)
+		}
+		byID[entry.ID] = entry
+	}
+	for _, entry := range votes {
+		if _, ok := byID[entry.ID]; !ok {
+			order = append(order, entry.ID)
+		}
+		byID[entry.ID] = entry
+	}
+	out := make([]IssueEntry, 0, len(order))
+	for _, id := range order {
+		out = append(out, byID[id])
+	}
+	return out
+}
+
+func closeAcceptedSynthetics(m *IssueMatrix, votes []seatVoteRecord) []IssueEntry {
+	if m == nil || m.current == nil {
+		return nil
+	}
+	accepted := map[string]bool{}
+	for _, vote := range votes {
+		if strings.EqualFold(vote.Verdict, "ACCEPT") && vote.Blockers == 0 {
+			accepted[vote.Role] = true
+		}
+	}
+	var out []IssueEntry
+	for id, entry := range m.current {
+		if entry.Status != issueOpen || !strings.HasPrefix(id, "VOTE-") {
+			continue
+		}
+		rest := strings.TrimPrefix(id, "VOTE-")
+		role := rest
+		if i := strings.LastIndex(rest, "-R"); i > 0 {
+			role = rest[:i]
+		}
+		if accepted[role] {
+			out = append(out, IssueEntry{ID: id, Category: entry.Category, Status: issueClosed, Evidence: "accepted"})
+		}
+	}
+	return out
+}
+
+func roundIssueOverlay(round int, st *convergeRoundState) ([]IssueEntry, error) {
+	synthesisEntries, err := parseIssueTexts([]string{st.synthesis})
+	if err != nil {
+		return nil, err
+	}
+	voteEntries, err := parseIssueTexts(voteIssueTexts(round, st.votes))
+	if err != nil {
+		return nil, err
+	}
+	return mergeVoteOverSynthesis(synthesisEntries, voteEntries), nil
 }
 
 func saveFrozenMatrix(dir, runID, whole, ballot, review string) error {

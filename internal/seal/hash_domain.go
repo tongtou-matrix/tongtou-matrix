@@ -100,6 +100,9 @@ func verifyCaliberPrefix(digest string, prefix, whole []byte, fullFileSHA, expec
 // ParseCaliberArtifact splits a footer for inspection. It is not an acceptance
 // entry: Caliber A acceptance always goes through VerifyCanonicalBytes.
 func ParseCaliberArtifact(whole []byte) (prefix []byte, footer string, err error) {
+	if len(whole) == 0 {
+		return nil, "", errors.New("caliber artifact is empty")
+	}
 	if bytes.Contains(whole, []byte{'\r'}) || whole[len(whole)-1] != '\n' {
 		return nil, "", errors.New("caliber artifact must be LF-terminated without CR")
 	}

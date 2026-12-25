@@ -78,7 +78,7 @@ func (a *webApp) refreshConvergenceDrafts(threadID, runID string, expected []thr
 	th := a.studio.getThread(threadID)
 	turn, drafts := collectThreadMultiSeatDrafts(th, runID)
 	if turn == nil || turn.Truncated || !sameDraftRoles(expected, drafts) ||
-		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID) {
+		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID && !staleWholeFileBallot(turn)) {
 		return nil, ""
 	}
 	if turn.Converged && !staleWholeFileBallot(turn) {

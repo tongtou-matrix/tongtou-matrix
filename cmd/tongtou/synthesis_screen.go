@@ -8,6 +8,10 @@ func emitScreenedVerdict(sse *sseWriter, studio *studioState, role, execID, raw 
 		return "", err
 	}
 	clean := studio.scrubText(raw)
+	if err := verifyBytesWithRedactFinal([]byte(clean)); err != nil {
+		sse.send("error", map[string]string{"message": err.Error()})
+		return "", err
+	}
 	sse.send("delta", map[string]any{"role": role, "chunk": clean, "reasoning": false, "phase": "verdict", "exec_id": execID})
 	return clean, nil
 }

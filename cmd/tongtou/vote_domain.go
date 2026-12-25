@@ -257,6 +257,9 @@ func compactWriterIDsChecked(role, provider, route string) ([]string, error) {
 		return nil
 	}
 	for _, raw := range []string{role, provider, route} {
+		if raw == route && strings.HasPrefix(strings.ToLower(strings.TrimSpace(route)), "custom:") {
+			continue
+		}
 		if err := add(raw); err != nil {
 			return nil, err
 		}

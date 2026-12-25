@@ -69,22 +69,51 @@ func stageTrioLeadHold(plan trioPlan, subMap map[string]string, raw, cont bool, 
 	return hold, task
 }
 
-func planSeatSessions(session string) map[string]bool {
+func planRosterSessions(plan trioPlan, targets map[string]string) (map[string]bool, error) {
 	allow := map[string]bool{}
+	session := strings.TrimSpace(plan.Session)
 	if session != "" {
 		allow[session] = true
+		if plan.Continue {
+			allow[session+"-a"] = true
+			allow[session+"-b"] = true
+		}
 	}
-	for _, suffix := range []string{"lead", "deputy-a", "deputy-b", "grok", "codex", "agy", "claude", "gemini", "qwen", "kimi"} {
-		allow[session+"-"+suffix] = true
+	seen := map[string]string{}
+	for _, pane := range plan.Panes {
+		target := strings.TrimSpace(targets[pane.Role])
+		if target == "" {
+			return nil, fmt.Errorf("cross-window: %s target is missing", pane.Role)
+		}
+		name := target
+		if isTmuxPaneID(target) {
+			resolved, err := paneSessionName(plan.TmuxPath, target)
+			if err != nil {
+				return nil, fmt.Errorf("cross-window: %s pane %q session lookup failed: %w", pane.Role, target, err)
+			}
+			name = resolved
+		}
+		if prev, ok := seen["p:"+target]; ok {
+			return nil, fmt.Errorf("cross-window: %s and %s share pane %q", prev, pane.Role, target)
+		}
+		if prev, ok := seen["s:"+name]; ok {
+			return nil, fmt.Errorf("cross-window: %s and %s share session %q", prev, pane.Role, name)
+		}
+		seen["p:"+target] = pane.Role
+		seen["s:"+name] = pane.Role
+		allow[name] = true
 	}
-	return allow
+	return allow, nil
 }
 
 func crossWindowForPlan(plan trioPlan, targets map[string]string) func() error {
-	allow := planSeatSessions(plan.Session)
 	return func() error {
 		if len(targets) == 0 {
 			return errors.New("cross-window: no controlled targets")
+		}
+		allow, err := planRosterSessions(plan, targets)
+		if err != nil {
+			return err
 		}
 		for role, target := range targets {
 			target = strings.TrimSpace(target)
@@ -237,6 +266,24 @@ func writeTrioConnectPhase(stateDir, session, phase string) error {
 	return writeAtomicFile(dir+"/"+session+"-connect.phase", []byte(phase+"\n"))
 }
 
+func readTrioConnectPhase(stateDir, session string) (string, error) {
+	if !validTrioSessionRe.MatchString(session) {
+		return "", errors.New("invalid trio session ID")
+	}
+	root, err := resolveStateDir(stateDir)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(filepathJoinTrio(root) + "/" + session + "-connect.phase")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
 func openITermTrio(plan trioPlan, stateDir, uuid string, raw, cont bool, task string) error {
 	scope, err := bindPlanTargets(os.Getenv, plan.Session)
 	if err != nil {
@@ -264,6 +311,7 @@ func openITermTrio(plan trioPlan, stateDir, uuid string, raw, cont bool, task st
 	if setup.leadCreated {
 		pending = reportColdResume(setup.plan, stateDir, setup.plan.Panes[0], cont, pending)
 	}
+	setup.plan.Continue = setup.plan.Continue || setup.cont
 	if scope.Mode != firstTurnSkip {
 		if err := crossWindowForPlan(setup.plan, setup.targets)(); err != nil {
 			return fail(err)
@@ -290,7 +338,15 @@ func openITermTrio(plan trioPlan, stateDir, uuid string, raw, cont bool, task st
 	if !cont && !raw && strings.TrimSpace(task) == "" {
 		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(setup.plan, checks, nil))
 	}
-	if err := deliverTrioLead(setup.plan, stateDir, setup.targets["lead"], pending, setup.token); err != nil {
+	leadToken := setup.token
+	if !setup.leadCreated {
+		existing, rerr := readInstanceToken(setup.plan.TmuxPath, setup.targets["lead"])
+		if rerr != nil {
+			return fail(rerr)
+		}
+		leadToken = existing
+	}
+	if err := deliverTrioLead(setup.plan, stateDir, setup.targets["lead"], pending, leadToken); err != nil {
 		return err
 	}
 	return attachRecorded(setup.plan, stateDir, setup.targets["lead"])

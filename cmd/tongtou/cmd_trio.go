@@ -50,6 +50,7 @@ type trioPlan struct {
 	ITermAvailable    bool           `json:"iterm2_available"`
 	IndependenceGrade string         `json:"independence_grade"`
 	Ready             bool           `json:"ready"`
+	Continue          bool           `json:"continue,omitempty"`
 	Panes             []trioPanePlan `json:"panes"`
 }
 
@@ -275,6 +276,7 @@ func runTrio(args []string) error {
 	plan.Title = strings.TrimSpace(*winTitle)
 	contMode := *contLong || *contShort
 	reusedLive := false
+	plan.Continue = contMode
 	if contMode {
 		var cerr error
 		reusedLive, cerr = applyContinueToPlanWithOpts(*stateDir, &plan, trioContinueOpts{

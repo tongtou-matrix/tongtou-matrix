@@ -108,6 +108,16 @@ func TestReplayRejectsForgedProvider(t *testing.T) {
 }
 
 func TestD09RejectsEmptyDirBadCommitAndEmptyReceipt(t *testing.T) {
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iso, err := os.MkdirTemp(realHome, ".tongtou-r4f-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(iso) })
+	t.Setenv("HOME", iso)
 	if err := gateBusD09("", false); err != nil {
 		t.Fatal(err)
 	}

@@ -95,6 +95,8 @@ const expected = [
   'a shutdown anchor keeps a later audit failure for the final drain',
   'a second window close rejects before the first admit finishes',
   'failShutdown waits for an unconfirmed child before exiting',
+  'an in-flight audit that fails after shutdown rejects the first drain',
+  'the last launch settlement exits once after the child exits first',
 ]
 
 function fail(message) {

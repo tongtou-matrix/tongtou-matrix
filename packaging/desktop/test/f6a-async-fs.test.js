@@ -868,3 +868,118 @@ test('failShutdown waits for an unconfirmed child before exiting', async () => {
   assert.deepEqual(relaunches, [])
   assert.equal(lc.events().includes('relaunch'), false)
 })
+
+test('an in-flight audit that fails after shutdown rejects the first drain', async () => {
+  const life = require('../dist/main/lifecycle')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r6-anchor-'))
+  const file = path.join(dir, 'audit.log')
+  const orig = fs.promises.appendFile
+  let releaseWrite = () => {}
+  let markHeld = () => {}
+  const held = new Promise((resolve) => { markHeld = resolve })
+  let calls = 0
+  fs.promises.appendFile = async (...args) => {
+    calls += 1
+    if (calls === 1) {
+      markHeld()
+      await new Promise((resolve) => { releaseWrite = resolve })
+      throw new Error('disk')
+    }
+    return orig.apply(fs.promises, args)
+  }
+  const timers = new Set()
+  const child = {
+    pid: 8,
+    once() {},
+    on() {},
+    kill() {},
+    stdin: { end() {} },
+  }
+  const lc = life.createLifecycle({
+    timeoutMs: 60000,
+    setTimer(fn, ms) {
+      const id = setTimeout(fn, ms)
+      timers.add(id)
+      return id
+    },
+    clearTimer(id) {
+      timers.delete(id)
+      clearTimeout(id)
+    },
+    app: {
+      requestSingleInstanceLock: () => true,
+      releaseSingleInstanceLock: () => {},
+      exit() {},
+    },
+    getChild: () => child,
+    drainAudit: async () => {},
+  })
+  try {
+    const failing = host.appendAudit(file, { command: 'inflight', ok: false, phase: 'execution' })
+    await held
+    lc.beginShutdown('quit')
+    releaseWrite()
+    await failing.catch(() => {})
+    await assert.rejects(host.drainAudit(1000), /audit write failed/)
+  } finally {
+    releaseWrite()
+    for (const id of timers) clearTimeout(id)
+    host.releaseShutdownAuditAnchor()
+    fs.promises.appendFile = orig
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the last launch settlement exits once after the child exits first', async () => {
+  const life = require('../dist/main/lifecycle')
+  const exits = []
+  const relaunches = []
+  const timers = new Set()
+  let onExit = () => {}
+  const child = {
+    pid: 6,
+    once(event, fn) { if (event === 'exit') onExit = fn },
+    on() {},
+    kill() {},
+    stdin: { end() {} },
+  }
+  const lc = life.createLifecycle({
+    timeoutMs: 30000,
+    setTimer(fn, ms) {
+      const id = setTimeout(fn, ms)
+      timers.add(id)
+      return id
+    },
+    clearTimer(id) {
+      timers.delete(id)
+      clearTimeout(id)
+    },
+    app: {
+      requestSingleInstanceLock: () => true,
+      releaseSingleInstanceLock: () => {},
+      exit(code) { exits.push(code) },
+    },
+    getChild: () => child,
+    relaunch() { relaunches.push(true) },
+    drainAudit: async () => {},
+  })
+  try {
+    lc.acquireSingleInstanceLock()
+    lc.secondInstance(['--again'])
+    lc.trackLaunch(1)
+    lc.beginShutdown('quit')
+    lc.failShutdown(new Error('audit'))
+    onExit()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(exits, [])
+    assert.equal(lc.lockHeld(), true)
+    assert.deepEqual(relaunches, [])
+    lc.trackLaunch(-1)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(exits, [1])
+    assert.deepEqual(relaunches, [])
+    assert.equal(lc.events().includes('relaunch'), false)
+  } finally {
+    for (const id of timers) clearTimeout(id)
+  }
+})

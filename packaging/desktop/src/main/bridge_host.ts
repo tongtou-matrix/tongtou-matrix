@@ -144,7 +144,8 @@ function trimConsumedAudits(): void {
 export function pinShutdownAuditAnchor(): void {
   if (shutdownAnchorPinned) return
   shutdownAnchorPinned = true
-  shutdownAuditAnchor = auditSeq
+  consumeSettledAudits()
+  shutdownAuditAnchor = auditWatermark
 }
 
 export function releaseShutdownAuditAnchor(): void {
@@ -172,8 +173,17 @@ export function appendAudit(file: string, record: AuditRecord): Promise<void> {
   lastAuditJob = job
   auditChain = job.then(() => undefined, () => undefined)
   job.then(
-    () => { tracked.settled = true },
-    () => { tracked.settled = true; tracked.failed = true },
+    () => {
+      tracked.settled = true
+      consumeSettledAudits()
+      trimConsumedAudits()
+    },
+    () => {
+      tracked.settled = true
+      tracked.failed = true
+      consumeSettledAudits()
+      trimConsumedAudits()
+    },
   )
   job.catch(() => undefined)
   return job
@@ -463,13 +473,6 @@ export async function dispatchBridge(event: BridgeEvent | null | undefined, comm
 }
 
 async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps, entry: Promise<void>, gate: { skipFlush: boolean }): Promise<BridgeResponse> {
-  if (command === 'window.close') {
-    if (windowCloseOwner) {
-      gate.skipFlush = true
-      return { ok: false, reason: 'shutting-down' }
-    }
-    windowCloseOwner = entry
-  }
   const audit = (record: AuditRecord): Promise<void> => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
     try {
@@ -478,6 +481,13 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
       return { ok: false, reason: 'audit-failed' }
     }
     return { ok: false, reason: 'origin' }
+  }
+  if (command === 'window.close') {
+    if (windowCloseOwner) {
+      gate.skipFlush = true
+      return { ok: false, reason: 'shutting-down' }
+    }
+    windowCloseOwner = entry
   }
   if (typeof command !== 'string' || !isAllowedCommand(command) || !payloadAllowed(command, payload)) {
     try {

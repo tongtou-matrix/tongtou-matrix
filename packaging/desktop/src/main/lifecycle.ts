@@ -255,8 +255,24 @@ export function createLifecycle(options: LifecycleOptions = {}) {
     failedExitSent = true
     if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
   }
-  async function finishCoreStopped(): Promise<void> {
+  function liveChild(): CoreChild | null {
+    const child = currentChild()
+    if (!child || childAlreadyExited(child)) return null
+    return child
+  }
+
+  function noteChildExit(child: CoreChild): void {
+    child.exited = true
+    finishCoreStopped()
+  }
+
+  async function finishCoreStopped(fromLaunch = false): Promise<void> {
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
+    // A live child always waits. Failure exit waits until the last launch settles.
+    // Successful Draining still belongs to the grace timer, so a cancelled launch
+    // does not release the single-instance lock by itself.
+    if (liveChild() || (shutdownFailed && launchBusy())) return
+    if (fromLaunch && !shutdownFailed && state === 'Draining') return
     if (finishing) return
     finishing = true
     if (timer) clearTimer(timer)
@@ -308,7 +324,7 @@ export function createLifecycle(options: LifecycleOptions = {}) {
       finishCoreStopped()
       return
     }
-    if (child && typeof child.once === 'function') child.once('exit', () => finishCoreStopped())
+    if (child && typeof child.once === 'function') child.once('exit', () => noteChildExit(child))
   }
 
   function holdUnconfirmed(): void {
@@ -425,13 +441,13 @@ export function createLifecycle(options: LifecycleOptions = {}) {
         finishCoreStopped()
         return
       }
-      if (child && typeof child.once === 'function') {
-        child.once('exit', () => finishCoreStopped())
-      }
+      if (child && typeof child.once === 'function') child.once('exit', () => noteChildExit(child))
       const graceMs = Math.min(Math.floor(timeoutMs / 2), Math.max(0, timeoutMs))
       timer = setTimer(() => confirmStop(), graceMs)
     },
     markCoreStopped() {
+      const child = currentChild()
+      if (child) child.exited = true
       finishCoreStopped()
     },
     secondInstance(argv: unknown) {
@@ -457,9 +473,8 @@ export function createLifecycle(options: LifecycleOptions = {}) {
       launchesInFlight += delta
       if (launchesInFlight < 0) launchesInFlight = 0
       if (launchesInFlight !== 0) return
-      if (state !== 'ExitUnconfirmed') return
-      if (currentChild()) return
-      finishCoreStopped()
+      if (liveChild() || launchBusy()) return
+      if (shutdownFailed || state === 'Draining' || state === 'ExitUnconfirmed') finishCoreStopped(true)
     },
     shutdownBudget(): ShutdownBudget | null {
       if (!stopDeadline) return null

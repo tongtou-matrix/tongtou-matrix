@@ -264,9 +264,30 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 		t.Fatal("task context was still live at cancel")
 	}
 	select {
-	case err := <-probe.done:
-		if err != io.EOF {
-			t.Fatalf("client read %v", err)
+	case res := <-probe.done:
+		if res.err != nil && res.err != io.EOF {
+			t.Fatalf("client read %v", res.err)
+		}
+		if res.err == nil {
+			eofCh := make(chan error, 1)
+			go func() {
+				scratch := make([]byte, 256)
+				for {
+					_, rerr := probe.Read(scratch)
+					if rerr != nil {
+						eofCh <- rerr
+						return
+					}
+				}
+			}()
+			select {
+			case rerr := <-eofCh:
+				if rerr != io.EOF {
+					t.Fatalf("client read %v", rerr)
+				}
+			case <-time.After(time.Until(dl)):
+				t.Fatal("client missed the shared deadline")
+			}
 		}
 	case <-time.After(time.Until(dl)):
 		t.Fatal("client missed the shared deadline")
@@ -283,10 +304,15 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 	client.CloseIdleConnections()
 }
 
+type sseReadResult struct {
+	n   int
+	err error
+}
+
 type sseReadProbe struct {
 	body    io.Reader
 	entered chan struct{}
-	done    chan error
+	done    chan sseReadResult
 }
 
 func (p *sseReadProbe) Read(buf []byte) (int, error) {
@@ -299,17 +325,11 @@ func (p *sseReadProbe) Read(buf []byte) (int, error) {
 }
 
 func observeNextRead(body io.Reader, wait time.Duration) (probe *sseReadProbe, entered bool, finished bool, err error) {
-	probe = &sseReadProbe{body: body, entered: make(chan struct{}), done: make(chan error, 1)}
+	probe = &sseReadProbe{body: body, entered: make(chan struct{}), done: make(chan sseReadResult, 1)}
 	go func() {
 		buf := make([]byte, 256)
-		var rerr error
-		for {
-			_, rerr = probe.Read(buf)
-			if rerr != nil {
-				probe.done <- rerr
-				return
-			}
-		}
+		n, rerr := probe.Read(buf)
+		probe.done <- sseReadResult{n: n, err: rerr}
 	}()
 	select {
 	case <-probe.entered:
@@ -318,11 +338,25 @@ func observeNextRead(body io.Reader, wait time.Duration) (probe *sseReadProbe, e
 		return probe, false, false, nil
 	}
 	select {
-	case err = <-probe.done:
-		return probe, true, true, err
+	case res := <-probe.done:
+		return probe, true, true, res.err
 	case <-time.After(wait):
 		return probe, true, false, nil
 	}
+}
+
+type dataThenBlockReader struct {
+	payload []byte
+	rest    io.Reader
+	used    bool
+}
+
+func (r *dataThenBlockReader) Read(buf []byte) (int, error) {
+	if !r.used {
+		r.used = true
+		return copy(buf, r.payload), nil
+	}
+	return r.rest.Read(buf)
 }
 
 func TestDesktopSSEProbeCatchesEarlyEndAndNeverEnding(t *testing.T) {
@@ -335,6 +369,12 @@ func TestDesktopSSEProbeCatchesEarlyEndAndNeverEnding(t *testing.T) {
 	_, entered, finished, err = observeNextRead(reader, 40*time.Millisecond)
 	if !entered || finished {
 		t.Fatalf("never-ending stream was not caught: entered=%v finished=%v err=%v", entered, finished, err)
+	}
+	rest, blockWriter := io.Pipe()
+	t.Cleanup(func() { _ = blockWriter.Close() })
+	_, entered, finished, err = observeNextRead(&dataThenBlockReader{payload: []byte("data:\n\n"), rest: rest}, 80*time.Millisecond)
+	if !entered || !finished || err != nil {
+		t.Fatalf("data then block was still in flight: entered=%v finished=%v err=%v", entered, finished, err)
 	}
 }
 

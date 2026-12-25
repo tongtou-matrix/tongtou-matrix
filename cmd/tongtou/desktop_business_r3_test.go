@@ -244,11 +244,29 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 		cancelRun()
 		close(saw)
 	})
+	next := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 256)
+		var rerr error
+		for {
+			_, rerr = events.Body.Read(buf)
+			if rerr != nil {
+				next <- rerr
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-next:
+		t.Fatalf("sse read was not blocked in flight: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	dl := time.Now().Add(3 * time.Second)
 	closeStdin()
 	select {
 	case <-saw:
-	case <-time.After(3 * time.Second):
-		t.Fatal("eof did not cancel the running task")
+	case <-time.After(time.Until(dl)):
+		t.Fatal("task missed the shared deadline")
 	}
 	if e := currentExecution(execCtx); e != nil {
 		e.hub.mu.Lock()
@@ -258,19 +276,108 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 	if runCtx.Err() == nil {
 		t.Fatal("task context was still live at cancel")
 	}
-	rest, rerr := io.ReadAll(events.Body)
-	_ = events.Body.Close()
-	if rerr != nil {
-		t.Fatal(rerr)
+	select {
+	case err := <-next:
+		if err != io.EOF {
+			t.Fatalf("client read %v", err)
+		}
+	case <-time.After(time.Until(dl)):
+		t.Fatal("client missed the shared deadline")
 	}
-	_ = rest
+	_ = events.Body.Close()
 	select {
 	case err := <-doneCh:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("eof drain exceeded the shared budget")
+	case <-time.After(time.Until(dl)):
+		t.Fatal("core missed the shared deadline")
 	}
 	client.CloseIdleConnections()
+}
+
+func sseReadSettled(body io.Reader, wait time.Duration) bool {
+	got := make(chan struct{}, 1)
+	go func() {
+		buf := make([]byte, 1)
+		_, _ = body.Read(buf)
+		got <- struct{}{}
+	}()
+	select {
+	case <-got:
+		return true
+	case <-time.After(wait):
+		return false
+	}
+}
+
+func TestDesktopSSEProbeCatchesEarlyEndAndNeverEnding(t *testing.T) {
+	if !sseReadSettled(bytes.NewReader(nil), 80*time.Millisecond) {
+		t.Fatal("early single-frame end was not caught")
+	}
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	if sseReadSettled(reader, 40*time.Millisecond) {
+		t.Fatal("never-ending stream was treated as finished")
+	}
+}
+
+func TestDesktopExplicitStateOverlapBeforeCreate(t *testing.T) {
+	base, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.MkdirTemp(base, ".tongtou-r4-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	home, err := os.MkdirTemp(base, ".tongtou-r4-home-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	proj := filepath.Join(root, "proj")
+	if err := os.Mkdir(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(proj, "state")
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
+	if err := srv.bindDesktopBusiness("en", empty, proj); err == nil {
+		t.Fatal("explicit worktree overlapping an existing state dir was accepted")
+	}
+	entries, err := os.ReadDir(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("state dir was written before rejection: %d", len(entries))
+	}
+	missing := filepath.Join(proj, "absent-state")
+	srv = newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
+	if err := srv.bindDesktopBusiness("en", missing, proj); err == nil {
+		t.Fatal("explicit worktree overlapping a missing state dir was accepted")
+	}
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Fatalf("rejected state dir was created: %v", err)
+	}
+	real := filepath.Join(proj, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := proj + "/sub/../real"
+	if filepath.Clean(raw) != real {
+		t.Fatalf("raw counterexample %q cleaned to %q", raw, filepath.Clean(raw))
+	}
+	srv = newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
+	if err := srv.bindDesktopBusiness("en", raw, proj); err == nil {
+		t.Fatal("raw parent segment was accepted")
+	}
+	if _, err := os.Lstat(filepath.Join(real, "transcript")); !os.IsNotExist(err) {
+		t.Fatalf("raw parent created state files: %v", err)
+	}
 }

@@ -55,6 +55,71 @@ func canonicalDesktopWorktree(raw string) (string, error) {
 	return resolved, nil
 }
 
+func previewDesktopStateLanding(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	abs, err := packAbsolute(raw)
+	if err != nil || abs == filepath.Dir(abs) {
+		return "", errors.New("invalid worktree")
+	}
+	landing, err := readOnlyStateLanding(abs)
+	if err != nil || landing == "" {
+		return "", errors.New("invalid worktree")
+	}
+	return landing, nil
+}
+
+func readOnlyStateLanding(abs string) (string, error) {
+	if _, err := os.Lstat(abs); err == nil {
+		eval, eerr := filepath.EvalSymlinks(abs)
+		if eerr != nil {
+			return "", eerr
+		}
+		out, aerr := filepath.Abs(eval)
+		if aerr != nil {
+			return "", aerr
+		}
+		return filepath.Clean(out), nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", os.ErrNotExist
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		_, perr := os.Lstat(parent)
+		if perr == nil {
+			eval, eerr := filepath.EvalSymlinks(parent)
+			if eerr != nil {
+				return "", eerr
+			}
+			joined := filepath.Join(append([]string{filepath.Clean(eval)}, tail...)...)
+			out, aerr := filepath.Abs(joined)
+			if aerr != nil {
+				return "", aerr
+			}
+			return filepath.Clean(out), nil
+		}
+		if !os.IsNotExist(perr) {
+			return "", perr
+		}
+		cur = parent
+	}
+}
+
+func explicitLandingOverlaps(landing, canonical string) bool {
+	if landing == "" || canonical == "" {
+		return false
+	}
+	return withinDir(landing, canonical) || withinDir(canonical, landing)
+}
+
 func absoluteStudioStateDir(st *studioState) string {
 	if st == nil {
 		return ""

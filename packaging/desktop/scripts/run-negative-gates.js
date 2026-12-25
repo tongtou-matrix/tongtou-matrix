@@ -166,6 +166,11 @@ function main() {
     ['fs require element', "require('fs')['opendirSync']('.')\n", ['FS_SYNC']],
     ['fs static key', "import * as fs from 'node:fs'\nconst k = 'utimesSync'\nfs[k]('a')\n", ['FS_SYNC']],
     ['non fs destructure', 'const obj = { readFileSync: () => 1 }\nconst { readFileSync } = obj\n', []],
+    ['fs realpath native', "import * as fs from 'node:fs'\nfs.realpathSync.native()\n", ['FS_SYNC']],
+    ['fs statSync bind', "import * as fs from 'node:fs'\nconst fn = fs.statSync.bind(fs)\n", ['FS_SYNC']],
+    ['fs computed decl', "import * as fs from 'node:fs'\nconst k = 'opendirSync'\nconst { [k]: fn } = fs\n", ['FS_SYNC']],
+    ['fs computed assign', "import * as fs from 'node:fs'\nconst k = 'opendirSync'\n;({ [k]: fn } = fs)\n", ['FS_SYNC']],
+    ['fs same name param', "import * as fs from 'node:fs'\nfunction demo(fs) { return fs.readFileSync() }\n", []],
     ['fs promises read', "import * as fs from 'node:fs'\nawait fs.promises.readFile('a')\n", []],
     ['crypto memory sync', "import * as crypto from 'crypto'\ncrypto.generateKeyPairSync('ed25519')\n", []],
   ]

@@ -78,6 +78,13 @@ func (s *desktopCoreServer) bindDesktopBusiness(locale, stateDir, worktree strin
 	if err != nil {
 		return err
 	}
+	landing, err := previewDesktopStateLanding(stateDir)
+	if err != nil {
+		return err
+	}
+	if explicitLandingOverlaps(landing, canonical) {
+		return errors.New("invalid worktree")
+	}
 	app, err := newConfiguredWebApp(locale, stateDir, canonical, false)
 	if err != nil {
 		return err
@@ -100,7 +107,7 @@ func (s *desktopCoreServer) bindDesktopBusiness(locale, stateDir, worktree strin
 }
 
 func (s *desktopCoreServer) Close() {
-	_ = s.shutdownBusiness(time.Now().Add(DesktopDrainTimeout))
+	_ = s.shutdownBusiness(time.Now().Add(s.drainBudget()))
 }
 
 func (s *desktopCoreServer) serveGitVersionProbe(w http.ResponseWriter, r *http.Request, timeout time.Duration) {

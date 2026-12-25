@@ -248,6 +248,7 @@ export function createLifecycle(options: LifecycleOptions = {}) {
   }
 
   let finishing = false
+  let shutdownFailed = false
   async function finishCoreStopped(): Promise<void> {
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
     if (finishing) return
@@ -259,10 +260,15 @@ export function createLifecycle(options: LifecycleOptions = {}) {
         await options.drainAudit(budgetLeft())
         events.push('audit-drained')
       } catch {
+        shutdownFailed = true
         events.push('audit-drain-timeout')
         if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
         return
       }
+    }
+    if (shutdownFailed) {
+      events.push('shutdown-failed')
+      return
     }
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
     state = 'CoreStopped'
@@ -450,6 +456,12 @@ export function createLifecycle(options: LifecycleOptions = {}) {
     shutdownBudget(): ShutdownBudget | null {
       if (!stopDeadline) return null
       return { timeoutMs: Math.max(0, stopDeadline - Date.now()), deadline: stopDeadline }
+    },
+    failShutdown(reason?: unknown) {
+      shutdownFailed = true
+      const detail = reason instanceof Error ? reason.message : 'failed'
+      events.push('shutdown-failed:' + detail)
+      if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
     },
     isolateReclaim: typeof options.reclaim === 'function' ? options.reclaim : undefined,
     keepUnconfirmed,

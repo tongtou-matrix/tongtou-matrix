@@ -7,7 +7,7 @@ import type { CoreChild } from './lifecycle.js'
 import { allowNavigation, allowRequest, cspHeader } from './bridge_policy.js'
 import { resolveTongtouBin, startPinnedCore } from './core_launch.js'
 import { forwardAppRequest } from './app_forward.js'
-import { bindGestureInputs, bindSessionEnd, closeBridgeIntake, createGestureBroker, dispatchBridge, drainAudit } from './bridge_host.js'
+import { bindGestureInputs, bindSessionEnd, closeBridgeIntake, closeOwnedWindow, createGestureBroker, dispatchBridge, drainAudit } from './bridge_host.js'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -91,7 +91,7 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
             openExternal: (url) => shell.openExternal(url),
             getVersion: () => app.getVersion(),
             coreStatus: () => life.state(),
-            windowAction: async (name) => {
+            windowAction: async (name, context) => {
               const focused = BrowserWindow.getFocusedWindow()
               if (!focused || !name) return false
               if (name === 'minimize') focused.minimize()
@@ -99,10 +99,14 @@ function wireDesktop(life: ReturnType<typeof createLifecycle>, launchControl: { 
                 if (focused.isMaximized()) focused.unmaximize()
                 else focused.maximize()
               } else if (name === 'close') {
-                closeBridgeIntake()
-                const budget = life.shutdownBudget()
-                await drainAudit(budget ? budget.timeoutMs : 3000)
-                focused.close()
+                return closeOwnedWindow({
+                  state: () => life.state(),
+                  beginShutdown: (reason) => life.beginShutdown(reason),
+                  shutdownBudget: () => life.shutdownBudget(),
+                  failShutdown: (err) => life.failShutdown(err),
+                  excludeEntry: context && context.excludeEntry,
+                  closeWindow: () => focused.close(),
+                })
               } else return false
               return true
             },

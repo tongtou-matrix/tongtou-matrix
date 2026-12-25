@@ -44,9 +44,9 @@ export function createGestureBroker(options: { ttlMs?: number; now?: () => numbe
       return gestureLive(current, token, spec, now)
     },
     consume(token: unknown, spec: GestureSpec | null | undefined) {
-      const saved = current
+      if (!gestureLive(current, token, spec, now)) return false
       current = null
-      return gestureLive(saved, token, spec, now)
+      return true
     },
     invalidate(windowId: number | null | undefined) {
       if (!current) return
@@ -98,7 +98,9 @@ let auditChain: Promise<void> = Promise.resolve()
 let lastAuditJob: Promise<void> = Promise.resolve()
 let bridgeOpen = true
 const inFlightActions = new Set<Promise<void>>()
-let activeExclude: Promise<void> | undefined
+let auditSeq = 0
+let auditWatermark = 0
+const trackedAudits: { seq: number; settled: boolean; failed: boolean }[] = []
 
 function gestureLive(saved: SavedGesture | null, token: unknown, spec: GestureSpec | null | undefined, now: () => number): boolean {
   if (!saved || !spec) return false
@@ -109,18 +111,18 @@ function gestureLive(saved: SavedGesture | null, token: unknown, spec: GestureSp
   return true
 }
 
-function watchAdmitted<T>(start: () => Promise<T>, excludeSelf: boolean): Promise<T> {
-  let release = () => {}
-  const marker = new Promise<void>((resolve) => { release = resolve })
-  inFlightActions.add(marker)
-  const previous = activeExclude
-  if (excludeSelf) activeExclude = marker
-  const work = start()
-  work.then(() => release(), () => release())
-  return work.finally(() => {
-    inFlightActions.delete(marker)
-    if (activeExclude === marker) activeExclude = previous
-  })
+function watchAdmitted<T>(start: () => Promise<T>): Promise<T> {
+  return start()
+}
+
+function consumeSettledAudits(): void {
+  let advanced = auditWatermark
+  for (const item of trackedAudits) {
+    if (item.seq <= advanced) continue
+    if (item.seq !== advanced + 1 || !item.settled) break
+    advanced = item.seq
+  }
+  auditWatermark = advanced
 }
 
 export function appendAudit(file: string, record: AuditRecord): Promise<void> {
@@ -132,12 +134,19 @@ export function appendAudit(file: string, record: AuditRecord): Promise<void> {
     host: record.host || '',
     phase: record.phase || '',
   }) + '\n'
+  const seq = ++auditSeq
+  const tracked = { seq, settled: false, failed: false }
+  trackedAudits.push(tracked)
   const job = auditChain.then(async () => {
     await fs.promises.mkdir(path.dirname(file), { recursive: true })
     await fs.promises.appendFile(file, line, { mode: 0o600 })
   })
   lastAuditJob = job
   auditChain = job.then(() => undefined, () => undefined)
+  job.then(
+    () => { tracked.settled = true },
+    () => { tracked.settled = true; tracked.failed = true },
+  )
   job.catch(() => undefined)
   return job
 }
@@ -150,18 +159,52 @@ export function closeBridgeIntake(): void {
   bridgeOpen = false
 }
 
-export async function drainAudit(timeoutMs: number, excludeCurrent?: Promise<void>): Promise<void> {
-  const skip = excludeCurrent || activeExclude
-  const pending = [...inFlightActions].filter((item) => item !== skip)
+export async function drainAudit(timeoutMs: number, excludeEntry?: Promise<void>): Promise<void> {
+  consumeSettledAudits()
+  const windowStart = auditWatermark
+  const pending = [...inFlightActions].filter((item) => item !== excludeEntry)
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('audit drain timed out')), Math.max(0, timeoutMs))
   })
+  const work = (async () => {
+    await Promise.all(pending)
+    await Promise.all([flushAudit(), lastAuditJob.then(() => undefined, () => undefined)])
+    if (trackedAudits.some((item) => item.seq > windowStart && item.failed)) {
+      throw new Error('audit write failed')
+    }
+  })()
+  void work.catch(() => undefined)
   try {
-    await Promise.race([Promise.all(pending).then(() => lastAuditJob), timeout])
+    await Promise.race([work, timeout])
   } finally {
     if (timer) clearTimeout(timer)
+    consumeSettledAudits()
   }
+}
+
+export async function closeOwnedWindow(input: {
+  state?: () => string
+  beginShutdown?: (reason: string) => void
+  shutdownBudget?: () => { timeoutMs: number } | null
+  failShutdown?: (err: unknown) => void
+  excludeEntry?: Promise<void> | undefined
+  closeWindow: () => void
+  fallbackTimeoutMs?: number
+}): Promise<boolean> {
+  if (input.state && input.state() === 'Running' && input.beginShutdown) {
+    input.beginShutdown('window-close')
+  }
+  const budget = input.shutdownBudget ? input.shutdownBudget() : null
+  const timeoutMs = budget ? budget.timeoutMs : (input.fallbackTimeoutMs ?? 3000)
+  try {
+    await drainAudit(timeoutMs, input.excludeEntry)
+  } catch (err) {
+    if (input.failShutdown) input.failShutdown(err)
+    return false
+  }
+  input.closeWindow()
+  return true
 }
 
 interface FrameLike {
@@ -210,7 +253,7 @@ interface BridgeDeps {
   openExternal: (url: string) => unknown
   getVersion: () => string
   coreStatus: () => string
-  windowAction: (name: string) => boolean | Promise<boolean>
+  windowAction: (name: string, context?: { excludeEntry?: Promise<void> | undefined }) => boolean | Promise<boolean>
   pickDirectory: () => Promise<string>
 }
 
@@ -312,10 +355,11 @@ async function windowResult(
   command: 'window.minimize' | 'window.maximize' | 'window.close',
   deps: BridgeDeps,
   audit: (record: AuditRecord) => Promise<void>,
+  entry?: Promise<void>,
 ): Promise<BridgeResult<typeof command>> {
   let acted = false
   try {
-    acted = await deps.windowAction(command.slice('window.'.length)) === true
+    acted = await deps.windowAction(command.slice('window.'.length), { excludeEntry: entry }) === true
   } catch {
     try {
       await audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })
@@ -369,14 +413,22 @@ async function directoryResult(deps: BridgeDeps, audit: (record: AuditRecord) =>
 
 export async function dispatchBridge(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
   if (!bridgeOpen) return { ok: false, reason: 'shutting-down' }
+  let releaseEntry = () => {}
+  const entry = new Promise<void>((resolve) => { releaseEntry = resolve })
+  inFlightActions.add(entry)
   try {
-    return await dispatchBridgeBody(event, command, payload, deps)
+    return await dispatchBridgeBody(event, command, payload, deps, entry)
   } finally {
-    await flushAudit()
+    try {
+      await flushAudit()
+    } finally {
+      inFlightActions.delete(entry)
+      releaseEntry()
+    }
   }
 }
 
-async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps): Promise<BridgeResponse> {
+async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps, entry: Promise<void>): Promise<BridgeResponse> {
   const audit = (record: AuditRecord): Promise<void> => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
     try {
@@ -396,9 +448,9 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
   }
   const handlers = {
     'app.getVersion': (_request: NoArgRequest) => versionResult(deps, audit),
-    'window.minimize': (_request: NoArgRequest) => windowResult('window.minimize', deps, audit),
-    'window.maximize': (_request: NoArgRequest) => windowResult('window.maximize', deps, audit),
-    'window.close': (_request: NoArgRequest) => windowResult('window.close', deps, audit),
+    'window.minimize': (_request: NoArgRequest) => windowResult('window.minimize', deps, audit, entry),
+    'window.maximize': (_request: NoArgRequest) => windowResult('window.maximize', deps, audit, entry),
+    'window.close': (_request: NoArgRequest) => windowResult('window.close', deps, audit, entry),
     'dialog.pickDirectory': (_request: NoArgRequest) => directoryResult(deps, audit),
     'shell.openExternal': (request: OpenExternalRequest) => openExternalResult(event, request, deps, audit),
     'update.check': async (_request: NoArgRequest) => {
@@ -414,7 +466,7 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
     'core.status': (_request: NoArgRequest) => statusResult(deps, audit),
   } satisfies BridgeHandlers
   if (command === 'shell.openExternal') {
-    const response: BridgeResult<'shell.openExternal'> = await watchAdmitted(() => handlers['shell.openExternal'](openFields(payload)), false)
+    const response: BridgeResult<'shell.openExternal'> = await watchAdmitted(() => handlers['shell.openExternal'](openFields(payload)))
     return response
   }
   try {
@@ -462,7 +514,7 @@ async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command
         return exhaustive
       }
     }
-    }, command === 'window.close')
+    })
   } catch {
     try {
       await audit({ command, ok: false, reason: 'execution-failed', phase: 'execution' })

@@ -30,7 +30,9 @@ func TestDesktopShutdownConcurrentCallersShareResult(t *testing.T) {
 		o.OnServerReady = func(s *desktopCoreServer) { srv = s }
 	})
 	stuck, stop := context.WithCancel(context.Background())
-	execCtx := srv.app.controls.register(stuck, managedProcess{ID: "both", State: "running", ExitCode: -1}, stop)
+	var execCtx context.Context
+	t.Cleanup(func() { finishDesktopExec(execCtx) })
+	execCtx = srv.app.controls.register(stuck, managedProcess{ID: "both", State: "running", ExitCode: -1}, stop)
 	start := time.Now()
 	first := make(chan error, 1)
 	go func() {
@@ -75,7 +77,9 @@ func TestDesktopParentCancelUsesShortDrainBudget(t *testing.T) {
 		o.OnServerReady = func(s *desktopCoreServer) { srv = s }
 	})
 	stuck, stop := context.WithCancel(context.Background())
-	execCtx := srv.app.controls.register(stuck, managedProcess{ID: "parent", State: "running", ExitCode: -1}, stop)
+	var execCtx context.Context
+	t.Cleanup(func() { finishDesktopExec(execCtx) })
+	execCtx = srv.app.controls.register(stuck, managedProcess{ID: "parent", State: "running", ExitCode: -1}, stop)
 	start := time.Now()
 	cancel()
 	select {
@@ -170,6 +174,8 @@ func TestDesktopReadyFailureKeepsBusinessError(t *testing.T) {
 		_ = stdinW.Close()
 	})
 	var srv *desktopCoreServer
+	var execCtx context.Context
+	t.Cleanup(func() { finishDesktopExec(execCtx) })
 	done := make(chan error, 1)
 	go func() {
 		done <- runDesktopCoreWithIO(context.Background(), desktopCoreRuntimeOpts{
@@ -184,7 +190,7 @@ func TestDesktopReadyFailureKeepsBusinessError(t *testing.T) {
 			OnServerReady: func(s *desktopCoreServer) {
 				srv = s
 				stuck, stop := context.WithCancel(context.Background())
-				s.app.controls.register(stuck, managedProcess{ID: "ready", State: "running", ExitCode: -1}, stop)
+				execCtx = s.app.controls.register(stuck, managedProcess{ID: "ready", State: "running", ExitCode: -1}, stop)
 			},
 		})
 	}()
@@ -214,5 +220,99 @@ func TestDesktopReadyFailureKeepsBusinessError(t *testing.T) {
 			}
 			return srv.currentState()
 		}())
+	}
+}
+
+func finishDesktopExec(execCtx context.Context) {
+	if e := currentExecution(execCtx); e != nil {
+		e.hub.mu.Lock()
+		e.finishLocked()
+		e.hub.mu.Unlock()
+	}
+}
+
+func TestDesktopCloseSharesShortEOFBudget(t *testing.T) {
+	var srv *desktopCoreServer
+	var execCtx context.Context
+	t.Cleanup(func() { finishDesktopExec(execCtx) })
+	_, _, _, closeStdin, done := startTestDesktopCore(t, func(o *desktopCoreRuntimeOpts) {
+		o.BindBusiness = true
+		o.Locale = "zh-CN"
+		o.StateDir = testStateDir(t)
+		o.DrainTimeout = 200 * time.Millisecond
+		o.OnServerReady = func(s *desktopCoreServer) { srv = s }
+	})
+	stuck, stop := context.WithCancel(context.Background())
+	execCtx = srv.app.controls.register(stuck, managedProcess{ID: "close", State: "running", ExitCode: -1}, stop)
+	start := time.Now()
+	go func() { srv.Close() }()
+	time.Sleep(20 * time.Millisecond)
+	closeStdin()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errDesktopBusinessUnconfirmed) {
+			t.Fatalf("close/eof %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("close and eof used a longer budget")
+	}
+	if time.Since(start) > 900*time.Millisecond {
+		t.Fatalf("close/eof wall %s", time.Since(start))
+	}
+}
+
+func TestDesktopLaterShutdownHonorsShorterDeadline(t *testing.T) {
+	core := newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
+	if err := core.bindDesktopBusiness("zh-CN", testStateDir(t), ""); err != nil {
+		t.Fatal(err)
+	}
+	stuck, stop := context.WithCancel(context.Background())
+	execCtx := core.app.controls.register(stuck, managedProcess{ID: "later", State: "running", ExitCode: -1}, stop)
+	t.Cleanup(func() { finishDesktopExec(execCtx) })
+	first := make(chan error, 1)
+	go func() { first <- core.shutdownBusiness(time.Now().Add(2 * time.Second)) }()
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	err := core.shutdownBusiness(time.Now().Add(80 * time.Millisecond))
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("later caller waited %s", time.Since(start))
+	}
+	if !errors.Is(err, errDesktopBusinessUnconfirmed) {
+		t.Fatalf("later caller %v", err)
+	}
+	finishDesktopExec(execCtx)
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first drain did not finish")
+	}
+}
+
+func TestReadServeErrKeepsBufferedError(t *testing.T) {
+	ch := make(chan error, 1)
+	ch <- errors.New("serve exploded")
+	err, ok := readServeErr(ch, time.Now().Add(-time.Second))
+	if !ok || err == nil || !strings.Contains(err.Error(), "serve exploded") {
+		t.Fatalf("buffered serve error dropped: %v ok=%v", err, ok)
+	}
+}
+
+func TestReadServeErrExpiredEmptyIsUnconfirmed(t *testing.T) {
+	ch := make(chan error)
+	err, ok := readServeErr(ch, time.Now().Add(-time.Second))
+	if ok || !errors.Is(err, errDesktopBusinessUnconfirmed) {
+		t.Fatalf("empty serve channel %v ok=%v", err, ok)
+	}
+}
+
+func TestSharedDrainDeadlineReusesEarlierMark(t *testing.T) {
+	past := time.Now().Add(-time.Second)
+	if got := sharedDrainDeadline(past, time.Hour); !got.Equal(past) {
+		t.Fatalf("restarted earlier deadline %s", got)
+	}
+	start := time.Now()
+	got := sharedDrainDeadline(time.Time{}, 50*time.Millisecond)
+	if got.Before(start) || got.After(start.Add(200*time.Millisecond)) {
+		t.Fatalf("fresh deadline %s", got)
 	}
 }

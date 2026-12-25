@@ -33,34 +33,37 @@ var (
 )
 
 type desktopCoreServer struct {
-	mu             sync.Mutex
-	state          DesktopCoreState
-	tokenGuard     *ipc.BootstrapTokenGuard
-	streams        *desktopStreamHub
-	childEnv       []string
-	probeAllowlist map[string]desktopProbeSpec
-	auditCh        chan string
-	auditLog       []string
-	staticFiles    http.Handler
-	extraMux       func(http.ResponseWriter, *http.Request) bool
-	app            *webApp
-	business       http.Handler
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
-	desktopSession [32]byte
-	desktopPage    [32]byte
-	routes         map[string]map[string]http.HandlerFunc
-	drainStarted   bool
-	drainDone      chan struct{}
-	drainErr       error
+	mu               sync.Mutex
+	state            DesktopCoreState
+	tokenGuard       *ipc.BootstrapTokenGuard
+	streams          *desktopStreamHub
+	childEnv         []string
+	probeAllowlist   map[string]desktopProbeSpec
+	auditCh          chan string
+	auditLog         []string
+	staticFiles      http.Handler
+	extraMux         func(http.ResponseWriter, *http.Request) bool
+	app              *webApp
+	business         http.Handler
+	shutdownCtx      context.Context
+	shutdownCancel   context.CancelFunc
+	desktopSession   [32]byte
+	desktopPage      [32]byte
+	routes           map[string]map[string]http.HandlerFunc
+	drainStarted     bool
+	drainDone        chan struct{}
+	drainErr         error
+	drainTimeout     time.Duration
+	businessDeadline time.Time
 }
 
 func newDesktopCoreServer(bootstrapToken string, baseEnv []string, extraPathDirs []string, auditWriter io.Writer, highWater, lowWater int64) *desktopCoreServer {
 	s := &desktopCoreServer{
-		state:      CoreStateRunning,
-		tokenGuard: ipc.NewBootstrapTokenGuard(bootstrapToken, true),
-		streams:    newDesktopStreamHub(highWater, lowWater),
-		childEnv:   SanitizeDesktopChildEnv(baseEnv, extraPathDirs),
+		state:        CoreStateRunning,
+		drainTimeout: DesktopDrainTimeout,
+		tokenGuard:   ipc.NewBootstrapTokenGuard(bootstrapToken, true),
+		streams:      newDesktopStreamHub(highWater, lowWater),
+		childEnv:     SanitizeDesktopChildEnv(baseEnv, extraPathDirs),
 		probeAllowlist: map[string]desktopProbeSpec{
 			"git_version": {Timeout: 3 * time.Second},
 		},
@@ -396,6 +399,7 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	defer tr.Cleanup()
 
 	coreSrv := newDesktopCoreServer(initFrame.BootstrapToken, opts.BaseEnv, opts.TrustedPathDirs, opts.Stderr, opts.FlowHighWater, opts.FlowLowWater)
+	coreSrv.useDrainTimeout(opts.DrainTimeout)
 	if opts.BindBusiness {
 		if err := coreSrv.bindDesktopBusiness(opts.Locale, opts.StateDir, opts.Worktree); err != nil {
 			return err
@@ -467,14 +471,13 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 	select {
 	case <-drainCtx.Done():
 		deadlineMu.Lock()
-		dl := drainDeadline
+		recorded := drainDeadline
 		deadlineMu.Unlock()
-		if dl.IsZero() {
-			dl = time.Now().Add(opts.DrainTimeout)
-		}
-		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, nil, false, dl)
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, nil, false, sharedDrainDeadline(recorded, opts.DrainTimeout))
 	case serr := <-serveErrCh:
-		dl := time.Now().Add(opts.DrainTimeout)
-		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, serr, true, dl)
+		deadlineMu.Lock()
+		recorded := drainDeadline
+		deadlineMu.Unlock()
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, serr, true, sharedDrainDeadline(recorded, opts.DrainTimeout))
 	}
 }

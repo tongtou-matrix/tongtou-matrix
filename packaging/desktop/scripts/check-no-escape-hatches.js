@@ -377,8 +377,11 @@ function fsSyncUsed(sourceFile) {
       const base = resolve(node.expression)
       const name = textOf(node.name)
       if ((base.kind === 'module' || base.kind === 'module-promises') && name === 'promises') return { kind: 'module-promises' }
-      if ((base.kind === 'module' || base.kind === 'module-promises') && isFsSyncAPI(name)) return { kind: 'sync' }
-      if (base.kind === 'module' || base.kind === 'module-promises' || base.kind === 'sync') return { kind: 'other' }
+      if (base.kind === 'sync' || ((base.kind === 'module' || base.kind === 'module-promises') && isFsSyncAPI(name))) {
+        hit = true
+        return { kind: 'sync' }
+      }
+      if (base.kind === 'module' || base.kind === 'module-promises') return { kind: 'other' }
       return { kind: base.kind === 'unknown' ? 'unknown' : 'other' }
     }
     if (node.kind === ast.SyntaxKind.ElementAccessExpression) {
@@ -392,10 +395,15 @@ function fsSyncUsed(sourceFile) {
     return { kind: 'unknown' }
   }
   const fromModule = (info) => info && (info.kind === 'module' || info.kind === 'module-promises' || info.kind === 'sync')
+  const bindingName = (node) => {
+    if (!node) return ''
+    if (node.kind === ast.SyntaxKind.ComputedPropertyName) return elementKey(node.expression)
+    return textOf(node)
+  }
   const notePattern = (pattern, source, forceUnknown) => {
     if (!pattern || pattern.kind !== ast.SyntaxKind.ObjectBindingPattern) return
     for (const el of pattern.elements || []) {
-      const prop = el.propertyName ? textOf(el.propertyName) : textOf(el.name)
+      const prop = el.propertyName ? bindingName(el.propertyName) : bindingName(el.name)
       const local = textOf(el.name)
       if (source && source.kind === 'other') {
         bind(local, { kind: 'other' })
@@ -419,7 +427,7 @@ function fsSyncUsed(sourceFile) {
   const noteAssignObject = (literal, source) => {
     if (!fromModule(source)) return
     for (const prop of literal.properties || []) {
-      const key = prop.name ? textOf(prop.name) : ''
+      const key = bindingName(prop.name)
       if (!isFsSyncAPI(key)) continue
       hit = true
       if (prop.kind === ast.SyntaxKind.PropertyAssignment && prop.initializer && prop.initializer.kind === ast.SyntaxKind.Identifier) {
@@ -433,6 +441,13 @@ function fsSyncUsed(sourceFile) {
     return !!(list && typeof list.flags === 'number' && (list.flags & 2) !== 0)
   }
   const opensScope = (node) => node.kind === ast.SyntaxKind.Block || node.kind === ast.SyntaxKind.FunctionDeclaration || node.kind === ast.SyntaxKind.FunctionExpression || node.kind === ast.SyntaxKind.ArrowFunction || node.kind === ast.SyntaxKind.MethodDeclaration || node.kind === ast.SyntaxKind.Constructor || node.kind === ast.SyntaxKind.GetAccessor || node.kind === ast.SyntaxKind.SetAccessor || node.kind === ast.SyntaxKind.ModuleBlock || node.kind === ast.SyntaxKind.CaseClause || node.kind === ast.SyntaxKind.DefaultClause || node.kind === ast.SyntaxKind.CatchClause
+  const functionLike = (node) => node.kind === ast.SyntaxKind.FunctionDeclaration || node.kind === ast.SyntaxKind.FunctionExpression || node.kind === ast.SyntaxKind.ArrowFunction || node.kind === ast.SyntaxKind.MethodDeclaration || node.kind === ast.SyntaxKind.Constructor || node.kind === ast.SyntaxKind.GetAccessor || node.kind === ast.SyntaxKind.SetAccessor
+  const shadowPlainParam = (param) => {
+    if (!param || !param.name || param.name.kind !== ast.SyntaxKind.Identifier) return
+    const source = resolve(param.initializer)
+    if (fromModule(source) || source.kind === 'sync') bind(textOf(param.name), source)
+    else bind(textOf(param.name), { kind: 'unknown' })
+  }
   const absorb = (node) => {
     if (node.kind === ast.SyntaxKind.ImportDeclaration && node.moduleSpecifier && fsModuleSpecifier(textOf(node.moduleSpecifier))) {
       const clause = node.importClause
@@ -465,10 +480,19 @@ function fsSyncUsed(sourceFile) {
         } else bind(name, { kind: 'unknown' })
       } else notePattern(node.name, source, false)
     }
-    if (node.kind === ast.SyntaxKind.Parameter) notePattern(node.name, resolve(node.initializer), !node.initializer)
+    if (node.kind === ast.SyntaxKind.Parameter) {
+      if (node.name && node.name.kind === ast.SyntaxKind.Identifier) {
+        const source = resolve(node.initializer)
+        if (fromModule(source) || source.kind === 'sync') bind(textOf(node.name), source)
+        else bind(textOf(node.name), { kind: 'unknown' })
+      } else notePattern(node.name, resolve(node.initializer), !node.initializer)
+    }
     if (node.kind === ast.SyntaxKind.BinaryExpression && node.operatorToken && node.operatorToken.kind === ast.SyntaxKind.EqualsToken) {
-      if (node.left && node.left.kind === ast.SyntaxKind.Identifier) assign(textOf(node.left), resolve(node.right))
-      if (node.left && node.left.kind === ast.SyntaxKind.ObjectLiteralExpression) noteAssignObject(node.left, resolve(node.right))
+      let left = node.left
+      while (left && left.kind === ast.SyntaxKind.ParenthesizedExpression) left = left.expression
+      if (left && left.kind === ast.SyntaxKind.Identifier) assign(textOf(left), resolve(node.right))
+      if (left && left.kind === ast.SyntaxKind.ObjectLiteralExpression) noteAssignObject(left, resolve(node.right))
+      if (left && left.kind === ast.SyntaxKind.ObjectBindingPattern) notePattern(left, resolve(node.right), false)
     }
     if (node.kind === ast.SyntaxKind.CallExpression) {
       const resolved = resolve(node.expression)
@@ -479,6 +503,9 @@ function fsSyncUsed(sourceFile) {
     if (!node || typeof node.kind !== 'number') return
     const opened = opensScope(node)
     if (opened) scopes.push(new Map())
+    if (functionLike(node)) {
+      for (const param of node.parameters || []) shadowPlainParam(param)
+    }
     absorb(node)
     visitEachChild(node, (child) => {
       walkScoped(child)

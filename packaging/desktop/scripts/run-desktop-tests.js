@@ -87,6 +87,11 @@ const expected = [
   'an expired gesture during admit audit does not open the external link',
   'a late cancelled launch releases the lock when no child remains',
   'an unconfirmed child keeps the single instance lock',
+  'a slow admit stays in flight when shutdown starts',
+  'window close and lifecycle exit wait on the same close',
+  'a failed audit followed by a success still rejects the drain',
+  'a window close drain timeout enters explicit failure shutdown',
+  'a stale consume leaves the newer gesture',
 ]
 
 function fail(message) {

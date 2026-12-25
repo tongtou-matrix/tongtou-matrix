@@ -275,19 +275,25 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
 	var envs []protocol.Envelope
-	if env, ok := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", body); ok {
-		if admitted.Delivery.SpillRel != "" {
-			env.ArtifactRef = admitted.Delivery.SpillRel
-		}
-		if admitted.Delivery.IsSanitizedDerivative && admitted.Delivery.DerivativeSHA256 != "" {
-			env.ArtifactSHA256 = admitted.Delivery.DerivativeSHA256
-		}
-		if err := env.Validate(); err == nil {
-			envs = append(envs, env)
-			sse.send("delivery", admitted.Delivery)
-			sse.send("envelope", env)
-		}
+	env, minted := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", body)
+	if minted && admitted.Delivery.SpillRel != "" {
+		env.ArtifactRef = admitted.Delivery.SpillRel
 	}
+	if minted && admitted.Delivery.IsSanitizedDerivative && admitted.Delivery.DerivativeSHA256 != "" {
+		env.ArtifactSHA256 = admitted.Delivery.DerivativeSHA256
+	}
+	if !minted || env.Validate() != nil {
+		admitted.Delivery.Staged = false
+		admitted.Delivery.Delivered = false
+		admitted.Delivery.Failed = true
+		_ = saveDeliveryRecord(a.studio.stateDir, admitted.Delivery)
+		sse.send("error", map[string]string{"message": "handoff envelope rejected"})
+		sse.send("delivery", admitted.Delivery)
+		return
+	}
+	envs = append(envs, env)
+	sse.send("delivery", admitted.Delivery)
+	sse.send("envelope", env)
 
 	var prompt strings.Builder
 	if locale == "zh-CN" {
@@ -313,12 +319,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		cancelHandoff()
 		a.studio.clearSeatCancel(execID, in.ToRole)
 	}()
-	admitted.Delivery.Delivered = true
-	if err := saveDeliveryRecord(a.studio.stateDir, admitted.Delivery); err != nil {
-		sse.send("error", map[string]string{"message": err.Error()})
-		return
-	}
-	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID, "delivered": true})
+	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID, "delivered": false})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
 	reportedTokens, reportedCached, reportedHasCached := 0, 0, false
@@ -354,6 +355,12 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		status = "stopped"
 	} else if err != nil {
 		status, errMsg = "error", redact.RedactCrashText(err.Error())
+	}
+	admitted.Delivery.Staged = false
+	admitted.Delivery.Delivered = err == nil && !hStopped
+	admitted.Delivery.Failed = !admitted.Delivery.Delivered
+	if persistErr := saveDeliveryRecord(a.studio.stateDir, admitted.Delivery); persistErr != nil {
+		sse.send("error", map[string]string{"message": persistErr.Error()})
 	}
 	if outBuf.Len() > 0 {
 		if replyEnv, ok := mintBusEnvelope(runID, "handoff-reply", in.ToRole, in.FromRole, "critique", outBuf.String()); ok {

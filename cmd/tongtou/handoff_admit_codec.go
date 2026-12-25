@@ -25,8 +25,6 @@ func decodeDeliveryRecord(raw []byte) (deliveryRecord, error) {
 	return rec, nil
 }
 
-func osCreateFlags() int { return os.O_WRONLY | os.O_CREATE | os.O_TRUNC }
-
 func joinClose(werr error, f *os.File) error {
 	return errors.Join(werr, f.Sync(), f.Close())
 }

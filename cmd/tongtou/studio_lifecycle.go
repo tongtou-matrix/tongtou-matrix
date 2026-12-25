@@ -331,7 +331,10 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			s.syncThreadClearSeqLocked(&thCopy)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 			resetRoles := []string{"deputy_a", "deputy_b", "blade"}
-			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
+			oldLeadSIDs, lc, closeErr := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
+			if closeErr != nil {
+				return *newDefaultLifecycle(), nil, 0, closeErr
+			}
 			next := promoteThreadToFront(s.threads, i, &thCopy)
 			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 				return *newDefaultLifecycle(), nil, 0, err
@@ -345,7 +348,7 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 	return *newDefaultLifecycle(), nil, 0, errTargetNotFound
 }
 
-func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle) {
+func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle, error) {
 	if target.Lifecycle == nil {
 		target.Lifecycle = newDefaultLifecycle()
 	}
@@ -376,7 +379,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	if redactedBrief != "" && handoffSHA == "" {
 		got, _, serr := sealCaliberASynthesis("slice-"+rand.Text()[:8], redactedBrief)
 		if serr != nil || got == "" {
-			return nil, *cloneLifecycle(lc)
+			return nil, *cloneLifecycle(lc), evidenceGapErr("caliber seal failed")
 		}
 		handoffSHA = got
 	}
@@ -395,7 +398,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		var serr error
 		cSha, _, serr = sealCaliberASynthesis("compact-"+rand.Text()[:8], compText)
 		if serr != nil || cSha == "" {
-			return nil, *cloneLifecycle(lc)
+			return nil, *cloneLifecycle(lc), evidenceGapErr("caliber seal failed")
 		}
 	}
 	if redactedBrief != "" {
@@ -456,5 +459,5 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	syncLifecycleUsageSources(lc)
 	lc.ClaudeLastActiveUnix = maxClaudeActiveUnix(lc.ClaudeLastActive)
 	lc.LastEvent = eventMsg
-	return oldLeadSIDs, *cloneLifecycle(lc)
+	return oldLeadSIDs, *cloneLifecycle(lc), nil
 }

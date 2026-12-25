@@ -2,55 +2,74 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 )
 
-func entriesFromVotes(votes []seatVoteRecord, matrix *IssueMatrix) []IssueEntry {
-	known := map[string]IssueEntry{}
-	if matrix != nil {
-		known, _ = matrix.ExportState()
-	}
+func entriesFromCritiques(critiques []threadSeatTurn, synthesis string) []IssueEntry {
 	var out []IssueEntry
-	for _, vote := range votes {
-		id := "vote-" + strings.ToLower(vote.Role)
-		prev, exists := known[id]
-		switch vote.Verdict {
-		case "CONTEST":
-			if !exists {
-				entry := IssueEntry{ID: id, Category: issueCodeReview, Status: issueOpen}
-				if matrix != nil && matrix.Frozen {
-					entry.ReopenReason = reopenNewRegression
-					entry.Evidence = "contest"
-				}
-				out = append(out, entry)
+	seen := map[string]bool{}
+	add := func(text string) {
+		for _, line := range strings.Split(text, "\n") {
+			entry, ok := parseIssueLine(strings.TrimSpace(line))
+			if !ok || seen[entry.ID] {
 				continue
 			}
-			if prev.Status == issueClosed {
-				out = append(out, IssueEntry{ID: id, Status: issueOpen, ReopenReason: reopenNewFact, Evidence: "contest vote"})
-			}
-		case "ACCEPT":
-			if exists && prev.Status == issueOpen {
-				out = append(out, IssueEntry{ID: id, Status: issueClosed, Evidence: "accept vote"})
-			}
+			seen[entry.ID] = true
+			out = append(out, entry)
 		}
 	}
+	for _, critique := range critiques {
+		add(critique.Output)
+	}
+	add(synthesis)
 	return out
 }
 
+func parseIssueLine(line string) (IssueEntry, bool) {
+	if !strings.HasPrefix(line, "ISSUE ") {
+		return IssueEntry{}, false
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 4 {
+		return IssueEntry{}, false
+	}
+	entry := IssueEntry{ID: fields[1], Category: fields[2], Status: fields[3]}
+	if entry.Category != issueQuestion && entry.Category != issueCodeReview {
+		return IssueEntry{}, false
+	}
+	if entry.Status != issueOpen && entry.Status != issueClosed {
+		return IssueEntry{}, false
+	}
+	if len(fields) >= 5 {
+		entry.ReopenReason = fields[4]
+	}
+	if len(fields) >= 6 {
+		entry.Evidence = strings.Join(fields[5:], " ")
+	}
+	return entry, true
+}
+
 func trackConvergenceMatrix(dir, runID string, round int, st *convergeRoundState) error {
+	base := wholeFileDigest(st.synthesis)
+	if strings.TrimSpace(st.synthesis) == "" || base == "" {
+		return evidenceGapErr("baseline commit missing")
+	}
+	entries := entriesFromCritiques(st.critiques, st.synthesis)
 	if st.issues == nil {
-		m := &IssueMatrix{}
-		if err := m.FreezeRound1(runID, entriesFromVotes(st.votes, nil)); err != nil {
+		m := &IssueMatrix{RunID: runID, WholeFileSHA: base, BallotSHA16: st.sha16}
+		if err := m.FreezeRound1(base, entries); err != nil {
 			return err
 		}
 		st.issues = m
 		return saveIssueMatrix(dir, runID, m)
 	}
-	if err := st.issues.ApplyRound(round+1, runID, entriesFromVotes(st.votes, st.issues)); err != nil {
+	if err := st.issues.ApplyRound(round+1, base, entries); err != nil {
 		return err
 	}
+	st.issues.RunID = runID
+	st.issues.WholeFileSHA = base
+	st.issues.BallotSHA16 = st.sha16
 	return saveIssueMatrix(dir, runID, st.issues)
 }
 
@@ -66,68 +85,9 @@ func saveIssueMatrix(dir, runID string, m *IssueMatrix) error {
 	if err := privateDirectory(folder); err != nil {
 		return err
 	}
-	current, hist := m.ExportState()
-	raw, err := json.Marshal(struct {
-		Frozen          bool                  `json:"frozen"`
-		Round1          []IssueEntry          `json:"round1"`
-		InitialBaseline string                `json:"initial_baseline"`
-		CurrentBaseline string                `json:"current_baseline"`
-		QuestionCount   int                   `json:"question_count"`
-		CodeReviewCount int                   `json:"code_review_count"`
-		LastRound       int                   `json:"last_round"`
-		History         []IssueChange         `json:"history"`
-		Current         map[string]IssueEntry `json:"current"`
-	}{m.Frozen, append([]IssueEntry(nil), m.Round1Issues...), m.InitialBaseline, m.CurrentBaseline, m.QuestionCount, m.CodeReviewCount, m.LastRound, hist, current})
+	raw, err := json.Marshal(matrixDiskFrom(m))
 	if err != nil {
 		return err
 	}
 	return writeAtomicFile(filepath.Join(folder, runID+".json"), append(raw, '\n'))
-}
-
-func loadIssueMatrix(dir, runID string) (*IssueMatrix, error) {
-	if strings.Contains(runID, "..") || strings.ContainsAny(runID, `/\`) {
-		return nil, evidenceGapErr("issue matrix path rejected")
-	}
-	root, err := resolveStateDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(filepath.Join(root, "matrix", runID+".json"))
-	if err != nil {
-		return nil, evidenceGapErr("issue matrix missing")
-	}
-	var disk struct {
-		Frozen          bool                  `json:"frozen"`
-		Round1          []IssueEntry          `json:"round1"`
-		InitialBaseline string                `json:"initial_baseline"`
-		CurrentBaseline string                `json:"current_baseline"`
-		QuestionCount   int                   `json:"question_count"`
-		CodeReviewCount int                   `json:"code_review_count"`
-		LastRound       int                   `json:"last_round"`
-		History         []IssueChange         `json:"history"`
-		Current         map[string]IssueEntry `json:"current"`
-	}
-	if err := json.Unmarshal(raw, &disk); err != nil || !disk.Frozen {
-		return nil, evidenceGapErr("issue matrix unreadable")
-	}
-	return &IssueMatrix{
-		Frozen: disk.Frozen, Round1Issues: disk.Round1, InitialBaseline: disk.InitialBaseline,
-		CurrentBaseline: disk.CurrentBaseline, QuestionCount: disk.QuestionCount, CodeReviewCount: disk.CodeReviewCount,
-		LastRound: disk.LastRound, History: disk.History, current: disk.Current,
-	}, nil
-}
-
-func matrixBlocksClose(dir, runID string) error {
-	m, err := loadIssueMatrix(dir, runID)
-	if err != nil {
-		return err
-	}
-	if m.OpenBlockers() != 0 {
-		return evidenceGapErr("issue matrix still has open blockers")
-	}
-	fresh, err := loadIssueMatrix(dir, runID)
-	if err != nil || fresh.LastRound != m.LastRound || fresh.CurrentBaseline != m.CurrentBaseline {
-		return evidenceGapErr("issue matrix replay mismatch")
-	}
-	return nil
 }

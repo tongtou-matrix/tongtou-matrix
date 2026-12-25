@@ -384,8 +384,8 @@ func allVotesMatchDigest(votes []seatVoteRecord, seats []threadSeatTurn, sha16 s
 	return true
 }
 
-func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
-	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated || previewOnlyMaterial(turn.Synthesis, turn.Prompt) {
+func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
+	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated || turn.Gaps.blocksAccept() {
 		return false
 	}
 	sha, evs, err := sealCaliberASynthesis(turn.RunID, turn.Synthesis)
@@ -394,6 +394,12 @@ func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
 	}
 	if !voteIdentitiesAllow(turn.Votes, writerIdentitySet(turn)) {
 		return false
+	}
+	if stateDir != "" {
+		err = matrixBlocksClose(stateDir, turn.RunID, turn.WholeFileSHA256, turn.SynthesisSHA16)
+		if err != nil && !errors.Is(err, errMatrixAbsent) {
+			return false
+		}
 	}
 	sha = turn.SynthesisSHA16
 	participants := turn.ConvergeSeats
@@ -414,7 +420,7 @@ func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
 }
 
 func isTurnConverged(turn threadTurn) bool {
-	return turn.Converged && verifyTurnVotesAndSynthesis(turn)
+	return turn.Converged && verifyTurnVotesAndSynthesis(turn, "")
 }
 
 func (s *studioState) resolveRequestWorktree(requested, threadID string, requireValid bool) (string, int, error) {

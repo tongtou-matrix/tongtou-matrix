@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"net/http"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -22,14 +24,19 @@ type handoffRequest struct {
 type deliveryRecord struct {
 	ThreadID              string `json:"thread_id"`
 	ToRole                string `json:"to_role"`
+	InstanceID            string `json:"instance_id"`
 	OriginalBytes         int    `json:"original_bytes"`
 	OriginalSHA256        string `json:"original_sha256"`
 	DerivativeSHA256      string `json:"derivative_sha256,omitempty"`
 	IsSanitizedDerivative bool   `json:"is_sanitized_derivative"`
 	NoteSHA256            string `json:"note_sha256,omitempty"`
+	NoteOriginalSHA256    string `json:"note_original_sha256,omitempty"`
+	NoteDerivativeSHA256  string `json:"note_derivative_sha256,omitempty"`
 	SpillRel              string `json:"spill_rel,omitempty"`
+	NoteSpillRel          string `json:"note_spill_rel,omitempty"`
 	Staged                bool   `json:"staged"`
 	Delivered             bool   `json:"delivered"`
+	Failed                bool   `json:"failed"`
 }
 
 type handoffAdmitted struct {
@@ -67,99 +74,154 @@ func admitHandoff(a *webApp, in handoffRequest) (handoffAdmitted, int, error) {
 	if len(in.Content) > maxLosslessTransportBytes || len(in.Note) > maxLosslessTransportBytes {
 		return handoffAdmitted{}, http.StatusRequestEntityTooLarge, evidenceGapErr("handoff field exceeds transport cap")
 	}
-	original := []byte(in.Content)
+	originalContent := []byte(in.Content)
+	originalNote := []byte(in.Note)
+	root, err := openLosslessRoot(a.studio.stateDir)
+	if err != nil {
+		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
+	}
+	defer root.Close()
+	body, spillRel, err := deliverVerifiedField(root, in.Content)
+	if err != nil {
+		return handoffAdmitted{}, handoffIOStatus(err), err
+	}
+	note, noteRel, err := deliverVerifiedField(root, in.Note)
+	if err != nil {
+		return handoffAdmitted{}, handoffIOStatus(err), err
+	}
+	body, err = scrubHandoffField(a, in.ToRoute, body)
+	if err != nil {
+		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
+	}
+	note, err = scrubHandoffField(a, in.ToRoute, note)
+	if err != nil {
+		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
+	}
+	classed, err := classifyDeliveryBytes(originalContent, []byte(body))
+	if err != nil {
+		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
+	}
+	noteClassed, err := classifyDeliveryBytes(originalNote, []byte(note))
+	if err != nil {
+		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
+	}
 	rec := deliveryRecord{
-		ThreadID: in.ThreadID, ToRole: in.ToRole,
-		OriginalBytes: len(original), OriginalSHA256: digestHex(original),
+		ThreadID: in.ThreadID, ToRole: in.ToRole, InstanceID: rand.Text(),
+		OriginalBytes: len(originalContent), OriginalSHA256: classed.OriginalSHA256,
+		IsSanitizedDerivative: classed.IsSanitizedDerivative, DerivativeSHA256: classed.DerivativeSHA256,
+		SpillRel: spillRel, NoteSpillRel: noteRel, Staged: true,
 	}
-	body := in.Content
-	if len(in.Content) > maxLosslessReviewItemBytes {
-		spilled, err := spillLosslessBytes(a.studio.stateDir, original)
-		if err != nil {
-			return handoffAdmitted{}, http.StatusRequestEntityTooLarge, err
-		}
-		got, err := readSpilledBytes(a.studio.stateDir, spilled.RelPath, spilled.OriginalSHA256)
-		if err != nil || len(got) != len(original) {
-			return handoffAdmitted{}, http.StatusUnprocessableEntity, evidenceGapErr("lossless readback failed")
-		}
-		body = "[LOSSLESS rel=" + spilled.RelPath + " bytes=" + itoa(len(original)) + "]"
-		rec.SpillRel = spilled.RelPath
-		rec.Staged = true
-	}
-	note := in.Note
-	if note != "" {
-		rec.NoteSHA256 = digestHex([]byte(note))
-		if len(note) > maxLosslessReviewItemBytes {
-			spilled, err := spillLosslessBytes(a.studio.stateDir, []byte(note))
-			if err != nil {
-				return handoffAdmitted{}, http.StatusRequestEntityTooLarge, err
-			}
-			if _, err := readSpilledBytes(a.studio.stateDir, spilled.RelPath, spilled.OriginalSHA256); err != nil {
-				return handoffAdmitted{}, http.StatusUnprocessableEntity, err
-			}
-			note = "[LOSSLESS rel=" + spilled.RelPath + "]"
+	if len(originalNote) > 0 {
+		rec.NoteOriginalSHA256 = noteClassed.OriginalSHA256
+		rec.NoteSHA256 = noteClassed.OriginalSHA256
+		if noteClassed.IsSanitizedDerivative {
+			rec.NoteDerivativeSHA256 = noteClassed.DerivativeSHA256
 		}
 	}
-	body = a.studio.scrubText(body)
-	note = a.studio.scrubText(note)
-	if !strings.HasPrefix(in.ToRoute, "cli:") {
-		cleaned, cerr := cleanWebLog(body)
-		if cerr != nil {
-			return handoffAdmitted{}, http.StatusUnprocessableEntity, evidenceGapErr("redaction verification failed")
-		}
-		body = cleaned
-	}
-	classed, err := classifyDeliveryBytes(original, []byte(body))
-	if err != nil || verifyBytesWithRedactFinal([]byte(body)) != nil {
-		return handoffAdmitted{}, http.StatusUnprocessableEntity, evidenceGapErr("redaction verification failed")
-	}
-	rec.IsSanitizedDerivative = classed.IsSanitizedDerivative
-	rec.DerivativeSHA256 = classed.DerivativeSHA256
-	if err := saveDeliveryRecord(a.studio.stateDir, rec); err != nil {
+	if err := writeDeliveryRecord(root, rec); err != nil {
 		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
 	}
 	return handoffAdmitted{Body: body, Note: note, WorkDir: workDir, Label: label, Provider: prov, Delivery: rec}, 0, nil
 }
 
+func deliverVerifiedField(root *os.Root, raw string) (string, string, error) {
+	if len(raw) <= maxLosslessReviewItemBytes {
+		return raw, "", nil
+	}
+	spilled, err := spillIntoRoot(root, []byte(raw))
+	if err != nil {
+		return "", "", err
+	}
+	name, err := spillBaseName(spilled.RelPath)
+	if err != nil {
+		return "", "", err
+	}
+	got, err := readSpillFile(root, name)
+	if err != nil || len(got) != len(raw) || digestHex(got) != spilled.OriginalSHA256 {
+		return "", "", evidenceGapErr("lossless readback failed")
+	}
+	return string(got), spilled.RelPath, nil
+}
+
+func scrubHandoffField(a *webApp, route, text string) (string, error) {
+	text = a.studio.scrubText(text)
+	if !strings.HasPrefix(route, "cli:") {
+		cleaned, err := cleanWebLog(text)
+		if err != nil {
+			return "", evidenceGapErr("redaction verification failed")
+		}
+		text = cleaned
+	}
+	if verifyBytesWithRedactFinal([]byte(text)) != nil {
+		return "", evidenceGapErr("redaction verification failed")
+	}
+	return text, nil
+}
+
+func handoffIOStatus(err error) int {
+	if err != nil && strings.Contains(err.Error(), "cap") {
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusUnprocessableEntity
+}
+
 func saveDeliveryRecord(stateDir string, rec deliveryRecord) error {
-	if rec.OriginalSHA256 == "" {
-		return evidenceGapErr("delivery record missing original digest")
+	if rec.InstanceID == "" {
+		return evidenceGapErr("delivery record missing instance id")
 	}
 	root, err := openLosslessRoot(stateDir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	name := "delivery-" + rec.OriginalSHA256 + ".json"
+	return writeDeliveryRecord(root, rec)
+}
+
+func writeDeliveryRecord(root *os.Root, rec deliveryRecord) error {
+	if root == nil || rec.InstanceID == "" || strings.ContainsAny(rec.InstanceID, `/\.`) {
+		return evidenceGapErr("delivery instance id rejected")
+	}
+	name := "delivery-" + rec.InstanceID + ".json"
 	raw, err := protocolJSON(rec)
 	if err != nil {
 		return err
 	}
-	f, err := root.OpenFile(name, osCreateFlags(), 0o600)
+	tmp := ".tmp-" + name + "-" + strings.ToLower(rand.Text())
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	_, werr := f.Write(raw)
-	err = joinClose(werr, f)
-	return err
+	if err = joinClose(werr, f); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	if err = root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
-func markDeliveryDelivered(stateDir, originalSHA string) {
-	rec, err := loadDeliveryRecord(stateDir, originalSHA)
+func markDeliveryDelivered(stateDir, instanceID string) {
+	rec, err := loadDeliveryRecord(stateDir, instanceID)
 	if err != nil {
 		return
 	}
-	rec.Delivered = true
+	rec.Staged, rec.Delivered, rec.Failed = false, true, false
 	_ = saveDeliveryRecord(stateDir, rec)
 }
 
-func loadDeliveryRecord(stateDir, originalSHA string) (deliveryRecord, error) {
+func loadDeliveryRecord(stateDir, instanceID string) (deliveryRecord, error) {
+	if instanceID == "" || strings.ContainsAny(instanceID, `/\.`) {
+		return deliveryRecord{}, evidenceGapErr("delivery instance id rejected")
+	}
 	root, err := openLosslessRoot(stateDir)
 	if err != nil {
 		return deliveryRecord{}, err
 	}
 	defer root.Close()
-	raw, err := readSpillFile(root, "delivery-"+originalSHA+".json")
+	raw, err := readSpillFile(root, "delivery-"+instanceID+".json")
 	if err != nil {
 		return deliveryRecord{}, err
 	}

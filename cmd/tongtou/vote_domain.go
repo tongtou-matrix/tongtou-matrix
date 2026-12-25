@@ -28,15 +28,6 @@ func wholeFileSHA16(text string) string {
 	return full[:16]
 }
 
-func previewOnlyMaterial(parts ...string) bool {
-	for _, part := range parts {
-		if strings.Contains(part, "[TRUNCATED") || strings.Contains(part, "[diff truncated") {
-			return true
-		}
-	}
-	return false
-}
-
 func gateVoteMaterial(stateDir, synthesis string) (string, bool) {
 	if redact.HasCrashForbiddenP3Marker([]string{synthesis}) || redact.HasCoreP3Marker([]byte(synthesis)) {
 		return "EVIDENCE_GAP: P3 secret material", false
@@ -44,18 +35,16 @@ func gateVoteMaterial(stateDir, synthesis string) (string, bool) {
 	if len(synthesis) > maxLosslessTransportBytes {
 		return "EVIDENCE_GAP: synthesis exceeds transport cap", false
 	}
-	if previewOnlyMaterial(synthesis) || len(synthesis) > maxLosslessPreviewBytes {
-		if len(synthesis) > maxLosslessPreviewBytes {
-			_, spill, err := stageOversizeText(stateDir, synthesis, maxLosslessPreviewBytes)
-			if err != nil {
-				return "EVIDENCE_GAP: " + err.Error(), false
-			}
-			if _, err := readSpilledBytes(stateDir, spill.RelPath, spill.OriginalSHA256); err != nil {
-				return "EVIDENCE_GAP: spill readback failed", false
-			}
-			return "EVIDENCE_GAP: full synthesis spilled " + spill.OriginalSHA256, false
+	if len(synthesis) > maxLosslessPreviewBytes {
+		_, spill, err := stageOversizeText(stateDir, synthesis, maxLosslessPreviewBytes)
+		if err != nil {
+			return "EVIDENCE_GAP: " + err.Error(), false
 		}
-		return "EVIDENCE_GAP: truncated preview cannot ACCEPT", false
+		got, rerr := readSpilledBytes(stateDir, spill.RelPath, spill.OriginalSHA256)
+		if rerr != nil || len(got) != len(synthesis) || digestHex(got) != spill.OriginalSHA256 {
+			return "EVIDENCE_GAP: spill readback failed", false
+		}
+		return "EVIDENCE_GAP: recoverable attachment rel=" + spill.RelPath + " sha256=" + spill.OriginalSHA256, false
 	}
 	full := wholeFileDigest(synthesis)
 	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, full, nil, []byte(synthesis), full); err != nil {

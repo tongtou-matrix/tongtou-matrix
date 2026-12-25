@@ -38,14 +38,18 @@ func stageOversizeText(stateDir, text string, limit int) (string, spilledBytes, 
 }
 
 func spillLosslessBytes(stateDir string, raw []byte) (spilledBytes, error) {
-	if len(raw) == 0 || len(raw) > maxLosslessSpillBytes {
-		return spilledBytes{}, evidenceGapErr("lossless spill rejected by size cap")
-	}
 	root, err := openLosslessRoot(stateDir)
 	if err != nil {
 		return spilledBytes{}, err
 	}
 	defer root.Close()
+	return spillIntoRoot(root, raw)
+}
+
+func spillIntoRoot(root *os.Root, raw []byte) (spilledBytes, error) {
+	if root == nil || len(raw) == 0 || len(raw) > maxLosslessSpillBytes {
+		return spilledBytes{}, evidenceGapErr("lossless spill rejected by size cap")
+	}
 	sum := digestHex(raw)
 	name := "spill-" + sum + ".bin"
 	if !spillNameRe.MatchString(name) {
@@ -70,9 +74,27 @@ func spillLosslessBytes(stateDir string, raw []byte) (spilledBytes, error) {
 		_ = root.Remove(tmp)
 		return spilledBytes{}, err
 	}
-	if err = root.Rename(tmp, name); err != nil {
+	published, err := publishSpillExclusive(root, tmp, name, raw, sum)
+	if err != nil {
 		_ = root.Remove(tmp)
 		return spilledBytes{}, err
+	}
+	return published, nil
+}
+
+func publishSpillExclusive(root *os.Root, tmp, name string, raw []byte, sum string) (spilledBytes, error) {
+	err := root.Link(tmp, name)
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		return spilledBytes{}, err
+	}
+	if err != nil {
+		existing, rerr := readSpillFile(root, name)
+		if rerr != nil || digestHex(existing) != sum || !bytes.Equal(existing, raw) {
+			return spilledBytes{}, evidenceGapErr("lossless spill checksum mismatch")
+		}
+	}
+	if rerr := root.Remove(tmp); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return spilledBytes{}, rerr
 	}
 	got, err := readSpillFile(root, name)
 	if err != nil || digestHex(got) != sum || !bytes.Equal(got, raw) {
@@ -135,18 +157,18 @@ func spillBaseName(rel string) (string, error) {
 }
 
 func readSpillFile(root *os.Root, name string) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxLosslessSpillBytes {
-		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
-	}
 	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o077 != 0 || info.Size() > maxLosslessSpillBytes {
+		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxLosslessSpillBytes+1))
 	if err != nil {
 		return nil, err

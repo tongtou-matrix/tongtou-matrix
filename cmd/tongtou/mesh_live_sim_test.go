@@ -203,11 +203,11 @@ func TestMeshCLIProcess(t *testing.T) {
 		}
 		meshProof(t, "blocked", "yes")
 	case strings.Contains(prompt, "Phase 4"):
-		hash := regexp.MustCompile("sha256_16=([0-9a-f]{16})").FindStringSubmatch(prompt)
+		hash := regexp.MustCompile(`sha256_16[:=][ \t]*([0-9a-f]{16})`).FindStringSubmatch(prompt)
 		if len(hash) != 2 {
 			t.Fatal("missing seal")
 		}
-		output = "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: sha256_16=" + hash[1]
+		output = "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: signed\nsha256_16: " + hash[1]
 	case strings.Contains(prompt, "Phase 3"):
 		output = "complete synthesis by " + name
 	case strings.Contains(prompt, "Phase 2"):

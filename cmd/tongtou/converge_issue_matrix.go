@@ -27,12 +27,15 @@ type IssueEntry struct {
 }
 
 type IssueChange struct {
-	Round    int
-	ID       string
-	From     string
-	To       string
-	Reason   string
-	Evidence string
+	Round        int
+	ID           string
+	From         string
+	To           string
+	Reason       string
+	Evidence     string
+	PrevBaseline string
+	NextBaseline string
+	Category     string
 }
 
 type IssueMatrix struct {
@@ -44,6 +47,10 @@ type IssueMatrix struct {
 	CodeReviewCount int
 	LastRound       int
 	History         []IssueChange
+	RunID           string
+	WholeFileSHA    string
+	BallotSHA16     string
+	RoundDigests    []string
 	current         map[string]IssueEntry
 }
 
@@ -78,6 +85,7 @@ func (m *IssueMatrix) FreezeRound1(baseline string, entries []IssueEntry) error 
 		m.Round1Issues = append(m.Round1Issues, entry)
 		m.count(entry.Category)
 	}
+	m.RoundDigests = []string{baseline}
 	return nil
 }
 
@@ -95,7 +103,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 	if err != nil {
 		return err
 	}
-	if baseline != m.CurrentBaseline && !affectedBaselineChange(m.current, nextEntries) {
+	if baseline != m.CurrentBaseline && len(m.current) > 0 && !affectedBaselineChange(m.current, nextEntries) {
 		return evidenceGapErr("baseline changed without baseline_changed evidence")
 	}
 	if baseline == m.CurrentBaseline {
@@ -105,6 +113,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 			}
 		}
 	}
+	prevBase := m.CurrentBaseline
 	snap := cloneEntries(m.current)
 	hist := append([]IssueChange(nil), m.History...)
 	for _, entry := range nextEntries {
@@ -113,7 +122,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 			entry.OpenedRound = round
 			entry.Status = issueOpen
 			snap[entry.ID] = entry
-			hist = append(hist, IssueChange{Round: round, ID: entry.ID, To: issueOpen, Reason: entry.ReopenReason, Evidence: entry.Evidence})
+			hist = append(hist, IssueChange{Round: round, ID: entry.ID, To: issueOpen, Reason: entry.ReopenReason, Evidence: entry.Evidence, PrevBaseline: prevBase, NextBaseline: baseline, Category: entry.Category})
 			continue
 		}
 		from := prev.Status
@@ -123,7 +132,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 		prev.ReopenReason = entry.ReopenReason
 		prev.Evidence = entry.Evidence
 		snap[entry.ID] = prev
-		hist = append(hist, IssueChange{Round: round, ID: entry.ID, From: from, To: prev.Status, Reason: entry.ReopenReason, Evidence: entry.Evidence})
+		hist = append(hist, IssueChange{Round: round, ID: entry.ID, From: from, To: prev.Status, Reason: entry.ReopenReason, Evidence: entry.Evidence, PrevBaseline: prevBase, NextBaseline: baseline, Category: prev.Category})
 	}
 	q, c := 0, 0
 	for _, entry := range m.Round1Issues {
@@ -151,6 +160,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 	if baseline != m.CurrentBaseline {
 		m.CurrentBaseline = baseline
 	}
+	m.RoundDigests = append(m.RoundDigests, baseline)
 	return nil
 }
 
@@ -215,10 +225,17 @@ func validateRoundBatch(prev map[string]IssueEntry, round int, entries []IssueEn
 			return nil, evidenceGapErr("issue category changed for " + id)
 		}
 		entry.Category = prior.Category
-		if prior.Status == issueClosed && entry.Status == issueOpen {
+		reopening := prior.Status == issueClosed && entry.Status == issueOpen
+		closing := prior.Status == issueOpen && entry.Status == issueClosed
+		if closing && strings.TrimSpace(entry.Evidence) == "" {
+			return nil, evidenceGapErr("close of " + id + " lacks evidence")
+		}
+		if reopening {
 			if !legalReopen(entry.ReopenReason) || strings.TrimSpace(entry.Evidence) == "" {
 				return nil, evidenceGapErr("reopen of " + id + " lacks evidence")
 			}
+		} else if entry.ReopenReason != "" && entry.ReopenReason != reopenBaseline {
+			return nil, evidenceGapErr("unrelated reopen reason on " + id)
 		}
 		if entry.ReopenReason != "" && strings.TrimSpace(entry.Evidence) == "" {
 			return nil, evidenceGapErr("reopen reason requires evidence")
@@ -249,7 +266,15 @@ func affectedBaselineChange(prev map[string]IssueEntry, entries []IssueEntry) bo
 		if entry.ReopenReason != reopenBaseline || strings.TrimSpace(entry.Evidence) == "" {
 			continue
 		}
-		if _, ok := prev[entry.ID]; ok {
+		prior, ok := prev[entry.ID]
+		if !ok {
+			continue
+		}
+		nextStatus := entry.Status
+		if nextStatus == "" {
+			nextStatus = prior.Status
+		}
+		if prior.Status != nextStatus {
 			return true
 		}
 	}

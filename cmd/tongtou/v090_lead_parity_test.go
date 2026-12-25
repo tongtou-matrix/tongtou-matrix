@@ -232,7 +232,7 @@ func TestV090Converge(t *testing.T) {
 			}
 			th := a.studio.getThread(parityID)
 			turn := th.Turns[0]
-			if len(turn.Critiques) != 3 || turn.Synthesis != "approved by "+route || len(turn.Votes) != 3 || !turn.Converged || !verifyTurnVotesAndSynthesis(turn) || th.Lifecycle.SlicesClosed != 1 {
+			if len(turn.Critiques) != 3 || turn.Synthesis != "approved by "+route || len(turn.Votes) != 3 || !turn.Converged || !verifyTurnVotesAndSynthesis(turn, a.studio.stateDir) || th.Lifecycle.SlicesClosed != 1 {
 				t.Fatal(body)
 			}
 		})

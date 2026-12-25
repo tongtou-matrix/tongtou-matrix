@@ -3,7 +3,15 @@ package main
 import "github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 
 func (s *studioState) setSynthesis(threadID, runID, text string) error {
+	if err := screenSynthesisBeforeTransform(text); err != nil {
+		return err
+	}
+	original := []byte(text)
 	clean := s.scrubText(text)
+	classed, err := classifyDeliveryBytes(original, []byte(clean))
+	if err != nil {
+		return err
+	}
 	caliber, _, err := sealCaliberASynthesis(runID, clean)
 	if err != nil || caliber == "" {
 		return evidenceGapErr("caliber seal failed")
@@ -21,6 +29,10 @@ func (s *studioState) setSynthesis(threadID, runID, text string) error {
 		t.WholeFileSHA256 = full
 		t.WholeFileSHA16 = sha16
 		t.SynthesisSHA16 = sha16
+		t.SynthesisOriginalSHA256 = classed.OriginalSHA256
+		if classed.IsSanitizedDerivative {
+			t.SynthesisDerivativeSHA256 = classed.DerivativeSHA256
+		}
 		t.Votes = nil
 		t.Converged = false
 		return true

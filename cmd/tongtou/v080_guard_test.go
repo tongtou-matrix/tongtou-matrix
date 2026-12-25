@@ -355,7 +355,7 @@ func TestV080ClearSeq(t *testing.T) {
 	if shaErr != nil {
 		t.Fatal(shaErr)
 	}
-	freezeEmptyMatrix(t, dir, run)
+	freezeEmptyMatrix(t, dir, run, wholeFileDigest(synth), sha)
 	votes := []seatVoteRecord{
 		{Role: "lead", Label: "Lead", Provider: "simulated", Verdict: "ACCEPT", SHA25616: sha},
 		{Role: "deputy_a", Label: "Dep A", Provider: "simulated", Verdict: "ACCEPT", SHA25616: sha},

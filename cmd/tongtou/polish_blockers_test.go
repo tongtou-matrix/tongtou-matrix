@@ -127,7 +127,7 @@ func TestP02CloseStepBusyConflictStaleVersionAndIndependentBladePreserved(t *tes
 	if shaErr != nil {
 		t.Fatal(shaErr)
 	}
-	freezeEmptyMatrix(t, app.studio.stateDir, runID)
+	freezeEmptyMatrix(t, app.studio.stateDir, runID, wholeFileDigest(synth), sha16)
 	votes := []seatVoteRecord{
 		{Role: "lead", Label: "Lead", Provider: "simulated", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
 		{Role: "deputy_a", Label: "Dep A", Provider: "simulated", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},

@@ -78,7 +78,7 @@ func TestLiveWebThreeSeatMeshAndDelegateWriteSimulation(t *testing.T) {
 	th, sse = meshStream(t, a, in)
 	turn := th.Turns[len(th.Turns)-1]
 	if !turn.Converged || len(turn.Critiques) != 3 || len(turn.Votes) != 3 || turn.Quorum.ChairRole != "deputy_b" ||
-		!strings.Contains(turn.Synthesis, "synthesis by codex") || !verifyTurnVotesAndSynthesis(turn) {
+		!strings.Contains(turn.Synthesis, "synthesis by codex") || !verifyTurnVotesAndSynthesis(turn, a.studio.stateDir) {
 		t.Fatalf("reverse convergence %s", sse)
 	}
 	t.Logf("4. deputy_b chair, cross-exam and unanimous 3/3, sha256_16=%s", turn.SynthesisSHA16)

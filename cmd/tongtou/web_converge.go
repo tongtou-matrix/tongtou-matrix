@@ -170,11 +170,16 @@ func (a *webApp) runCrossExamAndVerdict(
 	} else if err != nil {
 		status, errMsg = "error", a.studio.scrubText(err.Error())
 	}
-	synthesis := a.studio.scrubText(synthBuf.String())
-	if vStopped || err != nil || status != "done" || strings.TrimSpace(synthesis) == "" {
+	rawSynthesis := synthBuf.String()
+	if vStopped || err != nil || status != "done" || strings.TrimSpace(rawSynthesis) == "" {
 		sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
 		return false, nil
 	}
+	if serr := screenSynthesisBeforeTransform(rawSynthesis); serr != nil {
+		sse.send("error", map[string]string{"message": serr.Error()})
+		return false, serr
+	}
+	synthesis := a.studio.scrubText(rawSynthesis)
 	sha16, evasions, serr := sealCaliberASynthesis(runID, synthesis)
 	if serr != nil || sha16 == "" {
 		sse.send("error", map[string]string{"message": "caliber seal failed"})
@@ -185,7 +190,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	}
 	sha16 = wholeFileSHA16(synthesis)
 	sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
-	if serr := a.studio.setSynthesis(threadID, runID, synthesis); serr != nil {
+	if serr := a.studio.setSynthesis(threadID, runID, rawSynthesis); serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 		return false, serr
 	}

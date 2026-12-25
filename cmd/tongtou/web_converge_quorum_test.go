@@ -180,8 +180,11 @@ func TestConvergenceQuorumFailures(t *testing.T) {
 				return nil
 			}
 			ok, err, events := runFrozenTurn(t, a, turn)
+			// A mismatched whole-file line is a real CONTEST, so the bounded
+			// renegotiation may poll again. An exec failure stops at one poll.
+			tooManyVotes := votes.Load() > 1 && variant != "wrong digest"
 			if ok || (err != nil) != (variant == "disk") || !strings.Contains(events, "quorum_incomplete") ||
-				votes.Load() > 1 || (variant == "frozen busy" && calls.Load() != 0) {
+				tooManyVotes || (variant == "frozen busy" && calls.Load() != 0) {
 				t.Fatalf("ok=%v err=%v events=%s", ok, err, events)
 			}
 			th := newStudioState("", dir).getThread(parityID)

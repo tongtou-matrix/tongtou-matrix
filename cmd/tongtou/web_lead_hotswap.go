@@ -191,7 +191,9 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 		}
 		if result.kind == "cross_vendor_handoff" {
 			s.syncThreadClearSeqLocked(th)
-			result.stage(th, in, from, to)
+			if err := result.stage(th, in, from, to); err != nil {
+				return result, err
+			}
 			clearRoleSessionsLocked(th, in.Role)
 		}
 		th.UpdatedAt = time.Now().UTC()
@@ -216,7 +218,7 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 	return result, nil
 }
 
-func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studioModel) {
+func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studioModel) error {
 	role := in.Role
 	var brief string
 	if role == "lead" {
@@ -229,7 +231,7 @@ func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studio
 	brief = redact.RedactCrashText(brief)
 	digest, _, serr := sealCaliberASynthesis("swap-"+th.ID, brief)
 	if serr != nil || digest == "" {
-		return
+		return evidenceGapErr("caliber seal failed")
 	}
 	r.digest = digest
 	if th.PendingSwapBriefs == nil {
@@ -251,6 +253,7 @@ func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studio
 			r.envelope = &env
 		}
 	}
+	return nil
 }
 
 func resetSwappedLead(th *studioThread, in seatSwapRequest, brief, sha string) {

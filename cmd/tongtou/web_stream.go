@@ -109,6 +109,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outboundPrompt := cleanPrompt
+	diffCut := false
 	var attachedFiles, skippedFiles []string
 	if len(in.Files) > 0 {
 		for _, rel := range in.Files {
@@ -129,8 +130,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	if in.AttachDiff && workDir != "" {
 		gitInfo := inspectWorkspaceGit(r.Context(), workDir)
 		if diff, _ := gitInfo["diff"].(string); strings.TrimSpace(diff) != "" {
-			diff = truncatePreviewWithMarker(diff, maxLosslessPreviewBytes)
-			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + diff + "\n```"
+			shown, cut := takePreview(diff, maxLosslessPreviewBytes)
+			diffCut = cut
+			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + shown + "\n```"
 		}
 	}
 
@@ -425,9 +427,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Seats:     results,
 		Envelopes: initEnvelopes,
 	}
-	if previewOnlyMaterial(outboundPrompt) {
-		turn.Truncated = true
-	}
+	turn.Gaps.Diff = diffCut
+	turn.Truncated = turn.Gaps.blocksAccept()
 	freezeStreamQuorum(peerBridge, in, &turn)
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)
 	allPersisted := saveErr == nil

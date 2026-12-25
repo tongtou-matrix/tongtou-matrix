@@ -37,6 +37,7 @@ type convergeRoundState struct {
 	votes     []seatVoteRecord
 	votesOK   bool
 	issues    *IssueMatrix
+	critiques []threadSeatTurn
 }
 
 func validateConvergenceTurnPayloads(task string, seats, critiques []threadSeatTurn, synthesis string, votes []seatVoteRecord) error {
@@ -189,6 +190,7 @@ func (a *webApp) runBoundedRenegotiation(
 
 	chair := draftSeats[0]
 	var priorRounds []string
+	st.critiques = critiques
 	if err := trackConvergenceMatrix(a.studio.stateDir, runID, 0, &st); err != nil {
 		st.votesOK = false
 		sse.send("error", map[string]string{"message": err.Error()})
@@ -260,7 +262,12 @@ func (a *webApp) runBoundedRenegotiation(
 		if summary := summarizeRoundBlockers(round, st.votes, st.evasions); summary != "" {
 			priorRounds = append(priorRounds, summary)
 		}
-		st.synthesis = a.studio.scrubText(revBuf.String())
+		rawRevision := revBuf.String()
+		if serr := screenSynthesisBeforeTransform(rawRevision); serr != nil {
+			sse.send("error", map[string]string{"message": serr.Error()})
+			return st, true, serr
+		}
+		st.synthesis = a.studio.scrubText(rawRevision)
 		if gapErr := validateLosslessReviewItem("revised synthesis", st.synthesis, maxLosslessReviewItemBytes); gapErr != nil {
 			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
 			st.votesOK = false
@@ -284,7 +291,7 @@ func (a *webApp) runBoundedRenegotiation(
 			"evasions":   st.evasions,
 			"exec_id":    execID,
 		})
-		if serr := a.studio.setSynthesis(threadID, runID, st.synthesis); serr != nil {
+		if serr := a.studio.setSynthesis(threadID, runID, rawRevision); serr != nil {
 			sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 			return st, true, serr
 		}

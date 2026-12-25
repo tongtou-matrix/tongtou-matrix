@@ -117,7 +117,7 @@ func stampMeshSeat(st *threadSeatTurn, q *convergenceQuorum, formal bool) {
 // Called after the bridge has drained. Preserve all records for display,
 // but the formal pipeline accepts only the frozen batch.
 func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn) {
-	if previewOnlyMaterial(turn.Prompt) {
+	if turn.Gaps.blocksAccept() {
 		turn.Truncated = true
 	}
 	if b != nil && b.quorum != nil {

@@ -211,9 +211,10 @@ func buildPRReply(turn threadTurn, cur testTree, unitEv, staticEv *localTestEvid
 	}
 	fmt.Fprintf(&md, "\n\nSource grade: %s\n\n", d.Grade)
 	if strings.TrimSpace(turn.Synthesis) != "" {
-		if sha, _ := sealCaliberASynthesis(turn.RunID, turn.Synthesis); sha == turn.SynthesisSHA16 {
-			d.SynthesisSHA16 = sha
-			fmt.Fprintf(&md, "Synthesis (Caliber A sha256_16): %s\n\n", sha)
+		full := wholeFileSHA16(turn.Synthesis)
+		if sha, _, serr := sealCaliberASynthesis(turn.RunID, turn.Synthesis); serr == nil && sha != "" && full != "" && full == turn.SynthesisSHA16 {
+			d.SynthesisSHA16 = full
+			fmt.Fprintf(&md, "Synthesis (Caliber A sha256_16): %s\n\n", full)
 		} else {
 			md.WriteString("Synthesis digest mismatch.\n\n")
 		}

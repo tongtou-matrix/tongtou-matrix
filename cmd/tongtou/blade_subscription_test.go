@@ -19,6 +19,8 @@ func TestMain(m *testing.M) {
 	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
 		return "", 1, nil
 	}
+	// The developer shell may export a window task. Tests bind their own ids.
+	_ = os.Unsetenv("GROK_WINDOW_TASK")
 	os.Exit(m.Run())
 }
 

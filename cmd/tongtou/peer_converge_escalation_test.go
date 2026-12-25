@@ -50,7 +50,7 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 			emit("## 三席一致综合定盘\n1. 严格维持 12 模块公开边界与单写手锁。\n2. 全部跨席通道走本地回环校验与零泄露脱敏。", false)
 		case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
 			sawVote.Store(true)
-			emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 口径 A 哈希一致，无阻塞项。", false)
+			emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 口径 A 哈希一致，无阻塞项。"), false)
 		default:
 			emit("独立盲审草案（"+spec.Role+"）：边界清晰，建议补齐竞态验证。", false)
 		}
@@ -134,7 +134,7 @@ func TestNaturalLeadConvergeEscalationViaNativeToolEN(t *testing.T) {
 		case strings.Contains(spec.Prompt, "Phase 3"):
 			emit("## Consensus Plan\n1. Enforce strict loopback boundaries.\n2. Keep 12-module isolation green.", false)
 		case strings.Contains(spec.Prompt, "Phase 4"):
-			emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: Verified matching sha256_16.", false)
+			emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: Verified matching sha256_16."), false)
 		default:
 			emit("Independent draft from "+spec.Role, false)
 		}

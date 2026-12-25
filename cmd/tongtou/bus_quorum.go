@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
@@ -359,7 +360,17 @@ func runBusSeal(rest []string) error {
 	if strings.TrimSpace(raw) == "" {
 		return errors.New("ERR_EMPTY_SYNTHESIS: synthesis file is empty or whitespace-only")
 	}
-	sha16, evasions := sealCaliberASynthesis("bus-verdict", raw)
+	sha16, evasions, serr := sealCaliberASynthesis("bus-verdict", raw)
+	if serr != nil || sha16 == "" {
+		return evidenceGapErr("caliber seal failed")
+	}
+	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, wholeFileDigest(raw), nil, []byte(raw), wholeFileDigest(raw)); err != nil {
+		return err
+	}
+	if err := checkPostCommitSnapshot(*dir); err != nil {
+		return err
+	}
+	sha16 = wholeFileSHA16(raw)
 	if evasions == nil {
 		evasions = []string{}
 	}

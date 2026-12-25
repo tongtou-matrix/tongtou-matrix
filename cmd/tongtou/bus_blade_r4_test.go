@@ -265,7 +265,10 @@ func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
 	} {
 		tf := filepath.Join(tmpDir, tc.name+".md")
 		_ = os.WriteFile(tf, []byte(tc.body), 0o600)
-		rawSHA, _ := sealCaliberASynthesis("bus-verdict", tc.body)
+		rawSHA, shaErr := sealedDigest("bus-verdict", tc.body)
+		if shaErr != nil {
+			t.Fatal(shaErr)
+		}
 
 		code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo,
 			"--target-file", tf, "--target-sha16", rawSHA, "--task-id", "t-"+tc.name,
@@ -300,7 +303,10 @@ func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
 	}
 
 	// 2. Also verify --prompt with redaction-altered content cannot bind --target-sha16!
-	ordersRawSHA, _ := sealCaliberASynthesis("bus-verdict", "GET /v1/orders")
+	ordersRawSHA, shaErr := sealedDigest("bus-verdict", "GET /v1/orders")
+	if shaErr != nil {
+		t.Fatal(shaErr)
+	}
 	code, out, diag := captureRun(t, "blade", "--via", "agy", "--worktree", repo,
 		"--prompt", "GET /v1/orders", "--target-sha16", ordersRawSHA, "--task-id", "t-prompt-redact",
 		"--state-dir", sdir, "--bus-session", sid, "--json")
@@ -324,7 +330,10 @@ func TestBladeB12R4RedactionAlteredTargetDowngradesToAdvisory(t *testing.T) {
 	cleanFile := filepath.Join(tmpDir, "clean.md")
 	cleanBody := "# Converged Plan\nExact unredacted bytes verified identically across prompt, vote, and seal.\n"
 	_ = os.WriteFile(cleanFile, []byte(cleanBody), 0o600)
-	cleanSHA, _ := sealCaliberASynthesis("bus-verdict", cleanBody)
+	cleanSHA, shaErr := sealedDigest("bus-verdict", cleanBody)
+	if shaErr != nil {
+		t.Fatal(shaErr)
+	}
 
 	code, out, diag = captureRun(t, "blade", "--via", "agy", "--worktree", repo, "--diff",
 		"--target-file", cleanFile, "--target-sha16", cleanSHA, "--task-id", "t-clean",

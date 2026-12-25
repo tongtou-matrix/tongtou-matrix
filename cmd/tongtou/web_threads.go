@@ -362,20 +362,6 @@ func (s *studioState) setCritiques(threadID, runID string, critiques []threadSea
 	})
 }
 
-func (s *studioState) setSynthesis(threadID, runID, text string) error {
-	clean := s.scrubText(text)
-	sha16, _ := sealCaliberASynthesis(runID, clean)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
-		t.Synthesis = clean
-		t.SynthesisSHA16 = sha16
-		t.Votes = nil
-		t.Converged = false
-		return true
-	})
-}
-
 func (s *studioState) appendEnvelope(threadID, runID string, env protocol.Envelope) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

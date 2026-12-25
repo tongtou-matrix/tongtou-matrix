@@ -164,7 +164,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 					_, _ = spec.PeerTool(ctx, "deputy_a", "blind review task", false)
 					emit("lead final draft", false)
 				case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok"), false)
 				default:
 					emit("concrete peer output", false)
 				}

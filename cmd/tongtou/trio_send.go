@@ -142,6 +142,9 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 	if !plan.TmuxInstalled {
 		return errors.New(missingTmuxErrorMessage(runtime.GOOS))
 	}
+	if _, err := bindPlanTargets(os.Getenv, plan.Session); err != nil {
+		return err
+	}
 	if reusedLive {
 		return finishReusedTrioLead(plan, stateDirOverride, rawMode, initialPrompt)
 	}
@@ -180,15 +183,16 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 	subMap := map[string]string{"lead": p0, "deputy_a": p1, "deputy_b": p2}
 	configureTmuxTrioLayout(plan.TmuxPath, plan, [3]string{p0, p1, p2})
 
-	leadCmd, pending := tmuxTrioLeadCommand(plan, subMap, rawMode, contMode, initialPrompt)
-	if respOut, rerr := exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(leadCmd)).CombinedOutput(); rerr != nil {
+	hold, pending := stageTrioLeadHold(plan, subMap, rawMode, contMode, initialPrompt)
+	if respOut, rerr := exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(hold)).CombinedOutput(); rerr != nil {
 		return rollback("failed to launch lead pane: " + strings.TrimSpace(string(respOut)))
 	}
-	if serr := saveTrioManifestWithState(stateDirOverride, plan, subMap); serr != nil {
-		return rollback("failed to save trio manifest: " + serr.Error())
+	token := fmt.Sprintf("inst-%d", time.Now().UnixNano())
+	if err := stampTrioInstance(plan.TmuxPath, plan.Session, token); err != nil {
+		return errors.Join(err, rollback(err.Error()))
 	}
 	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
-	return finishTmuxTrioLead(plan, stateDirOverride, p0, pending, contMode, true, rollback)
+	return finishTmuxTrioLead(plan, stateDirOverride, p0, pending, contMode, true, subMap, token, rollback)
 }
 
 func loadTrioManifestFromState(stateDirOverride, session string) (trioSessionManifest, error) {
@@ -300,17 +304,9 @@ func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, rese
 	} else if fromSeat == toRole {
 		return errors.New("ERR_SELF_DISPATCH: cannot dispatch to own seat")
 	}
-	envSID := strings.TrimSpace(os.Getenv("TONGTOU_BUS_SESSION"))
-	sessionArg = strings.TrimSpace(sessionArg)
-	if envSID != "" && sessionArg != "" && envSID != sessionArg {
-		return fmt.Errorf("ERR_CROSS_WINDOW_BLOCKED: caller belongs to session %q, refused dispatch to foreign session %q", envSID, sessionArg)
-	}
-	sid := sessionArg
-	if sid == "" {
-		sid = envSID
-	}
-	if sid == "" {
-		return errors.New("missing trio session (run inside a 'tongtou trio' pane or pass --session)")
+	sid, err := bindDispatchSession(os.Getenv, sessionArg)
+	if err != nil {
+		return err
 	}
 	if !validTrioSessionRe.MatchString(sid) {
 		return errors.New("invalid trio session ID")

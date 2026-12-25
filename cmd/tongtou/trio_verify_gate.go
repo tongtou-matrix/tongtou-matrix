@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -70,27 +70,27 @@ func normalizeBoundID(name, raw string) (string, error) {
 // runTrioDeliveryGate runs factory verification, then an optional cross-window
 // probe, and only then deliver and attach. Conflict and verify failures roll
 // back only the sessions this round created.
-func runTrioDeliveryGate(scope firstTurnScope, scopeErr error, crossWindow func() error, factory func() error, deliver func() error, attach func() error, rollback func()) error {
-	if scopeErr != nil {
-		if rollback != nil {
-			rollback()
+func runTrioDeliveryGate(scope firstTurnScope, scopeErr error, crossWindow func() error, factory func() error, deliver func() error, attach func() error, rollback func() error) error {
+	fail := func(err error) error {
+		if rollback == nil {
+			return err
 		}
-		return scopeErr
+		if rerr := rollback(); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		return err
+	}
+	if scopeErr != nil {
+		return fail(scopeErr)
 	}
 	if factory != nil {
 		if err := factory(); err != nil {
-			if rollback != nil {
-				rollback()
-			}
-			return err
+			return fail(err)
 		}
 	}
 	if scope.Mode != firstTurnSkip && crossWindow != nil {
 		if err := crossWindow(); err != nil {
-			if rollback != nil {
-				rollback()
-			}
-			return err
+			return fail(err)
 		}
 	}
 	if deliver != nil {
@@ -104,59 +104,65 @@ func runTrioDeliveryGate(scope firstTurnScope, scopeErr error, crossWindow func(
 	return attach()
 }
 
-func rollbackCreatedTrioSessions(tmuxPath string, sessions []string) {
-	if tmuxPath == "" {
-		return
-	}
-	for _, session := range sessions {
-		if !validTrioSessionRe.MatchString(session) {
-			continue
-		}
-		_ = exec.Command(tmuxPath, "kill-session", "-t", "="+session).Run()
-	}
-}
-
-func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, raw bool, prompt string, created []string) error {
-	scope, scopeErr := resolveFirstTurnVerifyScope(os.Getenv)
-	var checks []trioSeatCheck
-	return runTrioDeliveryGate(scope, scopeErr, nil, func() error {
-		var verifyErr error
-		checks, verifyErr = runTrioVerifyLiveReport(stateDir, plan.Session, false)
-		return verifyErr
+func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, raw bool, prompt string, created []string, targets map[string]string, token string) error {
+	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
+	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
+		return waitAndVerifyPlan(plan, targets, 12*time.Second)
 	}, func() error {
+		if err := publishTrioManifest(stateDir, plan, targets); err != nil {
+			return err
+		}
 		if !cont && !raw && strings.TrimSpace(prompt) == "" {
-			fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
+			fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, nil, nil))
 		}
 		return deliverTrioLead(plan, stateDir, target, pending)
 	}, func() error {
-		return attachTmuxSession(plan.TmuxPath, target)
-	}, func() {
-		rollbackCreatedTrioSessions(plan.TmuxPath, created)
+		return attachRecorded(plan, stateDir, target)
+	}, func() error {
+		return rollbackCreatedTrioSessions(plan.TmuxPath, created, token)
 	})
 }
 
 func finishReusedTrioLead(plan trioPlan, stateDir string, raw bool, prompt string) error {
-	scope, scopeErr := resolveFirstTurnVerifyScope(os.Getenv)
-	return runTrioDeliveryGate(scope, scopeErr, nil, func() error {
-		_, err := runTrioVerifyLiveReport(stateDir, plan.Session, false)
-		return err
+	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
+	targets := map[string]string{"lead": plan.Session, "deputy_a": plan.Session, "deputy_b": plan.Session}
+	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
+		return waitAndVerifyPlan(plan, targets, 12*time.Second)
 	}, func() error {
 		return reattachTrioLead(plan, stateDir, raw, prompt)
 	}, nil, nil)
 }
 
-func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool, created bool, rollback func(string) error) error {
-	scope, scopeErr := resolveFirstTurnVerifyScope(os.Getenv)
-	return runTrioDeliveryGate(scope, scopeErr, nil, func() error {
-		_, err := runTrioVerifyLiveReport(stateDir, plan.Session, false)
-		return err
+func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool, created bool, targets map[string]string, token string, rollback func(string) error) error {
+	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
+	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
+		return waitAndVerifyPlan(plan, targets, 12*time.Second)
 	}, func() error {
+		if err := publishTrioManifest(stateDir, plan, targets); err != nil {
+			return err
+		}
 		return startTmuxTrioBrief(plan, stateDir, lead, pending, cont)
 	}, func() error {
-		return attachTmuxSession(plan.TmuxPath, plan.Session)
-	}, func() {
-		if created && rollback != nil {
-			_ = rollback("trio verify failed before dispatch")
+		return attachRecorded(plan, stateDir, plan.Session)
+	}, func() error {
+		if !created || rollback == nil {
+			return nil
 		}
+		if err := rollback("trio verify failed before dispatch"); err != nil {
+			return errors.Join(err, rollbackCreatedTrioSessions(plan.TmuxPath, []string{plan.Session}, token))
+		}
+		return nil
 	})
+}
+
+func attachRecorded(plan trioPlan, stateDir, target string) error {
+	err := attachTmuxSession(plan.TmuxPath, target)
+	phase := "attached"
+	if err != nil {
+		phase = "connect_failed"
+	}
+	if werr := writeTrioPhase(stateDir, plan.Session, phase); werr != nil {
+		return errors.Join(err, werr)
+	}
+	return err
 }

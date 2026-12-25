@@ -110,7 +110,7 @@ func TestConvergenceQuorumDynamicChairAndBudget(t *testing.T) {
 					if int(verdicts.Load()) <= tc.rounds {
 						emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: tighten limits", false)
 					} else {
-						emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: resolved", false)
+						emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: resolved"), false)
 					}
 				default:
 					if spec.Role != tc.turn.Quorum.ChairRole {
@@ -173,7 +173,7 @@ func TestConvergenceQuorumFailures(t *testing.T) {
 							t.Error(err)
 						}
 					}
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: complete", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: complete"), false)
 				} else if variant != "empty critique" || spec.Role != "lead" {
 					emit("review", false)
 				}
@@ -216,7 +216,7 @@ func TestConvergenceQuorumToolbarChair(t *testing.T) {
 					}
 					emit("accepted proposal", false)
 				case strings.Contains(spec.System, "Cast an explicit"):
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified"), false)
 				default:
 					emit("draft or challenge", false)
 				}

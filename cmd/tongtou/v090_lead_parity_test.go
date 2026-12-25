@@ -212,7 +212,7 @@ func TestV090Converge(t *testing.T) {
 				}
 				switch {
 				case strings.Contains(spec.System, "Cast an explicit"):
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified"), false)
 				case strings.Contains(spec.System, "Consensus Verdict"):
 					emit("approved by "+route, false)
 				case strings.Contains(spec.System, "cross-examination"):

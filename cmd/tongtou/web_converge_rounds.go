@@ -189,6 +189,11 @@ func (a *webApp) runBoundedRenegotiation(
 
 	chair := draftSeats[0]
 	var priorRounds []string
+	if err := trackConvergenceMatrix(a.studio.stateDir, runID, 0, &st); err != nil {
+		st.votesOK = false
+		sse.send("error", map[string]string{"message": err.Error()})
+		return st, false, nil
+	}
 
 	for round := 1; round <= maxRenegotiateRounds; round++ {
 		if !st.votesOK || ledger.saveErr != nil || allVotesMatchDigest(st.votes, draftSeats, st.sha16, st.evasions) || ctx.Err() != nil {
@@ -262,7 +267,13 @@ func (a *webApp) runBoundedRenegotiation(
 			sse.send("error", map[string]string{"message": gapErr.Error()})
 			return st, false, nil
 		}
-		st.sha16, st.evasions = sealCaliberASynthesis(runID, st.synthesis)
+		sealed, evs, serr := sealCaliberASynthesis(runID, st.synthesis)
+		if serr != nil || sealed == "" {
+			st.votesOK = false
+			sse.send("error", map[string]string{"message": "caliber seal failed"})
+			return st, true, evidenceGapErr("caliber seal failed")
+		}
+		st.sha16, st.evasions = wholeFileSHA16(st.synthesis), evs
 		sse.send("seat_done", map[string]any{
 			"role":       chair.Role,
 			"status":     "done",
@@ -286,6 +297,11 @@ func (a *webApp) runBoundedRenegotiation(
 			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
 			st.votesOK = false
 			sse.send("error", map[string]string{"message": gapErr.Error()})
+			return st, false, nil
+		}
+		if err := trackConvergenceMatrix(a.studio.stateDir, runID, round, &st); err != nil {
+			st.votesOK = false
+			sse.send("error", map[string]string{"message": err.Error()})
 			return st, false, nil
 		}
 	}

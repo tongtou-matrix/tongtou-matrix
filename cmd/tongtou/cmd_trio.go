@@ -408,36 +408,7 @@ func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, con
 		return err
 	}
 
-	setup := newITermSetup(plan, stateDirOverride, contMode)
-	defer setup.rollback()
-	rightTopExec, err := setup.prepare(1)
-	if err != nil {
-		return err
-	}
-	rightBotExec, err := setup.prepare(2)
-	if err != nil {
-		return err
-	}
-	if _, err = setup.prepare(0); err != nil {
-		return err
-	}
-	if err = splitITermSeats(uuid, rightTopExec, rightBotExec); err != nil {
-		return err
-	}
-	if err = waitAndLaunchTmuxSeats(plan.TmuxPath, setup.deputies); err != nil {
-		return err
-	}
-	pending, err := setup.startLead(rawMode, initialPrompt)
-	if err != nil {
-		return err
-	}
-	created := append([]string(nil), setup.created...)
-	if err = setup.publish(); err != nil {
-		return err
-	}
-	sessLead := setup.targets["lead"]
-	showITermTitle(plan)
-	return finishITermTrioLead(plan, stateDirOverride, sessLead, pending, contMode, rawMode, initialPrompt, created)
+	return openITermTrio(plan, stateDirOverride, uuid, rawMode, contMode, initialPrompt)
 }
 
 func splitITermSeats(uuid, rightTopExec, rightBotExec string) error {

@@ -241,7 +241,10 @@ func TestCodexR4B07BladeReceiptIsolationFromTeamBladeManifest(t *testing.T) {
 		synthFile := filepath.Join(t.TempDir(), "spec.md")
 		synthBody := "# Dual Session Isolation\nVerify blade receipts live under blade-receipts/.\n"
 		_ = os.WriteFile(synthFile, []byte(synthBody), 0o600)
-		sha16, _ := sealCaliberASynthesis("bus-verdict", synthBody)
+		sha16, shaErr := sealedDigest("bus-verdict", synthBody)
+		if shaErr != nil {
+			t.Fatal(shaErr)
+		}
 
 		// Repeated publishes for "team" across two tasks must NEVER touch trio/team.json or trio/team-blade.json!
 		for _, tid := range []string{"round1", "round2"} {
@@ -314,7 +317,10 @@ func TestCodexR4B12PromptFileExactIndentationAndVisibleSHA16(t *testing.T) {
 		if err := os.WriteFile(pf, []byte(tc.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		wantSHA, _ := sealCaliberASynthesis("bus-verdict", tc.body)
+		wantSHA, shaErr := sealedDigest("bus-verdict", tc.body)
+		if shaErr != nil {
+			t.Fatal(shaErr)
+		}
 		seenSHAs[wantSHA] = true
 
 		capturedPrompt = ""
@@ -327,7 +333,10 @@ func TestCodexR4B12PromptFileExactIndentationAndVisibleSHA16(t *testing.T) {
 		if capturedPrompt != tc.body {
 			t.Fatalf("%s: sent prompt mutated! got=%q want=%q", tc.name, capturedPrompt, tc.body)
 		}
-		recomputedSentSHA, _ := sealCaliberASynthesis("bus-verdict", capturedPrompt)
+		recomputedSentSHA, shaErr := sealedDigest("bus-verdict", capturedPrompt)
+		if shaErr != nil {
+			t.Fatal(shaErr)
+		}
 		if recomputedSentSHA != wantSHA {
 			t.Fatalf("%s: sent prompt sha16=%s != wantSHA=%s", tc.name, recomputedSentSHA, wantSHA)
 		}

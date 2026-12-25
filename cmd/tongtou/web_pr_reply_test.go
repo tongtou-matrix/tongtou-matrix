@@ -21,7 +21,11 @@ const (
 
 func prTurn(text string) threadTurn {
 	turn := threadTurn{RunID: "run-pr", Synthesis: text, Converged: true, Grade: "cross_vendor_independent"}
-	turn.SynthesisSHA16, _ = sealCaliberASynthesis(turn.RunID, text)
+	if _, _, err := sealCaliberASynthesis(turn.RunID, text); err != nil {
+		turn.SynthesisSHA16 = ""
+		return turn
+	}
+	turn.SynthesisSHA16 = wholeFileSHA16(text)
 	for i, role := range []string{"lead", "deputy_a", "deputy_b"} {
 		provider := []string{"google", "xai", "openai"}[i]
 		turn.Seats = append(turn.Seats, threadSeatTurn{Role: role, Provider: provider, Output: "private seat output", Status: "done"})

@@ -134,6 +134,18 @@ type bladeTargetBinding struct {
 
 // resolveBladeTargetBinding binds targetSHA16 strictly against the exact redacted target
 // text that will actually be embedded into the final model prompt (single source of truth).
+func sealedDigest(runID, text string) (string, error) {
+	sha, _, err := sealCaliberASynthesis(runID, text)
+	if err != nil || sha == "" {
+		return "", evidenceGapErr("caliber seal failed")
+	}
+	full := wholeFileSHA16(text)
+	if full == "" {
+		return "", evidenceGapErr("caliber seal failed")
+	}
+	return full, nil
+}
+
 func resolveBladeTargetBinding(targetFilePath, targetSHA16, attachedFileRaw, attachedFileVisible, promptRaw, promptVisible string) (bladeTargetBinding, error) {
 	if strings.TrimSpace(targetFilePath) != "" {
 		raw, rerr := readPrompt(targetFilePath)
@@ -143,12 +155,18 @@ func resolveBladeTargetBinding(targetFilePath, targetSHA16, attachedFileRaw, att
 		if strings.TrimSpace(raw) == "" {
 			return bladeTargetBinding{}, errors.New("ERR_TARGET_SYNTHESIS_INVALID: --target-file is empty or whitespace-only")
 		}
-		rawSHA, _ := sealCaliberASynthesis("bus-verdict", raw)
+		rawSHA, visErr := sealedDigest("bus-verdict", raw)
+		if visErr != nil {
+			return bladeTargetBinding{}, visErr
+		}
 		if targetSHA16 != "" && rawSHA != targetSHA16 {
 			return bladeTargetBinding{}, fmt.Errorf("ERR_TARGET_SHA16_MISMATCH: --target-file Caliber-A sha256_16=%s does not match --target-sha16=%s", rawSHA, targetSHA16)
 		}
 		visible := redact.RedactCrashText(raw)
-		visSHA, _ := sealCaliberASynthesis("bus-verdict", visible)
+		visSHA, visErr := sealedDigest("bus-verdict", visible)
+		if visErr != nil {
+			return bladeTargetBinding{}, visErr
+		}
 		altered := visSHA != rawSHA
 		return bladeTargetBinding{
 			TargetSHA16:     rawSHA,
@@ -161,8 +179,11 @@ func resolveBladeTargetBinding(targetFilePath, targetSHA16, attachedFileRaw, att
 	}
 	if targetSHA16 != "" {
 		if attachedFileRaw != "" {
-			rawSHA, _ := sealCaliberASynthesis("bus-verdict", attachedFileRaw)
-			visSHA, _ := sealCaliberASynthesis("bus-verdict", attachedFileVisible)
+			rawSHA, rawErr := sealedDigest("bus-verdict", attachedFileRaw)
+			visSHA, visErr := sealedDigest("bus-verdict", attachedFileVisible)
+			if rawErr != nil || visErr != nil {
+				return bladeTargetBinding{}, evidenceGapErr("caliber seal failed")
+			}
 			if rawSHA == targetSHA16 {
 				altered := visSHA != targetSHA16
 				return bladeTargetBinding{
@@ -183,8 +204,11 @@ func resolveBladeTargetBinding(targetFilePath, targetSHA16, attachedFileRaw, att
 			}
 		}
 		if strings.TrimSpace(promptRaw) != "" {
-			rawSHA, _ := sealCaliberASynthesis("bus-verdict", promptRaw)
-			visSHA, _ := sealCaliberASynthesis("bus-verdict", promptVisible)
+			rawSHA, rawErr := sealedDigest("bus-verdict", promptRaw)
+			visSHA, visErr := sealedDigest("bus-verdict", promptVisible)
+			if rawErr != nil || visErr != nil {
+				return bladeTargetBinding{}, evidenceGapErr("caliber seal failed")
+			}
 			if rawSHA == targetSHA16 {
 				altered := visSHA != targetSHA16
 				return bladeTargetBinding{

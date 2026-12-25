@@ -365,12 +365,45 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		}
 	}
 	redactedBrief := strings.TrimSpace(redact.RedactCrashText(briefSource))
+	handoffSHA := sha16
+	if len(redactedBrief) > maxHandoffBriefBytes {
+		markerSHA := handoffSHA
+		if markerSHA == "" {
+			markerSHA = wholeFileSHA16(redactedBrief)
+		}
+		redactedBrief = capHandoffBrief(redactedBrief, markerSHA, maxHandoffBriefBytes)
+	}
+	if redactedBrief != "" && handoffSHA == "" {
+		got, _, serr := sealCaliberASynthesis("slice-"+rand.Text()[:8], redactedBrief)
+		if serr != nil || got == "" {
+			return nil, *cloneLifecycle(lc)
+		}
+		handoffSHA = got
+	}
+	handoffBrief, handoffDigest := lc.LatestHandoffBrief, lc.LatestHandoffSHA16
+	if redactedBrief != "" {
+		handoffBrief = capHandoffBrief(redactedBrief, handoffSHA, maxHandoffBriefBytes)
+		handoffDigest = handoffSHA
+	}
+	needCompact := (lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID)) || forceCompactLead
+	var compText, cSha string
+	if needCompact {
+		var digest strings.Builder
+		digest.WriteString(fmt.Sprintf("Slices completed: %d. Latest sealed synthesis (sha256_16=%s):\n%s",
+			lc.SlicesClosed+1, handoffDigest, capHandoffBrief(handoffBrief, handoffDigest, maxHandoffBriefBytes)))
+		compText = digest.String()
+		var serr error
+		cSha, _, serr = sealCaliberASynthesis("compact-"+rand.Text()[:8], compText)
+		if serr != nil || cSha == "" {
+			return nil, *cloneLifecycle(lc)
+		}
+	}
 	if redactedBrief != "" {
 		if sha16 == "" {
-			sha16, _ = sealCaliberASynthesis("slice-"+rand.Text()[:8], redactedBrief)
+			sha16 = handoffSHA
 		}
-		lc.LatestHandoffBrief = capHandoffBrief(redactedBrief, sha16, maxHandoffBriefBytes)
-		lc.LatestHandoffSHA16 = sha16
+		lc.LatestHandoffBrief = handoffBrief
+		lc.LatestHandoffSHA16 = handoffDigest
 		lc.HandoffTurnIdx = len(target.Turns)
 		lc.HandoffCleared = nil
 	}
@@ -407,12 +440,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 
 	var oldLeadSIDs []string
 	eventMsg := fmt.Sprintf("slice #%d closed (sha256_16=%s): deputy single-seat soft-clear applied (scrollback kept)", lc.SlicesClosed, sha16)
-	if (lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID)) || forceCompactLead {
-		var digest strings.Builder
-		digest.WriteString(fmt.Sprintf("Slices completed: %d. Latest sealed synthesis (sha256_16=%s):\n%s",
-			lc.SlicesClosed, lc.LatestHandoffSHA16, capHandoffBrief(lc.LatestHandoffBrief, lc.LatestHandoffSHA16, maxHandoffBriefBytes)))
-		compText := digest.String()
-		cSha, _ := sealCaliberASynthesis("compact-"+rand.Text()[:8], compText)
+	if needCompact {
 		lc.CompactedBrief = compText
 		lc.CompactedSHA16 = cSha
 		oldLeadSIDs = clearRoleSessionsLocked(target, "lead")

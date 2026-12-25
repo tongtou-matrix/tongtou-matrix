@@ -426,7 +426,7 @@ func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 	}
 	if diff, err := runGit("diff", "--no-ext-diff", "--no-textconv", "--no-color"); err == nil {
 		if len(diff) > 128<<10 {
-			diff = diff[:128<<10] + "\n... [diff truncated at 128 KiB]"
+			diff = diff[:128<<10] + "\n[TRUNCATED diff at 128 KiB]"
 		}
 		resp["diff"] = redact.RedactCrashText(strings.ReplaceAll(diff, dir, "[workspace]"))
 	}

@@ -40,6 +40,7 @@ func setupV1ConvergeApp(t *testing.T, tid, runID string, leadOut, depAOut string
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.execSeatHook = func(context.Context, seatExecSpec, deltaFunc) error { return nil }
 	seats := []threadSeatTurn{
 		{Role: "lead", Route: "cli:agy", Label: "AGY", Provider: "google", Status: "done", Output: leadOut},
 		{Role: "deputy_a", Route: "cli:grok", Label: "Grok", Provider: "xai", Status: "done", Output: depAOut},
@@ -142,7 +143,7 @@ func TestV1Case1Realistic41322ByteLosslessRoundTrip(t *testing.T) {
 			if round == 1 {
 				emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: "+longBlocker, false)
 			} else {
-				emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified full 41322 bytes", false)
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified full 41322 bytes"), false)
 			}
 		}
 		return nil
@@ -484,8 +485,8 @@ func TestV1Case9SensitiveTokenBlockedAndDerivativeDigestSeparated(t *testing.T) 
 	signTestRequest(app, hReq)
 	hRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(hRec, hReq)
-	if hRec.Code != http.StatusOK || !strings.Contains(hRec.Body.String(), "original_sha256") {
-		t.Fatalf("expected spilled handoff, got %d %s", hRec.Code, hRec.Body.String())
+	if hRec.Code != http.StatusOK || !strings.Contains(hRec.Body.String(), "spill-") || strings.Contains(hRec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("expected live spill handoff, got %d %s", hRec.Code, hRec.Body.String())
 	}
 	if exc := truncatePreviewWithMarker(strings.Repeat("P", 70000), maxLosslessPreviewBytes); !strings.Contains(exc, "[TRUNCATED bytes=65536/70000 full_sha256_16=") {
 		t.Fatalf("missing non-vote [TRUNCATED bytes=... full_sha256_16=...] marker: %q", exc[len(exc)-80:])

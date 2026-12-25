@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
 // runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (chair sha256_16 synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
@@ -174,7 +175,15 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
 		return false, nil
 	}
-	sha16, evasions := sealCaliberASynthesis(runID, synthesis)
+	sha16, evasions, serr := sealCaliberASynthesis(runID, synthesis)
+	if serr != nil || sha16 == "" {
+		sse.send("error", map[string]string{"message": "caliber seal failed"})
+		return false, evidenceGapErr("caliber seal failed")
+	}
+	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, wholeFileDigest(synthesis), nil, []byte(synthesis), wholeFileDigest(synthesis)); err != nil {
+		return false, err
+	}
+	sha16 = wholeFileSHA16(synthesis)
 	sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
 	if serr := a.studio.setSynthesis(threadID, runID, synthesis); serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})

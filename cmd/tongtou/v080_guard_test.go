@@ -351,7 +351,11 @@ func TestV080ClearSeq(t *testing.T) {
 	if err := s.setSynthesis(tid, run, synth); err != nil {
 		t.Fatal(err)
 	}
-	sha, _ := sealCaliberASynthesis(run, synth)
+	sha, shaErr := sealedDigest(run, synth)
+	if shaErr != nil {
+		t.Fatal(shaErr)
+	}
+	freezeEmptyMatrix(t, dir, run)
 	votes := []seatVoteRecord{
 		{Role: "lead", Label: "Lead", Provider: "simulated", Verdict: "ACCEPT", SHA25616: sha},
 		{Role: "deputy_a", Label: "Dep A", Provider: "simulated", Verdict: "ACCEPT", SHA25616: sha},

@@ -207,13 +207,13 @@ func votePrompt(locale, sha16, synthesis string) string {
 	if locale == "zh-CN" {
 		return "进入【第四阶·口径 A 指纹表决签批】（无需调用任何工具，直接审阅下方定盘稿文本作答）。以下综合定盘稿已封算口径 A 指纹 `sha256_16: " + sha16 + "`。\n" +
 			singlePassReviewRuleZH + "\n" +
-			"请严格核查你此前指出的关键漏洞与分歧是否均已闭合，以及本次修订是否引入新回归（严禁同主题多轮挤牙膏加码）。必须按以下三行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`）：\n" +
-			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
+			"请严格核查你此前指出的关键漏洞与分歧是否均已闭合，以及本次修订是否引入新回归（严禁同主题多轮挤牙膏加码）。必须按以下四行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`，并原样回写整文件指纹）：\n" +
+			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\nsha256_16: " + sha16 + "\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
 	}
 	return "Enter [Phase 4 · Caliber-A sha256_16 Sign-Off Vote]. The synthesis below has Caliber-A digest `sha256_16: " + sha16 + "`.\n" +
 		singlePassReviewRuleEN + "\n" +
-		"Verify closure of prior blockers and newly introduced regressions only (no same-topic drip-feeding), then reply in exact 3-line format:\n" +
-		"VERDICT: ACCEPT or CONTEST\nBLOCKERS: 0\nNOTE: one-line sign-off reason\n\n[Synthesis Draft (sha256_16=" + sha16 + ")]\n" + synthesis
+		"Verify closure of prior blockers and newly introduced regressions only (no same-topic drip-feeding), then reply in exact 4-line format and echo the whole-file digest:\n" +
+		"VERDICT: ACCEPT or CONTEST\nBLOCKERS: 0\nNOTE: one-line sign-off reason\nsha256_16: " + sha16 + "\n\n[Synthesis Draft (sha256_16=" + sha16 + ")]\n" + synthesis
 }
 
 var embeddedVoteKeyRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:verdict|blockers?)[\s` + "`" + `*_~"'()\[\]{}<>-]*[:=：]`)
@@ -225,6 +225,7 @@ func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
 	blockerLines := 0
 	blockerZeroExact := false
 	noteLines := 0
+	shaLines := 0
 	invalidExtraLine := false
 	parsedBlockers := 1
 	for _, ln := range strings.Split(raw, "\n") {
@@ -281,6 +282,11 @@ func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
 				rec.Note = val
 			}
 			if val == "" || embeddedVoteKeyRe.MatchString(val) {
+				invalidExtraLine = true
+			}
+		case "SHA256_16":
+			shaLines++
+			if shaLines != 1 || len(val) != 16 || !strings.EqualFold(val, sha16) {
 				invalidExtraLine = true
 			}
 		default:
@@ -379,13 +385,17 @@ func allVotesMatchDigest(votes []seatVoteRecord, seats []threadSeatTurn, sha16 s
 }
 
 func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
-	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated {
+	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated || previewOnlyMaterial(turn.Synthesis, turn.Prompt) {
 		return false
 	}
-	sha, evs := sealCaliberASynthesis(turn.RunID, turn.Synthesis)
-	if sha != turn.SynthesisSHA16 {
+	sha, evs, err := sealCaliberASynthesis(turn.RunID, turn.Synthesis)
+	if err != nil || sha == "" || turn.SynthesisSHA16 != wholeFileSHA16(turn.Synthesis) {
 		return false
 	}
+	if !voteIdentitiesAllow(turn.Votes) {
+		return false
+	}
+	sha = turn.SynthesisSHA16
 	participants := turn.ConvergeSeats
 	if q := turn.Quorum; q != nil {
 		expected := q.drafts(turn.Seats)

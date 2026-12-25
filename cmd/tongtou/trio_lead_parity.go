@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,6 +180,13 @@ func reattachTrioLead(plan trioPlan, stateDir string, rawMode bool, initialPromp
 func deliverTrioLead(plan trioPlan, stateDir, target, pending string) error {
 	if pending == "" {
 		return nil
+	}
+	switch readTrioPhase(stateDir, plan.Session) {
+	case "maybe_delivered", "connect_failed":
+		return errors.New("ERR_NO_AUTO_RESEND: delivery may already have reached the seat")
+	}
+	if err := writeTrioPhase(stateDir, plan.Session, "maybe_delivered"); err != nil {
+		return err
 	}
 	root, err := resolveStateDir(stateDir)
 	if err != nil {

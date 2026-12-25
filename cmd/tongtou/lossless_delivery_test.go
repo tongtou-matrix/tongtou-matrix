@@ -30,9 +30,9 @@ func TestSealFailureDoesNotForgeDigest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ERR_EVIDENCE_GAP") {
 		t.Fatalf("seal error: %v", err)
 	}
-	sha, evasions := sealCaliberASynthesis("../x", "body")
-	if sha != "" || evasions != nil {
-		t.Fatalf("forged digest %q evasions=%v", sha, evasions)
+	sha, _, err := sealCaliberASynthesis("../x", "body")
+	if err == nil || sha != "" {
+		t.Fatalf("forged digest %q err=%v", sha, err)
 	}
 	okSHA, okEv, err := sealCaliberAChecked("run-ok", "plain synthesis")
 	if err != nil || len(okSHA) != 16 || okEv == nil && false {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 )
 
@@ -24,40 +23,58 @@ type IssueEntry struct {
 	Status       string
 	OpenedRound  int
 	ReopenReason string
+	Evidence     string
+}
+
+type IssueChange struct {
+	Round    int
+	ID       string
+	From     string
+	To       string
+	Reason   string
+	Evidence string
 }
 
 type IssueMatrix struct {
+	Frozen          bool
 	Round1Issues    []IssueEntry
-	BaselineCommit  string
+	InitialBaseline string
+	CurrentBaseline string
 	QuestionCount   int
 	CodeReviewCount int
-	frozen          map[string]IssueEntry
+	LastRound       int
+	History         []IssueChange
+	current         map[string]IssueEntry
 }
 
 func (m *IssueMatrix) FreezeRound1(baseline string, entries []IssueEntry) error {
 	if m == nil {
 		return evidenceGapErr("issue matrix missing")
 	}
+	if m.Frozen {
+		return evidenceGapErr("round-1 issue matrix already frozen")
+	}
 	if strings.TrimSpace(baseline) == "" {
 		return evidenceGapErr("baseline commit missing")
 	}
-	if len(m.frozen) != 0 {
-		return evidenceGapErr("round-1 issue matrix already frozen")
+	next, err := validateRoundBatch(nil, 1, entries, true)
+	if err != nil {
+		return err
 	}
-	m.BaselineCommit = baseline
-	m.frozen = map[string]IssueEntry{}
+	m.Frozen = true
+	m.InitialBaseline = baseline
+	m.CurrentBaseline = baseline
+	m.LastRound = 1
+	m.current = map[string]IssueEntry{}
 	m.Round1Issues = nil
-	for _, entry := range entries {
-		if err := validateIssueEntry(entry, true); err != nil {
-			return err
-		}
-		if _, ok := m.frozen[entry.ID]; ok {
-			return evidenceGapErr("duplicate round-1 issue " + entry.ID)
-		}
+	m.QuestionCount = 0
+	m.CodeReviewCount = 0
+	for _, entry := range next {
 		entry.OpenedRound = 1
 		entry.Status = issueOpen
 		entry.ReopenReason = ""
-		m.frozen[entry.ID] = entry
+		entry.Evidence = ""
+		m.current[entry.ID] = entry
 		m.Round1Issues = append(m.Round1Issues, entry)
 		m.count(entry.Category)
 	}
@@ -65,45 +82,178 @@ func (m *IssueMatrix) FreezeRound1(baseline string, entries []IssueEntry) error 
 }
 
 func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntry) error {
-	if m == nil || len(m.frozen) == 0 {
+	if m == nil || !m.Frozen {
 		return evidenceGapErr("round-1 issue matrix is not frozen")
 	}
-	if round < 2 {
-		return evidenceGapErr("later rounds start at 2")
+	if round != m.LastRound+1 {
+		return evidenceGapErr("round is not the next monotonic round")
 	}
-	for _, entry := range entries {
-		prev, known := m.frozen[entry.ID]
+	if strings.TrimSpace(baseline) == "" {
+		return evidenceGapErr("baseline commit missing")
+	}
+	nextEntries, err := validateRoundBatch(m.current, round, entries, false)
+	if err != nil {
+		return err
+	}
+	if baseline != m.CurrentBaseline && !affectedBaselineChange(m.current, nextEntries) {
+		return evidenceGapErr("baseline changed without baseline_changed evidence")
+	}
+	if baseline == m.CurrentBaseline {
+		for _, entry := range nextEntries {
+			if entry.ReopenReason == reopenBaseline {
+				return evidenceGapErr("baseline_changed without a baseline change")
+			}
+		}
+	}
+	snap := cloneEntries(m.current)
+	hist := append([]IssueChange(nil), m.History...)
+	for _, entry := range nextEntries {
+		prev, known := snap[entry.ID]
 		if !known {
-			if entry.ReopenReason != reopenNewRegression {
-				return evidenceGapErr("new issue " + entry.ID + " requires new_regression")
-			}
-			if err := validateIssueEntry(entry, false); err != nil {
-				return err
-			}
 			entry.OpenedRound = round
 			entry.Status = issueOpen
-			m.frozen[entry.ID] = entry
-			m.count(entry.Category)
+			snap[entry.ID] = entry
+			hist = append(hist, IssueChange{Round: round, ID: entry.ID, To: issueOpen, Reason: entry.ReopenReason, Evidence: entry.Evidence})
 			continue
 		}
-		if prev.Status == issueClosed && entry.Status == issueOpen {
-			if !legalReopen(entry.ReopenReason, m.BaselineCommit, baseline) {
-				return evidenceGapErr("reopen of " + entry.ID + " lacks new_fact, baseline_changed, scope_expanded, or written_miss")
-			}
-		}
-		if entry.Category != "" && entry.Category != prev.Category {
-			return evidenceGapErr("issue category changed for " + entry.ID)
-		}
+		from := prev.Status
 		if entry.Status != "" {
 			prev.Status = entry.Status
 		}
 		prev.ReopenReason = entry.ReopenReason
-		m.frozen[entry.ID] = prev
+		prev.Evidence = entry.Evidence
+		snap[entry.ID] = prev
+		hist = append(hist, IssueChange{Round: round, ID: entry.ID, From: from, To: prev.Status, Reason: entry.ReopenReason, Evidence: entry.Evidence})
 	}
-	if baseline != "" && baseline != m.BaselineCommit && !hasReason(entries, reopenBaseline) {
-		return evidenceGapErr("baseline changed without baseline_changed")
+	q, c := 0, 0
+	for _, entry := range m.Round1Issues {
+		if entry.Category == issueQuestion {
+			q++
+		} else if entry.Category == issueCodeReview {
+			c++
+		}
+	}
+	for id, entry := range snap {
+		if _, orig := indexRound1(m.Round1Issues, id); orig {
+			continue
+		}
+		if entry.Category == issueQuestion {
+			q++
+		} else if entry.Category == issueCodeReview {
+			c++
+		}
+	}
+	m.current = snap
+	m.History = hist
+	m.LastRound = round
+	m.QuestionCount = q
+	m.CodeReviewCount = c
+	if baseline != m.CurrentBaseline {
+		m.CurrentBaseline = baseline
 	}
 	return nil
+}
+
+func (m *IssueMatrix) ExportState() (map[string]IssueEntry, []IssueChange) {
+	if m == nil {
+		return nil, nil
+	}
+	return cloneEntries(m.current), append([]IssueChange(nil), m.History...)
+}
+
+func (m *IssueMatrix) OpenBlockers() int {
+	if m == nil || !m.Frozen {
+		return -1
+	}
+	n := 0
+	for _, entry := range m.current {
+		if entry.Status == issueOpen {
+			n++
+		}
+	}
+	return n
+}
+
+func validateRoundBatch(prev map[string]IssueEntry, round int, entries []IssueEntry, round1 bool) ([]IssueEntry, error) {
+	seen := map[string]bool{}
+	out := make([]IssueEntry, 0, len(entries))
+	for _, entry := range entries {
+		id, err := canonicalIssueID(entry.ID)
+		if err != nil {
+			return nil, err
+		}
+		if seen[id] {
+			return nil, evidenceGapErr("duplicate issue " + id)
+		}
+		seen[id] = true
+		entry.ID = id
+		if entry.Status != "" && entry.Status != issueOpen && entry.Status != issueClosed {
+			return nil, evidenceGapErr("issue status must be open or closed")
+		}
+		prior, known := prev[id]
+		if round1 {
+			if entry.ReopenReason != "" || entry.Evidence != "" {
+				return nil, evidenceGapErr("round-1 issue cannot carry a reopen reason")
+			}
+			if entry.Category != issueQuestion && entry.Category != issueCodeReview {
+				return nil, evidenceGapErr("issue category must be question or code_review")
+			}
+			out = append(out, entry)
+			continue
+		}
+		if !known {
+			if entry.ReopenReason != reopenNewRegression || strings.TrimSpace(entry.Evidence) == "" {
+				return nil, evidenceGapErr("new issue " + id + " requires new_regression evidence")
+			}
+			if entry.Category != issueQuestion && entry.Category != issueCodeReview {
+				return nil, evidenceGapErr("issue category must be question or code_review")
+			}
+			out = append(out, entry)
+			continue
+		}
+		if entry.Category != "" && entry.Category != prior.Category {
+			return nil, evidenceGapErr("issue category changed for " + id)
+		}
+		entry.Category = prior.Category
+		if prior.Status == issueClosed && entry.Status == issueOpen {
+			if !legalReopen(entry.ReopenReason) || strings.TrimSpace(entry.Evidence) == "" {
+				return nil, evidenceGapErr("reopen of " + id + " lacks evidence")
+			}
+		}
+		if entry.ReopenReason != "" && strings.TrimSpace(entry.Evidence) == "" {
+			return nil, evidenceGapErr("reopen reason requires evidence")
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func canonicalIssueID(id string) (string, error) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id || strings.ContainsAny(id, " \t\r\n") {
+		return "", evidenceGapErr("issue id is empty or padded")
+	}
+	return id, nil
+}
+
+func legalReopen(reason string) bool {
+	switch reason {
+	case reopenNewFact, reopenScope, reopenWrittenMiss, reopenBaseline:
+		return true
+	default:
+		return false
+	}
+}
+
+func affectedBaselineChange(prev map[string]IssueEntry, entries []IssueEntry) bool {
+	for _, entry := range entries {
+		if entry.ReopenReason != reopenBaseline || strings.TrimSpace(entry.Evidence) == "" {
+			continue
+		}
+		if _, ok := prev[entry.ID]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *IssueMatrix) count(category string) {
@@ -115,37 +265,21 @@ func (m *IssueMatrix) count(category string) {
 	}
 }
 
-func validateIssueEntry(entry IssueEntry, round1 bool) error {
-	if strings.TrimSpace(entry.ID) == "" {
-		return evidenceGapErr("issue id missing")
+func cloneEntries(in map[string]IssueEntry) map[string]IssueEntry {
+	out := make(map[string]IssueEntry, len(in))
+	for k, v := range in {
+		out[k] = v
 	}
-	if entry.Category != issueQuestion && entry.Category != issueCodeReview {
-		return evidenceGapErr("issue category must be question or code_review")
-	}
-	if round1 && entry.ReopenReason != "" {
-		return evidenceGapErr("round-1 issue cannot carry a reopen reason")
-	}
-	return nil
+	return out
 }
 
-func legalReopen(reason, frozenBaseline, nextBaseline string) bool {
-	switch reason {
-	case reopenNewFact, reopenScope, reopenWrittenMiss:
-		return true
-	case reopenBaseline:
-		return nextBaseline != "" && nextBaseline != frozenBaseline
-	default:
-		return false
-	}
-}
-
-func hasReason(entries []IssueEntry, reason string) bool {
+func indexRound1(entries []IssueEntry, id string) (IssueEntry, bool) {
 	for _, entry := range entries {
-		if entry.ReopenReason == reason {
-			return true
+		if entry.ID == id {
+			return entry, true
 		}
 	}
-	return false
+	return IssueEntry{}, false
 }
 
 func fullFactorReviewClause(locale string) string {
@@ -156,12 +290,8 @@ func fullFactorReviewClause(locale string) string {
 }
 
 func matrixStatus(m *IssueMatrix, id string) string {
-	if m == nil || m.frozen == nil {
+	if m == nil || m.current == nil {
 		return ""
 	}
-	return m.frozen[id].Status
-}
-
-func formatIssueID(round int, id string) string {
-	return fmt.Sprintf("r%d:%s", round, id)
+	return m.current[id].Status
 }

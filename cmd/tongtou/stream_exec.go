@@ -344,7 +344,7 @@ func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error 
 	var text string
 	switch {
 	case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
-		emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 已逐项核对综合定盘稿口径 A 指纹，全部争议已消解归零，同意签批封存。", false)
+		emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 已逐项核对综合定盘稿口径 A 指纹，全部争议已消解归零，同意签批封存。"), false)
 		return nil
 	case strings.Contains(spec.Prompt, "点对点席间质询") || strings.Contains(spec.Prompt, "Direct Seat-to-Seat Handoff"):
 		if zh {

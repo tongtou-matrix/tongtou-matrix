@@ -191,7 +191,7 @@ func TestBoundedMultiRoundConvergenceAndEarlyExit(t *testing.T) {
 				} else if vc == 2 {
 					emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: clarify rollback step", false)
 				} else {
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: all blockers resolved", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: all blockers resolved"), false)
 				}
 			}
 			return nil

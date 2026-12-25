@@ -19,7 +19,7 @@ func TestFirstTurnSkipDoesNotProbe(t *testing.T) {
 	}, func() error { return nil }, func() error {
 		delivered = true
 		return nil
-	}, func() error { return nil }, func() {})
+	}, func() error { return nil }, func() error { return nil })
 	if err != nil || probed || !delivered {
 		t.Fatalf("ordinary window probed=%v delivered=%v err=%v", probed, delivered, err)
 	}
@@ -80,7 +80,7 @@ func TestFactoryVerifyFailureBlocksDeliverAndAttach(t *testing.T) {
 		func() error { order = append(order, "factory"); return errors.New("wrong model") },
 		func() error { order = append(order, "deliver"); return nil },
 		func() error { order = append(order, "attach"); return nil },
-		func() { order = append(order, "rollback") },
+		func() error { order = append(order, "rollback"); return nil },
 	)
 	if err == nil || strings.Join(order, ",") != "factory,rollback" {
 		t.Fatalf("order=%v err=%v", order, err)
@@ -94,7 +94,7 @@ func TestConflictRollsBackWithoutProbeOrDeliver(t *testing.T) {
 		func() error { order = append(order, "factory"); return nil },
 		func() error { order = append(order, "deliver"); return nil },
 		func() error { order = append(order, "attach"); return nil },
-		func() { order = append(order, "rollback") },
+		func() error { order = append(order, "rollback"); return nil },
 	)
 	if err == nil || strings.Join(order, ",") != "rollback" {
 		t.Fatalf("order=%v err=%v", order, err)

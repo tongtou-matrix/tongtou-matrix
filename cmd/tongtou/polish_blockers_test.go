@@ -61,7 +61,7 @@ func TestP01StopConfirmedMidRenegotiationWithNilErrBlocksCommit(t *testing.T) {
 			if n == 1 {
 				emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: need concrete fix", false)
 			} else {
-				emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok", false)
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok"), false)
 			}
 			return nil
 		default:
@@ -123,7 +123,11 @@ func TestP02CloseStepBusyConflictStaleVersionAndIndependentBladePreserved(t *tes
 	if err := app.studio.setSynthesis(tid, runID, synth); err != nil {
 		t.Fatal(err)
 	}
-	sha16, _ := sealCaliberASynthesis(runID, synth)
+	sha16, shaErr := sealedDigest(runID, synth)
+	if shaErr != nil {
+		t.Fatal(shaErr)
+	}
+	freezeEmptyMatrix(t, app.studio.stateDir, runID)
 	votes := []seatVoteRecord{
 		{Role: "lead", Label: "Lead", Provider: "simulated", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
 		{Role: "deputy_a", Label: "Dep A", Provider: "simulated", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},

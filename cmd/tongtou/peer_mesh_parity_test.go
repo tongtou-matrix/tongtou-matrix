@@ -282,7 +282,7 @@ func TestMeshMissingRosterAndFrozenBusy(t *testing.T) {
 				if s.PeerTool == nil {
 					launched.Add(1)
 					if strings.Contains(s.Prompt, "Phase 4") {
-						emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified", false)
+						emit(withDeclaredVoteDigest(s.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified"), false)
 					} else {
 						emit("test output "+s.Role, false)
 					}

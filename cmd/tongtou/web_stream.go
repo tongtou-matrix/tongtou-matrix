@@ -425,6 +425,9 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Seats:     results,
 		Envelopes: initEnvelopes,
 	}
+	if previewOnlyMaterial(outboundPrompt) {
+		turn.Truncated = true
+	}
 	freezeStreamQuorum(peerBridge, in, &turn)
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)
 	allPersisted := saveErr == nil

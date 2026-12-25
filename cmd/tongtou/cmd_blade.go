@@ -321,7 +321,13 @@ func runBlade(args []string) error {
 	// Single-source-of-truth invariant: verify the exact embedded target body inside the
 	// final model prompt still matches targetSHA16; any mismatch downgrades to unsealed critique.
 	if targetSHA16 != "" {
-		recomputedVisSHA, _ := sealCaliberASynthesis("bus-verdict", binding.EmbeddedBody)
+		recomputedCaliber, _, serr := sealCaliberASynthesis("bus-verdict", binding.EmbeddedBody)
+		recomputedVisSHA := wholeFileSHA16(binding.EmbeddedBody)
+		if serr != nil || recomputedCaliber == "" || recomputedVisSHA == "" {
+			targetBound = false
+			targetRedactedAltered = true
+			recomputedVisSHA = ""
+		}
 		targetVisibleSHA16 = recomputedVisSHA
 		if binding.EmbeddedBody == "" || !strings.Contains(cleanBrief, binding.EmbeddedBody) || recomputedVisSHA != targetSHA16 {
 			targetBound = false
@@ -348,7 +354,10 @@ func runBlade(args []string) error {
 		return err
 	}
 	finalText := outBuf.String()
-	artifactSHA16, evasions := sealCaliberASynthesis("blade", finalText)
+	artifactSHA16, evasions, serr := sealCaliberASynthesis("blade", finalText)
+	if serr != nil || artifactSHA16 == "" {
+		return evidenceGapErr("caliber seal failed")
+	}
 	if evasions == nil {
 		evasions = []string{}
 	}

@@ -227,7 +227,11 @@ func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studio
 	// Stored CLI output is already credential-scrubbed, but may include local
 	// paths that must not be forwarded to a different vendor.
 	brief = redact.RedactCrashText(brief)
-	r.digest, _ = sealCaliberASynthesis("swap-"+th.ID, brief)
+	digest, _, serr := sealCaliberASynthesis("swap-"+th.ID, brief)
+	if serr != nil || digest == "" {
+		return
+	}
+	r.digest = digest
 	if th.PendingSwapBriefs == nil {
 		th.PendingSwapBriefs = make(map[string]string)
 	}

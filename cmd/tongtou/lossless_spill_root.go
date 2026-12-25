@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+const maxLosslessSpillBytes = maxLosslessTransportBytes
+
+var spillNameRe = regexp.MustCompile(`^spill-[0-9a-f]{64}\.bin$`)
+
+type spilledBytes struct {
+	RelPath        string
+	OriginalBytes  int
+	OriginalSHA256 string
+}
+
+func stageOversizeText(stateDir, text string, limit int) (string, spilledBytes, error) {
+	if len(text) <= limit {
+		return text, spilledBytes{}, nil
+	}
+	if len(text) > maxLosslessSpillBytes {
+		return "", spilledBytes{}, evidenceGapErr("lossless payload exceeds transport cap")
+	}
+	spilled, err := spillLosslessBytes(stateDir, []byte(text))
+	if err != nil {
+		return "", spilledBytes{}, err
+	}
+	ref := fmt.Sprintf("[LOSSLESS rel=%s bytes=%d sha256=%s]", spilled.RelPath, spilled.OriginalBytes, spilled.OriginalSHA256)
+	return ref, spilled, nil
+}
+
+func spillLosslessBytes(stateDir string, raw []byte) (spilledBytes, error) {
+	if len(raw) == 0 || len(raw) > maxLosslessSpillBytes {
+		return spilledBytes{}, evidenceGapErr("lossless spill rejected by size cap")
+	}
+	root, err := openLosslessRoot(stateDir)
+	if err != nil {
+		return spilledBytes{}, err
+	}
+	defer root.Close()
+	sum := digestHex(raw)
+	name := "spill-" + sum + ".bin"
+	if !spillNameRe.MatchString(name) {
+		return spilledBytes{}, evidenceGapErr("lossless spill name rejected")
+	}
+	if existing, rerr := readSpillFile(root, name); rerr == nil {
+		if digestHex(existing) != sum || !bytes.Equal(existing, raw) {
+			return spilledBytes{}, evidenceGapErr("lossless spill checksum mismatch")
+		}
+		return spilledBytes{RelPath: filepath.Join("lossless", name), OriginalBytes: len(raw), OriginalSHA256: sum}, nil
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return spilledBytes{}, rerr
+	}
+	tmp := ".tmp-" + name + "-" + strings.ToLower(rand.Text())
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return spilledBytes{}, err
+	}
+	_, werr := f.Write(raw)
+	err = errors.Join(werr, f.Sync(), f.Close())
+	if err != nil {
+		_ = root.Remove(tmp)
+		return spilledBytes{}, err
+	}
+	if err = root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
+		return spilledBytes{}, err
+	}
+	got, err := readSpillFile(root, name)
+	if err != nil || digestHex(got) != sum || !bytes.Equal(got, raw) {
+		return spilledBytes{}, evidenceGapErr("lossless spill checksum mismatch")
+	}
+	return spilledBytes{RelPath: filepath.Join("lossless", name), OriginalBytes: len(raw), OriginalSHA256: sum}, nil
+}
+
+func readSpilledBytes(stateDir, rel, expectSHA string) ([]byte, error) {
+	name, err := spillBaseName(rel)
+	if err != nil || !isLowerHex64(expectSHA) {
+		return nil, evidenceGapErr("lossless spill path rejected")
+	}
+	if !strings.HasSuffix(name, expectSHA+".bin") {
+		return nil, evidenceGapErr("lossless spill tampered")
+	}
+	root, err := openLosslessRoot(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	raw, err := readSpillFile(root, name)
+	if err != nil {
+		return nil, evidenceGapErr("lossless spill unreadable")
+	}
+	if len(raw) > maxLosslessSpillBytes || digestHex(raw) != expectSHA {
+		return nil, evidenceGapErr("lossless spill tampered")
+	}
+	return raw, nil
+}
+
+func openLosslessRoot(stateDir string) (*os.Root, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil, evidenceGapErr("state dir missing for lossless spill")
+	}
+	dir := filepath.Join(stateDir, "lossless")
+	if err := privateDirectory(dir); err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
+func spillBaseName(rel string) (string, error) {
+	rel = filepath.ToSlash(rel)
+	if strings.Contains(rel, "..") || filepath.IsAbs(rel) {
+		return "", evidenceGapErr("lossless spill path rejected")
+	}
+	name := filepath.Base(rel)
+	if strings.HasPrefix(rel, "lossless/") {
+		if rel != "lossless/"+name {
+			return "", evidenceGapErr("lossless spill path rejected")
+		}
+	} else if rel != name {
+		return "", evidenceGapErr("lossless spill path rejected")
+	}
+	if !spillNameRe.MatchString(name) {
+		return "", evidenceGapErr("lossless spill path rejected")
+	}
+	return name, nil
+}
+
+func readSpillFile(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxLosslessSpillBytes {
+		return nil, evidenceGapErr("lossless spill is not a bounded regular file")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxLosslessSpillBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxLosslessSpillBytes {
+		return nil, evidenceGapErr("lossless spill exceeds cap")
+	}
+	return raw, nil
+}
+
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}

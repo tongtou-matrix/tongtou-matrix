@@ -3,12 +3,10 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -89,16 +87,6 @@ func mintBusEnvelope(taskID, stageID, fromSeat, toSeat, kind, body string) (prot
 		return protocol.Envelope{}, false
 	}
 	return env, true
-}
-
-// sealCaliberASynthesis computes the canonical #2 internal/seal Caliber-A sha256_16 digest
-// and runs semantic evasion lint on a converged synthesis draft.
-func sealCaliberASynthesis(runID, synthesis string) (sha16 string, evasions []string) {
-	sha16, evasions, err := sealCaliberAChecked(runID, synthesis)
-	if err != nil {
-		return "", nil
-	}
-	return sha16, evasions
 }
 
 // Built-in entries predate ProviderTrust. A custom route or provider always
@@ -240,65 +228,22 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid handoff parameters", 400)
 		return
 	}
-	if !utf8.ValidString(in.Content) || !utf8.ValidString(in.Note) {
-		http.Error(w, "ERR_EVIDENCE_GAP: handoff payload contains invalid UTF-8", http.StatusBadRequest)
-		return
-	}
-	if staged, spill, spillErr := stageOversizeText(a.studio.stateDir, in.Content, maxLosslessReviewItemBytes); spillErr != nil {
-		http.Error(w, "ERR_EVIDENCE_GAP: "+spillErr.Error(), http.StatusRequestEntityTooLarge)
-		return
-	} else if spill.OriginalSHA256 != "" {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"stored":true,"original_sha256":"%s","bytes":%d}`, spill.OriginalSHA256, spill.OriginalBytes)
-		return
-	} else {
-		in.Content = staged
-	}
-	if redact.HasCrashForbiddenP3Marker([]string{in.Content, in.Note}) || redact.HasCoreP3Marker([]byte(in.Content)) {
-		http.Error(w, "ERR_EVIDENCE_GAP: P3 secret material forbidden in cross-seat handoff", http.StatusUnprocessableEntity)
-		return
-	}
-	originalHandoff := []byte(in.Content)
-	body := a.studio.scrubText(in.Content)
-	if _, classErr := classifyDeliveryBytes(originalHandoff, []byte(body)); classErr != nil {
-		http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
-		return
-	}
-	if !strings.HasPrefix(in.ToRoute, "cli:") {
-		cleaned, cerr := cleanWebLog(body)
-		if cerr != nil {
-			http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
-			return
-		}
-		body = cleaned
-	}
-	if verifyBytesWithRedactFinal([]byte(body)) != nil {
-		http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
-		return
-	}
-	var mLabel, mProv string
-	routeKnown := false
-	for _, m := range a.studio.models() {
-		if m.Route == in.ToRoute {
-			mLabel, mProv = m.Label, m.Provider
-			routeKnown = true
-			break
-		}
-	}
-	if !routeKnown {
-		http.Error(w, "unknown target model route", 400)
-		return
-	}
-	runID := "run-h-" + rand.Text()
 	threadID := strings.TrimSpace(in.ThreadID)
 	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
 		threadID = "th-" + rand.Text()[:12]
 	}
-	workDir, wCode, wErr := a.studio.resolveRequestWorktree(in.Worktree, threadID, in.Permission == "workspace")
-	if wErr != nil {
-		http.Error(w, wErr.Error(), wCode)
+	admitted, admitCode, admitErr := admitHandoff(a, handoffRequest{
+		ThreadID: threadID, FromRole: in.FromRole, ToRole: in.ToRole, ToRoute: in.ToRoute,
+		Content: in.Content, Note: in.Note, Worktree: in.Worktree, Permission: in.Permission,
+	})
+	if admitErr != nil {
+		http.Error(w, admitErr.Error(), admitCode)
 		return
 	}
+	body, workDir := admitted.Body, admitted.WorkDir
+	in.Note = admitted.Note
+	mLabel, mProv := admitted.Label, admitted.Provider
+	runID := "run-h-" + rand.Text()
 	startClearSeq := a.studio.snapshotClearSeqs(threadID)
 	execID := runID + ":handoff:" + in.ToRole
 	if !a.studio.tryAcquireSeatRun(threadID, in.ToRole, execID) {
@@ -331,8 +276,17 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	sse := &sseWriter{w: w, flush: flush}
 	var envs []protocol.Envelope
 	if env, ok := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", body); ok {
-		envs = append(envs, env)
-		sse.send("envelope", env)
+		if admitted.Delivery.SpillRel != "" {
+			env.ArtifactRef = admitted.Delivery.SpillRel
+		}
+		if admitted.Delivery.IsSanitizedDerivative && admitted.Delivery.DerivativeSHA256 != "" {
+			env.ArtifactSHA256 = admitted.Delivery.DerivativeSHA256
+		}
+		if err := env.Validate(); err == nil {
+			envs = append(envs, env)
+			sse.send("delivery", admitted.Delivery)
+			sse.send("envelope", env)
+		}
 	}
 
 	var prompt strings.Builder
@@ -342,7 +296,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		prompt.WriteString("[Direct Seat-to-Seat Handoff] Message from `" + in.FromRole + "` to `" + in.ToRole + "`. Respond, challenge, or refine directly:\n\n")
 	}
 	if strings.TrimSpace(in.Note) != "" {
-		prompt.WriteString("附加追问：" + a.studio.scrubText(in.Note) + "\n\n")
+		prompt.WriteString("附加追问：" + in.Note + "\n\n")
 	}
 	prompt.WriteString(body)
 
@@ -359,7 +313,12 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		cancelHandoff()
 		a.studio.clearSeatCancel(execID, in.ToRole)
 	}()
-	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID})
+	admitted.Delivery.Delivered = true
+	if err := saveDeliveryRecord(a.studio.stateDir, admitted.Delivery); err != nil {
+		sse.send("error", map[string]string{"message": err.Error()})
+		return
+	}
+	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID, "delivered": true})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
 	reportedTokens, reportedCached, reportedHasCached := 0, 0, false

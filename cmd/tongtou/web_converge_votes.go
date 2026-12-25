@@ -45,18 +45,9 @@ func (a *webApp) pollSignOffVotes(
 	chair := draftSeats[0]
 	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": sha16})
 	votes := make([]seatVoteRecord, len(draftSeats))
-	if len(synthesis) > maxSignOffSynthesisBytes {
-		note := "EVIDENCE_GAP: truncated preview cannot ACCEPT"
-		if _, spill, spillErr := stageOversizeText(a.studio.stateDir, synthesis, maxSignOffSynthesisBytes); spillErr != nil {
-			note = "EVIDENCE_GAP: " + spillErr.Error()
-		} else if spill.OriginalSHA256 != "" {
-			note = "EVIDENCE_GAP: full synthesis spilled sha256=" + spill.OriginalSHA256
-		}
-		if err := rejectAcceptOnPreview(true, "ACCEPT"); err != nil && !strings.Contains(note, "EVIDENCE_GAP") {
-			note = err.Error()
-		}
+	if note, allow := gateVoteMaterial(a.studio.stateDir, synthesis); !allow {
 		for i, st := range draftSeats {
-			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
+			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: "", Note: note}
 		}
 		return votes, false
 	}
@@ -106,7 +97,7 @@ func (a *webApp) pollSignOffVotes(
 				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
 				return
 			}
-			rec := parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, raw)
+			rec := bindDeclaredVote(parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, raw), raw, sha16)
 			votes[i] = rec
 			if voteEnv, ok := mintBusEnvelope(runID, "vote", rev.Role, chair.Role, "vote", rec.Verdict+" sha256_16="+sha16+" "+rec.Note); ok {
 				ledger.append(a.studio, threadID, runID, voteEnv)

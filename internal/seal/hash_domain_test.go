@@ -8,46 +8,64 @@ import (
 )
 
 func TestHashDomainsRejectCrossUseAndWriterSelfVote(t *testing.T) {
-	prefix := []byte("body\n\npath: /tmp/seal.md\n")
-	whole := append(append([]byte(nil), prefix...), []byte("sha256_16: deadbeefdeadbeef\n")...)
-	sumP := sha256.Sum256(prefix)
-	sumW := sha256.Sum256(whole)
-	prefix16 := hex.EncodeToString(sumP[:])[:16]
-	wholeHex := hex.EncodeToString(sumW[:])
-	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainWholeFileVote, prefix16, prefix, whole, wholeHex); err == nil {
+	sealed, res, err := SealBytes([]byte("body\n"), "/tmp/seal.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	footer := "\nsha256_16: " + res.SHA256_16 + "\n"
+	if !strings.HasSuffix(string(sealed), footer) {
+		t.Fatalf("footer shape %q", sealed[len(sealed)-40:])
+	}
+	prefix := sealed[:len(sealed)-len(footer)]
+	wholeHex := hex.EncodeToString(func() []byte { sum := sha256.Sum256(sealed); return sum[:] }())
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainWholeFileVote, res.SHA256_16, prefix, sealed, wholeHex); err == nil {
 		t.Fatal("cross-domain digest was accepted")
 	}
-	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, wholeHex[:16], prefix, whole, wholeHex); err == nil {
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, wholeHex[:16], prefix, sealed, wholeHex); err == nil {
 		t.Fatal("whole-file prefix was accepted as caliber A")
 	}
-	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, prefix16, prefix, whole, wholeHex); err != nil {
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, prefix, sealed, wholeHex); err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyDomainDigest(DomainWholeFileVote, DomainWholeFileVote, prefix16, prefix, whole, wholeHex); err == nil {
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, sealed, sealed, wholeHex); err == nil {
+		t.Fatal("prefix equal to whole was accepted")
+	}
+	if err := VerifyDomainDigest(DomainWholeFileVote, DomainWholeFileVote, res.SHA256_16, prefix, sealed, wholeHex); err == nil {
 		t.Fatal("short prefix was accepted as a vote digest")
 	}
-	if err := VerifyDomainDigest(DomainWholeFileVote, DomainWholeFileVote, wholeHex, prefix, whole, ""); err != nil {
+	if err := VerifyDomainDigest(DomainWholeFileVote, DomainWholeFileVote, wholeHex, nil, sealed, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := RejectWriterVote("grok", "grok"); err == nil || !strings.Contains(err.Error(), "writer") {
+	if err := RejectWriterVote("Grok", "grok"); err == nil || !strings.Contains(err.Error(), "writer") {
 		t.Fatalf("writer vote: %v", err)
 	}
 	if err := RejectWriterVote("grok", "codex"); err != nil {
 		t.Fatal(err)
 	}
+	if err := RejectWriterVote("stranger", "codex"); err == nil {
+		t.Fatal("unknown identity accepted")
+	}
 }
 
 func TestD09SealRejectsStaleBinding(t *testing.T) {
-	ok := D09Seal{Head: "abc", DiffSHA256: strings.Repeat("a", 64), ReceiptSHA256: strings.Repeat("b", 64), ObservedHead: "abc", ObservedDiff: strings.Repeat("a", 64), ObservedReceipt: strings.Repeat("b", 64)}
+	head := strings.Repeat("a", 40)
+	diff := strings.Repeat("b", 64)
+	receipt := strings.Repeat("c", 64)
+	ok := D09Seal{Head: head, DiffSHA256: diff, ReceiptSHA256: receipt, ObservedHead: head, ObservedDiff: diff, ObservedReceipt: receipt}
 	if err := VerifyD09Seal(ok); err != nil {
 		t.Fatal(err)
 	}
 	stale := ok
-	stale.ObservedHead = "def"
+	stale.ObservedHead = strings.Repeat("d", 40)
 	if err := VerifyD09Seal(stale); err == nil || !strings.Contains(err.Error(), "STALE") {
 		t.Fatalf("stale: %v", err)
 	}
-	if err := VerifyD09Seal(D09Seal{}); err == nil {
-		t.Fatal("empty d09 accepted")
+	missing := ok
+	missing.ObservedHead, missing.ObservedDiff, missing.ObservedReceipt = "", "", ""
+	if err := VerifyD09Seal(missing); err == nil || !strings.Contains(err.Error(), "EVIDENCE_GAP") {
+		t.Fatalf("missing observation: %v", err)
+	}
+	if err := VerifyD09Seal(D09Seal{Head: "abc", DiffSHA256: diff, ReceiptSHA256: receipt}); err == nil {
+		t.Fatal("short head accepted")
 	}
 }

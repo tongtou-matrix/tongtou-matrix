@@ -669,6 +669,7 @@ test('a failed audit followed by a success still rejects the drain', async () =>
     await second
   } finally {
     releaseFirst()
+    host.releaseShutdownAuditAnchor()
     fs.promises.appendFile = orig
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -764,4 +765,106 @@ test('a stale consume leaves the newer gesture', async () => {
     assert.equal(gesture.consume(tokenB, { windowId: 1, action: 'shell.openExternal' }), false)
   })
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('a shutdown anchor keeps a later audit failure for the final drain', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r5-anchor-'))
+  const file = path.join(dir, 'audit.log')
+  const orig = fs.promises.appendFile
+  let releaseWrite = () => {}
+  let markHeld = () => {}
+  const held = new Promise((resolve) => { markHeld = resolve })
+  let calls = 0
+  fs.promises.appendFile = async (...args) => {
+    calls += 1
+    if (calls === 1) {
+      markHeld()
+      await new Promise((resolve) => { releaseWrite = resolve })
+      throw new Error('disk')
+    }
+    return orig.apply(fs.promises, args)
+  }
+  try {
+    host.pinShutdownAuditAnchor()
+    await host.drainAudit(200)
+    const failing = host.appendAudit(file, { command: 'after-close', ok: false, phase: 'execution' })
+    await held
+    releaseWrite()
+    await failing.catch(() => {})
+    await assert.rejects(host.drainAudit(1000), /audit write failed/)
+  } finally {
+    releaseWrite()
+    host.releaseShutdownAuditAnchor()
+    fs.promises.appendFile = orig
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a second window close rejects before the first admit finishes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-r5-two-close-'))
+  const auditFile = path.join(dir, 'audit.log')
+  let actions = 0
+  await pauseAdmit(async (release, ready) => {
+    const first = host.dispatchBridge(bridgeEvent(), 'window.close', null, bridgeDeps(auditFile, {
+      windowAction: async (_name, context) => {
+        actions += 1
+        await host.drainAudit(500, context && context.excludeEntry)
+        return true
+      },
+    }))
+    await ready
+    const started = Date.now()
+    const second = await host.dispatchBridge(bridgeEvent(), 'window.close', null, bridgeDeps(auditFile, {
+      windowAction() {
+        actions += 1
+        return true
+      },
+    }))
+    assert.equal(Date.now() - started < 200, true)
+    assert.equal(second.ok, false)
+    assert.equal(second.reason, 'shutting-down')
+    release()
+    const firstResult = await first
+    assert.equal(firstResult.ok, true)
+    assert.equal(actions, 1)
+  })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('failShutdown waits for an unconfirmed child before exiting', async () => {
+  const life = require('../dist/main/lifecycle')
+  const exits = []
+  const relaunches = []
+  let onExit = () => {}
+  const child = {
+    pid: 4,
+    once(event, fn) { if (event === 'exit') onExit = fn },
+    on() {},
+    kill() {},
+    stdin: { end() {} },
+  }
+  const lc = life.createLifecycle({
+    timeoutMs: 3000,
+    app: {
+      requestSingleInstanceLock: () => true,
+      releaseSingleInstanceLock: () => {},
+      exit(code) { exits.push(code) },
+    },
+    getChild: () => child,
+    relaunch() { relaunches.push(true) },
+    drainAudit: async () => {},
+  })
+  lc.acquireSingleInstanceLock()
+  lc.secondInstance(['--again'])
+  lc.beginShutdown('quit')
+  lc.failShutdown(new Error('audit'))
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.deepEqual(exits, [])
+  assert.equal(lc.lockHeld(), true)
+  assert.deepEqual(relaunches, [])
+  onExit()
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.deepEqual(exits, [1])
+  assert.deepEqual(relaunches, [])
+  assert.equal(lc.events().includes('relaunch'), false)
 })

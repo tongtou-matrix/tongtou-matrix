@@ -92,6 +92,9 @@ const expected = [
   'a failed audit followed by a success still rejects the drain',
   'a window close drain timeout enters explicit failure shutdown',
   'a stale consume leaves the newer gesture',
+  'a shutdown anchor keeps a later audit failure for the final drain',
+  'a second window close rejects before the first admit finishes',
+  'failShutdown waits for an unconfirmed child before exiting',
 ]
 
 function fail(message) {

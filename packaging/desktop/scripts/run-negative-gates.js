@@ -167,6 +167,8 @@ function main() {
     ['fs static key', "import * as fs from 'node:fs'\nconst k = 'utimesSync'\nfs[k]('a')\n", ['FS_SYNC']],
     ['non fs destructure', 'const obj = { readFileSync: () => 1 }\nconst { readFileSync } = obj\n', []],
     ['fs realpath native', "import * as fs from 'node:fs'\nfs.realpathSync.native()\n", ['FS_SYNC']],
+    ['fs element native', "import * as fs from 'node:fs'\nfs['realpathSync']['native']('.')\n", ['FS_SYNC']],
+    ['fs element bind', "import * as fs from 'node:fs'\nfs['statSync']['bind'](fs)\n", ['FS_SYNC']],
     ['fs statSync bind', "import * as fs from 'node:fs'\nconst fn = fs.statSync.bind(fs)\n", ['FS_SYNC']],
     ['fs computed decl', "import * as fs from 'node:fs'\nconst k = 'opendirSync'\nconst { [k]: fn } = fs\n", ['FS_SYNC']],
     ['fs computed assign', "import * as fs from 'node:fs'\nconst k = 'opendirSync'\n;({ [k]: fn } = fs)\n", ['FS_SYNC']],

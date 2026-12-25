@@ -7,7 +7,7 @@ import type { CoreChild } from './lifecycle.js'
 import { allowNavigation, allowRequest, cspHeader } from './bridge_policy.js'
 import { resolveTongtouBin, startPinnedCore } from './core_launch.js'
 import { forwardAppRequest } from './app_forward.js'
-import { bindGestureInputs, bindSessionEnd, closeBridgeIntake, closeOwnedWindow, createGestureBroker, dispatchBridge, drainAudit } from './bridge_host.js'
+import { bindGestureInputs, bindSessionEnd, closeBridgeIntake, closeOwnedWindow, createGestureBroker, dispatchBridge, drainAudit, pinShutdownAuditAnchor } from './bridge_host.js'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -159,6 +159,7 @@ const life = createLifecycle({
   launchInFlight: () => launchControl.inFlight === true,
   closeIntake: closeBridgeIntake,
   drainAudit: async (timeoutMs: number) => {
+    pinShutdownAuditAnchor()
     closeBridgeIntake()
     await drainAudit(timeoutMs)
   },

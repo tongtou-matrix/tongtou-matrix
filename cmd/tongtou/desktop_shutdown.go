@@ -58,7 +58,33 @@ func waitDrainDone(done <-chan struct{}, deadline time.Time) error {
 	}
 }
 
+func (s *desktopCoreServer) recordDrainDeadline(dl time.Time) time.Time {
+	if dl.IsZero() {
+		dl = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.businessDeadline.IsZero() || dl.Before(s.businessDeadline) {
+		s.businessDeadline = dl
+	}
+	return s.businessDeadline
+}
+
+func (s *desktopCoreServer) sharedDrainDeadline(fallback time.Duration) time.Time {
+	s.mu.Lock()
+	recorded := s.businessDeadline
+	s.mu.Unlock()
+	if !recorded.IsZero() {
+		return recorded
+	}
+	if fallback <= 0 {
+		fallback = DesktopDrainTimeout
+	}
+	return s.recordDrainDeadline(time.Now().Add(fallback))
+}
+
 func (s *desktopCoreServer) shutdownBusiness(deadline time.Time) error {
+	deadline = s.recordDrainDeadline(deadline)
 	s.mu.Lock()
 	if s.drainStarted {
 		done := s.drainDone
@@ -72,12 +98,6 @@ func (s *desktopCoreServer) shutdownBusiness(deadline time.Time) error {
 		return err
 	}
 	s.drainStarted = true
-	if deadline.IsZero() {
-		deadline = time.Now()
-	}
-	if s.businessDeadline.IsZero() || deadline.Before(s.businessDeadline) {
-		s.businessDeadline = deadline
-	}
 	done := make(chan struct{})
 	s.drainDone = done
 	cancel := s.shutdownCancel
@@ -159,16 +179,6 @@ func readServeErr(serveErr <-chan error, dl time.Time) (error, bool) {
 	}
 }
 
-func sharedDrainDeadline(recorded time.Time, budget time.Duration) time.Time {
-	if !recorded.IsZero() {
-		return recorded
-	}
-	if budget <= 0 {
-		budget = DesktopDrainTimeout
-	}
-	return time.Now().Add(budget)
-}
-
 func (s *desktopCoreServer) useDrainTimeout(budget time.Duration) {
 	if budget <= 0 {
 		budget = DesktopDrainTimeout
@@ -189,9 +199,7 @@ func (s *desktopCoreServer) drainBudget() time.Duration {
 }
 
 func finishDesktopCoreDrain(core *desktopCoreServer, httpSrv *http.Server, serveErr <-chan error, knownServe error, haveServe bool, dl time.Time) error {
-	if dl.IsZero() {
-		dl = time.Now()
-	}
+	dl = core.recordDrainDeadline(dl)
 	bizErr := core.shutdownBusiness(dl)
 	gracefulEnd := dl
 	if rem := time.Until(dl); rem > 40*time.Millisecond {

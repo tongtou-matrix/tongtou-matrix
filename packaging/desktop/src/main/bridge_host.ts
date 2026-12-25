@@ -100,6 +100,10 @@ let bridgeOpen = true
 const inFlightActions = new Set<Promise<void>>()
 let auditSeq = 0
 let auditWatermark = 0
+let activeDrains = 0
+let shutdownAnchorPinned = false
+let shutdownAuditAnchor = 0
+let windowCloseOwner: Promise<void> | null = null
 const trackedAudits: { seq: number; settled: boolean; failed: boolean }[] = []
 
 function gestureLive(saved: SavedGesture | null, token: unknown, spec: GestureSpec | null | undefined, now: () => number): boolean {
@@ -120,9 +124,33 @@ function consumeSettledAudits(): void {
   for (const item of trackedAudits) {
     if (item.seq <= advanced) continue
     if (item.seq !== advanced + 1 || !item.settled) break
+    if (shutdownAnchorPinned && item.failed && item.seq > shutdownAuditAnchor) break
     advanced = item.seq
   }
   auditWatermark = advanced
+}
+
+function trimConsumedAudits(): void {
+  if (activeDrains !== 0) return
+  let drop = 0
+  for (const item of trackedAudits) {
+    if (item.seq > auditWatermark) break
+    if (shutdownAnchorPinned && item.seq > shutdownAuditAnchor) break
+    drop += 1
+  }
+  if (drop > 0) trackedAudits.splice(0, drop)
+}
+
+export function pinShutdownAuditAnchor(): void {
+  if (shutdownAnchorPinned) return
+  shutdownAnchorPinned = true
+  shutdownAuditAnchor = auditSeq
+}
+
+export function releaseShutdownAuditAnchor(): void {
+  shutdownAnchorPinned = false
+  consumeSettledAudits()
+  trimConsumedAudits()
 }
 
 export function appendAudit(file: string, record: AuditRecord): Promise<void> {
@@ -157,11 +185,13 @@ export function flushAudit(): Promise<void> {
 
 export function closeBridgeIntake(): void {
   bridgeOpen = false
+  pinShutdownAuditAnchor()
 }
 
 export async function drainAudit(timeoutMs: number, excludeEntry?: Promise<void>): Promise<void> {
+  activeDrains += 1
   consumeSettledAudits()
-  const windowStart = auditWatermark
+  const windowStart = shutdownAnchorPinned ? Math.min(auditWatermark, shutdownAuditAnchor) : auditWatermark
   const pending = [...inFlightActions].filter((item) => item !== excludeEntry)
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
@@ -180,6 +210,8 @@ export async function drainAudit(timeoutMs: number, excludeEntry?: Promise<void>
   } finally {
     if (timer) clearTimeout(timer)
     consumeSettledAudits()
+    activeDrains -= 1
+    trimConsumedAudits()
   }
 }
 
@@ -415,20 +447,29 @@ export async function dispatchBridge(event: BridgeEvent | null | undefined, comm
   if (!bridgeOpen) return { ok: false, reason: 'shutting-down' }
   let releaseEntry = () => {}
   const entry = new Promise<void>((resolve) => { releaseEntry = resolve })
+  const gate = { skipFlush: false }
   inFlightActions.add(entry)
   try {
-    return await dispatchBridgeBody(event, command, payload, deps, entry)
+    return await dispatchBridgeBody(event, command, payload, deps, entry, gate)
   } finally {
     try {
-      await flushAudit()
+      if (!gate.skipFlush) await flushAudit()
     } finally {
       inFlightActions.delete(entry)
+      if (windowCloseOwner === entry) windowCloseOwner = null
       releaseEntry()
     }
   }
 }
 
-async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps, entry: Promise<void>): Promise<BridgeResponse> {
+async function dispatchBridgeBody(event: BridgeEvent | null | undefined, command: unknown, payload: unknown, deps: BridgeDeps, entry: Promise<void>, gate: { skipFlush: boolean }): Promise<BridgeResponse> {
+  if (command === 'window.close') {
+    if (windowCloseOwner) {
+      gate.skipFlush = true
+      return { ok: false, reason: 'shutting-down' }
+    }
+    windowCloseOwner = entry
+  }
   const audit = (record: AuditRecord): Promise<void> => appendAudit(deps.auditFile, record)
   if (!isMainFrame(event) || !isTongtouAppURL(frameURL(event))) {
     try {

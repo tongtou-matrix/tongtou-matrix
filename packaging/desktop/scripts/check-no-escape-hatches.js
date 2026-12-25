@@ -373,23 +373,20 @@ function fsSyncUsed(sourceFile) {
     if (node.kind === ast.SyntaxKind.Identifier) return lookup(textOf(node)) || { kind: 'unknown' }
     const required = requireSpec(node)
     if (fsModuleSpecifier(required)) return { kind: moduleKind(required) }
-    if (node.kind === ast.SyntaxKind.PropertyAccessExpression) {
-      const base = resolve(node.expression)
-      const name = textOf(node.name)
-      if ((base.kind === 'module' || base.kind === 'module-promises') && name === 'promises') return { kind: 'module-promises' }
-      if (base.kind === 'sync' || ((base.kind === 'module' || base.kind === 'module-promises') && isFsSyncAPI(name))) {
+    const syncMember = (base, key) => {
+      if ((base.kind === 'module' || base.kind === 'module-promises') && key === 'promises') return { kind: 'module-promises' }
+      if (base.kind === 'sync' || ((base.kind === 'module' || base.kind === 'module-promises') && isFsSyncAPI(key))) {
         hit = true
         return { kind: 'sync' }
       }
       if (base.kind === 'module' || base.kind === 'module-promises') return { kind: 'other' }
       return { kind: base.kind === 'unknown' ? 'unknown' : 'other' }
     }
+    if (node.kind === ast.SyntaxKind.PropertyAccessExpression) {
+      return syncMember(resolve(node.expression), textOf(node.name))
+    }
     if (node.kind === ast.SyntaxKind.ElementAccessExpression) {
-      const base = resolve(node.expression)
-      const key = elementKey(node.argumentExpression)
-      if ((base.kind === 'module' || base.kind === 'module-promises') && isFsSyncAPI(key)) return { kind: 'sync' }
-      if (base.kind === 'unknown') return { kind: 'unknown' }
-      return { kind: 'other' }
+      return syncMember(resolve(node.expression), elementKey(node.argumentExpression))
     }
     if (node.kind === ast.SyntaxKind.ObjectLiteralExpression) return { kind: 'other' }
     return { kind: 'unknown' }

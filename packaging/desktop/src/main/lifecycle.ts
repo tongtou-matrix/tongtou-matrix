@@ -1,5 +1,5 @@
 import { spawn as spawnProcess } from 'child_process'
-import { closeBridgeIntake } from './bridge_host.js'
+import { closeBridgeIntake, pinShutdownAuditAnchor } from './bridge_host.js'
 
 const SHUTDOWN_MS = 3000
 const FAILURE_LIMIT = 5
@@ -249,6 +249,12 @@ export function createLifecycle(options: LifecycleOptions = {}) {
 
   let finishing = false
   let shutdownFailed = false
+  let failedExitSent = false
+  function exitFailedOnce(): void {
+    if (failedExitSent) return
+    failedExitSent = true
+    if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
+  }
   async function finishCoreStopped(): Promise<void> {
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
     if (finishing) return
@@ -262,12 +268,13 @@ export function createLifecycle(options: LifecycleOptions = {}) {
       } catch {
         shutdownFailed = true
         events.push('audit-drain-timeout')
-        if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
+        exitFailedOnce()
         return
       }
     }
     if (shutdownFailed) {
       events.push('shutdown-failed')
+      exitFailedOnce()
       return
     }
     if (state !== 'Draining' && state !== 'ExitUnconfirmed') return
@@ -389,6 +396,7 @@ export function createLifecycle(options: LifecycleOptions = {}) {
       return true
     },
     beginShutdown(reason?: string) {
+      pinShutdownAuditAnchor()
       if (state !== 'Running') {
         events.push('repeat-shutdown-blocked')
         return
@@ -459,9 +467,12 @@ export function createLifecycle(options: LifecycleOptions = {}) {
     },
     failShutdown(reason?: unknown) {
       shutdownFailed = true
+      tripped = true
       const detail = reason instanceof Error ? reason.message : 'failed'
       events.push('shutdown-failed:' + detail)
-      if (options.app && typeof options.app.exit === 'function') options.app.exit(1)
+      if (state === 'Running') this.beginShutdown('shutdown-failed')
+      if (currentChild() || launchBusy()) return
+      exitFailedOnce()
     },
     isolateReclaim: typeof options.reclaim === 'function' ? options.reclaim : undefined,
     keepUnconfirmed,

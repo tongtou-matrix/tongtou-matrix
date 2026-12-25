@@ -452,17 +452,11 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 		return err
 	}
 
-	// F6G-02: Capture exact EOF deadline FIRST, non-blocking audit, shared single DrainTimeout budget!
-	var deadlineMu sync.Mutex
-	var drainDeadline time.Time
+	// F6G-02: one absolute drain deadline, shared by Close, EOF, HTTP shutdown, and Serve.
 	drainCtx, triggerDrain := context.WithCancel(ctx)
 	defer triggerDrain()
 	WatchContractLLifeline(drainCtx, br, func(reason string) {
-		deadlineMu.Lock()
-		if drainDeadline.IsZero() {
-			drainDeadline = time.Now().Add(opts.DrainTimeout)
-		}
-		deadlineMu.Unlock()
+		coreSrv.recordDrainDeadline(time.Now().Add(opts.DrainTimeout))
 		coreSrv.setState(CoreStateDraining)
 		coreSrv.recordAudit("lifeline_drain:" + reason)
 		triggerDrain()
@@ -470,14 +464,8 @@ func runDesktopCoreWithIO(ctx context.Context, opts desktopCoreRuntimeOpts) erro
 
 	select {
 	case <-drainCtx.Done():
-		deadlineMu.Lock()
-		recorded := drainDeadline
-		deadlineMu.Unlock()
-		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, nil, false, sharedDrainDeadline(recorded, opts.DrainTimeout))
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, nil, false, coreSrv.sharedDrainDeadline(opts.DrainTimeout))
 	case serr := <-serveErrCh:
-		deadlineMu.Lock()
-		recorded := drainDeadline
-		deadlineMu.Unlock()
-		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, serr, true, sharedDrainDeadline(recorded, opts.DrainTimeout))
+		return finishDesktopCoreDrain(coreSrv, httpSrv, serveErrCh, serr, true, coreSrv.sharedDrainDeadline(opts.DrainTimeout))
 	}
 }

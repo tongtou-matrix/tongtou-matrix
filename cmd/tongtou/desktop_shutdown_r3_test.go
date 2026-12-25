@@ -256,8 +256,64 @@ func TestDesktopCloseSharesShortEOFBudget(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("close and eof used a longer budget")
 	}
-	if time.Since(start) > 900*time.Millisecond {
+	if time.Since(start) >= 420*time.Millisecond {
 		t.Fatalf("close/eof wall %s", time.Since(start))
+	}
+}
+
+func TestDesktopCloseDeadlineBoundsLaterEOFAndSlowHTTP(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	var srv *desktopCoreServer
+	ready, mkClient, _, closeStdin, done := startTestDesktopCore(t, func(o *desktopCoreRuntimeOpts) {
+		o.BindBusiness = true
+		o.Locale = "zh-CN"
+		o.StateDir = testStateDir(t)
+		o.DrainTimeout = 200 * time.Millisecond
+		o.OnServerReady = func(s *desktopCoreServer) {
+			srv = s
+			s.extraMux = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/api/v1/stuck" {
+					return false
+				}
+				close(entered)
+				<-release
+				w.WriteHeader(http.StatusOK)
+				return true
+			}
+		}
+	})
+	go func() { _, _ = mkClient().Get("https://" + ready.ServerName + "/api/v1/stuck") }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("slow http did not enter")
+	}
+	start := time.Now()
+	go func() { srv.Close() }()
+	time.Sleep(100 * time.Millisecond)
+	closeStdin()
+	select {
+	case err := <-done:
+		elapsed := time.Since(start)
+		if !errors.Is(err, ErrDesktopDrainForcedClose) {
+			t.Fatalf("slow http drain %v", err)
+		}
+		if elapsed >= 420*time.Millisecond {
+			t.Fatalf("stacked budgets %s", elapsed)
+		}
+		if elapsed >= 250*time.Millisecond {
+			t.Fatalf("restarted deadline %s", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("close, eof, and slow http did not finish")
 	}
 }
 
@@ -306,12 +362,20 @@ func TestReadServeErrExpiredEmptyIsUnconfirmed(t *testing.T) {
 }
 
 func TestSharedDrainDeadlineReusesEarlierMark(t *testing.T) {
+	core := newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
 	past := time.Now().Add(-time.Second)
-	if got := sharedDrainDeadline(past, time.Hour); !got.Equal(past) {
-		t.Fatalf("restarted earlier deadline %s", got)
+	if got := core.recordDrainDeadline(past); !got.Equal(past) {
+		t.Fatalf("first deadline %s", got)
 	}
+	if got := core.recordDrainDeadline(time.Now().Add(time.Hour)); !got.Equal(past) {
+		t.Fatalf("later deadline replaced the first: %s", got)
+	}
+	if got := core.sharedDrainDeadline(time.Hour); !got.Equal(past) {
+		t.Fatalf("shared deadline %s", got)
+	}
+	fresh := newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
 	start := time.Now()
-	got := sharedDrainDeadline(time.Time{}, 50*time.Millisecond)
+	got := fresh.sharedDrainDeadline(50 * time.Millisecond)
 	if got.Before(start) || got.After(start.Add(200*time.Millisecond)) {
 		t.Fatalf("fresh deadline %s", got)
 	}

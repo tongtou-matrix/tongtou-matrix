@@ -244,22 +244,9 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 		cancelRun()
 		close(saw)
 	})
-	next := make(chan error, 1)
-	go func() {
-		buf := make([]byte, 256)
-		var rerr error
-		for {
-			_, rerr = events.Body.Read(buf)
-			if rerr != nil {
-				next <- rerr
-				return
-			}
-		}
-	}()
-	select {
-	case err := <-next:
-		t.Fatalf("sse read was not blocked in flight: %v", err)
-	case <-time.After(80 * time.Millisecond):
+	probe, entered, finished, perr := observeNextRead(events.Body, 80*time.Millisecond)
+	if !entered || finished {
+		t.Fatalf("sse read was not blocked in flight: entered=%v finished=%v err=%v", entered, finished, perr)
 	}
 	dl := time.Now().Add(3 * time.Second)
 	closeStdin()
@@ -277,7 +264,7 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 		t.Fatal("task context was still live at cancel")
 	}
 	select {
-	case err := <-next:
+	case err := <-probe.done:
 		if err != io.EOF {
 			t.Fatalf("client read %v", err)
 		}
@@ -296,29 +283,58 @@ func TestDesktopEOFCancelsTaskAndSSE(t *testing.T) {
 	client.CloseIdleConnections()
 }
 
-func sseReadSettled(body io.Reader, wait time.Duration) bool {
-	got := make(chan struct{}, 1)
+type sseReadProbe struct {
+	body    io.Reader
+	entered chan struct{}
+	done    chan error
+}
+
+func (p *sseReadProbe) Read(buf []byte) (int, error) {
+	select {
+	case <-p.entered:
+	default:
+		close(p.entered)
+	}
+	return p.body.Read(buf)
+}
+
+func observeNextRead(body io.Reader, wait time.Duration) (probe *sseReadProbe, entered bool, finished bool, err error) {
+	probe = &sseReadProbe{body: body, entered: make(chan struct{}), done: make(chan error, 1)}
 	go func() {
-		buf := make([]byte, 1)
-		_, _ = body.Read(buf)
-		got <- struct{}{}
+		buf := make([]byte, 256)
+		var rerr error
+		for {
+			_, rerr = probe.Read(buf)
+			if rerr != nil {
+				probe.done <- rerr
+				return
+			}
+		}
 	}()
 	select {
-	case <-got:
-		return true
+	case <-probe.entered:
+		entered = true
 	case <-time.After(wait):
-		return false
+		return probe, false, false, nil
+	}
+	select {
+	case err = <-probe.done:
+		return probe, true, true, err
+	case <-time.After(wait):
+		return probe, true, false, nil
 	}
 }
 
 func TestDesktopSSEProbeCatchesEarlyEndAndNeverEnding(t *testing.T) {
-	if !sseReadSettled(bytes.NewReader(nil), 80*time.Millisecond) {
-		t.Fatal("early single-frame end was not caught")
+	_, entered, finished, err := observeNextRead(bytes.NewReader(nil), 80*time.Millisecond)
+	if !entered || !finished {
+		t.Fatalf("early end was not caught: entered=%v finished=%v err=%v", entered, finished, err)
 	}
 	reader, writer := io.Pipe()
 	t.Cleanup(func() { _ = writer.Close() })
-	if sseReadSettled(reader, 40*time.Millisecond) {
-		t.Fatal("never-ending stream was treated as finished")
+	_, entered, finished, err = observeNextRead(reader, 40*time.Millisecond)
+	if !entered || finished {
+		t.Fatalf("never-ending stream was not caught: entered=%v finished=%v err=%v", entered, finished, err)
 	}
 }
 
@@ -369,15 +385,30 @@ func TestDesktopExplicitStateOverlapBeforeCreate(t *testing.T) {
 	if err := os.Mkdir(real, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	state := filepath.Join(root, "state-ok")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	raw := proj + "/sub/../real"
 	if filepath.Clean(raw) != real {
 		t.Fatalf("raw counterexample %q cleaned to %q", raw, filepath.Clean(raw))
 	}
 	srv = newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
-	if err := srv.bindDesktopBusiness("en", raw, proj); err == nil {
-		t.Fatal("raw parent segment was accepted")
+	if err := srv.bindDesktopBusiness("en", state, raw); err == nil {
+		t.Fatal("raw worktree parent segment was accepted")
 	}
-	if _, err := os.Lstat(filepath.Join(real, "transcript")); !os.IsNotExist(err) {
-		t.Fatalf("raw parent created state files: %v", err)
+	entries, err = os.ReadDir(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("raw worktree wrote state files: %d", len(entries))
+	}
+	srv = newDesktopCoreServer(strings.Repeat("5a", 32), os.Environ(), nil, io.Discard, 80, 30)
+	if err := srv.bindDesktopBusiness("en", state, real); err != nil {
+		t.Fatal(err)
+	}
+	if srv.app.worktree == "" {
+		t.Fatal("clean worktree was not bound")
 	}
 }

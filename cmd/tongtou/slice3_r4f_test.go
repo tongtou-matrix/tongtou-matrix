@@ -40,6 +40,25 @@ func TestR4fRosterFollowsPlanPanes(t *testing.T) {
 	}
 }
 
+func TestR4gRosterRejectsForgedNameAndAllowsSharedPaneSession(t *testing.T) {
+	plan := trioPlan{Session: "task-window-01", Panes: []trioPanePlan{
+		{Role: "lead"}, {Role: "deputy_a", CLI: "Codex"}, {Role: "deputy_b"},
+	}}
+	forged := map[string]string{
+		"lead": "task-window-01", "deputy_a": "evil-session", "deputy_b": "task-window-01-deputy-b",
+	}
+	if err := crossWindowForPlan(plan, forged)(); err == nil {
+		t.Fatal("forged session accepted")
+	}
+	prev := paneSessionName
+	paneSessionName = func(string, string) (string, error) { return plan.Session, nil }
+	t.Cleanup(func() { paneSessionName = prev })
+	shared := map[string]string{"lead": "%1", "deputy_a": "%2", "deputy_b": "%3"}
+	if err := crossWindowForPlan(plan, shared)(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestR4fKimiReadyAndEffortBoundary(t *testing.T) {
 	if !screenShowsModelAndEffort("Kimi ready", "kimi") {
 		t.Fatal("kimi without a configured model was rejected")

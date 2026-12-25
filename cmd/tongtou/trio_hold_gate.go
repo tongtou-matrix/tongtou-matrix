@@ -78,6 +78,15 @@ func planRosterSessions(plan trioPlan, targets map[string]string) (map[string]bo
 			allow[session+"-a"] = true
 			allow[session+"-b"] = true
 		}
+		for _, pane := range plan.Panes {
+			role := strings.ReplaceAll(strings.TrimSpace(pane.Role), "_", "-")
+			if role != "" {
+				allow[session+"-"+role] = true
+			}
+			if cli := strings.ToLower(strings.TrimSpace(pane.CLI)); cli != "" {
+				allow[session+"-"+cli] = true
+			}
+		}
 	}
 	seen := map[string]string{}
 	for _, pane := range plan.Panes {
@@ -85,23 +94,20 @@ func planRosterSessions(plan trioPlan, targets map[string]string) (map[string]bo
 		if target == "" {
 			return nil, fmt.Errorf("cross-window: %s target is missing", pane.Role)
 		}
-		name := target
-		if isTmuxPaneID(target) {
-			resolved, err := paneSessionName(plan.TmuxPath, target)
-			if err != nil {
-				return nil, fmt.Errorf("cross-window: %s pane %q session lookup failed: %w", pane.Role, target, err)
-			}
-			name = resolved
-		}
 		if prev, ok := seen["p:"+target]; ok {
 			return nil, fmt.Errorf("cross-window: %s and %s share pane %q", prev, pane.Role, target)
 		}
-		if prev, ok := seen["s:"+name]; ok {
-			return nil, fmt.Errorf("cross-window: %s and %s share session %q", prev, pane.Role, name)
-		}
 		seen["p:"+target] = pane.Role
-		seen["s:"+name] = pane.Role
-		allow[name] = true
+		if isTmuxPaneID(target) {
+			if _, err := paneSessionName(plan.TmuxPath, target); err != nil {
+				return nil, fmt.Errorf("cross-window: %s pane %q session lookup failed: %w", pane.Role, target, err)
+			}
+			continue
+		}
+		if prev, ok := seen["s:"+target]; ok {
+			return nil, fmt.Errorf("cross-window: %s and %s share session %q", prev, pane.Role, target)
+		}
+		seen["s:"+target] = pane.Role
 	}
 	return allow, nil
 }

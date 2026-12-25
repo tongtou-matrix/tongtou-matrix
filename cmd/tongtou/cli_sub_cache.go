@@ -21,7 +21,7 @@ var (
 	agyVerifiedModels  = map[string]time.Time{}
 	cliSubNow          = time.Now
 	cliSubSeq          uint64
-	agyLoginSeq        uint64
+	agyLoginFailSeq    uint64
 	agyCommittedSeq    = map[string]uint64{}
 	claudeCommittedSeq = map[string]uint64{}
 )
@@ -50,7 +50,7 @@ func resetCLISubSnapshots() {
 	agyVerifiedModels = map[string]time.Time{}
 	claudeCommittedSeq = map[string]uint64{}
 	agyCommittedSeq = map[string]uint64{}
-	agyLoginSeq = 0
+	agyLoginFailSeq = 0
 	cliSubMu.Unlock()
 }
 
@@ -84,14 +84,28 @@ func commitClaudeStatus(op uint64, key, status string) bool {
 	return true
 }
 
-func agyAdvance(key string, op uint64) {
-	if op >= agyCommittedSeq[key] {
-		agyCommittedSeq[key] = op
+func agySetModelLocked(op uint64, id string, valid bool) bool {
+	if !agyClaudeModelRE.MatchString(id) {
+		return false
 	}
+	key := "model:" + id
+	if op < agyLoginFailSeq || op < agyCommittedSeq[key] {
+		return false
+	}
+	agyCommittedSeq[key] = op
+	if valid {
+		agyVerifiedModels[id] = cliSubNow()
+	} else {
+		delete(agyVerifiedModels, id)
+	}
+	return true
 }
 
-func agyTierAllowed(op uint64, key string) bool {
-	return op >= agyLoginSeq && op >= agyCommittedSeq[key]
+func agyNoteSignedInLocked(op uint64) {
+	if op >= agyCommittedSeq["agy"] && op >= agyLoginFailSeq {
+		agyCommittedSeq["agy"] = op
+		cliSubCache["agy"] = cliSubSnap{status: "agy_signed_in", at: cliSubNow()}
+	}
 }
 
 func cliSnapshotAllows(name string) bool {
@@ -179,17 +193,6 @@ func setAGYTierLocked(name string, ok bool) {
 	cliSubCache[name] = cliSubSnap{status: state, at: cliSubNow()}
 }
 
-func noteAGYModelLocked(id, state string) {
-	if !agyClaudeModelRE.MatchString(id) {
-		return
-	}
-	if state != "agy_builtin" {
-		delete(agyVerifiedModels, id)
-		return
-	}
-	agyVerifiedModels[id] = cliSubNow()
-}
-
 func agyModelVerified(id string) bool {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
@@ -197,151 +200,137 @@ func agyModelVerified(id string) bool {
 	return ok && !at.IsZero() && cliSubNow().Sub(at) < cliSubTTL
 }
 
-func noteAGYTargetLocked(target, state string, listed map[string]bool) {
-	noteAGYModelLocked(target, state)
-	if _, eff := agySplitEffort(target); eff != "" {
-		return
-	}
-	for _, eff := range agyEffortSuffixes {
-		id := target + "-" + eff
-		if state == "agy_builtin" && listed[id] {
-			noteAGYModelLocked(id, state)
-			continue
-		}
-		if state != "agy_builtin" {
-			noteAGYModelLocked(id, "unverified")
-		}
-	}
-}
-
-func agyDropFamilyLocked(op uint64, base string, listed map[string]bool, keep bool) {
-	now := cliSubNow()
-	var drop []string
-	for id := range agyVerifiedModels {
-		got, _ := agySplitEffort(id)
-		if got != base {
-			continue
-		}
-		if keep && listed[id] {
-			agyAdvance("model:"+id, op)
-			agyVerifiedModels[id] = now
-			continue
-		}
-		drop = append(drop, id)
-	}
-	for _, id := range drop {
-		agyAdvance("model:"+id, op)
-		delete(agyVerifiedModels, id)
-	}
-	if !keep || listed == nil {
-		return
-	}
-	for id := range listed {
-		got, _ := agySplitEffort(id)
-		if got != base || op < agyCommittedSeq["model:"+id] {
-			continue
-		}
-		agyCommittedSeq["model:"+id] = op
-		agyVerifiedModels[id] = now
-	}
-}
-
-func applyAGYLoginFailure(op uint64) {
-	if op >= agyLoginSeq {
-		agyLoginSeq = op
-		cliSubCache["agy"] = cliSubSnap{status: "unverified", at: cliSubNow()}
-	}
-	if agyTierAllowed(op, "agy-claude:sonnet") {
-		agyCommittedSeq["agy-claude:sonnet"] = op
-		setAGYTierLocked("agy-claude:sonnet", false)
-		setAGYTierLocked("agy-claude", false)
-	}
-	if agyTierAllowed(op, "agy-claude:opus") {
-		agyCommittedSeq["agy-claude:opus"] = op
-		setAGYTierLocked("agy-claude:opus", false)
-	}
-	keys := map[string]struct{}{}
-	for id := range agyVerifiedModels {
-		keys["model:"+id] = struct{}{}
-	}
-	for key := range agyCommittedSeq {
-		if strings.HasPrefix(key, "model:") {
-			keys[key] = struct{}{}
-		}
-	}
-	for key := range keys {
-		if op >= agyCommittedSeq[key] {
-			agyCommittedSeq[key] = op
-			delete(agyVerifiedModels, strings.TrimPrefix(key, "model:"))
-		}
-	}
-}
-
-func applyAGYFullRescan(op uint64, listed map[string]bool, modelsOK bool) bool {
-	if op >= agyLoginSeq {
-		agyLoginSeq = op
-		cliSubCache["agy"] = cliSubSnap{status: "agy_signed_in", at: cliSubNow()}
-	}
-	wroteSonnet := false
-	if agyTierAllowed(op, "agy-claude:sonnet") {
-		agyCommittedSeq["agy-claude:sonnet"] = op
-		sonnetOK := modelsOK && agyFamilyPresent(listed, agyDefaultSonnetModel)
-		setAGYTierLocked("agy-claude:sonnet", sonnetOK)
-		setAGYTierLocked("agy-claude", sonnetOK)
-		agyDropFamilyLocked(op, agyDefaultSonnetModel, listed, sonnetOK)
-		wroteSonnet = true
-	}
-	if agyTierAllowed(op, "agy-claude:opus") {
-		agyCommittedSeq["agy-claude:opus"] = op
-		opusOK := modelsOK && agyFamilyPresent(listed, agyDefaultOpusModel)
-		setAGYTierLocked("agy-claude:opus", opusOK)
-		agyDropFamilyLocked(op, agyDefaultOpusModel, listed, opusOK)
-	}
-	return wroteSonnet
-}
-
-func applyAGYTarget(op uint64, target string, listed map[string]bool, ok bool) bool {
-	base, eff := agySplitEffort(target)
-	mkey := "model:" + target
-	limit := agyLoginSeq
-	if agyCommittedSeq[mkey] > limit {
-		limit = agyCommittedSeq[mkey]
-	}
-	tkey := ""
+func agyTierKey(base string) string {
 	switch base {
 	case agyDefaultSonnetModel:
-		tkey = "agy-claude:sonnet"
+		return "agy-claude:sonnet"
 	case agyDefaultOpusModel:
-		tkey = "agy-claude:opus"
+		return "agy-claude:opus"
+	default:
+		return ""
 	}
-	if tkey != "" && agyCommittedSeq[tkey] > limit {
-		limit = agyCommittedSeq[tkey]
-	}
-	if op < limit {
+}
+
+func agyWriteTierLocked(op uint64, tkey string, ok bool) bool {
+	if tkey == "" || op < agyLoginFailSeq || op < agyCommittedSeq[tkey] {
 		return false
-	}
-	agyCommittedSeq[mkey] = op
-	if eff == "" {
-		agyAdvance("model:"+base, op)
-	}
-	state := "unverified"
-	if ok {
-		state = "agy_builtin"
-	}
-	noteAGYTargetLocked(target, state, listed)
-	if eff == "" {
-		for _, effort := range agyEffortSuffixes {
-			agyAdvance("model:"+target+"-"+effort, op)
-		}
-	}
-	if tkey == "" {
-		return true
 	}
 	agyCommittedSeq[tkey] = op
 	setAGYTierLocked(tkey, ok)
 	if tkey == "agy-claude:sonnet" {
 		setAGYTierLocked("agy-claude", ok)
 	}
+	return true
+}
+
+func agyWriteFamilyLocked(op uint64, base string, listed map[string]bool, keep bool) {
+	if keep && listed != nil {
+		for id := range listed {
+			if got, _ := agySplitEffort(id); got == base {
+				agySetModelLocked(op, id, true)
+			}
+		}
+	}
+	var drop []string
+	for id := range agyVerifiedModels {
+		got, _ := agySplitEffort(id)
+		if got == base && (!keep || listed == nil || !listed[id]) {
+			drop = append(drop, id)
+		}
+	}
+	for _, id := range drop {
+		agySetModelLocked(op, id, false)
+	}
+}
+
+func applyAGYLoginFailure(op uint64) {
+	if op > agyLoginFailSeq {
+		agyLoginFailSeq = op
+	}
+	if op >= agyCommittedSeq["agy"] {
+		agyCommittedSeq["agy"] = op
+		cliSubCache["agy"] = cliSubSnap{status: "unverified", at: cliSubNow()}
+	}
+	for _, key := range []string{"agy-claude:sonnet", "agy-claude:opus"} {
+		if op < agyCommittedSeq[key] {
+			continue
+		}
+		agyCommittedSeq[key] = op
+		setAGYTierLocked(key, false)
+		if key == "agy-claude:sonnet" {
+			setAGYTierLocked("agy-claude", false)
+		}
+	}
+	ids := map[string]struct{}{}
+	for id := range agyVerifiedModels {
+		ids[id] = struct{}{}
+	}
+	for key := range agyCommittedSeq {
+		if strings.HasPrefix(key, "model:") {
+			ids[strings.TrimPrefix(key, "model:")] = struct{}{}
+		}
+	}
+	for id := range ids {
+		agySetModelLocked(op, id, false)
+	}
+}
+
+func applyAGYFullRescan(op uint64, listed map[string]bool, modelsOK bool) bool {
+	agyNoteSignedInLocked(op)
+	wroteSonnet := false
+	if op >= agyLoginFailSeq && op >= agyCommittedSeq["agy-claude:sonnet"] {
+		agyCommittedSeq["agy-claude:sonnet"] = op
+		sonnetOK := modelsOK && agyFamilyPresent(listed, agyDefaultSonnetModel)
+		setAGYTierLocked("agy-claude:sonnet", sonnetOK)
+		setAGYTierLocked("agy-claude", sonnetOK)
+		agyWriteFamilyLocked(op, agyDefaultSonnetModel, listed, sonnetOK)
+		wroteSonnet = true
+	}
+	if op >= agyLoginFailSeq && op >= agyCommittedSeq["agy-claude:opus"] {
+		agyCommittedSeq["agy-claude:opus"] = op
+		opusOK := modelsOK && agyFamilyPresent(listed, agyDefaultOpusModel)
+		setAGYTierLocked("agy-claude:opus", opusOK)
+		agyWriteFamilyLocked(op, agyDefaultOpusModel, listed, opusOK)
+	}
+	return wroteSonnet
+}
+
+func applyAGYTarget(op uint64, target string, listed map[string]bool, ok bool) bool {
+	base, eff := agySplitEffort(target)
+	tkey := agyTierKey(base)
+	if eff != "" {
+		if op < agyLoginFailSeq || op < agyCommittedSeq["model:"+target] || (tkey != "" && op < agyCommittedSeq[tkey]) {
+			return false
+		}
+		if !agySetModelLocked(op, target, ok) {
+			return false
+		}
+		agyNoteSignedInLocked(op)
+		agyWriteTierLocked(op, tkey, ok)
+		return true
+	}
+	if !ok {
+		agySetModelLocked(op, target, false)
+		for _, effort := range agyEffortSuffixes {
+			agySetModelLocked(op, target+"-"+effort, false)
+		}
+		agyNoteSignedInLocked(op)
+		return true
+	}
+	accepted := 0
+	for id := range listed {
+		if got, _ := agySplitEffort(id); got == target && agySetModelLocked(op, id, true) {
+			accepted++
+		}
+	}
+	if accepted == 0 {
+		return false
+	}
+	if op >= agyCommittedSeq["model:"+target] && op >= agyLoginFailSeq {
+		agyCommittedSeq["model:"+target] = op
+	}
+	agyNoteSignedInLocked(op)
+	agyWriteTierLocked(op, tkey, true)
 	return true
 }
 

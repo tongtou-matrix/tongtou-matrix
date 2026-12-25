@@ -289,7 +289,10 @@ func TestAGYThreeRequestKeepsNewerOpus(t *testing.T) {
 		}
 		openB()
 		select {
-		case <-bDone:
+		case b := <-bDone:
+			if loginFail && b != "unverified" {
+				t.Fatalf("B %s", b)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("B stuck")
 		}
@@ -307,6 +310,11 @@ func TestAGYThreeRequestKeepsNewerOpus(t *testing.T) {
 		}
 		if st, ok := readCLISubSnapshot("agy-claude:sonnet"); !ok || st != "unverified" {
 			t.Fatalf("sonnet %q %v", st, ok)
+		}
+		if loginFail {
+			if st, ok := readCLISubSnapshot("agy"); !ok || st != "agy_signed_in" {
+				t.Fatalf("agy %q %v", st, ok)
+			}
 		}
 	}
 	t.Run("login", func(t *testing.T) { run(t, true, "", 1) })
@@ -359,5 +367,123 @@ func TestAGYNonDefaultReverseDoesNotRevive(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("old probe stuck")
+	}
+}
+
+func TestAGYBaseAndEffortDoNotClobber(t *testing.T) {
+	old := bladeExecStatus
+	t.Cleanup(func() {
+		bladeExecStatus = old
+		resetCLISubSnapshots()
+	})
+	base, full := "claude-sonnet-4-5", "claude-sonnet-4-5-medium"
+	t.Run("base-after-effort-miss", func(t *testing.T) {
+		resetCLISubSnapshots()
+		entered, release := make(chan struct{}), make(chan struct{})
+		var n atomic.Int32
+		var once sync.Once
+		open := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(open)
+		bladeExecStatus = func(_ context.Context, _ string, argv ...string) (string, int, error) {
+			switch strings.Join(argv, " ") {
+			case "agy login --status":
+				return "", 0, nil
+			case "agy models":
+				if n.Add(1) == 1 {
+					close(entered)
+					<-release
+					return full + "\n", 0, nil
+				}
+				return "", 1, nil
+			default:
+				return "", 1, nil
+			}
+		}
+		done := make(chan string, 1)
+		go func() { done <- refreshAGYStatus(context.Background(), "", base) }()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("base did not start")
+		}
+		if miss := refreshAGYStatus(context.Background(), "", full); miss != "unverified" {
+			t.Fatalf("effort miss %s", miss)
+		}
+		open()
+		select {
+		case got := <-done:
+			if got != "unverified" || agyModelVerified(full) {
+				t.Fatalf("base revived %s verified=%v", got, agyModelVerified(full))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("base stuck")
+		}
+	})
+	t.Run("base-fail-after-effort-hit", func(t *testing.T) {
+		resetCLISubSnapshots()
+		entered, release := make(chan struct{}), make(chan struct{})
+		var n atomic.Int32
+		var once sync.Once
+		open := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(open)
+		bladeExecStatus = func(_ context.Context, _ string, argv ...string) (string, int, error) {
+			switch strings.Join(argv, " ") {
+			case "agy login --status":
+				return "", 0, nil
+			case "agy models":
+				if n.Add(1) == 1 {
+					close(entered)
+					<-release
+					return "", 1, nil
+				}
+				return full + "\n", 0, nil
+			default:
+				return "", 1, nil
+			}
+		}
+		done := make(chan string, 1)
+		go func() { done <- refreshAGYStatus(context.Background(), "", base) }()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("base did not start")
+		}
+		if hit := refreshAGYStatus(context.Background(), "", full); hit != "agy_builtin" || !agyModelVerified(full) {
+			t.Fatalf("effort hit %s", hit)
+		}
+		open()
+		select {
+		case got := <-done:
+			if got != "unverified" || !agyModelVerified(full) {
+				t.Fatalf("base cleared medium %s verified=%v", got, agyModelVerified(full))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("base stuck")
+		}
+	})
+}
+
+func TestAGYStreamFailureDoesNotCallback(t *testing.T) {
+	old := bladeExecStatus
+	t.Cleanup(func() {
+		bladeExecStatus = old
+		resetCLISubSnapshots()
+	})
+	for _, key := range claudeOverrides {
+		t.Setenv(key, "")
+	}
+	var execs atomic.Int32
+	var callbacks atomic.Int32
+	bladeExecStatus = func(context.Context, string, ...string) (string, int, error) {
+		execs.Add(1)
+		return "", 1, nil
+	}
+	err := runStreamCLIOnce(context.Background(), "agy", seatExecSpec{
+		Route: "cli:agy-claude", Model: agyDefaultSonnetModel, Effort: "medium",
+		Permission: "read_only", WorkDir: t.TempDir(),
+		OnSubscriptionVerified: func(string) { callbacks.Add(1) },
+	}, func(string, bool) {})
+	if err == nil || execs.Load() == 0 || callbacks.Load() != 0 {
+		t.Fatalf("err=%v execs=%d callbacks=%d", err, execs.Load(), callbacks.Load())
 	}
 }

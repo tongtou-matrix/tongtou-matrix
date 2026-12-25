@@ -38,14 +38,17 @@ var (
 	lowerHex40or64 = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
-// VerifyDomainDigest rejects cross-domain substitution. Caliber A is parsed from whole.
+// VerifyDomainDigest rejects cross-domain substitution.
+// Caliber A acceptance requires VerifyDomainDigestWithPath and a non-empty path.
 func VerifyDomainDigest(claimed, useAs HashDomain, digest string, prefix, whole []byte, fullFileSHA string) error {
+	if claimed == DomainCaliberAPrefix {
+		return errors.New("caliber acceptance requires an external expected path")
+	}
 	return VerifyDomainDigestWithPath(claimed, useAs, digest, prefix, whole, fullFileSHA, "")
 }
 
-// VerifyDomainDigestWithPath is VerifyDomainDigest plus an expected Caliber A path.
-// An empty expectedPath keeps prefix parsing. A non-empty path must rebuild the
-// canonical footer from internal/seal.VerifyCanonicalBytes.
+// VerifyDomainDigestWithPath accepts Caliber A only by rebuilding the canonical
+// bytes with VerifyCanonicalBytes. An empty expected path is rejected.
 func VerifyDomainDigestWithPath(claimed, useAs HashDomain, digest string, prefix, whole []byte, fullFileSHA, expectedPath string) error {
 	if claimed == "" || useAs == "" || claimed != useAs {
 		return errors.New("cross-domain digest rejected")
@@ -63,63 +66,40 @@ func VerifyDomainDigestWithPath(claimed, useAs HashDomain, digest string, prefix
 }
 
 func verifyCaliberPrefix(digest string, prefix, whole []byte, fullFileSHA, expectedPath string) error {
+	if strings.TrimSpace(expectedPath) == "" {
+		return errors.New("caliber acceptance requires an external expected path")
+	}
 	if len(whole) == 0 || len(whole) > MaxArtifactBytes || !lowerHex16.MatchString(digest) || !lowerHex64.MatchString(fullFileSHA) {
 		return errors.New("caliber prefix requires lowercase sha256_16 and a separate full-file sha256")
 	}
-	if err := rejectDuplicateAnchors(whole); err != nil {
-		return err
-	}
-	if expectedPath != "" {
-		res, err := VerifyCanonicalBytes(whole, expectedPath)
-		if err != nil {
-			return err
-		}
-		if res.SHA256_16 != digest {
-			return errors.New("caliber prefix digest mismatch")
-		}
-	}
-	derived, footer, err := parseCaliberArtifact(whole)
+	res, err := VerifyCanonicalBytes(whole, expectedPath)
 	if err != nil {
 		return err
 	}
+	if res.SHA256_16 != digest || res.FullSHA256 != fullFileSHA {
+		return errors.New("caliber prefix digest mismatch")
+	}
+	if fullFileSHA[:16] == digest {
+		return errors.New("whole-file digest used as caliber prefix")
+	}
+	mark := []byte("\nsha256_16: ")
+	idx := bytes.LastIndex(whole, mark)
+	if idx <= 0 {
+		return errors.New("missing canonical footer")
+	}
+	derived := whole[:idx]
 	if bytes.Equal(derived, whole) {
 		return errors.New("prefix must not equal the whole artifact")
 	}
 	if prefix != nil && !bytes.Equal(prefix, derived) {
 		return errors.New("prefix is not the canonical caliber prefix of whole")
 	}
-	sumPrefix := sha256.Sum256(derived)
-	if hex.EncodeToString(sumPrefix[:])[:16] != digest || footer != digest {
-		return errors.New("caliber prefix digest mismatch")
-	}
-	sumWhole := sha256.Sum256(whole)
-	gotWhole := hex.EncodeToString(sumWhole[:])
-	if gotWhole != fullFileSHA {
-		return errors.New("full-file sha256 mismatch")
-	}
-	if gotWhole[:16] == digest {
-		return errors.New("whole-file digest used as caliber prefix")
-	}
 	return nil
 }
 
-func rejectDuplicateAnchors(whole []byte) error {
-	paths, digests := 0, 0
-	for _, line := range bytes.Split(whole, []byte{'\n'}) {
-		if bytes.HasPrefix(line, []byte("path:")) {
-			paths++
-		}
-		if bytes.HasPrefix(line, []byte("sha256_16:")) {
-			digests++
-		}
-	}
-	if paths != 1 || digests != 1 {
-		return errors.New("caliber artifact requires exactly one path line and one sha256_16 line")
-	}
-	return nil
-}
-
-func parseCaliberArtifact(whole []byte) (prefix []byte, footer string, err error) {
+// ParseCaliberArtifact splits a footer for inspection. It is not an acceptance
+// entry: Caliber A acceptance always goes through VerifyCanonicalBytes.
+func ParseCaliberArtifact(whole []byte) (prefix []byte, footer string, err error) {
 	if bytes.Contains(whole, []byte{'\r'}) || whole[len(whole)-1] != '\n' {
 		return nil, "", errors.New("caliber artifact must be LF-terminated without CR")
 	}

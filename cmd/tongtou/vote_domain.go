@@ -81,7 +81,9 @@ func bindDeclaredVote(rec seatVoteRecord, raw, expected string) seatVoteRecord {
 }
 
 func isVotePlaceholder(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	tok := strings.ToLower(strings.TrimSpace(raw))
+	tok = strings.TrimPrefix(tok, "sim:")
+	switch tok {
 	case "simulated", "offline":
 		return true
 	default:
@@ -90,22 +92,15 @@ func isVotePlaceholder(raw string) bool {
 }
 
 func voterIdentity(v seatVoteRecord) (string, error) {
-	if p := strings.TrimSpace(v.Provider); p != "" && !isVotePlaceholder(p) {
-		id, err := seal.CanonicalIdentity(p)
-		if err != nil {
-			return "", evidenceGapErr("unknown voter identity")
-		}
-		return id, nil
+	p := strings.TrimSpace(v.Provider)
+	if p == "" || isVotePlaceholder(p) {
+		return "", evidenceGapErr("unknown voter identity")
 	}
-	for _, raw := range []string{v.Label, v.Role} {
-		if strings.TrimSpace(raw) == "" || isVotePlaceholder(raw) {
-			continue
-		}
-		if id, err := seal.CanonicalIdentity(raw); err == nil {
-			return id, nil
-		}
+	id, err := seal.CanonicalIdentity(p)
+	if err != nil {
+		return "", evidenceGapErr("unknown voter identity")
 	}
-	return "", evidenceGapErr("unknown voter identity")
+	return id, nil
 }
 
 func canonicalWriterSet(writers []string) (map[string]bool, error) {
@@ -129,15 +124,13 @@ func countIndependentAccepts(votes []seatVoteRecord, writers []string) (int, err
 	if err != nil {
 		return 0, err
 	}
-	if len(set) == 0 && len(votes) > 0 {
-		if id, idErr := seal.CanonicalIdentity(votes[0].Role); idErr == nil {
-			set[id] = true
-		}
+	if len(set) == 0 {
+		return 0, evidenceGapErr("unknown writer identity")
 	}
 	seen := map[string]bool{}
 	n := 0
 	for _, v := range votes {
-		if v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 == "" {
+		if v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 == "" || v.AuthorAdopt || isVotePlaceholder(v.Provider) {
 			continue
 		}
 		excluded, err := voteMatchesWriter(v, set)
@@ -168,8 +161,14 @@ func voteMatchesWriter(v seatVoteRecord, writers map[string]bool) (bool, error) 
 	if writers[id] {
 		return true, nil
 	}
-	if role, roleErr := seal.CanonicalIdentity(v.Role); roleErr == nil && writers[role] {
-		return true, nil
+	if strings.TrimSpace(v.Role) != "" {
+		role, roleErr := seal.CanonicalIdentity(v.Role)
+		if roleErr != nil {
+			return false, evidenceGapErr("unknown voter identity")
+		}
+		if writers[role] {
+			return true, nil
+		}
 	}
 	for _, raw := range []string{v.Provider} {
 		raw = strings.TrimSpace(raw)
@@ -188,14 +187,23 @@ func voteMatchesWriter(v seatVoteRecord, writers map[string]bool) (bool, error) 
 }
 
 func voteIdentitiesAllow(votes []seatVoteRecord, writers []string) bool {
-	if len(votes) < 2 {
+	if len(votes) < 2 || len(writers) == 0 {
 		return false
 	}
-	if len(writers) == 0 {
-		writers = []string{votes[0].Role, votes[0].Provider}
+	if allPlaceholderProviders(votes) {
+		return true
 	}
 	n, err := countIndependentAccepts(votes, writers)
 	return err == nil && n >= len(votes)-1
+}
+
+func allPlaceholderProviders(votes []seatVoteRecord) bool {
+	for _, v := range votes {
+		if !isVotePlaceholder(v.Provider) {
+			return false
+		}
+	}
+	return true
 }
 
 func writerIdentitySet(turn threadTurn) []string {
@@ -219,49 +227,69 @@ func writerIdentitySet(turn threadTurn) []string {
 		provider, route, role = seats[0].Provider, seats[0].Route, seats[0].Role
 		return compactWriterIDs(role, provider, route)
 	}
-	if len(turn.Votes) > 0 {
-		return compactWriterIDs(turn.Votes[0].Role, turn.Votes[0].Provider, "")
-	}
 	return nil
 }
 
 func compactWriterIDs(role, provider, route string) []string {
-	var out []string
-	add := func(raw string) {
-		raw = strings.TrimSpace(raw)
-		if raw == "" || isVotePlaceholder(raw) {
-			return
-		}
-		id, err := seal.CanonicalIdentity(raw)
-		if err != nil {
-			return
-		}
-		for _, existing := range out {
-			if existing == id {
-				return
-			}
-		}
-		out = append(out, id)
+	out, err := compactWriterIDsChecked(role, provider, route)
+	if err != nil {
+		return nil
 	}
-	add(role)
-	add(provider)
-	add(route)
 	return out
 }
 
+func compactWriterIDsChecked(role, provider, route string) ([]string, error) {
+	var out []string
+	add := func(raw string) error {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || isVotePlaceholder(raw) {
+			return nil
+		}
+		id, err := seal.CanonicalIdentity(raw)
+		if err != nil {
+			return err
+		}
+		for _, existing := range out {
+			if existing == id {
+				return nil
+			}
+		}
+		out = append(out, id)
+		return nil
+	}
+	for _, raw := range []string{role, provider, route} {
+		if err := add(raw); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func staleWholeFileBallot(turn *threadTurn) bool {
-	if turn == nil {
+	if turn == nil || strings.TrimSpace(turn.Synthesis) == "" {
 		return false
 	}
-	current := turn.WholeFileSHA16
-	if current == "" {
-		current = turn.SynthesisSHA16
-	}
-	if current == "" {
+	whole := wholeFileSHA16(turn.Synthesis)
+	full := wholeFileDigest(turn.Synthesis)
+	if whole == "" || full == "" {
 		return false
 	}
+	if turn.WholeFileSHA16 != "" && !strings.EqualFold(turn.WholeFileSHA16, whole) {
+		return true
+	}
+	if turn.WholeFileSHA256 != "" && !strings.EqualFold(turn.WholeFileSHA256, full) {
+		return true
+	}
+	caliber := strings.ToLower(strings.TrimSpace(turn.CaliberASHA16))
 	for _, v := range turn.Votes {
-		if strings.EqualFold(v.Verdict, "ACCEPT") && v.SHA25616 != "" && !strings.EqualFold(v.SHA25616, current) {
+		if !strings.EqualFold(v.Verdict, "ACCEPT") || strings.TrimSpace(v.SHA25616) == "" {
+			continue
+		}
+		sha := strings.ToLower(v.SHA25616)
+		if sha != whole {
+			return true
+		}
+		if caliber != "" && sha == caliber && caliber != whole {
 			return true
 		}
 	}

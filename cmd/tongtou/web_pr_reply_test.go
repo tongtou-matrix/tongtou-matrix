@@ -21,16 +21,21 @@ const (
 
 func prTurn(text string) threadTurn {
 	turn := threadTurn{RunID: "run-pr", Synthesis: text, Converged: true, Grade: "cross_vendor_independent"}
-	if _, _, err := sealCaliberASynthesis(turn.RunID, text); err != nil {
+	caliber, _, err := sealCaliberASynthesis(turn.RunID, text)
+	if err != nil || caliber == "" {
 		turn.SynthesisSHA16 = ""
 		return turn
 	}
-	turn.SynthesisSHA16 = wholeFileSHA16(text)
+	turn.CaliberASHA16 = caliber
+	turn.WholeFileSHA256 = wholeFileDigest(text)
+	turn.WholeFileSHA16 = wholeFileSHA16(text)
+	turn.SynthesisSHA16 = turn.WholeFileSHA16
 	for i, role := range []string{"lead", "deputy_a", "deputy_b"} {
 		provider := []string{"google", "xai", "openai"}[i]
-		turn.Seats = append(turn.Seats, threadSeatTurn{Role: role, Provider: provider, Output: "private seat output", Status: "done"})
-		turn.Votes = append(turn.Votes, seatVoteRecord{Role: role, Verdict: "ACCEPT", SHA25616: turn.SynthesisSHA16})
+		turn.Seats = append(turn.Seats, threadSeatTurn{Role: role, Provider: provider, Route: "cli:" + provider, Output: "private seat output", Status: "done"})
+		turn.Votes = append(turn.Votes, seatVoteRecord{Role: role, Provider: provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: turn.SynthesisSHA16})
 	}
+	turn.Votes[0].AuthorAdopt = true
 	return turn
 }
 

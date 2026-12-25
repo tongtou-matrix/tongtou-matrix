@@ -15,13 +15,14 @@ import (
 )
 
 type seatVoteRecord struct {
-	Role     string `json:"role"`
-	Label    string `json:"label"`
-	Provider string `json:"provider"`
-	Verdict  string `json:"verdict"` // "ACCEPT" | "CONTEST"
-	Blockers int    `json:"blockers"`
-	SHA25616 string `json:"sha256_16"`
-	Note     string `json:"note,omitempty"`
+	Role        string `json:"role"`
+	Label       string `json:"label"`
+	Provider    string `json:"provider"`
+	Verdict     string `json:"verdict"` // "ACCEPT" | "CONTEST"
+	Blockers    int    `json:"blockers"`
+	SHA25616    string `json:"sha256_16"`
+	AuthorAdopt bool   `json:"author_adopt,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 func sanitizeEnvelopeSummary(raw string) string {

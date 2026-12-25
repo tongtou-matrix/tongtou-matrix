@@ -25,8 +25,8 @@ func TestHashDomainsRejectCrossUseAndWriterSelfVote(t *testing.T) {
 	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, wholeHex[:16], prefix, sealed, wholeHex); err == nil {
 		t.Fatal("whole-file prefix was accepted as caliber A")
 	}
-	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, prefix, sealed, wholeHex); err != nil {
-		t.Fatal(err)
+	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, prefix, sealed, wholeHex); err == nil {
+		t.Fatal("empty expected path was accepted")
 	}
 	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, sealed, sealed, wholeHex); err == nil {
 		t.Fatal("prefix equal to whole was accepted")
@@ -52,6 +52,17 @@ func TestHashDomainsRejectCrossUseAndWriterSelfVote(t *testing.T) {
 	if err := VerifyDomainDigestWithPath(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, prefix, sealed, wholeHex, "/tmp/other.md"); err == nil {
 		t.Fatal("unexpected path was accepted")
 	}
+	if err := VerifyDomainDigestWithPath(DomainCaliberAPrefix, DomainCaliberAPrefix, wholeHex[:16], prefix, sealed, wholeHex, "/tmp/seal.md"); err == nil {
+		t.Fatal("whole-file prefix was accepted through the path entry")
+	}
+	loose := []byte("body\npath: /tmp/seal.md\n\nsha256_16: " + res.SHA256_16 + "\n")
+	if _, _, err := ParseCaliberArtifact(loose); err != nil {
+		t.Fatal(err)
+	}
+	looseHex := hex.EncodeToString(func() []byte { sum := sha256.Sum256(loose); return sum[:] }())
+	if err := VerifyDomainDigestWithPath(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, nil, loose, looseHex, "/tmp/seal.md"); err == nil {
+		t.Fatal("missing canonical blank line was accepted")
+	}
 }
 
 func TestCaliberRejectsDuplicateAnchorsAndOversize(t *testing.T) {
@@ -61,7 +72,8 @@ func TestCaliberRejectsDuplicateAnchorsAndOversize(t *testing.T) {
 	}
 	wholeHex := hex.EncodeToString(func() []byte { sum := sha256.Sum256(sealed); return sum[:] }())
 	dup := append([]byte("sha256_16: 0123456789abcdef\n"), sealed...)
-	if err := VerifyDomainDigest(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, nil, dup, wholeHex); err == nil {
+	dupHex := hex.EncodeToString(func() []byte { sum := sha256.Sum256(dup); return sum[:] }())
+	if err := VerifyDomainDigestWithPath(DomainCaliberAPrefix, DomainCaliberAPrefix, res.SHA256_16, nil, dup, dupHex, "/tmp/seal.md"); err == nil {
 		t.Fatal("duplicate anchor accepted")
 	}
 	big := bytes.Repeat([]byte("A"), MaxArtifactBytes+1)

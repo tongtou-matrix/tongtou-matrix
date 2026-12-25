@@ -77,8 +77,11 @@ func sameDraftRoles(expected, actual []threadSeatTurn) bool {
 func (a *webApp) refreshConvergenceDrafts(threadID, runID string, expected []threadSeatTurn, opts []string) ([]threadSeatTurn, string) {
 	th := a.studio.getThread(threadID)
 	turn, drafts := collectThreadMultiSeatDrafts(th, runID)
-	if turn == nil || turn.Converged || turn.Truncated || !sameDraftRoles(expected, drafts) ||
+	if turn == nil || turn.Truncated || !sameDraftRoles(expected, drafts) ||
 		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID) {
+		return nil, ""
+	}
+	if turn.Converged && !staleWholeFileBallot(turn) {
 		return nil, ""
 	}
 	cur := a.studio.snapshotClearSeqs(threadID)
@@ -153,11 +156,15 @@ func (s *studioState) claimFormalBatch(tid, run string) (bool, error) {
 	defer s.mu.Unlock()
 	claimed := false
 	err := s.updateTurnAndSaveLocked(tid, run, func(turn *threadTurn) bool {
-		if turn.FormalStarted {
+		resign := staleWholeFileBallot(turn)
+		if turn.FormalStarted && !resign {
 			return false
 		}
 		claimed = true
 		turn.FormalStarted = true
+		if resign {
+			turn.Converged = false
+		}
 		return true
 	})
 	return claimed, err

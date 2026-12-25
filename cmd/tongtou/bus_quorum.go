@@ -350,6 +350,7 @@ func runBusSeal(rest []string) error {
 	file, taskID := fs.String("file", "", ""), fs.String("task-id", "", "")
 	broadcast, requireVotes := fs.Bool("broadcast", false, ""), fs.String("require-votes", "", "")
 	requireCrossVendor, asJSON := fs.Bool("require-cross-vendor", false, ""), fs.Bool("json", false, "")
+	requireD09 := fs.Bool("require-d09", false, "")
 	if fs.Parse(rest) != nil || fs.NArg() != 0 || *file == "" {
 		return errors.New(busUsage)
 	}
@@ -367,7 +368,7 @@ func runBusSeal(rest []string) error {
 	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, wholeFileDigest(raw), nil, []byte(raw), wholeFileDigest(raw)); err != nil {
 		return err
 	}
-	if err := checkPostCommitSnapshot(*dir); err != nil && !errors.Is(err, errD09Unconfigured) {
+	if err := gateBusD09(*dir, *requireD09); err != nil {
 		return err
 	}
 	sha16 = wholeFileSHA16(raw)

@@ -388,20 +388,19 @@ func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
 	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated || turn.Gaps.blocksAccept() {
 		return false
 	}
-	sha, evs, err := sealCaliberASynthesis(turn.RunID, turn.Synthesis)
-	if err != nil || sha == "" || turn.SynthesisSHA16 != wholeFileSHA16(turn.Synthesis) {
+	okReplay, evs := synthesisReplayOK(turn)
+	if !okReplay {
 		return false
 	}
 	if !voteIdentitiesAllow(turn.Votes, writerIdentitySet(turn)) {
 		return false
 	}
 	if stateDir != "" {
-		err = matrixBlocksClose(stateDir, turn.RunID, turn.WholeFileSHA256, turn.SynthesisSHA16)
+		err := matrixBlocksClose(stateDir, turn.RunID, turn.WholeFileSHA256, turn.SynthesisSHA16)
 		if err != nil && !errors.Is(err, errMatrixAbsent) {
 			return false
 		}
 	}
-	sha = turn.SynthesisSHA16
 	participants := turn.ConvergeSeats
 	if q := turn.Quorum; q != nil {
 		expected := q.drafts(turn.Seats)
@@ -416,7 +415,10 @@ func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
 	} else if len(participants) == 0 {
 		participants = turn.Seats
 	}
-	return allVotesMatchDigest(turn.Votes, participants, sha, evs)
+	if !votesMatchFrozenSeats(turn.Votes, participants) {
+		return false
+	}
+	return allVotesMatchDigest(turn.Votes, participants, turn.SynthesisSHA16, evs)
 }
 
 func isTurnConverged(turn threadTurn) bool {

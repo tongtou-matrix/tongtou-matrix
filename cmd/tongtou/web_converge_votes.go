@@ -11,19 +11,6 @@ import (
 
 var anchoredVoteDigest = regexp.MustCompile(`(?m)^sha256_16:[ \t]*([0-9a-fA-F]{16})[ \t]*$`)
 
-func mismatchedVoteDigest(raw, expected string) bool {
-	lines := anchoredVoteDigest.FindAllStringSubmatch(raw, -1)
-	if len(lines) == 0 {
-		return false
-	}
-	for _, m := range lines {
-		if !strings.EqualFold(m[1], expected) {
-			return true
-		}
-	}
-	return false
-}
-
 func chairVerdictLabel(locale string, converged bool, votes []seatVoteRecord) string {
 	if !converged || len(votes) < 2 {
 		return formatConvergenceVerdictLabel(locale, false, false, false)
@@ -56,7 +43,7 @@ func (a *webApp) pollSignOffVotes(
 		return votes, false
 	}
 	execFailed := make([]bool, len(draftSeats))
-	votes[0] = seatVoteRecord{Role: chair.Role, Label: chair.Label, Provider: chair.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, Note: "Chair synthesis sealed"}
+	votes[0] = seatVoteRecord{Role: chair.Role, Label: chair.Label, Provider: chair.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, AuthorAdopt: true, Note: "Chair synthesis sealed"}
 	if lVote, ok := mintBusEnvelope(runID, "vote", chair.Role, chair.Role, "vote", "ACCEPT blockers=0 sha256_16="+sha16); ok {
 		ledger.append(a.studio, threadID, runID, lVote)
 		sse.send("envelope", lVote)
@@ -90,7 +77,7 @@ func (a *webApp) pollSignOffVotes(
 			stopped := !a.endSeat(vCtx, vErr) || vCtx.Err() != nil
 			cancel()
 			raw := a.studio.scrubText(vBuf.String())
-			if vErr != nil || stopped || voteOverflow || strings.TrimSpace(raw) == "" || mismatchedVoteDigest(raw, sha16) {
+			if vErr != nil || stopped || voteOverflow || strings.TrimSpace(raw) == "" {
 				execFailed[i] = true
 				note := "missing, oversized or wrong-digest vote"
 				if stopped {
@@ -98,12 +85,19 @@ func (a *webApp) pollSignOffVotes(
 				} else if vErr != nil {
 					note = a.studio.scrubText(vErr.Error())
 				}
-				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
+				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, Note: note}
 				return
 			}
 			rec := bindDeclaredVote(parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, raw), raw, sha16)
 			votes[i] = rec
-			if voteEnv, ok := mintBusEnvelope(runID, "vote", rev.Role, chair.Role, "vote", rec.Verdict+" sha256_16="+sha16+" "+rec.Note); ok {
+			envBody := rec.Verdict
+			if rec.SHA25616 != "" {
+				envBody += " sha256_16=" + rec.SHA25616
+			}
+			if rec.Note != "" {
+				envBody += " " + rec.Note
+			}
+			if voteEnv, ok := mintBusEnvelope(runID, "vote", rev.Role, chair.Role, "vote", envBody); ok {
 				ledger.append(a.studio, threadID, runID, voteEnv)
 				sse.send("envelope", voteEnv)
 			}

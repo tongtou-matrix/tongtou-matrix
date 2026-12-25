@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
@@ -17,7 +18,42 @@ import (
 // cannot be read or bound is a hard gap.
 var errD09Unconfigured = errors.New("EVIDENCE_GAP: d09 snapshot unconfigured")
 
+var d09CommitRe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func gateBusD09(rawDir string, require bool) error {
+	rawDir = strings.TrimSpace(rawDir)
+	if rawDir == "" || rawDir == "." {
+		if require {
+			return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
+		}
+		return nil
+	}
+	stateDir, err := resolveStateDir(rawDir)
+	if err != nil {
+		return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
+	}
+	if !require && d09ConfigRequires(stateDir) {
+		require = true
+	}
+	snapErr := checkPostCommitSnapshot(stateDir)
+	if snapErr == nil {
+		return nil
+	}
+	if errors.Is(snapErr, errD09Unconfigured) && !require {
+		return nil
+	}
+	return snapErr
+}
+
+func d09ConfigRequires(stateDir string) bool {
+	info, err := os.Lstat(filepath.Join(stateDir, "d09.required"))
+	return err == nil && info.Mode().IsRegular()
+}
+
 func checkPostCommitSnapshot(dir string) error {
+	if strings.TrimSpace(dir) == "" || dir == "." {
+		return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
+	}
 	path := filepath.Join(dir, "d09.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -30,33 +66,39 @@ func checkPostCommitSnapshot(dir string) error {
 	if err := json.Unmarshal(raw, &declared); err != nil {
 		return evidenceGapErr("EVIDENCE_GAP: d09 snapshot unreadable")
 	}
-	if strings.TrimSpace(declared.RepoDir) == "" || strings.TrimSpace(declared.BaseCommit) == "" || strings.TrimSpace(declared.ReceiptPath) == "" {
+	base := strings.TrimSpace(declared.BaseCommit)
+	if strings.TrimSpace(declared.RepoDir) == "" || !d09CommitRe.MatchString(base) || strings.TrimSpace(declared.ReceiptPath) == "" {
 		return evidenceGapErr("EVIDENCE_GAP: d09 binding incomplete")
 	}
 	receipt, rerr := readIndependentReceipt(declared.ReceiptPath)
 	if rerr != nil {
-		clearD09Observation(&declared)
-		return seal.VerifyD09Seal(declared)
+		return evidenceGapErr("EVIDENCE_GAP: d09 observation missing")
+	}
+	head, herr := observedGitHead(declared.RepoDir)
+	if herr != nil {
+		return evidenceGapErr("EVIDENCE_GAP: d09 observation missing")
+	}
+	diff, derr := gitOneShot(context.Background(), declared.RepoDir, nil, "diff", base+".."+head)
+	if derr != nil {
+		return evidenceGapErr("EVIDENCE_GAP: d09 observation missing")
+	}
+	again, aerr := observedGitHead(declared.RepoDir)
+	if aerr != nil || again != head {
+		return evidenceGapErr("EVIDENCE_GAP: d09 observation missing")
 	}
 	declared.ObservedReceipt = digestHex(receipt)
-	out, herr := gitOneShot(context.Background(), declared.RepoDir, nil, "rev-parse", "HEAD")
-	head := strings.TrimSpace(string(out))
-	if herr != nil || head == "" {
-		clearD09Observation(&declared)
-		return seal.VerifyD09Seal(declared)
-	}
 	declared.ObservedHead = head
-	diff, derr := gitOneShot(context.Background(), declared.RepoDir, nil, "diff", declared.BaseCommit+".."+head)
-	if derr != nil {
-		clearD09Observation(&declared)
-		return seal.VerifyD09Seal(declared)
-	}
 	declared.ObservedDiff = digestHex(diff)
 	return seal.VerifyD09Seal(declared)
 }
 
-func clearD09Observation(s *seal.D09Seal) {
-	s.ObservedHead, s.ObservedDiff, s.ObservedReceipt = "", "", ""
+func observedGitHead(repo string) (string, error) {
+	out, err := gitOneShot(context.Background(), repo, nil, "rev-parse", "HEAD")
+	head := strings.TrimSpace(string(out))
+	if err != nil || !d09CommitRe.MatchString(head) {
+		return "", errors.New("EVIDENCE_GAP: d09 observation missing")
+	}
+	return head, nil
 }
 
 func readIndependentReceipt(path string) ([]byte, error) {
@@ -84,9 +126,16 @@ func readIndependentReceipt(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	opened, serr := f.Stat()
+	if serr != nil || !opened.Mode().IsRegular() {
+		return nil, errors.New("EVIDENCE_GAP: receipt is not a regular file")
+	}
 	buf, err := io.ReadAll(io.LimitReader(f, int64(seal.MaxArtifactBytes)+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(buf) == 0 {
+		return nil, errors.New("EVIDENCE_GAP: receipt is empty")
 	}
 	if len(buf) > seal.MaxArtifactBytes {
 		return nil, errors.New("EVIDENCE_GAP: receipt exceeds cap")

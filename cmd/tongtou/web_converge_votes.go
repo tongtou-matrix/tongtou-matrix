@@ -46,8 +46,17 @@ func (a *webApp) pollSignOffVotes(
 	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": sha16})
 	votes := make([]seatVoteRecord, len(draftSeats))
 	if len(synthesis) > maxSignOffSynthesisBytes {
+		note := "EVIDENCE_GAP: truncated preview cannot ACCEPT"
+		if _, spill, spillErr := stageOversizeText(a.studio.stateDir, synthesis, maxSignOffSynthesisBytes); spillErr != nil {
+			note = "EVIDENCE_GAP: " + spillErr.Error()
+		} else if spill.OriginalSHA256 != "" {
+			note = "EVIDENCE_GAP: full synthesis spilled sha256=" + spill.OriginalSHA256
+		}
+		if err := rejectAcceptOnPreview(true, "ACCEPT"); err != nil && !strings.Contains(note, "EVIDENCE_GAP") {
+			note = err.Error()
+		}
 		for i, st := range draftSeats {
-			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: "synthesis exceeds full-text sign-off review limit (64 KiB)"}
+			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
 		}
 		return votes, false
 	}

@@ -431,19 +431,13 @@ func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, con
 	if err != nil {
 		return err
 	}
+	created := append([]string(nil), setup.created...)
 	if err = setup.publish(); err != nil {
 		return err
 	}
 	sessLead := setup.targets["lead"]
 	showITermTitle(plan)
-	if err := deliverTrioLead(plan, stateDirOverride, sessLead, pending); err != nil {
-		return err
-	}
-	checks, verifyErr := runTrioVerifyLiveReport(stateDirOverride, plan.Session, false)
-	if verifyErr != nil || (!contMode && !rawMode && strings.TrimSpace(initialPrompt) == "") {
-		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
-	}
-	return attachTmuxSession(plan.TmuxPath, sessLead)
+	return finishITermTrioLead(plan, stateDirOverride, sessLead, pending, contMode, rawMode, initialPrompt, created)
 }
 
 func splitITermSeats(uuid, rightTopExec, rightBotExec string) error {

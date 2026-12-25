@@ -141,8 +141,8 @@ func stripANSI(s string) string {
 }
 
 const (
-	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平，并坚持「表中一项出错，必查整张表」原则，举一反三同查全席与终端/Web 双端同类路径不留漏网；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。"
-	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass—when one row in a table/list fails, audit the entire table—and generalizes across all seats and Terminal/Web paths so no sibling bug survives; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic."
+	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平，并坚持「表中一项出错，必查整张表」原则，举一反三同查全席与终端/Web 双端同类路径不留漏网；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。一次性核对冻结对象、时间、实测、依赖、门禁、回滚与同类排查。议题质询与代码复核分开计数。"
+	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass—when one row in a table/list fails, audit the entire table—and generalizes across all seats and Terminal/Web paths so no sibling bug survives; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic. Check the frozen object, time, measurements, dependencies, gates, rollback, and sibling paths in one pass. Count issue questions and code review separately."
 )
 
 func singlePassReviewRule(locale string) string {

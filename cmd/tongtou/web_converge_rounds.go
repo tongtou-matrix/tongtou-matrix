@@ -36,6 +36,7 @@ type convergeRoundState struct {
 	evasions  []string
 	votes     []seatVoteRecord
 	votesOK   bool
+	issues    *IssueMatrix
 }
 
 func validateConvergenceTurnPayloads(task string, seats, critiques []threadSeatTurn, synthesis string, votes []seatVoteRecord) error {

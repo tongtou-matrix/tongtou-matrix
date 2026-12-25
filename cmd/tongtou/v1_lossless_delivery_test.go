@@ -484,8 +484,8 @@ func TestV1Case9SensitiveTokenBlockedAndDerivativeDigestSeparated(t *testing.T) 
 	signTestRequest(app, hReq)
 	hRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(hRec, hReq)
-	if hRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(hRec.Body.String(), "ERR_EVIDENCE_GAP") {
-		t.Fatalf("expected 413 ERR_EVIDENCE_GAP on >128KiB handoff, got %d %s", hRec.Code, hRec.Body.String())
+	if hRec.Code != http.StatusOK || !strings.Contains(hRec.Body.String(), "original_sha256") {
+		t.Fatalf("expected spilled handoff, got %d %s", hRec.Code, hRec.Body.String())
 	}
 	if exc := truncatePreviewWithMarker(strings.Repeat("P", 70000), maxLosslessPreviewBytes); !strings.Contains(exc, "[TRUNCATED bytes=65536/70000 full_sha256_16=") {
 		t.Fatalf("missing non-vote [TRUNCATED bytes=... full_sha256_16=...] marker: %q", exc[len(exc)-80:])

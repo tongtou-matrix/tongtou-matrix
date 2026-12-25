@@ -143,7 +143,7 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 		return errors.New(missingTmuxErrorMessage(runtime.GOOS))
 	}
 	if reusedLive {
-		return reattachTrioLead(plan, stateDirOverride, rawMode, initialPrompt)
+		return finishReusedTrioLead(plan, stateDirOverride, rawMode, initialPrompt)
 	}
 	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree).CombinedOutput()
 	if err != nil {
@@ -188,10 +188,7 @@ func launchTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode, r
 		return rollback("failed to save trio manifest: " + serr.Error())
 	}
 	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
-	if err := startTmuxTrioBrief(plan, stateDirOverride, p0, pending, contMode); err != nil {
-		return err
-	}
-	return attachTmuxSession(plan.TmuxPath, plan.Session)
+	return finishTmuxTrioLead(plan, stateDirOverride, p0, pending, contMode, true, rollback)
 }
 
 func loadTrioManifestFromState(stateDirOverride, session string) (trioSessionManifest, error) {

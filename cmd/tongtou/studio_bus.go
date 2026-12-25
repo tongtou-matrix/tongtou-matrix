@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
-	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
@@ -94,22 +94,11 @@ func mintBusEnvelope(taskID, stageID, fromSeat, toSeat, kind, body string) (prot
 // sealCaliberASynthesis computes the canonical #2 internal/seal Caliber-A sha256_16 digest
 // and runs semantic evasion lint on a converged synthesis draft.
 func sealCaliberASynthesis(runID, synthesis string) (sha16 string, evasions []string) {
-	norm := strings.ReplaceAll(synthesis, "\r\n", "\n")
-	norm = strings.ReplaceAll(norm, "\r", "\n")
-	evasions = seal.FindEvasionPhrases(norm)
-	// Filter out accidental footer anchor collisions if any line starts with path:/sha256_16:
-	lines := strings.Split(norm, "\n")
-	for i, ln := range lines {
-		if strings.HasPrefix(ln, "path:") || strings.HasPrefix(ln, "path=") ||
-			strings.HasPrefix(ln, "sha256_16:") || strings.HasPrefix(ln, "sha256_16=") {
-			lines[i] = " " + ln
-		}
-	}
-	_, res, err := seal.SealBytes([]byte(strings.Join(lines, "\n")), "/tongtou/verdict/"+runID+".md")
+	sha16, evasions, err := sealCaliberAChecked(runID, synthesis)
 	if err != nil {
-		return digestHex([]byte(norm))[:16], evasions
+		return "", nil
 	}
-	return res.SHA256_16, evasions
+	return sha16, evasions
 }
 
 // Built-in entries predate ProviderTrust. A custom route or provider always
@@ -255,15 +244,26 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ERR_EVIDENCE_GAP: handoff payload contains invalid UTF-8", http.StatusBadRequest)
 		return
 	}
-	if len(in.Content) > maxLosslessReviewItemBytes || len(in.Note) > maxLosslessReviewItemBytes {
-		http.Error(w, "ERR_EVIDENCE_GAP: handoff payload exceeds 128 KiB lossless transport cap", http.StatusRequestEntityTooLarge)
+	if staged, spill, spillErr := stageOversizeText(a.studio.stateDir, in.Content, maxLosslessReviewItemBytes); spillErr != nil {
+		http.Error(w, "ERR_EVIDENCE_GAP: "+spillErr.Error(), http.StatusRequestEntityTooLarge)
 		return
+	} else if spill.OriginalSHA256 != "" {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"stored":true,"original_sha256":"%s","bytes":%d}`, spill.OriginalSHA256, spill.OriginalBytes)
+		return
+	} else {
+		in.Content = staged
 	}
 	if redact.HasCrashForbiddenP3Marker([]string{in.Content, in.Note}) || redact.HasCoreP3Marker([]byte(in.Content)) {
 		http.Error(w, "ERR_EVIDENCE_GAP: P3 secret material forbidden in cross-seat handoff", http.StatusUnprocessableEntity)
 		return
 	}
+	originalHandoff := []byte(in.Content)
 	body := a.studio.scrubText(in.Content)
+	if _, classErr := classifyDeliveryBytes(originalHandoff, []byte(body)); classErr != nil {
+		http.Error(w, "ERR_EVIDENCE_GAP: redaction verification failed", http.StatusUnprocessableEntity)
+		return
+	}
 	if !strings.HasPrefix(in.ToRoute, "cli:") {
 		cleaned, cerr := cleanWebLog(body)
 		if cerr != nil {

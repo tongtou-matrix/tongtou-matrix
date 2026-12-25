@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,7 +25,7 @@ func bindPlanTargets(getenv func(string) string, targets ...string) (firstTurnSc
 	}
 	for _, target := range targets {
 		target = strings.TrimSpace(target)
-		if target == "" || target == scope.SessionPrefix || strings.HasPrefix(target, scope.SessionPrefix+"-") {
+		if target == "" || target == scope.SessionPrefix {
 			continue
 		}
 		return scope, fmt.Errorf("first-turn conflict: prefix %q does not match target %q", scope.SessionPrefix, target)
@@ -68,7 +69,19 @@ func stageTrioLeadHold(plan trioPlan, subMap map[string]string, raw, cont bool, 
 	return hold, task
 }
 
+func planSeatSessions(session string) map[string]bool {
+	allow := map[string]bool{}
+	if session != "" {
+		allow[session] = true
+	}
+	for _, suffix := range []string{"lead", "deputy-a", "deputy-b", "grok", "codex", "agy", "claude", "gemini", "qwen", "kimi"} {
+		allow[session+"-"+suffix] = true
+	}
+	return allow
+}
+
 func crossWindowForPlan(plan trioPlan, targets map[string]string) func() error {
+	allow := planSeatSessions(plan.Session)
 	return func() error {
 		if len(targets) == 0 {
 			return errors.New("cross-window: no controlled targets")
@@ -78,35 +91,20 @@ func crossWindowForPlan(plan trioPlan, targets map[string]string) func() error {
 			if target == "" {
 				return fmt.Errorf("cross-window: %s target is empty", role)
 			}
+			name := target
 			if isTmuxPaneID(target) {
-				if !paneInTargets(targets, target) {
-					return fmt.Errorf("cross-window: %s pane %q is outside controlled targets", role, target)
-				}
-				name, err := paneSessionName(plan.TmuxPath, target)
+				resolved, err := paneSessionName(plan.TmuxPath, target)
 				if err != nil {
 					return fmt.Errorf("cross-window: %s pane %q session lookup failed: %w", role, target, err)
 				}
-				if name != plan.Session && !strings.HasPrefix(name, plan.Session+"-") {
-					return fmt.Errorf("cross-window: %s pane %q session %q is outside %q", role, target, name, plan.Session)
-				}
-				continue
+				name = resolved
 			}
-			if target == plan.Session || strings.HasPrefix(target, plan.Session+"-") {
-				continue
+			if !allow[name] {
+				return fmt.Errorf("cross-window: %s target %q session %q is outside the plan roster", role, target, name)
 			}
-			return fmt.Errorf("cross-window: %s target %q is outside %q", role, target, plan.Session)
 		}
 		return nil
 	}
-}
-
-func paneInTargets(targets map[string]string, pane string) bool {
-	for _, target := range targets {
-		if target == pane {
-			return true
-		}
-	}
-	return false
 }
 
 func rollbackCreatedTrioSessions(tmuxPath string, sessions []string, token string) error {
@@ -148,46 +146,73 @@ func stampTrioInstance(tmuxPath, target, token string) error {
 	return nil
 }
 
-func trioTaskPhaseName(session, task string) (string, error) {
+func trioTaskPhaseName(session, token, task string) (string, error) {
 	if !validTrioSessionRe.MatchString(session) {
 		return "", errors.New("invalid trio session ID")
 	}
 	if strings.TrimSpace(task) == "" {
 		return "", errors.New("delivery phase requires a task")
 	}
+	if !rollbackSessionRe.MatchString(token) {
+		return "", errors.New("delivery phase requires an instance token")
+	}
 	sum := sha256.Sum256([]byte(task))
-	return session + "-" + hex.EncodeToString(sum[:8]) + ".phase", nil
+	return session + "-" + token + "-" + hex.EncodeToString(sum[:8]) + ".phase", nil
 }
 
-func writeTrioPhase(stateDir, session, task, phase string) error {
-	name, err := trioTaskPhaseName(session, task)
+func trioPhasePath(stateDir, session, token, task string) (string, error) {
+	name, err := trioTaskPhaseName(session, token, task)
 	if err != nil {
-		return err
+		return "", err
 	}
 	root, err := resolveStateDir(stateDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	dir := filepathJoinTrio(root)
 	if err := privateDirectory(dir); err != nil {
-		return err
+		return "", err
 	}
-	return writeAtomicFile(dir+"/"+name, []byte(phase+"\n"))
+	return dir + "/" + name, nil
 }
 
-func readTrioPhase(stateDir, session, task string) (string, error) {
+func claimTrioPhase(stateDir, session, token, task, phase string) error {
+	path, err := trioPhasePath(stateDir, session, token, task)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return errors.New("ERR_NO_AUTO_RESEND: delivery may already have reached the seat")
+		}
+		return err
+	}
+	_, werr := f.Write([]byte(phase + "\n"))
+	if err = joinClose(werr, f); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+func writeTrioPhase(stateDir, session, token, task, phase string) error {
+	path, err := trioPhasePath(stateDir, session, token, task)
+	if err != nil {
+		return err
+	}
+	return writeAtomicFile(path, []byte(phase+"\n"))
+}
+
+func readTrioPhase(stateDir, session, token, task string) (string, error) {
 	if strings.TrimSpace(task) == "" {
 		return "", nil
 	}
-	name, err := trioTaskPhaseName(session, task)
+	path, err := trioPhasePath(stateDir, session, token, task)
 	if err != nil {
 		return "", err
 	}
-	root, err := resolveStateDir(stateDir)
-	if err != nil {
-		return "", err
-	}
-	raw, err := os.ReadFile(filepathJoinTrio(root) + "/" + name)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
@@ -251,19 +276,21 @@ func openITermTrio(plan trioPlan, stateDir, uuid string, raw, cont bool, task st
 	if err := requireStartupChecks(checks); err != nil {
 		return fail(err)
 	}
+	var claim manifestClaim
 	if len(setup.created) > 0 {
-		if err := publishTrioManifest(stateDir, setup.plan, setup.targets); err != nil {
+		claim, err = publishTrioManifestClaim(stateDir, setup.plan, setup.targets)
+		if err != nil {
 			return fail(err)
 		}
 	}
 	if err := splitITermSeats(uuid, top, bot); err != nil {
-		return fail(err)
+		return errors.Join(fail(err), claim.undo())
 	}
 	showITermTitle(setup.plan)
 	if !cont && !raw && strings.TrimSpace(task) == "" {
 		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(setup.plan, checks, nil))
 	}
-	if err := deliverTrioLead(setup.plan, stateDir, setup.targets["lead"], pending); err != nil {
+	if err := deliverTrioLead(setup.plan, stateDir, setup.targets["lead"], pending, setup.token); err != nil {
 		return err
 	}
 	return attachRecorded(setup.plan, stateDir, setup.targets["lead"])
@@ -296,32 +323,85 @@ func timeNowUnix() int64 { return time.Now().UnixNano() }
 
 func filepathJoinTrio(root string) string { return root + "/trio" }
 
-func publishTrioManifest(dir string, plan trioPlan, targets map[string]string) error {
-	root, err := resolveStateDir(dir)
+type manifestClaim struct {
+	path    string
+	old     []byte
+	written []byte
+}
+
+func (c manifestClaim) undo() error {
+	if c.path == "" {
+		return nil
+	}
+	info, err := os.Lstat(c.path)
+	if err != nil {
+		if os.IsNotExist(err) && len(c.old) == 0 {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("refuse to undo manifest %s: not a regular file", c.path)
+	}
+	cur, err := os.ReadFile(c.path)
 	if err != nil {
 		return err
+	}
+	if !bytes.Equal(cur, c.written) {
+		return fmt.Errorf("refuse to undo manifest %s: not this round's bytes", c.path)
+	}
+	if len(c.old) == 0 {
+		return os.Remove(c.path)
+	}
+	return writeAtomicFile(c.path, c.old)
+}
+
+func publishTrioManifest(dir string, plan trioPlan, targets map[string]string) error {
+	_, err := publishTrioManifestClaim(dir, plan, targets)
+	return err
+}
+
+func publishTrioManifestClaim(dir string, plan trioPlan, targets map[string]string) (manifestClaim, error) {
+	root, err := resolveStateDir(dir)
+	if err != nil {
+		return manifestClaim{}, err
 	}
 	path := filepathJoinTrio(root) + "/" + plan.Session + ".json"
 	info, statErr := os.Lstat(path)
 	if statErr != nil && !os.IsNotExist(statErr) {
-		return statErr
+		return manifestClaim{}, statErr
 	}
 	var old []byte
 	if statErr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf("refuse to read trio manifest %s: not a regular file", path)
+			return manifestClaim{}, fmt.Errorf("refuse to read trio manifest %s: not a regular file", path)
 		}
 		readOld, rerr := os.ReadFile(path)
 		if rerr != nil {
-			return rerr
+			return manifestClaim{}, rerr
 		}
 		old = readOld
 	}
 	if err := saveTrioManifestWithState(dir, plan, targets); err != nil {
-		return restoreTrioManifest(path, old, err)
+		return manifestClaim{}, restoreTrioManifest(path, old, err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		return manifestClaim{}, restoreTrioManifest(path, old, err)
 	}
 	if _, err := readTrioManifestFile(path, plan.Session); err != nil {
-		return restoreTrioManifest(path, old, err)
+		return manifestClaim{}, restoreTrioManifest(path, old, err)
+	}
+	return manifestClaim{path: path, old: old, written: written}, nil
+}
+
+func killFreshTrioSession(tmuxPath, session string) error {
+	if tmuxPath == "" || !rollbackSessionRe.MatchString(session) {
+		return fmt.Errorf("refuse cleanup of unsafe name %q", session)
+	}
+	out, err := exec.Command(tmuxPath, "kill-session", "-t", "="+session).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("kill fresh %s: %w (%s)", session, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

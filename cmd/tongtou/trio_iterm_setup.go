@@ -53,10 +53,10 @@ func (s *iTermSetup) prepare(i int) (string, error) {
 	}
 	s.targets[p.Role] = target
 	if created {
-		s.created = append(s.created, target)
 		if err := stampTrioInstance(s.plan.TmuxPath, target, s.token); err != nil {
-			return "", err
+			return "", errors.Join(err, killFreshTrioSession(s.plan.TmuxPath, target))
 		}
+		s.created = append(s.created, target)
 		if i == 0 {
 			s.leadCreated = true
 		} else {

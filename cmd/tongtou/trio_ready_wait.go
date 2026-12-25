@@ -34,14 +34,14 @@ func waitAndVerifyPlan(plan trioPlan, targets map[string]string, timeout time.Du
 				failed = err
 				break
 			}
-			if state == "ready" {
+			if state == "dispatch_ready" {
 				_, badge := trioSeatDefaultArgs(pane.CLI)
 				checks = append(checks, trioSeatCheck{
 					Role: pane.Role, CLI: pane.CLI, ModeBadge: badge, Session: target, Status: probe.Status, Detail: probe.Detail,
 				})
 				ready++
 			} else {
-				last = fmt.Errorf("%s still starting: %s", pane.Role, probe.Status)
+				last = fmt.Errorf("%s still %s: %s", pane.Role, state, probe.Status)
 			}
 		}
 		if failed != nil {
@@ -67,25 +67,77 @@ func classifySeatBoot(probe seatLiveProbe, cli, worktree string) (string, error)
 	if probe.WatermarkWT != "" && !sameWorktreePath(probe.WatermarkWT, worktree) {
 		return "failed", fmt.Errorf("worktree %q != %q", probe.WatermarkWT, worktree)
 	}
-	if probe.MatchedProcess != "" && !strings.EqualFold(probe.ExpectedCLI, cli) {
-		return "failed", fmt.Errorf("process %q is not %s", probe.MatchedProcess, cli)
-	}
 	switch probe.Status {
 	case seatStatusShellOnly, seatStatusUnknown, seatStatusOffline, "":
 		return "starting", nil
 	case seatStatusHasDraft:
 		return "failed", fmt.Errorf("seat has uncommitted draft; not dispatch-ready")
-	case seatStatusReadyIdle, seatStatusBusy:
-		_, badge := trioSeatDefaultArgs(cli)
-		screen := strings.ToLower(probe.ScreenText)
-		if strings.Contains(screen, strings.ToLower(cli)) || (badge != "" && strings.Contains(probe.ScreenText, badge)) {
-			if probe.WatermarkWT == "" || !sameWorktreePath(probe.WatermarkWT, worktree) {
-				return "failed", fmt.Errorf("%s worktree watermark missing", cli)
-			}
-			return "ready", nil
+	case seatStatusBusy:
+		if !observedProcessIsCLI(probe, cli) {
+			return "failed", fmt.Errorf("process %q is not %s", observedProcess(probe), cli)
 		}
-		return "starting", nil
+		return "busy", nil
+	case seatStatusReadyIdle:
+		if !observedProcessIsCLI(probe, cli) {
+			return "failed", fmt.Errorf("process %q is not %s", observedProcess(probe), cli)
+		}
+		if !screenShowsModelAndEffort(probe.ScreenText, cli) {
+			return "starting", nil
+		}
+		if probe.WatermarkWT == "" || !sameWorktreePath(probe.WatermarkWT, worktree) {
+			return "failed", fmt.Errorf("%s worktree watermark missing", cli)
+		}
+		return "dispatch_ready", nil
 	default:
 		return "failed", fmt.Errorf("seat failed: %s %s", probe.Status, probe.Detail)
 	}
+}
+
+func observedProcess(probe seatLiveProbe) string {
+	if probe.MatchedProcess != "" {
+		return probe.MatchedProcess
+	}
+	return probe.PaneCommand
+}
+
+func observedProcessIsCLI(probe seatLiveProbe, cli string) bool {
+	seen := observedProcess(probe)
+	return seen != "" && (tokenMatchesCLI(seen, cli) || processMatchesCLI(seen, seen, cli))
+}
+
+func seatModelEffort(cli string) (string, string) {
+	args, _ := trioSeatDefaultArgs(cli)
+	var model, effort string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--model", "-m":
+			if i+1 < len(args) {
+				model = strings.Trim(args[i+1], `"'`)
+			}
+		case "--effort":
+			if i+1 < len(args) {
+				effort = strings.Trim(args[i+1], `"'`)
+			}
+		default:
+			if rest, ok := strings.CutPrefix(args[i], "model_reasoning_effort="); ok {
+				effort = strings.Trim(rest, `"'`)
+			}
+		}
+	}
+	return model, effort
+}
+
+func screenShowsModelAndEffort(screen, cli string) bool {
+	model, effort := seatModelEffort(cli)
+	if model == "" {
+		return false
+	}
+	folded := strings.ReplaceAll(strings.ToLower(screen), "-", " ")
+	if !strings.Contains(folded, strings.ReplaceAll(strings.ToLower(model), "-", " ")) {
+		return false
+	}
+	if effort == "" || strings.Contains(strings.ToLower(model), strings.ToLower(effort)) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(screen), strings.ToLower(effort))
 }

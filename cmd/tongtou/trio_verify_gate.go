@@ -116,18 +116,20 @@ func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, 
 		if err := requireStartupChecks(checks); err != nil {
 			return err
 		}
-		if len(created) == 0 {
-			return nil
-		}
-		return publishTrioManifest(stateDir, plan, targets)
+		return nil
 	}, func() error {
 		if err := requireStartupChecks(checks); err != nil {
 			return err
 		}
+		if len(created) > 0 {
+			if _, err := publishTrioManifestClaim(stateDir, plan, targets); err != nil {
+				return errors.Join(err, rollbackCreatedTrioSessions(plan.TmuxPath, created, token))
+			}
+		}
 		if !cont && !raw && strings.TrimSpace(prompt) == "" {
 			fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
 		}
-		return deliverTrioLead(plan, stateDir, target, pending)
+		return deliverTrioLead(plan, stateDir, target, pending, token)
 	}, func() error {
 		return attachRecorded(plan, stateDir, target)
 	}, func() error {
@@ -157,7 +159,7 @@ func finishReusedTrioLead(plan trioPlan, stateDir string, raw bool, prompt strin
 	}, nil, nil)
 }
 
-func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool, created bool, targets map[string]string, rollback func(string) error) error {
+func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending, token string, cont bool, created bool, targets map[string]string, rollback func(string) error) error {
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
 	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
@@ -166,18 +168,22 @@ func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending string, cont bool
 		if err != nil {
 			return err
 		}
-		if err := requireStartupChecks(checks); err != nil {
-			return err
-		}
-		if !created {
-			return nil
-		}
-		return publishTrioManifest(stateDir, plan, targets)
+		return requireStartupChecks(checks)
 	}, func() error {
 		if err := requireStartupChecks(checks); err != nil {
 			return err
 		}
-		return startTmuxTrioBrief(plan, stateDir, lead, pending, cont)
+		if created {
+			if _, err := publishTrioManifestClaim(stateDir, plan, targets); err != nil {
+				if rollback != nil {
+					if rerr := rollback(""); rerr != nil {
+						return errors.Join(err, rerr)
+					}
+				}
+				return err
+			}
+		}
+		return startTmuxTrioBrief(plan, stateDir, lead, pending, token, cont)
 	}, func() error {
 		return attachRecorded(plan, stateDir, plan.Session)
 	}, func() error {

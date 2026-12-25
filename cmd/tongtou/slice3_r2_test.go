@@ -57,10 +57,10 @@ func TestRollbackAcceptsRoleSuffixAndRefusesUnsafeName(t *testing.T) {
 func TestDeliveryPhaseRefusesAutomaticResend(t *testing.T) {
 	dir := testStateDir(t)
 	plan := trioPlan{Session: "task-window-01", TmuxPath: "/bin/echo"}
-	if err := writeTrioPhase(dir, plan.Session, "please do the task", "maybe_delivered"); err != nil {
+	if err := writeTrioPhase(dir, plan.Session, "inst-r2", "please do the task", "maybe_delivered"); err != nil {
 		t.Fatal(err)
 	}
-	err := deliverTrioLead(plan, dir, plan.Session, "please do the task")
+	err := deliverTrioLead(plan, dir, plan.Session, "please do the task", "inst-r2")
 	if err == nil || !strings.Contains(err.Error(), "ERR_NO_AUTO_RESEND") {
 		t.Fatalf("resend: %v", err)
 	}

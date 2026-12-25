@@ -57,7 +57,7 @@ func launchFreshTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMo
 	}
 	token := fmt.Sprintf("inst-%d", timeNowUnix())
 	if err := stampTrioInstance(plan.TmuxPath, plan.Session, token); err != nil {
-		return errors.Join(err, rollbackCreatedTrioSessions(plan.TmuxPath, []string{plan.Session}, token))
+		return errors.Join(err, killFreshTrioSession(plan.TmuxPath, plan.Session))
 	}
 	cleanup := func() error {
 		return rollbackCreatedTrioSessions(plan.TmuxPath, []string{plan.Session}, token)
@@ -96,7 +96,7 @@ func launchFreshTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMo
 		return fail("failed to launch lead pane: " + strings.TrimSpace(string(respOut)))
 	}
 	_ = exec.Command(plan.TmuxPath, "select-pane", "-t", p0).Run()
-	return finishTmuxTrioLead(plan, stateDirOverride, p0, pending, contMode, true, subMap, func(string) error {
+	return finishTmuxTrioLead(plan, stateDirOverride, p0, pending, token, contMode, true, subMap, func(string) error {
 		return cleanup()
 	})
 }

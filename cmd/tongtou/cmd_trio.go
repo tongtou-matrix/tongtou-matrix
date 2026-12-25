@@ -272,9 +272,6 @@ func runTrio(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := bindPlanTargets(os.Getenv, plan.Session); err != nil {
-		return err
-	}
 	plan.Title = strings.TrimSpace(*winTitle)
 	contMode := *contLong || *contShort
 	reusedLive := false
@@ -289,6 +286,9 @@ func runTrio(args []string) error {
 		if cerr != nil {
 			return cerr
 		}
+	}
+	if _, err := bindPlanTargets(os.Getenv, plan.Session); err != nil {
+		return err
 	}
 	if *dryRun {
 		if *asJSON {
@@ -324,9 +324,6 @@ func runTrio(args []string) error {
 		if !p.Installed {
 			return fmt.Errorf("missing CLI %q for %s; install manually (%s) or run 'tongtou trio --pick' to choose installed CLIs", p.CLI, p.Role, p.InstallCommand)
 		}
-	}
-	if _, err := bindPlanTargets(os.Getenv, plan.Session); err != nil {
-		return err
 	}
 
 	if *autonomous && !*dryRun {

@@ -72,11 +72,12 @@ func (s *studioState) balanceKeyLocked(name string) string {
 	return v
 }
 
-func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) bool {
+func (a *webApp) queryOfficialAPIBalance(providerName, endpoint string) (bool, providerRuntimeUsage) {
 	a.studio.mu.Lock()
+	key := a.studio.balanceKeyLocked(providerName)
 	credGen, reqSeq, sent := a.studio.beginBalanceQueryLocked(providerName)
 	a.studio.mu.Unlock()
-	fail := func() bool {
+	fail := func() (bool, providerRuntimeUsage) {
 		return a.finishBalance(providerName, credGen, reqSeq, sent, "", false)
 	}
 	if key == "" || sent == "" {
@@ -111,7 +112,7 @@ func (a *webApp) queryOfficialAPIBalance(providerName, endpoint, key string) boo
 	return a.finishBalance(providerName, credGen, reqSeq, sent, label, true)
 }
 
-func (a *webApp) finishBalance(name string, credGen, reqSeq uint64, sent, label string, ok bool) bool {
+func (a *webApp) finishBalance(name string, credGen, reqSeq uint64, sent, label string, ok bool) (bool, providerRuntimeUsage) {
 	a.studio.mu.Lock()
 	defer a.studio.mu.Unlock()
 	if a.studio.usage == nil {
@@ -119,7 +120,7 @@ func (a *webApp) finishBalance(name string, credGen, reqSeq uint64, sent, label 
 	}
 	u := a.studio.usage[name]
 	if u.CredGen != credGen || u.RefreshSeq != reqSeq || balanceKeyHash(a.studio.balanceKeyLocked(name)) != sent {
-		return false
+		return false, providerRuntimeUsage{CredGen: credGen, RefreshSeq: reqSeq, BalanceKeyHash: sent}
 	}
 	u.BalanceKeyHash = sent
 	u.BalanceAt = time.Now()
@@ -133,7 +134,7 @@ func (a *webApp) finishBalance(name string, credGen, reqSeq uint64, sent, label 
 		u.BalanceValid = true
 	}
 	a.studio.usage[name] = u
-	return true
+	return true, u
 }
 
 func parseOfficialBalance(provider string, raw []byte) (string, bool) {
@@ -175,20 +176,20 @@ func (a *webApp) balanceQuota(m studioModel, key string, u providerRuntimeUsage,
 		provider, endpoint = "kimi", "https://api.moonshot.cn/v1/users/me/balance"
 	}
 	srcOverride := ""
-	if refresh && key != "" {
-		wrote := a.queryOfficialAPIBalance(provider, endpoint, key)
-		a.studio.mu.RLock()
-		u = a.studio.usage[m.Name]
-		a.studio.mu.RUnlock()
+	if refresh {
+		wrote, snap := a.queryOfficialAPIBalance(provider, endpoint)
 		switch {
 		case !wrote:
 			srcOverride = "not_queried"
 			u.BalanceText = ""
 			u.BalanceValid = false
-		case u.BalanceValid && u.BalanceKeyHash == hash && !u.BalanceFailed:
+		case snap.BalanceValid && !snap.BalanceFailed && snap.BalanceText != "":
 			srcOverride = "balance_api"
-		case u.BalanceFailed && u.BalanceKeyHash == hash:
+			u = snap
+		case snap.BalanceFailed:
 			srcOverride = "balance_failed"
+			u = snap
+			u.BalanceText = ""
 		default:
 			srcOverride = "not_queried"
 		}

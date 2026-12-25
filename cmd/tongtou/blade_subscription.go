@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+var agyClaudeModelRE = regexp.MustCompile(`^claude-(sonnet|opus)-[0-9]+(?:-[0-9]+)*(?:-(?:low|medium|high|xhigh|max))?$`)
 
 func isApprovedAnthropicBaseURL(raw string) bool {
 	if raw == "" {
@@ -138,13 +142,19 @@ func claudeLocalBlock(worktree string) string {
 // Override environment and a non-firstParty provider stay blocked.
 // Only claudeai, oauth, and claude.ai count as an official subscription login.
 func probeStandaloneClaudeSubscription() string {
+	return probeClaudeStatus(context.Background(), "")
+}
+
+func probeClaudeStatus(ctx context.Context, workdir string) string {
 	for _, k := range claudeOverrides {
 		if unsafeClaudeOverride(k, os.Getenv(k)) {
 			return "unapproved_relay"
 		}
 	}
-	scope := currentCLIProbeScope()
-	raw, code, err := bladeExecStatus(scope.ctx, scope.dir, "claude", "auth", "status", "--json")
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, code, err := bladeExecStatus(ctx, workdir, "claude", "auth", "status", "--json")
 	if err != nil || code != 0 {
 		return "unverified"
 	}
@@ -165,39 +175,50 @@ func probeStandaloneClaudeSubscription() string {
 	return "unverified"
 }
 
-func agyModelsHaveClaude(raw, tier string) bool {
-	want := []string{"claude-sonnet-", "claude-opus-"}
-	if tier == "sonnet" || tier == "opus" {
-		want = []string{"claude-" + tier + "-"}
-	}
+func agyClaudeTierFlags(raw string) (sonnet, opus bool) {
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
-		col := strings.ToLower(fields[0])
-		for _, needle := range want {
-			if strings.Contains(col, needle) {
-				return true
-			}
+		match := agyClaudeModelRE.FindStringSubmatch(strings.ToLower(fields[0]))
+		if match == nil {
+			continue
+		}
+		switch match[1] {
+		case "sonnet":
+			sonnet = true
+		case "opus":
+			opus = true
 		}
 	}
-	return false
+	return sonnet, opus
 }
 
-// probeAGYSubscription reports agy_signed_in after login --status.
-// agy_builtin additionally requires an untruncated agy models listing.
 func probeAGYSubscription() string {
-	scope := currentCLIProbeScope()
-	_, code, err := bladeExecStatus(scope.ctx, scope.dir, "agy", "login", "--status")
+	return probeAGYStatus(context.Background(), "", "")
+}
+
+// probeAGYStatus reports agy_signed_in after login --status.
+// A tier is agy_builtin only when its own full model id is present.
+func probeAGYStatus(ctx context.Context, workdir, tier string) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, code, err := bladeExecStatus(ctx, workdir, "agy", "login", "--status")
 	if err != nil || code != 0 {
+		writeCLISubSnapshot("agy", "unverified")
+		writeCLISubSnapshot("agy-claude:sonnet", "unverified")
+		writeCLISubSnapshot("agy-claude:opus", "unverified")
 		return "unverified"
 	}
-	raw, code, err := bladeExecStatus(scope.ctx, scope.dir, "agy", "models")
-	if err != nil || code != 0 || !agyModelsHaveClaude(raw, scope.tier) {
+	raw, code, err := bladeExecStatus(ctx, workdir, "agy", "models")
+	if err != nil || code != 0 {
+		writeCLISubSnapshot("agy", "agy_signed_in")
 		return "agy_signed_in"
 	}
-	return "agy_builtin"
+	sonnet, opus := agyClaudeTierFlags(raw)
+	return applyAGYModelTiers(sonnet, opus, tier)
 }
 
 func standaloneStatus(worktree string) string {

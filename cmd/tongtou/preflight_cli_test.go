@@ -211,7 +211,7 @@ func TestDoctorMissingProxyIsNotAFault(t *testing.T) {
 	prevO, prevF := preflightOut, preflightFacts
 	t.Cleanup(func() { preflightOut, preflightFacts = prevO, prevF })
 	preflightFacts = func() adapter.LocalFacts { return adapter.LocalFacts{} }
-	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", desktopManagedLoopbackKey} {
 		t.Setenv(key, "")
 	}
 	var buf bytes.Buffer
@@ -232,6 +232,18 @@ func TestDoctorMissingProxyIsNotAFault(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"desktop_loopback":"not_managed"`) || !strings.Contains(buf.String(), `"env_alone_is_fault":false`) {
 		t.Fatal(buf.String())
+	}
+	folded := map[string]string{
+		strings.ToUpper(desktopManagedLoopbackKey): "1",
+		"NO_PROXY": desktopNoProxyValue,
+	}
+	fold := func(k string) string { return folded[strings.ToUpper(k)] }
+	if buildLocalTransportReport(fold, nil, nil).DesktopLoopback != "managed_by_app" {
+		t.Fatal("folded parent marker")
+	}
+	folded[strings.ToUpper(desktopManagedLoopbackKey)] = ""
+	if buildLocalTransportReport(fold, nil, nil).DesktopLoopback != "not_managed" {
+		t.Fatal("case-folded managed marker survived clear")
 	}
 }
 

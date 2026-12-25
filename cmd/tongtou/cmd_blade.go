@@ -28,8 +28,8 @@ const (
 var (
 	bladeStreamRunner   = runStreamCLI
 	bladeLookPath       = exec.LookPath
-	bladeAGYSubProbe    = probeAGYSubscription
-	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
+	bladeAGYSubProbe    = probeAGYStatus
+	bladeClaudeSubProbe = probeClaudeStatus
 )
 
 type bladePlan struct {
@@ -102,13 +102,11 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 		cliName, installed = "agy", agyErr == nil
 		if !installed {
 			subStatus = "unverified"
-		} else if subStatus == "" {
-			subStatus = refreshAGYStatus(context.Background(), tier)
 		}
 	case "claude":
 		cliName, installed, subStatus = "claude", claudeErr == nil, "unverified"
 		if installed {
-			subStatus = refreshClaudeStatus(context.Background(), root)
+			subStatus = claudeLocalBlock(root)
 		}
 	default:
 		return "", "", "", "", "", false, errors.New("--via must be agy or claude")
@@ -207,6 +205,13 @@ func runBlade(args []string) error {
 	if abs, aerr := filepath.Abs(root); aerr == nil {
 		root = abs
 	}
+	if *dryRun && installed && subStatus != "unapproved_relay" {
+		if cliName == "agy" {
+			subStatus = refreshAGYStatus(context.Background(), root, agyTierFromModel(modelSlug))
+		} else if cliName == "claude" {
+			subStatus = refreshClaudeStatus(context.Background(), root)
+		}
+	}
 	s1, s2 := strings.TrimSpace(*session), strings.TrimSpace(*busSession)
 	if s1 != "" && s2 != "" && s1 != s2 {
 		return errors.New("--session and --bus-session conflict")
@@ -284,8 +289,10 @@ func runBlade(args []string) error {
 	if !installed {
 		return evidenceGapErr(cliName + " CLI not installed")
 	}
-	if err := requireSubscription(cliName, subStatus); err != nil {
-		return err
+	if subStatus != "" {
+		if err := requireSubscription(cliName, subStatus); err != nil {
+			return err
+		}
 	}
 	cleanBrief := visiblePromptInput
 	if !hasPromptInput && (*attachDiff || targetBound || targetRedactedAltered) {

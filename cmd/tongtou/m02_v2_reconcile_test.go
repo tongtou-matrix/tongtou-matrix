@@ -150,7 +150,7 @@ func TestV2_DualClaudeRoutingHistory16KiBAndChannelTransparency(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-	bladeClaudeSubProbe = func() string { return "unverified" }
+	bladeClaudeSubProbe = func(context.Context, string) string { return "unverified" }
 	bladeStreamRunner = func(_ context.Context, cliBin string, spec seatExecSpec, emit deltaFunc) error {
 		if cliBin != "agy" {
 			t.Fatalf("expected agy executable for cli:agy-claude, got %q", cliBin)
@@ -177,14 +177,14 @@ func TestV2_DualClaudeRoutingHistory16KiBAndChannelTransparency(t *testing.T) {
 	//    - Prefers cli:agy-claude when agy is ready
 	//    - Marks unverified/unapproved_relay and refuses live auto fallback when agy is absent
 	t.Setenv("ANTHROPIC_BASE_URL", "https://relay.unapproved.example/v1")
-	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
+	bladeClaudeSubProbe = probeClaudeStatus
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
 	if _, _, _, _, _, _, err := resolveBladeRoute("audit", "auto", "sonnet", ""); !errors.Is(err, errEvidenceGap) {
 		t.Fatalf("auto must not choose a channel: %v", err)
 	}
-	_, _, _, _, subRelay, _, err := resolveBladeRoute("audit", "agy", "sonnet", "")
-	if err != nil || subRelay != "agy_builtin" {
-		t.Fatalf("explicit agy must stay on agy: sub=%q err=%v", subRelay, err)
+	cliName, _, _, _, subRelay, installed, err := resolveBladeRoute("audit", "agy", "sonnet", "")
+	if err != nil || !installed || cliName != "agy" || subRelay == "unapproved_relay" {
+		t.Fatalf("explicit agy must stay on agy: cli=%q sub=%q err=%v", cliName, subRelay, err)
 	}
 
 	// Specified claude with an unapproved relay stops. It must not slide to agy.

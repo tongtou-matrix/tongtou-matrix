@@ -207,7 +207,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if slug := resolveAGYModelSlug(spec.Model, spec.Effort); isClaudeModelSlug(slug) {
 			model = slug
 		}
-		if err := requireSubscription(name, refreshAGYStatus(ctx, agyTierFromModel(model))); err != nil {
+		if err := requireSubscription(name, refreshAGYStatus(ctx, spec.WorkDir, agyTierFromModel(model))); err != nil {
 			return err
 		}
 	}

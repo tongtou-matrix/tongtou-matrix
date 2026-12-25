@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -183,8 +184,8 @@ func TestStudioCLIHealthCatalog(t *testing.T) {
 		bladeAGYSubProbe, bladeClaudeSubProbe = oldA, oldC
 		resetCLISubSnapshots()
 	})
-	bladeAGYSubProbe = func() string { return "verified" }
-	bladeClaudeSubProbe = func() string { return "verified" }
+	bladeAGYSubProbe = func(context.Context, string, string) string { return "verified" }
+	bladeClaudeSubProbe = func(context.Context, string) string { return "verified" }
 	writeCLISubSnapshot("agy", "agy_signed_in")
 	writeCLISubSnapshot("agy-claude", "agy_builtin")
 	writeCLISubSnapshot("claude", "verified")

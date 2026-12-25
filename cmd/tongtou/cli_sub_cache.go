@@ -43,6 +43,11 @@ func resetCLISubSnapshots() {
 }
 
 func cliSnapshotAllows(name string) bool {
+	if name == "agy-claude" {
+		if sonnet, ok := readCLISubSnapshot("agy-claude:sonnet"); ok && sonnet == "agy_builtin" {
+			return true
+		}
+	}
 	st, ok := readCLISubSnapshot(name)
 	if !ok {
 		return false
@@ -63,20 +68,45 @@ func storeAGYProbeStatus(status string) string {
 	switch status {
 	case "verified", "agy_builtin":
 		writeCLISubSnapshot("agy", "agy_signed_in")
+		writeCLISubSnapshot("agy-claude:sonnet", "agy_builtin")
+		writeCLISubSnapshot("agy-claude:opus", "agy_builtin")
 		writeCLISubSnapshot("agy-claude", "agy_builtin")
 		return "agy_builtin"
 	case "agy_signed_in":
 		writeCLISubSnapshot("agy", "agy_signed_in")
-		writeCLISubSnapshot("agy-claude", "unverified")
 		return "agy_signed_in"
 	default:
 		if status == "" {
 			status = "unverified"
 		}
 		writeCLISubSnapshot("agy", "unverified")
-		writeCLISubSnapshot("agy-claude", "unverified")
 		return status
 	}
+}
+
+func applyAGYModelTiers(sonnet, opus bool, tier string) string {
+	writeCLISubSnapshot("agy", "agy_signed_in")
+	writeTier := func(name string, ok bool) {
+		state := "unverified"
+		if ok {
+			state = "agy_builtin"
+		}
+		writeCLISubSnapshot(name, state)
+	}
+	if tier == "" || tier == "sonnet" {
+		writeTier("agy-claude:sonnet", sonnet)
+	}
+	if tier == "" || tier == "opus" {
+		writeTier("agy-claude:opus", opus)
+	}
+	want := tier
+	if want == "" {
+		want = "sonnet"
+	}
+	if (want == "sonnet" && sonnet) || (want == "opus" && opus) {
+		return "agy_builtin"
+	}
+	return "agy_signed_in"
 }
 
 func refreshClaudeStatus(ctx context.Context, worktree string) string {
@@ -84,10 +114,7 @@ func refreshClaudeStatus(ctx context.Context, worktree string) string {
 		writeCLISubSnapshot("claude", blocked)
 		return blocked
 	}
-	var status string
-	withCLIProbeScope(ctx, worktree, "", func() {
-		status = bladeClaudeSubProbe()
-	})
+	status := bladeClaudeSubProbe(ctx, worktree)
 	if status == "" {
 		status = "unverified"
 	}
@@ -95,17 +122,17 @@ func refreshClaudeStatus(ctx context.Context, worktree string) string {
 	return status
 }
 
-func refreshAGYStatus(ctx context.Context, tier string) string {
-	var status string
-	withCLIProbeScope(ctx, "", tier, func() {
-		status = bladeAGYSubProbe()
-	})
-	return storeAGYProbeStatus(status)
+func refreshAGYStatus(ctx context.Context, workdir, tier string) string {
+	status := bladeAGYSubProbe(ctx, workdir, tier)
+	if status == "verified" {
+		return storeAGYProbeStatus(status)
+	}
+	return status
 }
 
 func refreshOfficialCLISnapshots(ctx context.Context, tier string) {
 	refreshClaudeStatus(ctx, "")
-	refreshAGYStatus(ctx, tier)
+	refreshAGYStatus(ctx, "", tier)
 }
 
 func agyTierFromModel(model string) string {

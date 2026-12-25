@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,18 +64,18 @@ func TestClaudeAuthMethodWhitelistAndAGYModels(t *testing.T) {
 		}
 	})
 	models = "gemini-4-neon\tclaude-sonnet-5-5-medium\n"
-	if got := refreshAGYStatus(context.Background(), ""); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
+	if got := refreshAGYStatus(context.Background(), "", ""); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
 		t.Fatalf("second column %s", got)
 	}
 	models = "claude-opus-5-5-medium\n"
-	if got := refreshAGYStatus(context.Background(), "sonnet"); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
+	if got := refreshAGYStatus(context.Background(), "", "sonnet"); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
 		t.Fatalf("tier mismatch %s", got)
 	}
 	models = "claude-sonnet-5-5-medium\nclaude-opus-5-5-medium\n"
-	if got := refreshAGYStatus(context.Background(), ""); got != "agy_builtin" || !cliSnapshotAllows("agy") || !cliSnapshotAllows("agy-claude") {
+	if got := refreshAGYStatus(context.Background(), "", ""); got != "agy_builtin" || !cliSnapshotAllows("agy") || !cliSnapshotAllows("agy-claude") {
 		t.Fatalf("builtin %s", got)
 	}
-	if got := refreshAGYStatus(context.Background(), "opus"); got != "agy_builtin" {
+	if got := refreshAGYStatus(context.Background(), "", "opus"); got != "agy_builtin" {
 		t.Fatal(got)
 	}
 	set(func(_ context.Context, _ string, argv ...string) (string, int, error) {
@@ -83,8 +84,40 @@ func TestClaudeAuthMethodWhitelistAndAGYModels(t *testing.T) {
 		}
 		return strings.Repeat("x", 80<<10), 0, errCLIStatusTruncated
 	})
-	if got := refreshAGYStatus(context.Background(), ""); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
+	resetCLISubSnapshots()
+	if got := refreshAGYStatus(context.Background(), "", ""); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
 		t.Fatalf("truncated models %s", got)
+	}
+	set(func(_ context.Context, _ string, argv ...string) (string, int, error) {
+		switch strings.Join(argv, " ") {
+		case "agy login --status":
+			return "", 0, nil
+		case "agy models":
+			return models, 0, nil
+		default:
+			return "", 1, nil
+		}
+	})
+	resetCLISubSnapshots()
+	for _, bad := range []string{"claude-sonnet-", "not-claude-sonnet-5-5", "claude-sonnet-5-5-turbo"} {
+		models = bad + "\n"
+		if got := refreshAGYStatus(context.Background(), "", ""); got != "agy_signed_in" || cliSnapshotAllows("agy-claude") {
+			t.Fatalf("rejected %s got %s", bad, got)
+		}
+	}
+	models = "claude-opus-5-5-medium\n"
+	if got := refreshAGYStatus(context.Background(), "", ""); got == "agy_builtin" || cliSnapshotAllows("agy-claude") {
+		t.Fatalf("opus-only default %s", got)
+	}
+	if st, ok := readCLISubSnapshot("agy-claude:opus"); !ok || st != "agy_builtin" {
+		t.Fatalf("opus cache %q %v", st, ok)
+	}
+	models = "gemini-4-neon\n"
+	if got := refreshAGYStatus(context.Background(), "", "sonnet"); got == "agy_builtin" {
+		t.Fatal(got)
+	}
+	if st, ok := readCLISubSnapshot("agy-claude:opus"); !ok || st != "agy_builtin" {
+		t.Fatalf("opus cache cleared %q %v", st, ok)
 	}
 }
 
@@ -212,4 +245,88 @@ func TestDefaultStudioRoutesDoNotProbe(t *testing.T) {
 	if execs.Load() != 3 || httpHits.Load() != 0 {
 		t.Fatalf("cached execs=%d http=%d", execs.Load(), httpHits.Load())
 	}
+}
+
+func TestBladeLiveDispatchProbesOnceInStream(t *testing.T) {
+	oldExec, oldLook := bladeExecStatus, bladeLookPath
+	t.Cleanup(func() {
+		bladeExecStatus, bladeLookPath = oldExec, oldLook
+		resetCLISubSnapshots()
+	})
+	for _, key := range claudeOverrides {
+		t.Setenv(key, "")
+	}
+	t.Setenv("PATH", t.TempDir())
+	bladeLookPath = func(name string) (string, error) {
+		if name == "claude" || name == "agy" {
+			return "/usr/bin/" + name, nil
+		}
+		return "", errors.New("missing")
+	}
+	var mu sync.Mutex
+	var cmds, dirs []string
+	bladeExecStatus = func(_ context.Context, workdir string, argv ...string) (string, int, error) {
+		mu.Lock()
+		cmds = append(cmds, strings.Join(argv, " "))
+		dirs = append(dirs, workdir)
+		mu.Unlock()
+		if strings.Join(argv, " ") == "claude auth status --json" {
+			return `{"loggedIn":true,"authMethod":"oauth","apiProvider":"firstParty"}`, 0, nil
+		}
+		if strings.Join(argv, " ") == "agy login --status" {
+			return "", 0, nil
+		}
+		if strings.Join(argv, " ") == "agy models" {
+			return "claude-sonnet-5-5-medium\n", 0, nil
+		}
+		return "", 1, nil
+	}
+	wd := t.TempDir()
+	abs, err := filepath.Abs(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _ = captureRun(t, "blade", "--via", "claude", "--worktree", wd, "--prompt", "ping"); len(cmds) != 1 || cmds[0] != "claude auth status --json" || dirs[0] != abs {
+		t.Fatalf("claude cmds=%v dirs=%v want %s", cmds, dirs, abs)
+	}
+	cmds, dirs = nil, nil
+	if _, _, _ = captureRun(t, "blade", "--via", "agy", "--worktree", wd, "--prompt", "ping"); len(cmds) != 2 || cmds[0] != "agy login --status" || cmds[1] != "agy models" || dirs[0] != abs || dirs[1] != abs {
+		t.Fatalf("agy cmds=%v dirs=%v", cmds, dirs)
+	}
+}
+
+func TestConcurrentProbeCancelDoesNotQueue(t *testing.T) {
+	old := bladeExecStatus
+	t.Cleanup(func() { bladeExecStatus = old })
+	for _, key := range claudeOverrides {
+		t.Setenv(key, "")
+	}
+	var n atomic.Int32
+	entered := make(chan struct{})
+	bladeExecStatus = func(ctx context.Context, _ string, _ ...string) (string, int, error) {
+		if n.Add(1) == 1 {
+			close(entered)
+			<-ctx.Done()
+			return "", -1, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return "", -1, err
+		}
+		return "", 1, nil
+	}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	go probeClaudeStatus(ctx1, t.TempDir())
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first probe did not enter")
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	started := time.Now()
+	if probeClaudeStatus(ctx2, t.TempDir()) != "unverified" || time.Since(started) > time.Second {
+		t.Fatal("second probe waited")
+	}
+	cancel1()
 }

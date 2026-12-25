@@ -28,7 +28,7 @@ func mockAGYLogin(t *testing.T) {
 		bladeAGYSubProbe = old
 		resetCLISubSnapshots()
 	})
-	bladeAGYSubProbe = func() string { return "verified" }
+	bladeAGYSubProbe = func(context.Context, string, string) string { return "verified" }
 }
 
 func subscriptionFixture(t *testing.T) (string, string) {
@@ -43,7 +43,20 @@ func subscriptionFixture(t *testing.T) (string, string) {
 	look, runner := bladeLookPath, bladeStreamRunner
 	t.Cleanup(func() { bladeLookPath, bladeStreamRunner = look, runner })
 	bladeLookPath = func(name string) (string, error) { return name, nil }
-	bladeStreamRunner = func(context.Context, string, seatExecSpec, deltaFunc) error {
+	bladeStreamRunner = func(ctx context.Context, name string, spec seatExecSpec, _ deltaFunc) error {
+		var status string
+		switch name {
+		case "claude":
+			status = refreshClaudeStatus(ctx, spec.WorkDir)
+		case "agy":
+			status = refreshAGYStatus(ctx, spec.WorkDir, agyTierFromModel(spec.Model))
+		default:
+			t.Fatal("unexpected dispatch")
+			return nil
+		}
+		if err := requireSubscription(name, status); err != nil {
+			return err
+		}
 		t.Fatal("unexpected dispatch")
 		return nil
 	}
@@ -204,8 +217,8 @@ func TestThirdPartyCredentialFilesStayUnread(t *testing.T) {
 	}
 	oldA, oldC := bladeAGYSubProbe, bladeClaudeSubProbe
 	t.Cleanup(func() { bladeAGYSubProbe, bladeClaudeSubProbe = oldA, oldC })
-	bladeAGYSubProbe = probeAGYSubscription
-	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
+	bladeAGYSubProbe = probeAGYStatus
+	bladeClaudeSubProbe = probeClaudeStatus
 	const body = `{"access_token":"fixture","tokens":{"access_token":"fixture"},"expiry_date":4102444800000}`
 	for _, rel := range []string{
 		".codex/auth.json", ".grok/auth.json", ".claude/.credentials.json",

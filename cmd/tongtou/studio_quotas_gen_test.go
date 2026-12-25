@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -150,5 +151,105 @@ func TestQuotaGenerationOrderAndTruncation(t *testing.T) {
 	q = finish(huge, start(huge))
 	if q.Source != "balance_failed" || strings.Contains(q.BadgeZH, "1.00") {
 		t.Fatalf("truncated %+v", q)
+	}
+}
+
+func TestQuotaSendsKeyReadUnderTheSameLock(t *testing.T) {
+	t.Setenv("TONGTOU_DEEPSEEK_API_KEY", "")
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.studio.setKey("deepseek", "acct-a", "", false); err != nil {
+		t.Fatal(err)
+	}
+	var auth atomic.Value
+	oldClient := newQuotaHTTPClient
+	t.Cleanup(func() { newQuotaHTTPClient = oldClient })
+	newQuotaHTTPClient = func(string, string) (*http.Client, error) {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			auth.Store(r.Header.Get("Authorization"))
+			body := `{"balance_infos":[{"currency":"USD","total_balance":"2.00"}]}`
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})}, nil
+	}
+	app.studio.mu.RLock()
+	stale := app.studio.balanceKeyLocked("deepseek")
+	app.studio.mu.RUnlock()
+	if stale != "acct-a" {
+		t.Fatal(stale)
+	}
+	if err = app.studio.setKey("deepseek", "acct-b", "", false); err != nil {
+		t.Fatal(err)
+	}
+	wrote, snap := app.queryOfficialAPIBalance("deepseek", "https://api.deepseek.com/user/balance")
+	if !wrote || auth.Load() != "Bearer acct-b" || snap.BalanceKeyHash != balanceKeyHash("acct-b") || snap.BalanceKeyHash == balanceKeyHash("acct-a") || !strings.Contains(snap.BalanceText, "2.00") {
+		t.Fatalf("wrote=%v auth=%v snap=%+v", wrote, auth.Load(), snap)
+	}
+}
+
+func TestQuotaRefreshReturnsItsOwnSnapshot(t *testing.T) {
+	t.Setenv("TONGTOU_DEEPSEEK_API_KEY", "")
+	app, err := newConfiguredWebApp("zh-CN", testStateDir(t), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.studio.setKey("deepseek", "acct-a", "", false); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var planned []*quotaGate
+	oldClient := newQuotaHTTPClient
+	t.Cleanup(func() { newQuotaHTTPClient = oldClient })
+	newQuotaHTTPClient = func(string, string) (*http.Client, error) {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			g := planned[0]
+			planned = planned[1:]
+			mu.Unlock()
+			close(g.ready)
+			<-g.goOn
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(g.body)), Request: r}, nil
+		})}, nil
+	}
+	start := func(body string) (*quotaGate, <-chan struct {
+		wrote bool
+		snap  providerRuntimeUsage
+	}) {
+		g := &quotaGate{body: body, ready: make(chan struct{}), goOn: make(chan struct{})}
+		mu.Lock()
+		planned = append(planned, g)
+		mu.Unlock()
+		done := make(chan struct {
+			wrote bool
+			snap  providerRuntimeUsage
+		}, 1)
+		go func() {
+			wrote, snap := app.queryOfficialAPIBalance("deepseek", "https://api.deepseek.com/user/balance")
+			done <- struct {
+				wrote bool
+				snap  providerRuntimeUsage
+			}{wrote, snap}
+		}()
+		<-g.ready
+		return g, done
+	}
+	g1, d1 := start(`{"balance_infos":[{"currency":"USD","total_balance":"1.25"}]}`)
+	close(g1.goOn)
+	first := <-d1
+	g2, d2 := start(`{"balance_infos":[{"currency":"USD","total_balance":"9.00"}]}`)
+	close(g2.goOn)
+	second := <-d2
+	if !first.wrote || !strings.Contains(first.snap.BalanceText, "1.25") || strings.Contains(first.snap.BalanceText, "9.00") {
+		t.Fatalf("first %+v", first.snap)
+	}
+	if !second.wrote || !strings.Contains(second.snap.BalanceText, "9.00") {
+		t.Fatalf("second %+v", second.snap)
+	}
+	app.studio.mu.RLock()
+	live := app.studio.usage["deepseek"]
+	app.studio.mu.RUnlock()
+	if !strings.Contains(live.BalanceText, "9.00") || strings.Contains(first.snap.BalanceText, "9.00") {
+		t.Fatalf("live %+v first %+v", live, first.snap)
 	}
 }

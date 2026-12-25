@@ -8,50 +8,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 )
-
-var cliProbeMu sync.Mutex
 
 // bladeExecStatus runs one official status command. Tests replace it.
 // Production keeps command output only in memory and rejects a truncated stream.
 var bladeExecStatus = runOfficialCLIStatus
 
 var errCLIStatusTruncated = errors.New("status output truncated")
-
-type cliProbeScope struct {
-	ctx  context.Context
-	dir  string
-	tier string
-}
-
-var cliProbeScopeV atomic.Value
-
-func init() {
-	cliProbeScopeV.Store(cliProbeScope{ctx: context.Background()})
-}
-
-func currentCLIProbeScope() cliProbeScope {
-	scope, _ := cliProbeScopeV.Load().(cliProbeScope)
-	if scope.ctx == nil {
-		scope.ctx = context.Background()
-	}
-	return scope
-}
-
-func withCLIProbeScope(ctx context.Context, dir, tier string, fn func()) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cliProbeMu.Lock()
-	defer cliProbeMu.Unlock()
-	prev := currentCLIProbeScope()
-	cliProbeScopeV.Store(cliProbeScope{ctx: ctx, dir: dir, tier: tier})
-	defer cliProbeScopeV.Store(prev)
-	fn()
-}
 
 func officialStatusEnv(bin string) []string {
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(bin)), ".exe")

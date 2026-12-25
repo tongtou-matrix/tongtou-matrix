@@ -355,11 +355,11 @@ func TestV080ClearSeq(t *testing.T) {
 	if shaErr != nil {
 		t.Fatal(shaErr)
 	}
-	freezeEmptyMatrix(t, dir, run, wholeFileDigest(synth), sha)
 	votes := []seatVoteRecord{
 		{Role: "lead", Label: "Lead", Provider: "simulated", Verdict: "ACCEPT", SHA25616: sha},
 		{Role: "deputy_a", Label: "Dep A", Provider: "simulated", Verdict: "ACCEPT", SHA25616: sha},
 	}
+	freezeEmptyMatrix(t, dir, run, wholeFileDigest(synth), voteBallotSHA16(votes))
 	for i := 0; i < 2; i++ {
 		if ok, _, err := s.commitConvergenceOutcome(tid, run, synth, sha, seats, votes, true); !ok || err != nil {
 			t.Fatal(ok, err)

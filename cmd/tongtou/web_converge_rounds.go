@@ -31,13 +31,15 @@ func truncatePreviewWithMarker(text string, capBytes int) string {
 }
 
 type convergeRoundState struct {
-	synthesis string
-	sha16     string
-	evasions  []string
-	votes     []seatVoteRecord
-	votesOK   bool
-	issues    *IssueMatrix
-	critiques []threadSeatTurn
+	synthesis  string
+	sha16      string
+	evasions   []string
+	votes      []seatVoteRecord
+	votesOK    bool
+	issues     *IssueMatrix
+	critiques  []threadSeatTurn
+	drafts     []threadSeatTurn
+	reviewBase string
 }
 
 func validateConvergenceTurnPayloads(task string, seats, critiques []threadSeatTurn, synthesis string, votes []seatVoteRecord, gaps materialGaps) error {
@@ -183,6 +185,8 @@ func (a *webApp) runBoundedRenegotiation(
 	chair := draftSeats[0]
 	var priorRounds []string
 	st.critiques = critiques
+	st.drafts = draftSeats
+	st.reviewBase = wholeFileDigest(task)
 	if err := trackConvergenceMatrix(a.studio.stateDir, runID, 0, &st); err != nil {
 		st.votesOK = false
 		sse.send("error", map[string]string{"message": err.Error()})

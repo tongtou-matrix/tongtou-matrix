@@ -49,6 +49,7 @@ type IssueMatrix struct {
 	History         []IssueChange
 	RunID           string
 	WholeFileSHA    string
+	SynthesisSHA    string
 	BallotSHA16     string
 	RoundDigests    []string
 	current         map[string]IssueEntry
@@ -99,7 +100,14 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 	if strings.TrimSpace(baseline) == "" {
 		return evidenceGapErr("baseline commit missing")
 	}
-	nextEntries, err := validateRoundBatch(m.current, round, entries, false)
+	working, proof := entries, ""
+	if len(m.current) == 0 && baseline != m.CurrentBaseline {
+		working, proof = dropEmptyBaselineProof(entries)
+		if proof == "" {
+			return evidenceGapErr("baseline changed without baseline_changed evidence")
+		}
+	}
+	nextEntries, err := validateRoundBatch(m.current, round, working, false)
 	if err != nil {
 		return err
 	}
@@ -133,6 +141,9 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 		prev.Evidence = entry.Evidence
 		snap[entry.ID] = prev
 		hist = append(hist, IssueChange{Round: round, ID: entry.ID, From: from, To: prev.Status, Reason: entry.ReopenReason, Evidence: entry.Evidence, PrevBaseline: prevBase, NextBaseline: baseline, Category: prev.Category})
+	}
+	if proof != "" {
+		hist = append(hist, IssueChange{Round: round, Reason: reopenBaseline, Evidence: proof, PrevBaseline: prevBase, NextBaseline: baseline})
 	}
 	q, c := 0, 0
 	for _, entry := range m.Round1Issues {
@@ -193,7 +204,7 @@ func validateRoundBatch(prev map[string]IssueEntry, round int, entries []IssueEn
 			return nil, err
 		}
 		if seen[id] {
-			return nil, evidenceGapErr("duplicate issue " + id)
+			return nil, evidenceGapErr("conflicting issue " + id)
 		}
 		seen[id] = true
 		entry.ID = id

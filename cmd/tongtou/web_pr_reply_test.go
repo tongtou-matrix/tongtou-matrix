@@ -44,6 +44,18 @@ func prSetTurns(f wtFixture, turns ...threadTurn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.threads = []*studioThread{{ID: "review", Worktree: f.repo, Turns: turns}}
+	for _, turn := range turns {
+		if !turn.Converged {
+			continue
+		}
+		whole := turn.WholeFileSHA256
+		if whole == "" {
+			whole = wholeFileDigest(turn.Synthesis)
+		}
+		if err := saveFrozenMatrix(s.stateDir, turn.RunID, whole, voteBallotSHA16(turn.Votes), whole); err != nil {
+			panic(err)
+		}
+	}
 }
 
 func prRead(t *testing.T, f wtFixture, path, run string) prReplyDraft {

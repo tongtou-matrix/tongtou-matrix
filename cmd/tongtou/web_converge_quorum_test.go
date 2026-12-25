@@ -126,11 +126,11 @@ func TestConvergenceQuorumDynamicChairAndBudget(t *testing.T) {
 				t.Fatalf("ok=%v err=%v runs=%d events=%s", ok, err, calls.Load(), events)
 			}
 			persisted := newStudioState("", dir).getThread(parityID).Turns[0]
-			if !isTurnConverged(persisted) || persisted.Votes[0].Role != tc.turn.Quorum.ChairRole || len(persisted.Votes) != n {
+			if !isTurnConverged(persisted, dir) || persisted.Votes[0].Role != tc.turn.Quorum.ChairRole || len(persisted.Votes) != n {
 				t.Fatalf("invalid persisted vote: %+v", persisted.Votes)
 			}
 			persisted.Synthesis += " changed"
-			if isTurnConverged(persisted) {
+			if isTurnConverged(persisted, dir) {
 				t.Fatal("modified synthesis still considered signed")
 			}
 		})
@@ -227,7 +227,7 @@ func TestConvergenceQuorumToolbarChair(t *testing.T) {
 			}
 			events := parityPost(t, a, "stream", in, 200)
 			got := a.studio.getThread(parityID).Turns[0]
-			if !isTurnConverged(got) || got.Quorum == nil || got.Quorum.ChairRole != tc.chair ||
+			if !isTurnConverged(got, a.studio.stateDir) || got.Quorum == nil || got.Quorum.ChairRole != tc.chair ||
 				!slices.Equal(got.Quorum.ExpectedRoles, tc.roles) || int(calls.Load()) != 3*len(tc.roles) {
 				t.Fatalf("wrong toolbar result: runs=%d events=%s", calls.Load(), events)
 			}

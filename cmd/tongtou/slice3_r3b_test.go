@@ -45,7 +45,7 @@ func TestCloseRequiresEvidenceAndUnrelatedReasonStops(t *testing.T) {
 
 func TestReplayRejectsTamperAndNilCurrent(t *testing.T) {
 	dir := testStateDir(t)
-	m := &IssueMatrix{RunID: "run-r3b", WholeFileSHA: strings.Repeat("ab", 32), BallotSHA16: "0123456789abcdef"}
+	m := &IssueMatrix{RunID: "run-r3b", WholeFileSHA: strings.Repeat("ab", 32), SynthesisSHA: strings.Repeat("ab", 32), BallotSHA16: "0123456789abcdef"}
 	if err := m.FreezeRound1(strings.Repeat("ab", 32), []IssueEntry{{ID: "Q1", Category: issueQuestion}}); err != nil {
 		t.Fatal(err)
 	}

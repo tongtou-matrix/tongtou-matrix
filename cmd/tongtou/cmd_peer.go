@@ -196,7 +196,7 @@ func (s *studioState) commitConvergenceOutcome(
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
-				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy, thCopy.Turns[i].Gaps) != nil || matrixBlocksClose(s.stateDir, runID, thCopy.Turns[i].WholeFileSHA256, thCopy.Turns[i].SynthesisSHA16) != nil || !voteIdentitiesAllow(votesCopy, writerIdentitySet(thCopy.Turns[i])) {
+				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy, thCopy.Turns[i].Gaps) != nil || matrixBlocksClose(s.stateDir, runID, thCopy.Turns[i].WholeFileSHA256, voteBallotSHA16(votesCopy)) != nil || !voteIdentitiesAllow(votesCopy, writerIdentitySet(thCopy.Turns[i])) {
 					execConfirmed = false
 				}
 				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i], s.stateDir) {
@@ -407,7 +407,7 @@ func (s *studioState) listThreads() []threadSummary {
 		if len(th.Turns) > 0 {
 			last := th.Turns[len(th.Turns)-1]
 			grade = last.Grade
-			converged = isTurnConverged(last)
+			converged = isTurnConverged(last, s.stateDir)
 		}
 		out = append(out, threadSummary{
 			ID:        th.ID,

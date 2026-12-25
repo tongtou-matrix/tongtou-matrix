@@ -460,6 +460,7 @@ func TestMidTurnClearEpochOversizedTurnStorageAndHandoffLock(t *testing.T) {
 	})
 	app.studio.setSynthesis(convTID, "run-c1", "First clean synthesis")
 	shaFirst := app.studio.getThread(convTID).Turns[0].SynthesisSHA16
+	freezeEmptyMatrix(t, app.studio.stateDir, "run-c1", app.studio.getThread(convTID).Turns[0].WholeFileSHA256, voteBallotSHA16([]seatVoteRecord{{Role: "lead", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst}, {Role: "deputy_a", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst}}))
 	app.studio.setVotes(convTID, "run-c1", []seatVoteRecord{
 		{Role: "lead", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
 		{Role: "deputy_a", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},

@@ -31,6 +31,7 @@ type studioState struct {
 	usage                map[string]providerRuntimeUsage
 	vault                keyVaultBackend
 	threads              []*studioThread
+	threadsUnavailable   bool
 	pendingSessions      map[string]string
 	collabRulesDelivered map[string]bool // thread|session; missing replays role rules once
 	sessionEpoch         map[string]uint64
@@ -325,6 +326,9 @@ func (a *webApp) registerStudio(mux webRoutes) {
 	mux.HandleFunc("POST /api/v1/studio/editor/open", a.serveEditorOpen)
 	mux.HandleFunc("GET /api/v1/workspace/files", a.serveWorkspaceFiles)
 	mux.HandleFunc("GET /api/v1/workspace/browse", a.serveWorkspaceBrowse)
+	mux.HandleFunc("GET /api/v1/ledger/unclosed", a.serveUnclosed)
+	mux.HandleFunc("POST /api/v1/ledger/pending", a.servePending)
+	mux.HandleFunc("POST /api/v1/ledger/seat-report", a.serveSeatReport)
 	mux.HandleFunc("GET /api/v1/threads", a.serveThreads)
 	mux.HandleFunc("GET /api/v1/threads/get", a.serveThreadGet)
 	mux.HandleFunc("POST /api/v1/threads/delete", a.serveThreadDelete)

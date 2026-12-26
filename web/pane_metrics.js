@@ -1,4 +1,36 @@
 import { el, icon, t } from './api.js';
+import { SEAT_SPECS } from './welcome.js';
+
+function seatReport({ seat, status, open_count: count }) {
+  const name = SEAT_SPECS.find(s => s.role === seat)?.short || seat;
+  if (status === 'reported_zero' && count === 0) {
+    return el('span', 'status-pill is-ready', name, ['0 项', 'Clear']);
+  }
+  if (status === 'reported_open') {
+    // A co-signed item still needs an explicit zero report from its seat.
+    const text = count === 0 ? ['待回报零项', 'Zero report due'] : [`${count} 项未闭合`, `${count} open`];
+    return el('span', 'status-pill is-bad', name, text);
+  }
+  return el('span', 'status-pill', name, ['未回报', 'Unreported']);
+}
+
+export function ledgerSummary(ledger) {
+  const row = el('div', 'row wrap small');
+  if (!Array.isArray(ledger?.seats) || !ledger.seats.length) {
+    row.append(el('span', 'bad', ['未能读取合议状态', 'Consensus status unavailable']));
+    return row;
+  }
+  const pending = ledger.pending_count;
+  let label = [`待合议 ${pending} 项`, `Pending consensus · ${pending}`];
+  if (ledger.status === 'closed') label = ['已收口', 'Closed'];
+  if (ledger.status === 'ready') label = ['已清零，待收口', 'Ready to close'];
+  if (ledger.status === 'invalidated_by_late_item') {
+    row.append(el('strong', 'bad', ['有新增项，原结论已失效', 'New items invalidated the prior decision']));
+  }
+  row.append(el('span', 'step-decomp-label', label), ...ledger.seats.map(seatReport));
+  if (ledger.blocking_reason) row.title = ledger.blocking_reason;
+  return row;
+}
 
 export function isClaudeSeatConfig(cfg) {
   if (!cfg) return false;

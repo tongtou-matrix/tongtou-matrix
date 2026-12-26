@@ -3,15 +3,13 @@ package main
 import (
 	"cmp"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
@@ -77,6 +75,9 @@ type threadTurn struct {
 }
 
 type studioThread struct {
+	Ledger            *transcript.ConsensusLedger `json:"consensus_ledger,omitempty"`
+	LedgerRevision    uint64                      `json:"ledger_revision,omitempty"`
+	ledgerInvalid     bool
 	PendingSwapBriefs map[string]string        `json:"pending_swap_briefs,omitempty"`
 	PendingSwapSHA16  map[string]string        `json:"pending_swap_sha16,omitempty"`
 	PendingSeats      map[string]streamSeatReq `json:"pending_seats,omitempty"`
@@ -105,60 +106,6 @@ type threadSummary struct {
 	Converged bool      `json:"converged"`
 }
 
-func truncateTitle(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	r := []rune(s)
-	if len(r) > 36 {
-		return string(r[:36]) + "…"
-	}
-	if len(r) == 0 {
-		return "New Session"
-	}
-	return s
-}
-
-func (s *studioState) threadsPath() string {
-	if s.stateDir == "" {
-		return ""
-	}
-	return filepath.Join(s.stateDir, "threads.json")
-}
-
-func (s *studioState) loadThreadsFromDisk() {
-	path := s.threadsPath()
-	if path == "" {
-		return
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 32<<20 {
-		return
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
-	if err != nil {
-		return
-	}
-	var loaded []*studioThread
-	if json.Unmarshal(raw, &loaded) == nil && len(loaded) > 0 {
-		if len(loaded) > 50 {
-			loaded = loaded[:50]
-		}
-		for _, th := range loaded {
-			th.Worktree = storedWorktree(th.Worktree)
-			for k := range th.CLISessions {
-				if !strings.HasSuffix(k, "|v2") && !strings.Contains(k, "|v2|") {
-					delete(th.CLISessions, k)
-				}
-			}
-		}
-		s.threads = loaded
-	}
-}
-
 func (s *studioState) saveThreadsLocked() {
 	_ = s.saveThreadsCandidateLocked(s.threads)
 }
@@ -168,11 +115,14 @@ func (s *studioState) saveThreadsCandidateLocked(next []*studioThread) error {
 }
 
 func (s *studioState) saveThreadsCandidateLockedWithTarget(next []*studioThread, keepThreadID, keepRunID string) error {
+	if s.threadsUnavailable {
+		return errors.New("thread snapshot unavailable")
+	}
 	candidate := append([]*studioThread(nil), next...)
 	for len(candidate) > 50 {
 		trimmed, ok := evictOldestOtherThread(candidate, keepThreadID)
 		if !ok {
-			break
+			return errors.New("thread capacity reserved for outstanding consensus")
 		}
 		candidate = trimmed
 	}
@@ -305,6 +255,9 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			thCopy.Turns = append(append([]threadTurn(nil), orig.Turns...), turn)
 			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 			s.syncThreadClearSeqLocked(&thCopy)
+			if err := s.recordSoloReply(&thCopy, mode, turn); err != nil {
+				return cloneSwapThread(orig), err
+			}
 			acknowledgeSwaps(&thCopy, turn)
 			thCopy.UpdatedAt = now
 			if mode != "" {
@@ -335,6 +288,9 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		UpdatedAt:   now,
 		CLISessions: make(map[string]string),
 		Turns:       []threadTurn{turn},
+	}
+	if err := s.recordSoloReply(th, mode, turn); err != nil {
+		return th, err
 	}
 	s.syncThreadClearSeqLocked(th)
 	prefix := id + "|"
@@ -394,7 +350,7 @@ func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) e
 	defer s.mu.Unlock()
 	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
 		t.Votes = votesCopy
-		t.Converged = verifyTurnVotesAndSynthesis(*t, s.stateDir)
+		t.Converged = ledgerCloseError(s.findThreadLocked(threadID)) == nil && verifyTurnVotesAndSynthesis(*t, s.stateDir)
 		return true
 	})
 }

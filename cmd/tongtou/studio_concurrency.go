@@ -391,7 +391,7 @@ func (s *studioState) setTurnPackID(runID, packID string) {
 	defer s.mu.Unlock()
 	for _, th := range s.threads {
 		for i := range th.Turns {
-			if th.Turns[i].RunID == runID {
+			if th.Turns[i].RunID == runID && ledgerCloseError(th) == nil {
 				th.Turns[i].PackID = packID
 				th.Turns[i].Sealed = true
 				s.saveThreadsLocked()

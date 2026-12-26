@@ -318,6 +318,9 @@ func (s *studioState) tryCloseSliceGovernance(threadID, synthesis, sha16 string,
 func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 string, forceCompactLead bool, expectedSlicesClosed *int) (threadLifecycle, []string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.threadsUnavailable {
+		return *newDefaultLifecycle(), nil, 0, errLedgerBlocked
+	}
 	if s.isThreadAnySeatBusy(threadID) {
 		return *newDefaultLifecycle(), nil, 0, errThreadBusy
 	}
@@ -342,6 +345,9 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			if closeErr != nil {
 				return *newDefaultLifecycle(), nil, 0, closeErr
 			}
+			if err := s.markLedgerClosed(&thCopy); err != nil {
+				return *newDefaultLifecycle(), nil, 0, err
+			}
 			next := promoteThreadToFront(s.threads, i, &thCopy)
 			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 				return *newDefaultLifecycle(), nil, 0, err
@@ -356,6 +362,9 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 }
 
 func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle, error) {
+	if err := ledgerCloseError(target); err != nil {
+		return nil, *newDefaultLifecycle(), err
+	}
 	if target.Lifecycle == nil {
 		target.Lifecycle = newDefaultLifecycle()
 	}

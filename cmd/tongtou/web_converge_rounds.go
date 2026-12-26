@@ -219,7 +219,7 @@ func (a *webApp) runBoundedRenegotiation(
 			Model:      chair.Model,
 			Effort:     chair.Effort,
 			System:     "Resolve every contested blocker from root cause in one consolidated pass without punting choices and produce a zero-conflict Verdict.\n" + singlePassReviewRule(locale),
-			Prompt:     renegotiatePromptWithHistory(locale, round, maxRoundsOrDefault(maxRenegotiateRounds), st.synthesis, st.votes, st.evasions, priorRounds) + openIssueInstructions(st.issues),
+			Prompt:     renegotiatePromptWithHistory(locale, round, maxRoundsOrDefault(maxRenegotiateRounds), st.synthesis, st.votes, st.evasions, priorRounds) + openIssueInstructions(st.issues) + a.studio.ledgerInstructions(threadID),
 			Permission: "read_only",
 			WorkDir:    workDir,
 			Locale:     locale,

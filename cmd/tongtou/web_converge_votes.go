@@ -79,6 +79,7 @@ func (a *webApp) pollSignOffVotes(
 				to = "*"
 			}
 			if env, ok := mintBusEnvelope(runID, "vote", rev.Role, to, "vote", raw); ok {
+				votes[i].ReplySHA256 = env.ArtifactSHA256
 				ledger.append(a.studio, threadID, runID, env)
 				sse.send("envelope", env)
 			} else {

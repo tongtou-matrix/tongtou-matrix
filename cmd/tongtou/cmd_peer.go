@@ -186,8 +186,12 @@ func (s *studioState) commitConvergenceOutcome(
 					execConfirmed = false
 				}
 				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i], s.stateDir) {
-					thCopy.Turns[i].Converged = true
-					converged = true
+					allowed, err := s.reconcileLedger(&thCopy, thCopy.Turns[i])
+					if err != nil {
+						return false, *newDefaultLifecycle(), err
+					}
+					thCopy.Turns[i].Converged = allowed
+					converged = allowed
 				}
 				break
 			}
@@ -361,11 +365,17 @@ func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasion
 func (s *studioState) deleteThread(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.threadsUnavailable {
+		return errLedgerBlocked
+	}
 	if s.hasActiveRun(id) {
 		return errThreadBusy
 	}
 	for i, th := range s.threads {
 		if th.ID == id {
+			if err := ledgerCloseError(th); err != nil {
+				return err
+			}
 			next := make([]*studioThread, 0, len(s.threads)-1)
 			next = append(next, s.threads[:i]...)
 			next = append(next, s.threads[i+1:]...)
@@ -393,7 +403,7 @@ func (s *studioState) listThreads() []threadSummary {
 		if len(th.Turns) > 0 {
 			last := th.Turns[len(th.Turns)-1]
 			grade = last.Grade
-			converged = isTurnConverged(last, s.stateDir)
+			converged = ledgerCloseError(th) == nil && isTurnConverged(last, s.stateDir)
 		}
 		out = append(out, threadSummary{
 			ID:        th.ID,

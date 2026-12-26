@@ -80,7 +80,11 @@ func (a *webApp) serveRunSeal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := a.runs.seal(in.ID)
+	result, err := a.sealWithLedger(in.ID)
+	if errors.Is(err, errLedgerBlocked) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, errRunConflict) {
 			runError(w, err)

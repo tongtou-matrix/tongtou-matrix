@@ -479,7 +479,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		"independence_grade": grade,
 		"complete":           complete,
 		"persisted":          allPersisted,
-		"sealable":           true,
+		"sealable":           allPersisted && ledgerCloseError(a.studio.getThread(th.ID)) == nil,
 		"lifecycle":          lc,
 	})
 }

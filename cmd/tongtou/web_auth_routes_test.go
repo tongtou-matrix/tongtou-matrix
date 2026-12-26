@@ -21,10 +21,10 @@ func (m routeInventory) HandleFunc(pattern string, _ func(http.ResponseWriter, *
 func browserInventory() routeInventory {
 	routes := routeInventory{}
 	for method, list := range map[string]string{
-		"GET": `snapshot diff events catalog models lineup charter quotas models/gateways security/selfcheck mcp-snippet
+		"GET": `ledger/unclosed snapshot diff events catalog models lineup charter quotas models/gateways security/selfcheck mcp-snippet
  workspace workspace/files workspace/browse studio/git/hunks threads threads/get history briefs briefs/get briefs/providers
  processes tests/evidence worktrees autonomous`,
-		"POST": `stream crossexam handoff synthesize demo/run demo/tamper redact provenance/check run/preview run/commit run/seal
+		"POST": `ledger/pending ledger/seat-report stream crossexam handoff synthesize demo/run demo/tamper redact provenance/check run/preview run/commit run/seal
  mcp/selfcheck pack verify workspace workspace/revert studio/git/hunk/revert studio/editor/open studio/pr-reply/draft worktrees
  seat/swap models/gateways session/keys security/panic-wipe threads/delete threads/clear-seat stream/stop decompose lifecycle/close-step
  transcript/export transcript/purge-preview transcript/purge briefs/preview briefs/commit processes/kill tests/run autonomous

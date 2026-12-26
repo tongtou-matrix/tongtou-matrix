@@ -398,6 +398,9 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: curClearSeq,
 			}
 			stampMeshSeat(&turnRec, batch.convergenceQuorum, converge)
+			if delegate {
+				turnRec.Phase = "delegate_write"
+			}
 			recorded[i] = &turnRec
 			voteLabel := ""
 			if !converge {

@@ -16,6 +16,7 @@ import (
 )
 
 type seatVoteRecord struct {
+	ReplySHA256    string               `json:"reply_sha256,omitempty"`
 	Ticket         seal.ConsensusTicket `json:"ticket,omitzero"`
 	Role           string               `json:"role"`
 	Label          string               `json:"label"`

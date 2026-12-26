@@ -155,6 +155,7 @@ type briefMetadata struct {
 
 type briefReceipt struct {
 	briefMetadata
+	ArchiveThreadSHA256 string                      `json:"archive_thread_sha256,omitempty"`
 	AuthorizedProviders []string                    `json:"authorized_providers,omitempty"`
 	DispatchLedger      map[string]briefLedgerEntry `json:"dispatch_ledger"`
 	Text                string                      `json:"text"`
@@ -443,6 +444,10 @@ func (a *webApp) beginBriefCommit(r *http.Request, in briefCommitRequest, tx *br
 	if err != nil {
 		return nil, status
 	}
+	threadID := r.URL.Query().Get("thread_id")
+	if tx == nil && !a.studio.canArchiveBriefLocked(dir, threadID) {
+		return nil, http.StatusConflict
+	}
 	ws := briefDigest(dir)
 	id := briefDigest(ws + ":" + in.RequestID)
 	root := filepath.Join(a.state.dir, "briefs")
@@ -450,7 +455,7 @@ func (a *webApp) beginBriefCommit(r *http.Request, in briefCommitRequest, tx *br
 		if err != nil {
 			return nil, 500
 		}
-		return raw, 200
+		return a.studio.checkBriefResultLocked(raw, 200, dir, threadID, in.Action)
 	}
 	p, found := b.previews[in.PreviewID]
 	if !found {
@@ -483,8 +488,11 @@ func (a *webApp) beginBriefCommit(r *http.Request, in briefCommitRequest, tx *br
 		receipt.ReadonlySeats = p.readonlySeats
 		tx.prepare(receipt, p, catalog)
 		receipt = tx.receipt
+	} else {
+		receipt.ArchiveThreadSHA256 = briefDigest(threadID)
 	}
 	raw, status := publishBriefReceipt(root, receipt, tx)
+	raw, status = a.studio.checkBriefResultLocked(raw, status, dir, threadID, in.Action)
 	if status == 200 && (tx == nil || tx.store != nil) {
 		delete(b.previews, in.PreviewID)
 	}

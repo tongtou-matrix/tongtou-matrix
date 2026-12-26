@@ -41,6 +41,7 @@ func cloneStudioThread(th *studioThread) *studioThread {
 		return nil
 	}
 	cp := *th
+	cp.Ledger = th.Ledger.Clone()
 	cp.CLISessions = maps.Clone(th.CLISessions)
 	cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
 	cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
@@ -143,7 +144,7 @@ func promoteThreadToFront(threads []*studioThread, idx int, updated *studioThrea
 
 func evictOldestOtherThread(candidate []*studioThread, keepThreadID string) ([]*studioThread, bool) {
 	for j := len(candidate) - 1; j >= 0; j-- {
-		if keepThreadID == "" || candidate[j].ID != keepThreadID {
+		if (keepThreadID == "" || candidate[j].ID != keepThreadID) && ledgerCloseError(candidate[j]) == nil {
 			out := make([]*studioThread, 0, len(candidate)-1)
 			out = append(out, candidate[:j]...)
 			out = append(out, candidate[j+1:]...)
@@ -391,7 +392,7 @@ func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		if errors.Is(err, errThreadBusy) || errors.Is(err, errStaleCloseStep) {
+		if errors.Is(err, errThreadBusy) || errors.Is(err, errStaleCloseStep) || errors.Is(err, errLedgerBlocked) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}

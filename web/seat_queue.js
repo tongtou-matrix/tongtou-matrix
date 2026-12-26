@@ -127,6 +127,7 @@ export function installSeatQueue(role, ui, deps, clearInput) {
         !turn.snapshot || blocked() || state.vendorConflict || ui.stopping || ui.busy ||
         state.threadGeneration !== head.generation || state.currentThreadId !== head.threadId ||
         head.originWs !== workspace() || head.permission !== state.permission ||
+        Boolean(head.pureCollab) !== Boolean(state.pureCollab) ||
         head.seat.route !== current.route || head.seat.model !== current.model ||
         head.seat.effort !== current.effort) return pause();
     // Consume exactly once before any new request can synchronously claim this seat.

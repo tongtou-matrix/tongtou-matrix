@@ -48,9 +48,10 @@ func TestWebSeatQueueTerminalDispatch(t *testing.T) {
 		import assert from 'node:assert/strict';
 		import {webcrypto} from 'node:crypto';
 		globalThis.crypto ??= webcrypto;
+		let paused;
 		class Node extends EventTarget {
 			dataset = {};
-			classList = {toggle(){}};
+			classList = {toggle(name,on){ if (name === 'is-paused') paused = on }};
 			append(){} prepend(){} replaceChildren(){} setAttribute(){}
 		}
 		const make = () => new Node();
@@ -93,5 +94,25 @@ func TestWebSeatQueueTerminalDispatch(t *testing.T) {
 		queue.finish(stale,true);
 		assert.equal(ui.pendingQueue.length,0);
 		assert.equal(sent.length,1);
+
+		for (const [queued,current] of [[false,true],[true,false],[false,false],[true,true]]) {
+			const active = turn();
+			const before = sent.length;
+			state.pureCollab = queued;
+			queue.begin(active);
+			await submit('follow-up');
+			state.pureCollab = current;
+			queue.finish(active,true);
+			assert.equal(paused,queued !== current);
+			if (queued !== current) {
+				assert.equal(sent.length,before);
+				assert.equal(ui.pendingQueue[0].txt,'follow-up');
+			} else {
+				assert.equal(sent.length,before + 1);
+				assert.equal(sent[before].opts.pureCollab,queued);
+				assert.equal(ui.pendingQueue.length,0);
+			}
+			queue.discard();
+		}
 	`)
 }

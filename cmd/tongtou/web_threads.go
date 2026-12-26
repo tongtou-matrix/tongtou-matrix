@@ -76,9 +76,10 @@ type threadTurn struct {
 }
 
 type studioThread struct {
-	PendingSwapBriefs map[string]string `json:"pending_swap_briefs,omitempty"`
-	PendingSwapSHA16  map[string]string `json:"pending_swap_sha16,omitempty"`
-	PendingLead       *streamSeatReq    `json:"pending_lead,omitempty"`
+	PendingSwapBriefs map[string]string        `json:"pending_swap_briefs,omitempty"`
+	PendingSwapSHA16  map[string]string        `json:"pending_swap_sha16,omitempty"`
+	PendingSeats      map[string]streamSeatReq `json:"pending_seats,omitempty"`
+	PendingLead       *streamSeatReq           `json:"pending_lead,omitempty"`
 
 	ID             string            `json:"id"`
 	Title          string            `json:"title"`

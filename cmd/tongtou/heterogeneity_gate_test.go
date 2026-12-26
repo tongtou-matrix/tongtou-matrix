@@ -279,4 +279,70 @@ func TestS207CrossChannelHeterogeneityFullChain(t *testing.T) {
 	if got := normalizeModelChoice("DEFAULT", "deepseek-chat"); got != "deepseek-chat" {
 		t.Fatalf("expected DEFAULT -> deepseek-chat, got %q", got)
 	}
+
+	// 10. R4 closures:
+	// (a) B03 sequential swap: deputy_a swapped to api:deepseek, then lead swapped to cli:agy(gemini) (allowed!) and sub:doubao-coding(deepseek-v3) (409!).
+	thSeq := "th-s207seq01"
+	app.studio.upsertTurn(thSeq, "trio", threadTurn{
+		ID: "t1", RunID: "run-seq-1", Prompt: "p1", Mode: "trio",
+		Seats: []threadSeatTurn{
+			{Role: "lead", Route: "cli:codex", Model: "gpt-6.3-astra", Status: "done", Output: "ok"},
+			{Role: "deputy_a", Route: "api:gemini", Model: "gemini-3.5-pro", Status: "done", Output: "ok"},
+			{Role: "deputy_b", Route: "cli:grok", Model: "grok-4.7", Status: "done", Output: "ok"},
+		},
+	})
+	if rec := post("/api/v1/seat/swap", seatSwapRequest{
+		ThreadID: thSeq, Role: "deputy_a", FromRoute: "api:gemini", ToRoute: "api:deepseek", ToModel: "deepseek-chat",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("first sequential swap failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/api/v1/seat/swap", seatSwapRequest{
+		ThreadID: thSeq, Role: "lead", FromRoute: "cli:codex", ToRoute: "sub:doubao-coding", ToModel: "deepseek-v3",
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on sequential colliding swap against pending deputy_a=api:deepseek, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/api/v1/seat/swap", seatSwapRequest{
+		ThreadID: thSeq, Role: "lead", FromRoute: "cli:codex", ToRoute: "cli:agy", ToModel: "gemini-4-neon",
+		Seats: []streamSeatReq{
+			{Role: "lead", Route: "cli:codex", Model: "gpt-6.3-astra"},
+			{Role: "deputy_a", Route: "api:deepseek", Model: "deepseek-chat"},
+			{Role: "deputy_b", Route: "cli:grok", Model: "grok-4.7"},
+		},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on sequential non-colliding swap with updated pending deputy_a, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// (b) B02 clearing single frozen field (VendorFamilies or CatalogVersion) fails closed.
+	modernVotes := []seatVoteRecord{
+		{Role: "lead", Route: "cli:agy", Model: "gemini-4-neon", Provider: "google", VendorFamilies: []string{"google"}, CatalogVersion: provenance.VendorCatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha, AuthorAdopt: true},
+		{Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7", Provider: "xai", VendorFamilies: []string{"xai"}, CatalogVersion: provenance.VendorCatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha},
+		{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra", Provider: "openai", VendorFamilies: []string{"openai"}, CatalogVersion: provenance.VendorCatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha},
+	}
+	clearedFam := append([]seatVoteRecord(nil), modernVotes...)
+	clearedFam[2].VendorFamilies = nil
+	if voteIdentitiesAllow(clearedFam, []string{"lead", "google", "cli:agy"}) {
+		t.Fatal("expected clearing VendorFamilies on modern vote to fail closed")
+	}
+	clearedVer := append([]seatVoteRecord(nil), modernVotes...)
+	clearedVer[2].CatalogVersion = ""
+	if voteIdentitiesAllow(clearedVer, []string{"lead", "google", "cli:agy"}) {
+		t.Fatal("expected clearing CatalogVersion on modern vote to fail closed")
+	}
+
+	// (c) B05 formal vote counting accepts cli:agy(claude) + api:gemini + cli:codex (2 independent accepts).
+	agyClaudeTurn := threadTurn{
+		Seats: []threadSeatTurn{
+			{Role: "lead", Route: "cli:agy", Model: "claude-sonnet-5-5", Provider: "anthropic"},
+			{Role: "deputy_a", Route: "api:gemini", Model: "gemini-2.5-pro", Provider: "google"},
+			{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra", Provider: "openai"},
+		},
+	}
+	agyClaudeVotes := []seatVoteRecord{
+		{Role: "lead", Route: "cli:agy", Model: "claude-sonnet-5-5", Provider: "anthropic", VendorFamilies: []string{"anthropic"}, CatalogVersion: provenance.VendorCatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha, AuthorAdopt: true},
+		{Role: "deputy_a", Route: "api:gemini", Model: "gemini-2.5-pro", Provider: "google", VendorFamilies: []string{"google"}, CatalogVersion: provenance.VendorCatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha},
+		{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra", Provider: "openai", VendorFamilies: []string{"openai"}, CatalogVersion: provenance.VendorCatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha},
+	}
+	if !voteIdentitiesAllow(agyClaudeVotes, writerIdentitySet(agyClaudeTurn)) || !votesMatchFrozenSeats(agyClaudeVotes, agyClaudeTurn.Seats) {
+		t.Fatal("expected cli:agy(claude)+api:gemini+cli:codex to count 2 independent accepts and match frozen seats")
+	}
 }

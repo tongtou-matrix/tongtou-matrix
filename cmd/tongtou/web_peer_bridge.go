@@ -393,7 +393,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			turnRec := threadSeatTurn{effortReceipt: strength,
 				PeerContinuations: continuations,
 				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
-				Provider: m.Provider, Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
+				Provider: effectiveSeatProvider(m, mdl), Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
 				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: curClearSeq,
 			}

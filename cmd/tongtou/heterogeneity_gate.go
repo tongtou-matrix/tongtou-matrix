@@ -178,6 +178,11 @@ func reconstructThreadRosterLocked(th *studioThread) (map[string]streamSeatReq, 
 				add(st.Role, st.Route, st.Model)
 			}
 		}
+		for _, role := range []string{"lead", "deputy_a", "deputy_b", "blade"} {
+			if ps, ok := th.PendingSeats[role]; ok && ps.Route != "" {
+				add(role, ps.Route, ps.Model)
+			}
+		}
 		if th.PendingLead != nil && th.PendingLead.Route != "" {
 			add("lead", th.PendingLead.Route, th.PendingLead.Model)
 		}
@@ -214,8 +219,7 @@ func validateSeatSwapHeterogeneityLocked(models []studioModel, th *studioThread,
 		order = append(order, st.Role)
 		serverSeats[st.Role] = st
 	}
-	prevSeat, hadPrev := serverSeats[in.Role]
-	if !hadPrev {
+	if _, hadPrev := serverSeats[in.Role]; !hadPrev {
 		order = append(order, in.Role)
 	}
 	serverSeats[in.Role] = streamSeatReq{Role: in.Role, Route: in.ToRoute, Model: in.ToModel}
@@ -224,18 +228,6 @@ func validateSeatSwapHeterogeneityLocked(models []studioModel, th *studioThread,
 		effective = append(effective, serverSeats[role])
 	}
 	if len(effective) < 2 {
-		// On a multi-seat thread with only one recorded seat, allow same-vendor tier shift on that role,
-		// but block cross-vendor swap lacking peer provenance.
-		if th != nil && th.Mode != "" && th.Mode != "solo" && (!hadPrev || prevSeat.Route != in.ToRoute) {
-			return provenance.HeterogeneityReport{
-				CatalogVersion: provenance.VendorCatalogVersion,
-				Allowed:        false,
-				Grade:          "assisted_review",
-				ReasonCode:     "UNVERIFIED_OR_AMBIGUOUS_VENDOR",
-				ReasonZH:       "多席会话缺少同伴席位记录，无法校验三家异源，禁止跨厂换席落盘",
-				ReasonEN:       "multi-seat thread lacks peer seat provenance for cross-vendor swap check",
-			}, false
-		}
 		return provenance.HeterogeneityReport{Allowed: true, CatalogVersion: provenance.VendorCatalogVersion}, true
 	}
 	rep := checkStudioHeterogeneity(models, effective)

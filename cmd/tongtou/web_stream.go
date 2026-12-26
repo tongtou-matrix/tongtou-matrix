@@ -358,7 +358,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			bufMu.Unlock()
 			results[i] = threadSeatTurn{effortReceipt: strength,
 				PeerContinuations: continuations,
-				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
+				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: effectiveSeatProvider(m, mdl),
 				Status: status, Reasoning: finalReason, Output: finalOut, Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[seat.Role],
 			}

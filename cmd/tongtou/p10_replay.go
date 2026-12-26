@@ -55,6 +55,7 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 		}
 		byRole[st.Role] = st
 	}
+	modern := votesHaveModernProvenance(votes)
 	lineup := make([]provenance.LineupSeat, 0, len(votes))
 	for _, v := range votes {
 		st, ok := byRole[v.Role]
@@ -84,7 +85,7 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 			Model:         firstNonEmpty(st.Model, v.Model),
 			ProviderTrust: seatProviderTrust(firstNonEmpty(st.Route, v.Route), seatP, ""),
 		}
-		if !verifyVoteProvenanceFields(v, provenance.ResolveSeatVendorFamilies(ls)) {
+		if !verifyVoteProvenanceFields(v, provenance.ResolveSeatVendorFamilies(ls), modern) {
 			return false
 		}
 		lineup = append(lineup, ls)
@@ -95,7 +96,10 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 			continue
 		}
 		routeID, rerr := seal.CanonicalIdentity(st.Route)
-		if rerr != nil || routeID != seatID {
+		if rerr != nil {
+			return false
+		}
+		if routeID != seatID && !(routeID == "agy" && seatID == "claude") {
 			return false
 		}
 	}

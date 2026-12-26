@@ -52,11 +52,23 @@ func checkCandidateSealHeterogeneity(models []studioModel, raw []byte) error {
 	return nil
 }
 
-func verifyVoteProvenanceFields(v seatVoteRecord, res provenance.VendorResolution) bool {
-	if cv := strings.TrimSpace(v.CatalogVersion); cv != "" && cv != provenance.VendorCatalogVersion {
-		return false
+func votesHaveModernProvenance(votes []seatVoteRecord) bool {
+	for _, v := range votes {
+		if strings.TrimSpace(v.CatalogVersion) != "" || len(v.VendorFamilies) > 0 {
+			return true
+		}
 	}
-	if len(v.VendorFamilies) > 0 {
+	return false
+}
+
+func verifyVoteProvenanceFields(v seatVoteRecord, res provenance.VendorResolution, requireModern bool) bool {
+	cv := strings.TrimSpace(v.CatalogVersion)
+	hasCat := cv != ""
+	hasFam := len(v.VendorFamilies) > 0
+	if requireModern || hasCat || hasFam {
+		if cv != provenance.VendorCatalogVersion || len(v.VendorFamilies) == 0 {
+			return false
+		}
 		got := slices.Clone(v.VendorFamilies)
 		want := slices.Clone(res.Families)
 		slices.Sort(got)
@@ -73,6 +85,7 @@ func checkVotesHeterogeneity(votes []seatVoteRecord) bool {
 	if len(votes) < 2 {
 		return true
 	}
+	modern := votesHaveModernProvenance(votes)
 	seats := make([]provenance.LineupSeat, 0, len(votes))
 	for _, v := range votes {
 		route := strings.TrimSpace(v.Route)
@@ -90,7 +103,7 @@ func checkVotesHeterogeneity(votes []seatVoteRecord) bool {
 			Model:         strings.TrimSpace(v.Model),
 			ProviderTrust: seatProviderTrust(route, prov, ""),
 		}
-		if !verifyVoteProvenanceFields(v, provenance.ResolveSeatVendorFamilies(ls)) {
+		if !verifyVoteProvenanceFields(v, provenance.ResolveSeatVendorFamilies(ls), modern) {
 			return false
 		}
 		seats = append(seats, ls)

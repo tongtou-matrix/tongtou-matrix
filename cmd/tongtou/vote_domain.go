@@ -201,6 +201,14 @@ func voteIdentitiesAllow(votes []seatVoteRecord, writers []string) bool {
 	return err == nil && n >= len(votes)-1
 }
 
+func seatWriterRoute(st threadSeatTurn) string {
+	if strings.EqualFold(strings.TrimSpace(st.Route), "cli:agy") &&
+		effectiveSeatProvider(studioModel{Route: st.Route, Provider: st.Provider}, st.Model) == "anthropic" {
+		return ""
+	}
+	return st.Route
+}
+
 func writerIdentitySet(turn threadTurn) []string {
 	role, provider, route := "", "", ""
 	if turn.Quorum != nil && strings.TrimSpace(turn.Quorum.ChairRole) != "" {
@@ -208,7 +216,8 @@ func writerIdentitySet(turn threadTurn) []string {
 		for _, group := range [][]threadSeatTurn{turn.ConvergeSeats, turn.Seats} {
 			for _, st := range group {
 				if st.Role == role {
-					return compactWriterIDs(role, st.Provider, st.Route)
+					prov := effectiveSeatProvider(studioModel{Route: st.Route, Provider: st.Provider}, st.Model)
+					return compactWriterIDs(role, prov, seatWriterRoute(st))
 				}
 			}
 		}
@@ -219,7 +228,8 @@ func writerIdentitySet(turn threadTurn) []string {
 		seats = turn.Seats
 	}
 	if len(seats) > 0 {
-		provider, route, role = seats[0].Provider, seats[0].Route, seats[0].Role
+		st := seats[0]
+		provider, route, role = effectiveSeatProvider(studioModel{Route: st.Route, Provider: st.Provider}, st.Model), seatWriterRoute(st), st.Role
 		return compactWriterIDs(role, provider, route)
 	}
 	return nil

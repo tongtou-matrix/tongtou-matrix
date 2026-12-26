@@ -115,6 +115,7 @@ func cloneSwapThread(src *studioThread) *studioThread {
 	if th != nil {
 		th.PendingSwapBriefs = maps.Clone(src.PendingSwapBriefs)
 		th.PendingSwapSHA16 = maps.Clone(src.PendingSwapSHA16)
+		th.PendingSeats = maps.Clone(src.PendingSeats)
 		if src.PendingLead != nil {
 			lead := *src.PendingLead
 			th.PendingLead = &lead
@@ -137,6 +138,12 @@ func acknowledgeSwaps(th *studioThread, turn threadTurn) {
 		}
 		if seat.Role == "lead" && seat.Route != "" {
 			th.PendingLead = nil
+		}
+		if seat.Route != "" && len(th.PendingSeats) > 0 {
+			if _, ok := th.PendingSeats[seat.Role]; ok {
+				th.PendingSeats = maps.Clone(th.PendingSeats)
+				delete(th.PendingSeats, seat.Role)
+			}
 		}
 		if seat.Status == "done" && strings.TrimSpace(seat.Output) != "" && th.PendingSwapBriefs[seat.Role] != "" {
 			dropPendingSwap(th, seat.Role)
@@ -191,9 +198,13 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 			th.Lifecycle = newDefaultLifecycle()
 		}
 		result.lifecycle = th.Lifecycle
+		if th.PendingSeats == nil {
+			th.PendingSeats = map[string]streamSeatReq{}
+		}
+		th.PendingSeats[in.Role] = streamSeatReq{Role: in.Role, Route: to.Route, Model: in.ToModel, Effort: validEffort(in.ToEffort)}
 		if in.Role == "lead" {
 			th.PendingLead = &streamSeatReq{Role: "lead", Route: to.Route, Model: in.ToModel, Effort: validEffort(in.ToEffort)}
-		} else if result.kind == "same_vendor_tier" {
+		} else if result.kind == "same_vendor_tier" && from.Route == to.Route && in.FromModel == in.ToModel {
 			s.invalidateSessionCallbacks(th.ID, in.Role)
 			return result, nil
 		}

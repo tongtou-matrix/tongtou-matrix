@@ -107,7 +107,7 @@ test('a missing or reversed snapshot fuse is rejected', async () => {
     const wireDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-wire-'))
     dirs.push(wireDir)
     const binary = path.join(wireDir, 'electron')
-    fs.writeFileSync(binary, 'elf')
+    fs.writeFileSync(binary, 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x0801001100')
     const wire = { 0: 0x30, 1: 0x31, 2: 0x30, 3: 0x30, 4: 0x31, 5: 0x31, 6: 0x31, 7: 0x30 }
     await assert.rejects(() => fuses.applyFuses(binary, path.join(root, 'fuses.json'), {
       api: {
@@ -321,10 +321,10 @@ test('shell sources keep the sandbox, direct proxy, and linux probe contract', (
     assert.equal(main.includes(needle), true, needle)
   }
   assert.equal(preload.includes('contextBridge'), true)
-  assert.equal(builder.includes('asarIntegrityDigest: true'), true)
+  assert.equal(builder.includes('disableAsarIntegrity: false'), true)
   assert.equal(builder.includes('hardenedRuntime: true'), true)
   assert.equal(builder.includes('perMachine: false'), true)
-  assert.equal(builder.includes('/opt/tongtou-matrix/'), true)
+  assert.equal(builder.includes('from: linux/tongtou-matrix-deb.apparmor'), true)
   assert.equal(appRun.includes('unshare -Ur true'), true)
   assert.equal(appRun.includes('--no-sandbox'), false)
   assert.equal(appRun.includes('sysctl'), false)

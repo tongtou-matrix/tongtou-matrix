@@ -6,6 +6,12 @@ const os = require('os')
 const path = require('path')
 
 const expected = [
+  'afterPack writes all eight policy slots and preserves the ninth before Linux staging',
+  'fuse gate rejects a missing sentinel, malformed slots and each changed bit',
+  'fuse gate checks the second universal slice independently of the API',
+  'Wayland IME requires a verified CJK session and respects opt-out and X11',
+  'AppImage probes namespaces and runs only its own executable',
+  'deb profile and staging bind the configured Linux installation',
   'T-OX-01 rejects non-allowlist, http, missing gesture, ip, userinfo, and odd ports',
   'environment scrub strips loader variables and rebuilds the allowlisted env',
   'eight fuses match the frozen on/off map',

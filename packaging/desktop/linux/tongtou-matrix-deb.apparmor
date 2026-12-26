@@ -1,15 +1,35 @@
+abi <abi/4.0>,
 #include <tunables/global>
 
-# apparmor_parser is not executed here. Loading this profile on Linux remains EVIDENCE_GAP.
-profile tongtou-matrix-deb /opt/tongtou-matrix/tongtou-matrix flags=(attach_disconnected) {
+# Managed by tongtou-matrix.deb
+# EVIDENCE_GAP until the target kernel loads this policy and GUI smoke tests pass.
+profile tongtou-matrix-deb /opt/tongtou-matrix/tongtou-matrix{,.real} {
   #include <abstractions/base>
+  #include <abstractions/fonts>
+  userns create,
+  owner /proc/@{pid}/{uid_map,gid_map,setgroups} rw,
+
   /opt/tongtou-matrix/** r,
+  /opt/tongtou-matrix/*.so* rm,
   /opt/tongtou-matrix/tongtou-matrix rix,
   /opt/tongtou-matrix/tongtou-matrix.real rix,
+  /opt/tongtou-matrix/chrome_crashpad_handler rix,
+  /opt/tongtou-matrix/resources/tongtou mrix,
   /bin/sh rix,
   /usr/bin/sh rix,
+  /{,usr/}bin/dash rix,
   /bin/readlink rix,
   /usr/bin/readlink rix,
   /usr/bin/unshare rix,
-  /opt/tongtou-matrix/resources/tongtou mrix,
+  /usr/bin/true rix,
+
+  # Chromium user data and local Go IPC. No arbitrary workspace or home grants.
+  owner @{HOME}/.config/{tongtou-matrix,tongtou-matrix-desktop}/{,**} rwk,
+  owner @{HOME}/.cache/{tongtou-matrix,tongtou-matrix-desktop}/{,**} rwk,
+  owner @{HOME}/.tongtou/{,**} rwk,
+  owner /tmp/tt-????????????/{,c.sock} rw,
+  owner /run/user/[0-9]*/wayland-[0-9]* rw,
+  /tmp/.X11-unix/X[0-9]* rw,
+  network unix stream,
+  network unix seqpacket,
 }

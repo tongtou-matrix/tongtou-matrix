@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session, shell } from 'electron'
 import { spawn } from 'child_process'
 import * as path from 'path'
-import { sanitizeEnv } from './env_sanitize.js'
+import { configureWaylandIME, sanitizeEnv } from './env_sanitize.js'
 import { createLifecycle, killProcessTree, superviseCore } from './lifecycle.js'
 import type { CoreChild } from './lifecycle.js'
 import { allowNavigation, allowRequest, cspHeader } from './bridge_policy.js'
@@ -9,6 +9,7 @@ import { resolveTongtouBin, startPinnedCore } from './core_launch.js'
 import { forwardAppRequest } from './app_forward.js'
 import { bindGestureInputs, bindSessionEnd, closeBridgeIntake, closeOwnedWindow, createGestureBroker, dispatchBridge, drainAudit, pinShutdownAuditAnchor } from './bridge_host.js'
 
+configureWaylandIME(process.platform, process.env, process.versions.electron, app.commandLine)
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ])

@@ -430,7 +430,7 @@ test('fuse readback blocks a pack, and linux staging wires AppRun plus the go bi
   const binaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6a-fuse-'))
   dirs.push(binaryDir)
   const binary = path.join(binaryDir, 'electron')
-  fs.writeFileSync(binary, 'elf')
+  fs.writeFileSync(binary, 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x0801001100')
   const api = fakeFuseApi(goodWire())
   const flipped = await fuses.applyFuses(binary, path.join(root, 'fuses.json'), { api })
   assert.deepEqual(api.order, ['flip', 'read'])

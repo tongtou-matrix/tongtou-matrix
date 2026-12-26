@@ -1,14 +1,22 @@
-# Trademark notice
+# Tongtou Matrix trademark policy
 
-“Tongtou Matrix” and “通透矩阵” are the project's names. This notice does not
-claim registered trademark status.
+“Tongtou Matrix”, “通透矩阵” and the project logos identify the project and
+its official releases. This policy makes no claim of registration.
 
-The software is Fair Source under FSL-1.1-Apache-2.0; see [LICENSE](LICENSE).
-The license permits identifying the software's origin and displaying its license
-details. It does not grant general rights to the project's trademarks or names.
-The future Apache-2.0 license grant does not grant trademark rights either.
+The [FSL-1.1-Apache-2.0 license](LICENSE) governs the software. Neither it nor
+the future Apache-2.0 grant gives general permission to use the marks as
+your own branding.
 
-Keep attribution accurate. Do not present a modified distribution, fork, or
-third-party service as an official Tongtou Matrix release or imply endorsement.
-Use a distinct name for your own product. For any broader use of the project's
-branding, obtain permission from the rights holder.
+**Factual references.** You may name the project to credit its origin, describe
+compatibility, write documentation or link to an official release. Use only
+what is needed and avoid implying sponsorship or endorsement. This policy
+preserves nominative fair use and other rights under applicable law.
+
+**Forks and redistribution.** You may distribute a compliant fork under a
+distinct name and logo. Identify the distributor, label changes clearly and
+retain the required license, notices and attribution. “An independent fork of
+Tongtou Matrix” is an appropriate description. Reserve “official” for unchanged
+releases published by the project. Distinguish third-party mirrors and builds
+from the project’s own distribution channels.
+
+For other branding uses, obtain permission from the rights holder.

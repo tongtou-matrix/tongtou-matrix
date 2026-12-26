@@ -13,7 +13,8 @@
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.contracts.json --noEmit",
     "build": "node scripts/build-desktop.js",
     "test": "node scripts/run-desktop-tests.js",
-    "ci": "npm run typecheck && npm run build && npm test"
+    "verify:fuses": "node scripts/verify-fuses.js",
+    "ci": "npm run typecheck && npm run build && npm test && npm run verify:fuses -- --ci"
   },
   "dependencies": {},
   "devDependencies": {

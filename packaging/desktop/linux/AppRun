@@ -1,12 +1,19 @@
 #!/bin/sh
-# Probe user namespaces. Never disable the sandbox globally and never change kernel settings.
-if command -v unshare >/dev/null 2>&1; then
-  if ! unshare -Ur true; then
-    echo "user namespace probe failed; continuing with the packaged entry" >&2
-  fi
-fi
-if [ -z "${APPDIR:-}" ]; then
-  echo "APPDIR is required for the AppImage entry" >&2
+set -eu
+case ${APPDIR:-} in
+  /*) ;;
+  *) echo "AppImage requires an absolute APPDIR" >&2; exit 1 ;;
+esac
+HERE=$(CDPATH= cd -P -- "${0%/*}" && pwd -P) || exit 1
+APPDIR=$(CDPATH= cd -P -- "$APPDIR" && pwd -P) || exit 1
+if [ "$HERE" != "$APPDIR" ] || [ -L "$APPDIR/tongtou-matrix.real" ] ||
+   [ ! -f "$APPDIR/tongtou-matrix.real" ] || [ ! -x "$APPDIR/tongtou-matrix.real" ]; then
+  echo "AppImage entry does not match the mounted executable" >&2
   exit 1
+fi
+if ! command -v unshare >/dev/null 2>&1; then
+  echo "user namespace probe unavailable; retaining Chromium sandbox" >&2
+elif ! unshare -Ur true; then
+  echo "user namespace probe failed; retaining Chromium sandbox" >&2
 fi
 exec "$APPDIR/tongtou-matrix.real" "$@"

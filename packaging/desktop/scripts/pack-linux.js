@@ -20,8 +20,12 @@ function electronBinaryFromContext(context) {
     return path.join(out, product + '.app', 'Contents', 'MacOS', product)
   }
   if (context.electronPlatformName === 'win32') return path.join(out, product + '.exe')
-  const execName = context.packager.executableName || 'tongtou-matrix'
-  return path.join(out, execName)
+  const { appInfo, executableName } = context.packager
+  if (context.electronPlatformName !== 'linux' ||
+      appInfo.sanitizedProductName !== 'tongtou-matrix' || executableName !== 'tongtou-matrix') {
+    throw new Error('Linux install path mismatch: use --config linux/electron-builder.yml')
+  }
+  return path.join(out, executableName)
 }
 
 function assertProbeContract(text, kind) {
@@ -38,11 +42,6 @@ function installLinuxLaunchProbe(appDir, appRunSource) {
   const realPath = execPath + '.real'
   const appRunDest = path.join(appDir, 'AppRun')
   const debSource = path.join(path.dirname(appRunSource), 'deb-exec.sh')
-  if (!fs.existsSync(realPath)) {
-    if (!fs.existsSync(execPath)) throw new Error('packaged linux executable missing')
-    fs.renameSync(execPath, realPath)
-    fs.chmodSync(realPath, 0o755)
-  }
   const deb = fs.readFileSync(debSource, 'utf8')
   const appRun = fs.readFileSync(appRunSource, 'utf8')
   assertProbeContract(deb, 'deb')
@@ -51,8 +50,17 @@ function installLinuxLaunchProbe(appDir, appRunSource) {
   if (!appRun.includes('"$APPDIR/tongtou-matrix.real"')) {
     throw new Error('AppImage entry missing APPDIR')
   }
-  fs.writeFileSync(execPath, deb, { mode: 0o755 })
-  fs.writeFileSync(appRunDest, appRun, { mode: 0o755 })
+  // Never reuse a previous .real in place of the binary just verified by afterPack.
+  if (!fs.lstatSync(execPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('packaged linux executable missing')
+  }
+  if ([realPath, appRunDest].some(file => fs.lstatSync(file, { throwIfNoEntry: false }))) {
+    throw new Error('stale Linux staging directory')
+  }
+  fs.renameSync(execPath, realPath)
+  fs.chmodSync(realPath, 0o755)
+  fs.writeFileSync(execPath, deb, { mode: 0o755, flag: 'wx' })
+  fs.writeFileSync(appRunDest, appRun, { mode: 0o755, flag: 'wx' })
   const desktop = path.join(appDir, 'tongtou-matrix.desktop')
   if (fs.existsSync(desktop)) {
     const text = fs.readFileSync(desktop, 'utf8').replace(/^Exec=.*/m, 'Exec=tongtou-matrix %U')

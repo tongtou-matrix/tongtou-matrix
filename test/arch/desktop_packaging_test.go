@@ -115,10 +115,11 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 		t.Fatalf("engines = %#v", pkg.Engines)
 	}
 	wantScripts := map[string]string{
-		"typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.contracts.json --noEmit",
-		"build":     "node scripts/build-desktop.js",
-		"test":      "node scripts/run-desktop-tests.js",
-		"ci":        "npm run typecheck && npm run build && npm test",
+		"typecheck":    "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.contracts.json --noEmit",
+		"build":        "node scripts/build-desktop.js",
+		"test":         "node scripts/run-desktop-tests.js",
+		"verify:fuses": "node scripts/verify-fuses.js",
+		"ci":           "npm run typecheck && npm run build && npm test && npm run verify:fuses -- --ci",
 	}
 	if len(pkg.Scripts) != len(wantScripts) {
 		t.Fatalf("script count = %d", len(pkg.Scripts))
@@ -322,7 +323,7 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	}
 	builderText := normalizeYAML(string(builder))
 	for _, needle := range []string{
-		"asarIntegrityDigest: true", "hardenedRuntime: true", "perMachine: false", "/opt/tongtou-matrix/",
+		"disableAsarIntegrity: false", "hardenedRuntime: true", "perMachine: false",
 		"extraResources:", "staging/tongtou", "staging/tongtou.exe", "afterPack: scripts/after-pack.js", "afterInstall: linux/deb-postinst",
 	} {
 		if !strings.Contains(builderText, needle) {
@@ -360,7 +361,13 @@ func TestPackagingDesktopHygiene(t *testing.T) {
 	if yamlScalar(builderText, "executableName") != "tongtou-matrix" {
 		t.Fatalf("executableName = %q", yamlScalar(builderText, "executableName"))
 	}
-	if yamlScalar(builderText, "packageName") != "tongtou-matrix" || yamlScalar(builderText, "afterInstall") != "linux/deb-postinst" || yamlScalar(builderText, "linuxDebInstallPrefix") != "/opt/tongtou-matrix/" {
+	linuxConfig, err := os.ReadFile(filepath.Join(desk, "linux", "electron-builder.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if yamlScalar(string(linuxConfig), "extends") != "./electron-builder.yml" ||
+		yamlScalar(string(linuxConfig), "productName") != "tongtou-matrix" ||
+		yamlScalar(builderText, "packageName") != "tongtou-matrix" || yamlScalar(builderText, "afterInstall") != "linux/deb-postinst" {
 		t.Fatal("deb mapping drifted")
 	}
 	for _, line := range strings.Split(builderText, "\n") {

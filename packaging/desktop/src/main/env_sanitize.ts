@@ -45,6 +45,22 @@ const LINUX_PATH = ['/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
 
 type EnvMap = Record<string, string | undefined>
 
+// Opt in only after checking the local compositor, input method and pinned runtime together.
+export function configureWaylandIME(
+  platform: string, env: EnvMap, electron: string | undefined,
+  switches: Pick<Electron.CommandLine, 'appendSwitch' | 'hasSwitch' | 'getSwitchValue'>,
+): void {
+  if (platform !== 'linux' || env.XDG_SESSION_TYPE !== 'wayland' || !env.WAYLAND_DISPLAY?.trim()) return
+  if (electron !== '45.8.2' || env.TONGTOU_WAYLAND_IME !== 'verified-45.8.2-v3') return
+  if (!/^(zh|ja|ko)(?:[_.@-]|$)/i.test(env.LC_ALL || env.LC_CTYPE || env.LANG || '')) return
+  if (switches.hasSwitch('ozone-platform') && switches.getSwitchValue('ozone-platform') !== 'wayland') return
+  if (['disable-wayland-ime', 'enable-wayland-ime', 'wayland-text-input-version'].some(
+    (name) => switches.hasSwitch(name),
+  )) return
+  switches.appendSwitch('enable-wayland-ime')
+  switches.appendSwitch('wayland-text-input-version', '3')
+}
+
 export function shouldStrip(key: string): boolean {
   const upper = String(key).toUpperCase()
   if (upper.startsWith('ELECTRON_') || upper.startsWith('NODE_') || upper.startsWith('V8_')) return true

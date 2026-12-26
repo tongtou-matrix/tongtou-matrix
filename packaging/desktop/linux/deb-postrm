@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+case ${1:-} in
+  remove|purge) ;;
+  *) exit 0 ;;
+esac
+DST=/etc/apparmor.d/tongtou-matrix
+LINK=/usr/bin/tongtou-matrix
+if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = /opt/tongtou-matrix/tongtou-matrix ]; then
+  rm -f -- "$LINK"
+fi
+if [ -f "$DST" ] && [ ! -L "$DST" ] && grep -Fxq '# Managed by tongtou-matrix.deb' "$DST"; then
+  apparmor_parser -R "$DST"
+  rm -f -- "$DST"
+fi

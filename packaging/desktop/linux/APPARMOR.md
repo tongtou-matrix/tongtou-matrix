@@ -1,10 +1,55 @@
-# Linux pack wiring
+# Linux desktop packaging
 
-`electron-builder.yml` installs the app at `/opt/tongtou-matrix/` and copies two extra resources:
+From `packaging/desktop`, use a managed Linux builder with electron-builder
+26.18.1, the compiled desktop shell and the matching hardened Linux sidecar.
+Stage the sidecar with `TONGTOU_BIN` set to its absolute path.
 
-- `staging/tongtou` (produced by `TONGTOU_BIN=<go binary> node scripts/stage-tongtou.js`) becomes `resources/tongtou`. The shell spawns that path when `TONGTOU_BIN` is unset.
-- `linux/tongtou-matrix-deb.apparmor` becomes `resources/apparmor/tongtou-matrix-deb`.
+```sh
+node scripts/stage-tongtou.js --platform linux
+electron-builder --linux deb AppImage --config linux/electron-builder.yml --publish never
+```
 
-`deb.afterInstall` runs `linux/deb-postinst`. That script copies the profile to `/etc/apparmor.d/tongtou-matrix` and loads it with `apparmor_parser -r`. A missing profile or a missing parser fails the install. A successful load is the point the profile is in effect. This host has not executed that load.
+The Linux configuration inherits the desktop file list. FPM uses the sanitized
+product name for the install directory. The pack hook requires the name
+`tongtou-matrix` so the updater, desktop launcher and profile all agree on
+`/opt/tongtou-matrix/`. It checks the fuses before renaming the executable
+to `tongtou-matrix.real`. The packaged Go sidecar lives at `resources/tongtou`.
 
-AppImage and deb staging share `scripts/after-pack.js` for the fuse flip, then install two different wrappers. `linux/deb-exec.sh` is written to `tongtou-matrix`. It resolves its own directory with `dirname` and execs `tongtou-matrix.real`. It does not read `APPDIR`. The desktop entry stays `Exec=tongtou-matrix %U`, which is the same path the deb profile attaches to: `/opt/tongtou-matrix/tongtou-matrix`. `linux/AppRun` is the AppImage entry. It requires a non-empty `APPDIR` and execs `$APPDIR/tongtou-matrix.real`. Both wrappers keep the `unshare -Ur true` probe. Probe failure prints a diagnostic and still execs the packaged binary. Neither wrapper passes `--no-sandbox` or calls `sysctl`. The profile allows `rix` on both the deb entry and `tongtou-matrix.real`. This host has not run `apparmor_parser`.
+To check the staged executable again without modifying it, run
+`npm run verify:fuses -- dist/linux-unpacked/tongtou-matrix.real`. CI runs the pinned
+reader on a temporary copy of Electron with `REQUIRE_ELECTRON_BINARY=1`.
+Offline tests without the runtime use a synthetic wire and report that mode.
+The eight policy bits come from `fuses.json`. The ninth slot in Electron
+45.8.2 retains its original value.
+
+## Debian package
+
+The AppArmor 4 template attaches to the launcher and the real executable.
+It permits namespace creation, local IPC and access to application state.
+External CLI and workspace access need separate policy review on the target.
+
+FPM always stages a profile. `deb.appArmorProfile` replaces its permissive
+default. The install hook compares that copy with the bundled
+`resources/apparmor/tongtou-matrix-deb`, loads the policy once and installs
+it at `/etc/apparmor.d/tongtou-matrix`. Missing resources, an unrelated
+launcher or profile, and parser failures stop installation. The launcher
+follows the `/usr/bin/tongtou-matrix` symlink to locate the real binary.
+Removal unloads the managed profile and removes the matching link.
+Upgrades preserve both until the new package takes over.
+
+## AppImage and input methods
+
+`AppRun` checks the actual mount against `APPDIR` and requires an executable
+beside the launcher. No AppArmor profile is installed by the AppImage.
+Both launchers probe user namespaces with `unshare -Ur true`. A failed probe
+is diagnostic. Chromium retains its sandbox and can refuse to start on a
+restricted host. The launchers never change host policy.
+
+Only set `TONGTOU_WAYLAND_IME=verified-45.8.2-v3` after testing the exact
+Electron, compositor, text-input-v3 and CJK input method combination locally.
+Use `off` or leave it unset to suppress automatic IME switches.
+
+Before distribution, extract both packages and compare the launchers, profile
+and fuse bytes. Test profile load, sandbox startup, local IPC, CJK composition,
+upgrade and removal on the target. Fixture tests alone do not verify these
+host behaviors.

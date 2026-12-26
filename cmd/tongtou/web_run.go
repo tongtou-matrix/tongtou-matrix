@@ -76,7 +76,11 @@ func (a *webApp) serveRunSeal(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := a.runs.seal(in.ID)
 	if err != nil {
-		runError(w, err)
+		if errors.Is(err, errRunConflict) {
+			runError(w, err)
+		} else {
+			sealError(w, err)
+		}
 		return
 	}
 	switch v := result.(type) {

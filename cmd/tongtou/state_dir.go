@@ -278,6 +278,10 @@ func openStateWithVRK(dir string, vrk []byte) (*localState, error) {
 			return nil, stateDirFailure(err)
 		}
 	}
+	if err = recoverEvidence(s); err != nil {
+		logEvidenceFailure(err)
+		return nil, stateDirFailure(err)
+	}
 	key, err := stateKey(s.dir)
 	if err != nil {
 		return nil, errCipher

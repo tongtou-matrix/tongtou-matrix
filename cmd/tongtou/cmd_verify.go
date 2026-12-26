@@ -101,7 +101,7 @@ func isLocalPack(v evidence.VerifyResult, path, pin string) bool {
 	raw, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
 	var a evidence.TrustAnchor
 	return err == nil && digestHex(raw) == pin && json.Unmarshal(raw, &a) == nil &&
-		a.KeyTier == localPackTier && a.TaskID == m.PackID
+		a.KeyTier == localPackTier && a.OSIsolationStatus == "ephemeral_test" && a.TaskID == m.PackID
 }
 
 func printVerifyResult(asJSON bool, status, detail, schema string, official bool) {

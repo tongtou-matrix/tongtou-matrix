@@ -125,7 +125,11 @@ func ntOpen(parent windows.Handle, name string, access, disp, options uint32) (w
 		return 0, winErr(err)
 	}
 	var info windows.ByHandleFileInformation
-	if windows.GetFileInformationByHandle(h, &info) != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_DEVICE|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		windows.CloseHandle(h)
+		return 0, err
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DEVICE|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
 		(options&windows.FILE_NON_DIRECTORY_FILE != 0 && info.NumberOfLinks != 1) {
 		windows.CloseHandle(h)
 		return 0, errUnsafeState
@@ -316,6 +320,32 @@ func StateNames(dir windows.Handle) ([]string, error) {
 	f := os.NewFile(uintptr(dup), "directory")
 	defer f.Close()
 	return f.Readdirnames(-1)
+}
+
+// OpenStateForMove opens an existing private leaf for handle-relative,
+// same-volume rename. The caller owns the returned handle.
+func OpenStateForMove(parent windows.Handle, name string, directory bool) (windows.Handle, error) {
+	if !validLeaf(name) {
+		return 0, errUnsafeState
+	}
+	kind := uint32(windows.FILE_NON_DIRECTORY_FILE)
+	access := uint32(windows.DELETE)
+	if directory {
+		kind = windows.FILE_DIRECTORY_FILE
+		access |= windows.FILE_TRAVERSE | windows.FILE_LIST_DIRECTORY
+	}
+	h, err := ntOpen(parent, name, access, windows.FILE_OPEN, kind|windows.FILE_WRITE_THROUGH)
+	if err != nil {
+		return 0, err
+	}
+	if err = checkACL(h, true); err == nil && directory {
+		err = noGit(h)
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return 0, err
+	}
+	return h, nil
 }
 
 func RenameState(h, parent windows.Handle, name string, replace bool) error {

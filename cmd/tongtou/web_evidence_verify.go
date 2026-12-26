@@ -64,7 +64,13 @@ func (a *webApp) serveVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		evidenceInputError(w, err)
+		var failure *evidenceFailure
+		if errors.As(err, &failure) {
+			logEvidenceFailure(err)
+			http.Error(w, "local verification unavailable", http.StatusInternalServerError)
+		} else {
+			evidenceInputError(w, err)
+		}
 		return
 	}
 	jsonReply(w, report)
@@ -75,7 +81,7 @@ func (a *webApp) serveVerify(w http.ResponseWriter, r *http.Request) {
 func verifiedPin(s *localState, id string) (string, error) {
 	events, err := s.audit.ListEvents(id, 0)
 	if err != nil {
-		return "", err
+		return "", evidenceStep("list_events", err)
 	}
 	for _, ev := range events {
 		var summary struct {
@@ -105,7 +111,10 @@ func verifyStoredEvidence(s *localState, id, pin string, current *evidence.Prove
 	}
 	dir := filepath.Join(s.dir, "evidence", id)
 	anchor := dir + ".anchor.json"
-	data, err := readEvidenceInput(anchor, "", 64<<10)
+	data, err := readPrivateFile(filepath.Dir(anchor), filepath.Base(anchor), 64<<10)
+	if err != nil && !errors.Is(err, errEvidenceInput) && !errors.Is(err, errUploadSize) {
+		return evidenceReport{}, evidenceStep("read_stored_anchor", err)
+	}
 	if err != nil || digestHex(data) != pin {
 		return rejectedEvidence(), nil
 	}
@@ -124,7 +133,7 @@ func (a *webApp) verifyWorktree(in webVerifyInput, pin string) (evidenceReport, 
 		if filepath.Base(parent) != "evidence" {
 			return evidenceReport{}, errEvidenceInput
 		}
-		in.AnchorPath = filepath.Join(filepath.Dir(parent), "trust-anchor.json")
+		in.AnchorPath = filepath.ToSlash(filepath.Join(filepath.Dir(parent), "trust-anchor.json"))
 	}
 	path, err := worktreeInput(a.worktree, in.AnchorPath)
 	if err != nil {
@@ -200,30 +209,36 @@ func verifyCopies(s *localState, files map[string][]byte, anchor []byte, pin, id
 		}
 		id = manifest.ID
 	}
+	if !filepath.IsLocal(id) || evidence.ValidPackID(id) != nil {
+		return reject, errEvidenceInput
+	}
 	stage, err := os.MkdirTemp(s.dir, ".verify-")
 	if err != nil {
-		return reject, err
+		return reject, evidenceStep("mk_verify_stage", err)
 	}
 	defer os.RemoveAll(stage)
 	path := filepath.Join(stage, ".anchor")
 	if err := os.WriteFile(path, anchor, 0600); err != nil {
-		return reject, err
+		return reject, evidenceStep("write_verify_anchor", err)
 	}
 	dir := filepath.Join(stage, id)
 	if err := os.Mkdir(dir, 0700); err != nil {
-		return reject, err
+		return reject, evidenceStep("mk_verify_dir", err)
 	}
 	for name, data := range files {
-		if evidence.ValidPackID(name) != nil {
+		if evidence.ValidPackID(name) != nil || !filepath.IsLocal(name) {
 			return reject, errEvidenceInput
 		}
 		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if errors.Is(err, os.ErrExist) {
+			return reject, errEvidenceInput
+		}
 		if err != nil {
-			return reject, err
+			return reject, evidenceStep("open_verify_file", err)
 		}
 		_, err = f.Write(data)
 		if err = errors.Join(err, f.Close()); err != nil {
-			return reject, err
+			return reject, evidenceStep("write_verify_file", err)
 		}
 	}
 	return pinnedReport(dir, path, pin, current), nil

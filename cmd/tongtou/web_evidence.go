@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/evidence"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -44,7 +46,7 @@ func cleanWorktree(dir string) (string, error) {
 }
 
 func worktreeInput(root, rel string) (string, error) {
-	if root == "" || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || rel == "." ||
+	if root == "" || !filepath.IsLocal(rel) || filepath.ToSlash(filepath.Clean(rel)) != rel || rel == "." ||
 		strings.ContainsAny(rel, "\\:") {
 		return "", errEvidenceInput
 	}
@@ -88,7 +90,10 @@ func evidenceUpload(r *http.Request, single bool) (map[string][]byte, string, er
 		name := params["filename"]
 		if name == "" && !single && part.FormName() == "anchor_sha256" && pin == "" {
 			raw, err := io.ReadAll(io.LimitReader(part, 65))
-			if err != nil || !hexDigest.Match(raw) {
+			if err != nil {
+				return nil, "", err
+			}
+			if !hexDigest.Match(raw) {
 				return nil, "", errEvidenceInput
 			}
 			pin = string(raw)
@@ -170,11 +175,7 @@ func (a *webApp) servePack(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := sealArtifact(a.state, name, data)
 	if err != nil {
-		if errors.Is(err, errEvidenceInput) {
-			evidenceInputError(w, err)
-			return
-		}
-		http.Error(w, "local seal unavailable", 500)
+		sealError(w, err)
 		return
 	}
 	jsonReply(w, result)
@@ -191,67 +192,125 @@ func sealEvidence(s *localState, data []byte) (any, error) {
 
 func sealArtifact(s *localState, name string, data []byte) (webPackResult, error) {
 	var result webPackResult
-	if len(data) > maxPackArtifact || evidence.ValidArtifactFilename(name) != nil || evidence.ValidArtifactFilename(strings.ToLower(name)) != nil ||
+	if len(data) > maxPackArtifact {
+		return result, errUploadSize
+	}
+	if !filepath.IsLocal(name) || evidence.ValidArtifactFilename(name) != nil || evidence.ValidArtifactFilename(strings.ToLower(name)) != nil ||
 		strings.EqualFold(name, "trust-anchor.json") || strings.EqualFold(name, "transcript.key") ||
 		strings.EqualFold(filepath.Ext(name), ".json") && redact.ValidateJSONStructure(data) != nil ||
 		redact.VerifyCleanMixedText(data) != nil || redact.VerifyCleanMixedText([]byte(name)) != nil {
 		return result, errEvidenceInput
 	}
 	if _, err := s.audit.VerifyAuditChain(); err != nil {
-		return result, err
+		return result, evidenceStep("verify_audit", err)
 	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
-		return result, err
+		return result, evidenceStep("pack_id", err)
 	}
 	id := "pack-" + hex.EncodeToString(rnd[:])
+	return stageAndPublishEvidence(s, id, name, data)
+}
+
+func stageAndPublishEvidence(s *localState, id, name string, data []byte) (result webPackResult, err error) {
 	stage, err := os.MkdirTemp(s.dir, ".seal-")
 	if err != nil {
-		return result, err
+		return result, evidenceStep("mk_stage", err)
 	}
-	defer os.RemoveAll(stage)
+	defer func() {
+		// Recovery still needs the original stage if a reverse move failed.
+		if !errors.Is(err, errSealPending) {
+			if cleanupErr := os.RemoveAll(stage); cleanupErr != nil {
+				logEvidenceFailure(evidenceStep("clean_stage", cleanupErr))
+			}
+		}
+	}()
 	demoPinMu.Lock()
 	defer demoPinMu.Unlock()
 	sealed, err := sealLocalPack(stage, id, name, data)
 	if err != nil {
-		return result, err
+		return result, evidenceStep("seal_local", err)
 	}
 	return publishEvidence(s, sealed, id)
 }
 
-// sealLocalPack reserves one anchor per output root. Keep each public anchor
-// beside its corresponding pack so the signed directory remains immutable.
+// Each anchor lives beside the signed pack, outside its immutable contents.
 func publishEvidence(s *localState, sealed packResult, id string) (webPackResult, error) {
-	var result webPackResult
-	root := filepath.Join(s.dir, "evidence")
-	parent, err := openEvidenceInput(root, "", true)
-	if err != nil {
-		return result, err
+	if evidence.ValidPackID(id) != nil {
+		return webPackResult{}, evidenceStep("stat_target", errState)
 	}
-	defer parent.Close()
-	dir, anchor := filepath.Join(root, id), filepath.Join(root, id+".anchor.json")
-	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
-		return result, evidence.ErrPackExists
+	dir := filepath.Join(s.dir, "evidence", id)
+	if err := commitEvidence(s, sealed, id); err != nil {
+		return webPackResult{}, err
 	}
-	if err := os.Link(sealed.Anchor, anchor); err != nil {
-		return result, err
-	}
-	if err := os.Remove(sealed.Anchor); err != nil {
-		return result, errors.Join(err, os.Remove(anchor))
-	}
-	if err := os.Rename(sealed.Dir, dir); err != nil {
-		return result, errors.Join(err, os.Remove(anchor))
-	}
-	payload, _ := json.Marshal(map[string]string{"anchor_sha256": sealed.AnchorSHA256})
-	err = parent.Sync()
-	if err == nil {
-		err = s.record(id, "pack", string(payload))
-	}
-	if err != nil {
-		return result, errors.Join(err, os.Rename(dir, sealed.Dir), os.Remove(anchor))
-	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	sealed.Dir, sealed.Anchor = dir, anchor
-	sealed.VerifyCommand = fmt.Sprintf("tongtou verify --dir %s --anchor %s --anchor-sha256 %s", quote(dir), quote(anchor), sealed.AnchorSHA256)
+	sealed.Dir, sealed.Anchor = dir, dir+".anchor.json"
+	sealed.VerifyCommand = localVerifyCommand(dir, sealed.Anchor, sealed.AnchorSHA256)
 	return webPackResult{packResult: sealed, PackID: id}, nil
+}
+
+func checkEvidenceTarget(dir string) error {
+	_, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		return evidence.ErrPackExists
+	case os.IsNotExist(err):
+		return nil
+	default:
+		return err
+	}
+}
+
+func recordEvidence(s *localState, id, pin string) error {
+	payload, _ := json.Marshal(map[string]string{"anchor_sha256": pin})
+	return evidenceStep("record_event", s.record(id, "pack", string(payload)))
+}
+
+var errSealPending = errors.New("evidence publication needs reconciliation")
+
+type evidenceFailure struct {
+	step  string
+	cause error
+}
+
+func (e *evidenceFailure) Error() string { return e.step + ": " + e.cause.Error() }
+func (e *evidenceFailure) Unwrap() error { return e.cause }
+
+func evidenceStep(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &evidenceFailure{step, err}
+}
+
+// Only operation constants and numeric errno leave the error chain. Inspect
+// the first failure separately so rollback cannot supply a misleading code.
+func logEvidenceFailure(err error) {
+	step := "unknown"
+	var failure *evidenceFailure
+	if errors.As(err, &failure) {
+		step, err = failure.step, failure.cause
+	}
+	var errno syscall.Errno
+	errors.As(err, &errno)
+	slog.Error("evidence operation failed", "step", step, "errno", uint64(errno))
+}
+
+func sealError(w http.ResponseWriter, err error) {
+	var limit *http.MaxBytesError
+	switch {
+	case errors.Is(err, errUploadSize), errors.As(err, &limit), errors.Is(err, errEvidenceInput):
+		evidenceInputError(w, err)
+	case errors.Is(err, evidence.ErrPackExists) && !errors.Is(err, errSealPending):
+		http.Error(w, "evidence pack already exists", http.StatusConflict)
+	default:
+		logEvidenceFailure(err)
+		http.Error(w, "local seal unavailable", http.StatusInternalServerError)
+	}
+}
+
+func publishStep(step string, err error) error {
+	if errors.Is(err, os.ErrExist) {
+		err = fmt.Errorf("%w: %w", evidence.ErrPackExists, err)
+	}
+	return evidenceStep(step, err)
 }

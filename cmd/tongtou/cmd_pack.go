@@ -212,7 +212,7 @@ func sealLocalPack(out, task, name string, raw []byte) (packResult, error) {
 	path, pin := filepath.Join(out, "trust-anchor.json"), digestHex(anchor)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return packResult{}, errors.New("cannot create trust anchor")
+		return packResult{}, fmt.Errorf("cannot create trust anchor: %w", err)
 	}
 	_, err = f.Write(anchor)
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
@@ -224,12 +224,25 @@ func sealLocalPack(out, task, name string, raw []byte) (packResult, error) {
 		return packResult{}, errors.Join(err, os.Remove(path))
 	}
 	verified, err := evidence.VerifyPack(dir)
-	if err != nil || !isLocalPack(verified, path, pin) {
+	if err != nil {
+		return packResult{}, fmt.Errorf("local seal failed verification: %w", err)
+	}
+	if !isLocalPack(verified, path, pin) {
 		return packResult{}, errors.New("local seal failed verification")
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	command := fmt.Sprintf("tongtou verify --dir %s --anchor %s --anchor-sha256 %s", quote(dir), quote(path), pin)
+	command := localVerifyCommand(dir, path, pin)
 	return packResult{Dir: dir, Anchor: path, AnchorSHA256: pin, VerifyCommand: command, KeyTier: localPackTier}, nil
+}
+
+func localVerifyCommand(dir, path, pin string) string {
+	quote := func(s string) string {
+		// PowerShell doubles embedded apostrophes in literal strings.
+		if runtime.GOOS == "windows" {
+			return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+		}
+		return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+	}
+	return fmt.Sprintf("tongtou verify --dir %s --anchor %s --anchor-sha256 %s", quote(dir), quote(path), pin)
 }
 
 // Use the signed V2 fast path. No author, votes, repository snapshot or audit

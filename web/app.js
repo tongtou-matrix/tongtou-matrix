@@ -7,6 +7,8 @@ import { syncCLIHealth } from './connect.js';
 import { initProcessBar } from './process_bar.js';
 import { createWorkbench } from './workbench.js';
 import { heroSrcForTheme } from './welcome.js';
+import { installThreadRestore } from './thread_restore.js';
+import { threadDots } from './seat_status.js';
 
 const find = id => document.getElementById(id);
 
@@ -49,7 +51,7 @@ function renderThreadList(threads, activeId, onSelect, onDelete) {
     return;
   }
   list.replaceChildren(...threads.map(th => {
-    const del = el('button', 'thread-del', icon('x'));
+    const del = el('button', 'thread-del', icon('trash'));
     del.type = 'button';
     localize(del, 'title', ['删除会话', 'Delete thread']);
     del.onclick = e => {
@@ -58,8 +60,9 @@ function renderThreadList(threads, activeId, onSelect, onDelete) {
     };
     const item = el('div', 'thread-item' + (th.id === activeId ? ' is-active' : ''),
       el('span', 'thread-mode-tag', th.mode === 'solo' ? '1P' : th.mode === 'dual' ? '2P' : th.mode === 'quad' ? '4P' : '3P'),
-      el('span', 'thread-title', th.title),
+      el('span', 'thread-title', th.title), threadDots(th),
       del);
+    item.dataset.id = th.id;
     item.onclick = () => onSelect(th.id);
     return item;
   }));
@@ -148,6 +151,9 @@ async function start() {
   let palette = null;
   let navSeq = 0;
   let wsReqSeq = 0;
+  let listSeq = 0;
+  const restore = installThreadRestore(openThread, () => wb.isBusy() || wb.isWorkspaceSwitching());
+  const removing = new Set();
 
   const ctx = {
     models: modelsResp.models || [],
@@ -181,6 +187,8 @@ async function start() {
     isWorkspaceSwitching: () => wb?.isWorkspaceSwitching?.(),
     markWorkspaceUnavailable: badPath => wb?.markWorkspaceUnavailable?.(badPath),
     invalidateNav: () => {
+      restore.leave(activeThreadId);
+      document.querySelector('.thread-item.is-active')?.classList.remove('is-active');
       navSeq++;
       wsReqSeq++;
       activeThreadId = '';
@@ -212,10 +220,16 @@ async function start() {
     refreshThreads: async selectId => {
       if (selectId !== undefined) {
         activeThreadId = selectId;
-        try { localStorage.setItem(LAST_THREAD_KEY, selectId || ''); } catch {}
+        try {
+          sessionStorage.setItem(TAB_THREAD_KEY, selectId || '');
+          localStorage.setItem(LAST_THREAD_KEY, selectId || '');
+        } catch {}
       }
-      const res = await api('/threads').catch(() => ({ threads: [] }));
+      const seq = ++listSeq;
+      const res = await api('/threads').catch(() => null);
+      if (!res || seq !== listSeq) return;
       renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
+      wb.refreshSeatDots();
     }
   };
 
@@ -243,7 +257,10 @@ async function start() {
   }
 
   find('new-thread').replaceChildren(icon('plus'), el('span', '', ['新建协作会话', 'New Thread']));
-  find('threads-heading').replaceChildren(el('span', '', ['最近会话', 'Recent Threads']));
+  const pendingDots = el('span', 'thread-dots');
+  pendingDots.id = 'pending-dots';
+  pendingDots.hidden = true;
+  find('threads-heading').replaceChildren(el('span', '', ['最近会话', 'Recent Threads']), pendingDots, restore.button);
   find('open-seal').replaceChildren(icon('shield'), el('span', 'rail-link-text', ['防篡改封条', 'Seal & Verify']));
   find('open-mcp').replaceChildren(icon('plug'), el('span', 'rail-link-text', ['MCP 连接', 'MCP & Audit']));
   find('open-briefs').replaceChildren(icon('file'), el('span', 'rail-link-text', ['简报桥', 'Brief Bridge']));
@@ -266,7 +283,7 @@ async function start() {
   ctx.fillLeadInput = text => wb.fillLeadInput?.(text);
 
   palette = createCommandPalette(() => [
-    { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => { activeThreadId = ''; wb.newThread(); ctx.refreshThreads(''); } },
+    { icon: 'plus', label: ['新建协作会话', 'New Thread'], keywords: 'new reset clear', badge: 'Thread', run: () => find('new-thread').click() },
     { icon: 'columns', label: ['切换到 双席 1+1（1 名独立审席）', 'Switch to 2-Seat 1+1 (Single Reviewer)'], keywords: 'dual 2 seat pair side by side', badge: 'Layout', run: () => wb.applyMode('dual') },
     { icon: 'columns', label: ['切换到 一窗三屏 (Trio)', 'Switch to 1-Window 3-Pane (Trio)'], keywords: 'trio 3 pane multi', badge: 'Layout', run: () => wb.applyMode('trio') },
     { icon: 'layers', label: ['开启 +1 左下扩展屏（规划与独立终审 · 2×2 分屏）', 'Enable +1 Left-Bottom Extension (Planning & Audit · 2×2 Split)'], keywords: 'quad 4th blade extension claude', badge: 'Layout', run: () => wb.applyMode('quad') },
@@ -296,12 +313,15 @@ async function start() {
     ctx.refreshThreads('');
   };
 
-  async function openThread(id) {
-    if (id === activeThreadId && wb?.isWorkspaceSwitching?.()) return;
+  async function openThread(id, reopening = false) {
+    if (id === activeThreadId || removing.has(id)) return;
     const seq = ++navSeq;
     try {
       const th = await api('/threads/get?id=' + encodeURIComponent(id));
-      if (seq !== navSeq) return;
+      if (seq !== navSeq || removing.has(id) || th.id !== id || !find('shell')) return;
+      if (reopening && (wb.isBusy() || wb.isWorkspaceSwitching())) return;
+      if (!reopening) restore.leave(activeThreadId);
+      restore.forget(id);
       activeThreadId = id;
       try {
         sessionStorage.setItem(TAB_THREAD_KEY, id);
@@ -311,17 +331,18 @@ async function start() {
       if (seq !== navSeq) return;
       ctx.refreshThreads(id);
     } catch (err) {
+      if (err.status === 404) restore.forget(id);
       if (seq === navSeq) notify(err.translations || err.message, true);
     }
   }
 
   async function deleteThread(id) {
-    const wasActive = activeThreadId === id;
-    const seq = wasActive ? ++navSeq : navSeq;
-    if (wasActive) wsReqSeq++;
+    if (removing.has(id)) return;
+    removing.add(id);
     try {
       const res = await api('/threads/delete', { id });
-      if (wasActive && seq === navSeq && activeThreadId === id) {
+      restore.forget(id);
+      if (activeThreadId === id) {
         activeThreadId = '';
         try {
           sessionStorage.setItem(TAB_THREAD_KEY, '');
@@ -329,9 +350,13 @@ async function start() {
         } catch {}
         wb.newThread();
       }
+      ++listSeq;
       renderThreadList(res.threads || [], activeThreadId, openThread, deleteThread);
+      wb.refreshSeatDots();
     } catch (err) {
       notify(err.translations || err.message, true);
+    } finally {
+      removing.delete(id);
     }
   }
 
@@ -363,6 +388,7 @@ async function start() {
     restoreTabDrafts(ctx, wb, drafts);
     draftsRestored();
   }
+  if (!drafts && find('shell')) wb.showOnboarding();
 }
 
 start().catch(error => {

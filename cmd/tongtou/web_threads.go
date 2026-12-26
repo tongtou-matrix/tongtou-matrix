@@ -97,13 +97,14 @@ type studioThread struct {
 }
 
 type threadSummary struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Mode      string    `json:"mode"`
-	TurnCount int       `json:"turn_count"`
-	UpdatedAt time.Time `json:"updated_at"`
-	LastGrade string    `json:"last_grade,omitempty"`
-	Converged bool      `json:"converged"`
+	SeatStates map[string]string `json:"seat_states,omitempty"`
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	Mode       string            `json:"mode"`
+	TurnCount  int               `json:"turn_count"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+	LastGrade  string            `json:"last_grade,omitempty"`
+	Converged  bool              `json:"converged"`
 }
 
 func (s *studioState) saveThreadsLocked() {

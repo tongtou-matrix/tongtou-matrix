@@ -425,14 +425,24 @@ func (s *studioState) listThreads() []threadSummary {
 			grade = last.Grade
 			converged = ledgerCloseError(th) == nil && isTurnConverged(last, s.stateDir)
 		}
+		states := make(map[string]string)
+		for i, turn := range th.Turns {
+			for _, seat := range turn.Seats {
+				pending := th.PendingSeats[seat.Role].Route != "" || (seat.Role == "lead" && th.PendingLead != nil)
+				if !pending && i >= th.ClearedTurnIdx[seat.Role] {
+					states[seat.Role] = seat.Status
+				}
+			}
+		}
 		out = append(out, threadSummary{
-			ID:        th.ID,
-			Title:     th.Title,
-			Mode:      th.Mode,
-			TurnCount: len(th.Turns),
-			UpdatedAt: th.UpdatedAt,
-			LastGrade: grade,
-			Converged: converged,
+			SeatStates: states,
+			ID:         th.ID,
+			Title:      th.Title,
+			Mode:       th.Mode,
+			TurnCount:  len(th.Turns),
+			UpdatedAt:  th.UpdatedAt,
+			LastGrade:  grade,
+			Converged:  converged,
 		})
 	}
 	return out

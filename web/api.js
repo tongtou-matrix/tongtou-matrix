@@ -216,6 +216,7 @@ export function receipt(pack) {
 }
 
 const paths = {
+  restore: 'M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2',
   plus: 'M12 5v14M5 12h14',
   panelLeft: 'M3 4h18v16H3ZM9 4v16',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',

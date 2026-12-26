@@ -1,9 +1,10 @@
 import { cancelProcess } from './process_bar.js';
-import { el, icon, localize, notify, t } from './api.js';
+import { el, icon, localize, notify } from './api.js';
+import { createSeatControls } from './seat_controls.js';
+import { followLatest, seatViewport } from './seat_scroll.js';
+import { installSeatQueue } from './seat_queue.js';
 import {
-  canSubmitModel,
   defaultVariantFor,
-  isClearCommandText,
   modelBadge,
   populateSelect,
   populateVariantsAndEfforts
@@ -26,9 +27,7 @@ export function buildSeatPane(spec, deps) {
     updateLamp,
     syncBusToCtx,
     activeSeatPayload,
-    seatPayloadForRoles,
-    renderPaneEmpty,
-    getStreamRunner
+    renderPaneEmpty
   } = deps;
 
   const routeSel = el('select', 'pane-select');
@@ -100,38 +99,8 @@ export function buildSeatPane(spec, deps) {
   const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, fileBtn, paneSendBtn);
   const paneFoot = el('div', 'pane-foot', attachRow, paneInputRow, paneStatusLine);
 
-  const modelPillText = el('span', 'pane-model-pill-text');
-  const modelPill = el('button', 'pane-model-pill', modelPillText, el('span', 'pane-model-caret', '▾'));
-  modelPill.type = 'button';
-  localize(modelPill, 'title', ['点击切换模型版本与推理强度', 'Click to switch model variant & reasoning effort']);
-  const modelPopRow = el('label', 'pane-pop-row', el('span', 'pane-pop-lbl', ['模型版本', 'Model']), modelSel);
-  const effortPopRow = el('label', 'pane-pop-row', el('span', 'pane-pop-lbl', ['推理强度', 'Effort']), effortSel);
-  const modelPop = el('div', 'pane-model-pop', modelPopRow, effortPopRow);
-  modelPop.hidden = true;
-  const modelWrap = el('div', 'pane-model-wrap', modelPill, modelPop);
-  const closeModelPop = () => { modelPop.hidden = true; };
-  modelPill.onclick = e => {
-    e.stopPropagation();
-    if (modelPill.disabled) return;
-    const willOpen = modelPop.hidden;
-    document.querySelectorAll('.pane-model-pop').forEach(p => { /** @type {HTMLElement} */ (p).hidden = true; });
-    if (!willOpen) return;
-    const rect = modelPill.getBoundingClientRect();
-    modelPop.hidden = false;
-    const popW = Math.max(230, modelPop.offsetWidth || 230);
-    const popH = Math.max(80, modelPop.offsetHeight || 130);
-    const left = Math.min(window.innerWidth - popW - 10, Math.max(10, rect.left));
-    const top = Math.min(window.innerHeight - popH - 10, rect.bottom + 6);
-    modelPop.style.left = `${Math.round(left)}px`;
-    modelPop.style.top = `${Math.round(top)}px`;
-  };
-  document.addEventListener('click', e => {
-    const tgt = /** @type {Node | null} */ (e.target instanceof Node ? e.target : null);
-    if (!modelPop.hidden && (!tgt || !modelWrap.contains(tgt))) closeModelPop();
-  });
-  window.addEventListener('resize', closeModelPop);
-  window.addEventListener('scroll', closeModelPop, true);
-  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !modelPop.hidden) closeModelPop(); });
+  const controls = createSeatControls(modelSel, effortSel);
+  const { modelWrap, modelPill, modelPop } = controls;
 
   const head = el('div', 'pane-head',
     el('div', 'pane-head-left',
@@ -142,7 +111,7 @@ export function buildSeatPane(spec, deps) {
       setupBtn),
     el('div', 'pane-head-right', fontBadge, statusBadge, stopSeatBtn, copyPaneBtn, zoomBtn));
 
-  const paneEl = el('section', 'pane pane-' + spec.accent, head, streamBox, paneFoot);
+  const paneEl = el('section', 'pane pane-' + spec.accent, head, seatViewport(streamBox), paneFoot);
   paneEl.dataset.role = spec.role;
   paneEl.addEventListener('mouseenter', () => setFocusedPane(spec.role, false));
   paneEl.addEventListener('mousedown', () => setFocusedPane(spec.role, false));
@@ -156,12 +125,7 @@ export function buildSeatPane(spec, deps) {
     const shortLabel = rawLabel.replace(/\s*\((?:默认|Default)\)\s*/gi, '').trim();
     const effortShort = cur.effort ? cur.effort.replace(/^medium$/i, 'Med').replace(/^high$/i, 'High').replace(/^low$/i, 'Low') : '';
     const modeLabel = effortShort ? `${shortLabel} · ${effortShort}` : shortLabel;
-    modelPillText.textContent = modeLabel;
-    modelPill.title = rawLabel + (cur.effort ? ` · ${cur.effort}` : '');
-    modelPopRow.hidden = modelSel.hidden;
-    effortPopRow.hidden = effortSel.hidden;
-    modelPill.hidden = modelSel.hidden && effortSel.hidden;
-    if (modelPill.hidden) closeModelPop();
+    controls.showSelection(modeLabel, cur.effort);
     paneModeTag.textContent = modeLabel;
     paneModeTag.title = modeLabel;
     paneModeTag.hidden = true;
@@ -173,6 +137,7 @@ export function buildSeatPane(spec, deps) {
     const synced = populateVariantsAndEfforts(ctx.models, modelSel, effortSel, cur.route, cur.model, cur.effort);
     cur.model = synced.model;
     cur.effort = synced.effort;
+    controls.refresh();
     const m = ctx.models.find(x => x.route === cur.route);
     const health = modelBadge(m);
     paneStatusDot.textContent = health.mark;
@@ -230,7 +195,10 @@ export function buildSeatPane(spec, deps) {
   };
 
   effortSel.onchange = () => {
-    if (state.activeMasterRun || state.masterStreaming || uiState.busy) return;
+    if (effortSel.disabled || state.activeMasterRun || state.masterStreaming || uiState.busy || !effortSel.selectedOptions.length) {
+      effortSel.value = state.seatConfig[spec.role].effort;
+      return;
+    }
     state.seatConfig[spec.role].effort = effortSel.value;
     updatePaneModeTag();
   };
@@ -258,8 +226,7 @@ export function buildSeatPane(spec, deps) {
       uiState.activeExecId = execId;
       uiState.soloAbort = abortCtrl || null;
       stopSeatBtn.hidden = false;
-      paneSendBtn.classList.add('is-stop');
-      paneSendBtn.replaceChildren(icon('stop'));
+      queue.refresh();
       syncSeatLockStates();
     },
     setRunId(token, runId) {
@@ -284,27 +251,13 @@ export function buildSeatPane(spec, deps) {
       uiState.activeExecId = '';
       uiState.soloAbort = null;
       stopSeatBtn.hidden = true;
-      paneSendBtn.classList.remove('is-stop');
-      paneSendBtn.replaceChildren(icon('send'));
+      followLatest(streamBox);
+      queue.refresh();
       syncSeatLockStates();
-      uiState.drainPendingQueue();
     },
     pendingQueue: [],
-    drainPendingQueue() {
-      if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
-      setTimeout(() => {
-        if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
-        const head = uiState.pendingQueue[0];
-        if (head.threadId !== state.currentThreadId || head.originWs !== (ctx.workspace?.path_id || '')) {
-          uiState.pendingQueue.shift();
-          uiState.drainPendingQueue();
-          return;
-        }
-        submitPanePrompt(head);
-      }, 0);
-    },
     async stopOnlyThisSeat() {
-      uiState.pendingQueue.length = 0;
+      queue.pause();
       const tok = uiState.ownerToken;
       uiState.stopping = true;
       localize(statusBadge, '', ['取消中', 'Cancelling']);
@@ -321,12 +274,12 @@ export function buildSeatPane(spec, deps) {
     const p = /** @type {CustomEvent} */ (evt).detail;
     if (!uiState.busy || !p?.exec_id || uiState.activeExecId !== p.exec_id) return;
     if (p.progress_state === 'cancelling') {
-      uiState.pendingQueue.length = 0;
+      queue.pause();
       uiState.stopping = true;
       localize(statusBadge, '', ['取消中', 'Cancelling']);
     }
     if (p.progress_state === 'cancelled' && p.reap_confirmed) {
-      uiState.pendingQueue.length = 0;
+      queue.pause();
       statusBadge.className = 'pane-timer';
       localize(statusBadge, '', ['已取消', 'Cancelled']);
       uiState.releaseBusy(uiState.ownerToken, '', true);
@@ -346,86 +299,8 @@ export function buildSeatPane(spec, deps) {
     paneHistIdx = -1;
   };
 
-  const submitPanePrompt = async (queued = null) => {
-    const runner = getStreamRunner();
-    const txt = queued ? queued.txt : paneInput.value.trim();
-    if (!txt) {
-      if (!queued) paneInput.focus();
-      return;
-    }
-    if (state.workspaceSwitching || state.closingStep) {
-      if (!queued) notify(state.closingStep
-        ? ['正在收口清屏并保存本步交接单，请稍候再发送…', 'Closing step and resetting contexts, please wait…']
-        : ['正在同步当前会话的项目工作区目录，请稍候…', 'Syncing session project directory, please wait…'], true);
-      return;
-    }
-    if (!queued && isClearCommandText(txt)) {
-      if (uiState.busy) await uiState.stopOnlyThisSeat();
-      clearPaneInput();
-      await runner.tryHandleLocalCommand(txt, spec.role);
-      return;
-    }
-    const masterLocked = Boolean(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role));
-    if (uiState.busy || masterLocked) {
-      if (queued || uiState.stopping) return;
-      const qFiles = [...(state.paneAttachments[spec.role] || [])];
-      state.paneAttachments[spec.role] = [];
-      filePicker.renderPaneAttachChips(spec.role);
-      clearPaneInput();
-      uiState.pendingQueue.push({
-        txt, files: qFiles, pureCollab: state.pureCollab,
-        originWs: ctx.workspace?.path_id || '', threadId: state.currentThreadId
-      });
-      notify([`已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`, `Queued (${uiState.pendingQueue.length}); will send automatically when ready`], false);
-      return;
-    }
-    if (!queued && await runner.tryHandleLocalCommand(txt, spec.role)) {
-      clearPaneInput();
-      return;
-    }
-    if (state.vendorConflict) {
-      if (queued) uiState.pendingQueue.shift();
-      notify([state.vendorConflict.reasonZH, state.vendorConflict.reasonEN], true);
-      return;
-    }
-    const seatCfg = state.seatConfig[spec.role];
-    const m = ctx.models.find(x => x.route === seatCfg.route);
-    if (m && !canSubmitModel(m)) {
-      if (queued) uiState.pendingQueue.shift();
-      notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
-      ctx.drawer.open('models', m.route);
-      return;
-    }
-    const originWs = queued ? queued.originWs : (ctx.workspace?.path_id || '');
-    const filesForTurn = queued ? [...(queued.files || [])] : [...(state.paneAttachments[spec.role] || [])];
-    if (queued) {
-      uiState.pendingQueue.shift();
-    } else {
-      state.paneAttachments[spec.role] = [];
-      filePicker.renderPaneAttachChips(spec.role);
-      clearPaneInput();
-    }
-    runner.startStream(txt, seatPayloadForRoles([spec.role]), 'blind', {
-      fromPane: true,
-      pureCollab: queued?.pureCollab ?? state.pureCollab,
-      files: filesForTurn,
-      restoreOnEarlyFail: () => {
-        if (!paneInput.value) {
-          paneInput.value = txt;
-          growInput();
-        }
-        if (filesForTurn.length && !state.paneAttachments[spec.role].length && (ctx.workspace?.path_id || '') === originWs) {
-          state.paneAttachments[spec.role] = filesForTurn;
-          filePicker.renderPaneAttachChips(spec.role);
-        }
-      }
-    });
-  };
-
-  paneSendBtn.onclick = () => {
-    if (uiState.busy) uiState.stopOnlyThisSeat();
-    else submitPanePrompt();
-  };
+  const queue = installSeatQueue(spec.role, uiState, deps, clearPaneInput);
+  const submitPanePrompt = queue.submit;
 
   paneInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -445,6 +320,7 @@ export function buildSeatPane(spec, deps) {
         }
         paneInput.value = state.cmdHistory[paneHistIdx];
         growInput();
+        queue.refresh();
         paneInput.setSelectionRange(paneInput.value.length, paneInput.value.length);
       }
       return;
@@ -461,6 +337,7 @@ export function buildSeatPane(spec, deps) {
           paneInput.value = paneDraft;
         }
         growInput();
+        queue.refresh();
         paneInput.setSelectionRange(paneInput.value.length, paneInput.value.length);
       }
     }

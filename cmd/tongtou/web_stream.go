@@ -22,6 +22,8 @@ type streamSeatReq struct {
 }
 
 type streamRequest struct {
+	ExpectedClearEpoch *uint64 `json:"expected_clear_epoch,omitempty"`
+
 	PureCollab      bool            `json:"pure_collab,omitempty"`
 	CommandID       string          `json:"command_id,omitempty"`
 	OllamaPage      string          `json:"ollama_page,omitempty"`
@@ -172,6 +174,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}()
 	// Read epochs and history only after all directly addressed seats are reserved.
 	startClearSeq := a.studio.snapshotClearSeqs(threadID)
+	// A queued follow-up belongs to the original turn's epoch, even if another tab cleared it.
+	if e := in.ExpectedClearEpoch; e != nil && (len(in.Seats) != 1 || threadID != trimmedTID || startClearSeq[in.Seats[0].Role] != *e) {
+		http.Error(w, "seat clear epoch changed", http.StatusConflict)
+		return
+	}
 	normWorkDir := ""
 	if workDir != "" {
 		normWorkDir = normalizeWorktreeLockKey(workDir)
@@ -268,6 +275,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sse.send("meta", map[string]any{
+		"clear_seq":             startClearSeq,
 		"pure_collab":           in.PureCollab,
 		"thread_id":             threadID,
 		"run_id":                runID,

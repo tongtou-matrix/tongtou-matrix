@@ -220,6 +220,7 @@ export function createLineupController(ctx, hooks) {
       if (res.envelope) onEnvelope?.(res.envelope);
       if ((res.swap_state || res.swap_kind) === 'cross_vendor_handoff') ctx.refreshHistory?.();
     }
+    hooks.onSeatChanged(role);
     if (role === 'lead') {
       const notice = hooks.onLeadSwap(res);
       const label = ctx.models.find(x => x.route === nextCfg.route)?.label || nextCfg.route;

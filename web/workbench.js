@@ -1,3 +1,5 @@
+import { installOnboarding } from './onboarding.js';
+import { resetSeatStatus, syncSeatDots } from './seat_status.js';
 import { openPairedTab } from './auth.js';
 import { api, el, icon, initialLaunchMode, localize, notify, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
@@ -28,7 +30,7 @@ export function createWorkbench(ctx) {
     focusedRole: 'lead',
     lastInputRole: 'lead',
     splitRatio: 52,
-    permission: ctx.workspace?.path_id ? 'workspace' : 'read_only',
+    permission: 'read_only',
     pureCollab: false,
     currentThreadId: '',
     currentThreadObj: null,
@@ -60,7 +62,7 @@ export function createWorkbench(ctx) {
   const filePicker = createFilePickerController({ ctx, rootEl, state });
 
   function anySeatBusy() {
-    return swapping || Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
+    return swapping || Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy || state.paneUI[s.role]?.queue?.active()));
   }
 
   function ensureThreadId() {
@@ -114,6 +116,7 @@ export function createWorkbench(ctx) {
       state.worktreeRestoreFailed = '';
     }
     if (prevPath !== nextPath) {
+      Object.values(state.paneUI).forEach(ui => ui.queue?.pause());
       filePicker.clearAllPaneAttachments();
       if ((!nextPath || ctx.workspace?.unavailable) && state.permission === 'workspace') {
         state.permission = 'read_only';
@@ -287,6 +290,10 @@ export function createWorkbench(ctx) {
     getGeneration: () => state.threadGeneration,
     hasContext: () => Boolean(state.knownTurnCount || state.lifecycle?.steps?.length || state.lifecycle?.compacted_brief),
     setSwapping: value => { swapping = value; syncSeatLockStates(); },
+    onSeatChanged: role => {
+      resetSeatStatus(state.paneUI[role]);
+      syncSeatDots(state, activeRoles());
+    },
     onLeadSwap: res => {
       if (res.lifecycle) {
         if (state.currentThreadObj) state.currentThreadObj.lifecycle = res.lifecycle;
@@ -339,7 +346,7 @@ export function createWorkbench(ctx) {
     for (const spec of SEAT_SPECS) {
       const ui = state.paneUI[spec.role];
       if (!ui) continue;
-      const lockPane = masterBusy || state.workspaceSwitching || ui.busy;
+      const lockPane = masterBusy || state.workspaceSwitching || ui.busy || ui.queue?.active();
       ui.paneInput.disabled = swapping;
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
@@ -352,7 +359,9 @@ export function createWorkbench(ctx) {
       } else {
         localize(ui.paneSendBtn, 'title', [`发送给 ${spec.short[0]} (Enter)`, `Send to ${spec.short[1]} (Enter)`]);
       }
+      ui.queue?.refresh();
     }
+    syncSeatDots(state, activeRoles());
     lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing || state.vendorConflict);
     syncProjectTitle();
   }
@@ -658,16 +667,10 @@ export function createWorkbench(ctx) {
 
   return {
     newThread: streamRunner.newThread,
-    async loadThread(thread) {
-      const loading = streamRunner.loadThread(thread);
-      const gen = state.threadGeneration;
-      await loading;
-      const pending = thread.pending_lead;
-      if (gen !== state.threadGeneration || !pending || !ctx.models.some(m => m.route === pending.route)) return;
-      state.seatConfig.lead = { route: pending.route, model: pending.model || '', effort: pending.effort || '' };
-      state.paneUI.lead.syncControls();
-      updateLamp();
-    },
+    loadThread: streamRunner.loadThread,
+    showOnboarding: installOnboarding(ctx, { state, anySeatBusy, applyMode, setPureCollab, refreshModels, focusLeadInput }),
+    refreshSeatDots: () => syncSeatDots(state, activeRoles()),
+    isBusy: anySeatBusy,
     refreshModels,
     applyMode,
     runDemo: streamRunner.runDemo,

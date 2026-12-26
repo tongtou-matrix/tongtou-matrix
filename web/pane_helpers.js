@@ -1,7 +1,9 @@
 import { api, el, icon, localize, notify, t } from './api.js';
 import { roleFitBadge } from './lineup.js';
 import { reviewOutcome, reviewSynthesisLabel } from './pane_metrics.js';
-import { renderMarkdown, renderReasonTrace } from './markdown.js';
+import { resetSeatStatus } from './seat_status.js';
+import { renderMarkdown } from './markdown_preview.js';
+import { renderReasonTrace } from './markdown.js';
 
 const HISTORY_KEY = 'tongtou.cmd_history.v1';
 const FONT_KEY = 'tongtou.pane_fonts.v1';
@@ -428,7 +430,7 @@ export function populateVariantsAndEfforts(models, modelEl, effortEl, route, cur
   if (!variants.length || route === 'sim:offline') {
     modelEl.hidden = true;
     effortEl.hidden = true;
-    return { model: 'offline', effort: '' };
+    return { model: route === 'sim:offline' ? 'offline' : m?.active_model || m?.default_model || '', effort: '' };
   }
   modelEl.hidden = false;
   const activeVar = variants.find(v => v.id === curModel) || variants.find(v => v.default) || variants[0];
@@ -632,7 +634,7 @@ export function downloadMarkdownReport(state, notify) {
 }
 
 export function replayThreadTurns(thread, state, hooks) {
-  const { appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider, updateLamp, SEAT_SPECS } = hooks;
+  const { appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider, SEAT_SPECS } = hooks;
   const turns = thread.turns || [];
   const cutMap = thread.cleared_turn_idx || {};
   const markersMap = thread.reset_markers || {};
@@ -674,11 +676,15 @@ export function replayThreadTurns(thread, state, hooks) {
         renderedTruncatedNotice = true;
       }
       if (s.error) blk.mdBody.append(el('div', 'pane-error', s.error));
-      state.paneUI[s.role].lastText = s.output || '';
-      state.paneUI[s.role].lastCompletedRunId = turn.run_id || '';
       const sec = ((s.elapsed_ms || 0) / 1000).toFixed(1) + 's';
-      state.paneUI[s.role].statusBadge.textContent = sec;
-      state.paneUI[s.role].statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : 'is-done');
+      const pending = thread.pending_seats?.[s.role]?.route || (s.role === 'lead' && thread.pending_lead?.route);
+      if (!pending && turnNum > (cutMap[s.role] || 0)) {
+        const ui = state.paneUI[s.role];
+        ui.lastText = s.output || '';
+        ui.lastCompletedRunId = turn.run_id || '';
+        ui.statusBadge.textContent = sec;
+        ui.statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : s.status === 'done' ? 'is-done' : '');
+      }
       if (s.status === 'done' && s.elapsed_ms > 0) {
         blk.workedFoot.textContent = `Worked for ${sec}`;
         blk.workedFoot.hidden = false;
@@ -717,7 +723,6 @@ export function replayThreadTurns(thread, state, hooks) {
         persisted: true
       });
     }
-    updateLamp();
     for (const spec of SEAT_SPECS) {
       if (markerSets[spec.role]?.has(turnNum)) appendContextResetDivider(state.paneUI, spec.role, turnNum);
     }
@@ -725,14 +730,19 @@ export function replayThreadTurns(thread, state, hooks) {
 }
 
 export function restoreThreadSeats(thread, state, ctx) {
-  const latestSeats = {};
+  const latestSeats = Object.create(null);
   for (const turn of thread.turns || []) {
     for (const s of turn.seats || []) {
       if (s.role && s.route && s.route !== 'sim:offline') latestSeats[s.role] = s;
     }
   }
-  for (const [r, st] of Object.entries(latestSeats)) {
-    if (state.seatConfig[r] && ctx.models.some(m => m.route === st.route)) {
+  // Match reconstructThreadRosterLocked. Legacy pending_lead takes precedence.
+  for (const r of Object.keys(state.seatConfig)) {
+    const pending = thread.pending_seats?.[r];
+    if (pending?.route) latestSeats[r] = pending;
+    if (r === 'lead' && thread.pending_lead?.route) latestSeats[r] = thread.pending_lead;
+    const st = latestSeats[r];
+    if (st && ctx.models.some(m => m.route === st.route)) {
       state.seatConfig[r] = { route: st.route, model: st.model || '', effort: st.effort || '' };
       state.paneUI[r]?.syncControls();
     }
@@ -794,11 +804,10 @@ export function applyThreadPanes(thread, state, hooks, opts = {}) {
     if (!ui) continue;
     ui.stream.replaceChildren();
     ui.lastText = '';
-    ui.lastCompletedRunId = '';
-    ui.statusBadge.textContent = '';
-    ui.statusBadge.className = 'pane-timer';
+    resetSeatStatus(ui);
   }
   replayThreadTurns(thread, state, hooks);
+  hooks.updateLamp();
   for (const r of activeRoles()) {
     if (state.paneUI[r] && !state.paneUI[r].stream.children.length) renderPaneEmpty(r);
   }

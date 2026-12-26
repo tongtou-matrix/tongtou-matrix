@@ -81,6 +81,9 @@ func TestWebStaticAndEventStream(t *testing.T) {
 		"/auth.js", "/api.js", "/app.js", "/app.js?v=0.7.2", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js",
 		"/lifecycle.js", "/lineup.js", "/markdown.js", "/drawers.js", "/palette.js",
 		"/evidence.js", "/history.js", "/connect.js", "/brief_bridge.js",
+		"/seat_status.js", "/thread_restore.js", "/onboarding.js", "/onboarding_steps.js",
+		"/seat_controls.js", "/seat_scroll.js", "/markdown_preview.js", "/seat_queue.js",
+		"/seat_controls.css", "/thread_tools.css", "/onboarding.css", "/seat_queue.css",
 	} {
 		got := webRequest(app, path, nil)
 		csp := got.Header().Get("Content-Security-Policy")

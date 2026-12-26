@@ -1,5 +1,8 @@
 import { api, apiStream, el, localize, notify, receipt, t } from './api.js';
-import { renderMarkdown, renderReasonTrace } from './markdown.js';
+import { renderReasonTrace } from './markdown.js';
+import { renderMarkdown } from './markdown_preview.js';
+import { resetSeatStatus } from './seat_status.js';
+import { followLatest } from './seat_scroll.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
 import { reviewSynthesisLabel } from './pane_metrics.js';
 import { applyLiveReply, applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
@@ -33,7 +36,11 @@ export function createStreamRunner(deps) {
     if (state.activeMasterRun) state.activeMasterRun = null;
     state.masterAbortCtrl = null;
     state.masterStreaming = false;
-    for (const spec of SEAT_SPECS) if (state.paneUI[spec.role]?.busy) state.paneUI[spec.role].stopOnlyThisSeat();
+    for (const { role } of SEAT_SPECS) {
+      const ui = state.paneUI[role];
+      ui.queue.discard(true);
+      if (ui.busy) ui.stopOnlyThisSeat();
+    }
   }
 
   let snapshotSeq = 0;
@@ -76,9 +83,7 @@ export function createStreamRunner(deps) {
       const ui = state.paneUI[spec.role];
       if (!empty) ui.stream.replaceChildren();
       ui.lastText = '';
-      ui.lastCompletedRunId = '';
-      ui.statusBadge.textContent = '';
-      ui.statusBadge.className = 'pane-timer';
+      resetSeatStatus(ui);
       if (empty) renderPaneEmpty(spec.role);
     }
   };
@@ -87,6 +92,7 @@ export function createStreamRunner(deps) {
     if (!expectedThreadId) return 'failed';
     const seq = ++snapshotSeq;
     const snap = opts.thread || await api('/threads/get?id=' + encodeURIComponent(expectedThreadId)).catch(() => null);
+    if (snap?.id === expectedThreadId) opts.observe?.(snap);
     if (seq !== snapshotSeq || expectedGen !== state.threadGeneration || expectedThreadId !== state.currentThreadId) return 'superseded';
     if (!snap) return 'failed';
     const snapLen = snap.turns?.length || 0;
@@ -121,6 +127,13 @@ export function createStreamRunner(deps) {
   }
 
   async function syncAfterStepClosed(tid, expectedGen, roles, rIdx, threadOverride = null) {
+    if (expectedGen === state.threadGeneration && tid === state.currentThreadId) {
+      for (const r of roles) {
+        state.paneUI[r]?.queue.discard();
+        resetSeatStatus(state.paneUI[r]);
+      }
+      syncSeatLockStates();
+    }
     const prevCount = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0);
     const evicted = typeof rIdx === 'number' && rIdx < prevCount;
     if (evicted && tid) {
@@ -173,6 +186,7 @@ export function createStreamRunner(deps) {
     const gen = state.threadGeneration;
     if (isClearCommandText(trimmed)) {
       const targetRole = fromRole || 'lead';
+      state.paneUI[targetRole].queue.discard();
       if (clearingSeats.has(targetRole)) return true;
       const sp = SEAT_SPECS.find(s => s.role === targetRole);
       const tid = state.currentThreadId;
@@ -215,8 +229,8 @@ export function createStreamRunner(deps) {
         }
         if (gen !== state.threadGeneration || tid !== state.currentThreadId) return true;
         state.paneUI[targetRole].lastText = '';
-        state.paneUI[targetRole].statusBadge.textContent = '';
-        state.paneUI[targetRole].statusBadge.className = 'pane-timer';
+        resetSeatStatus(state.paneUI[targetRole]);
+        syncSeatLockStates();
         if (resyncStatus !== 'synced' && resyncStatus !== 'deferred') {
           appendContextResetDivider(state.paneUI, targetRole, resetTurnIdx, { appendOnly: evicted });
         }
@@ -278,7 +292,7 @@ export function createStreamRunner(deps) {
       notify(['当前多席/五步流程仍在运行中，请等本轮完成后再发送（草稿已保留）', 'A multi-seat turn is already active; wait until finished (draft preserved)'], true);
       return;
     }
-    const busyConflict = seats.find(s => state.paneUI[s.role]?.busy || clearingSeats.has(s.role));
+    const busyConflict = seats.find(s => state.paneUI[s.role]?.busy || state.paneUI[s.role]?.queue.active() || clearingSeats.has(s.role));
     if (busyConflict) {
       const sp = SEAT_SPECS.find(x => x.role === busyConflict.role);
       opts.restoreOnEarlyFail?.();
@@ -312,6 +326,7 @@ export function createStreamRunner(deps) {
 
     const turnIdx = Math.max(state.currentThreadObj?.turns?.length || 0, state.knownTurnCount || 0) + 1;
     const activeExecByRole = {};
+    const turn = { epochs: null, snapshot: null, complete: false, failed: false };
     const execEntries = new Map();
     const userBubbles = {};
     let thisRunId = '';
@@ -344,6 +359,7 @@ export function createStreamRunner(deps) {
       const ui = state.paneUI[role];
       if (!ui) return false;
       const curActive = activeExecByRole[role];
+      if (!curActive && ui.queue.active()) return false;
       if (!isPrimaryCaller && ui.busy && ui.ownerToken !== curActive?.tok) return false;
       if (curActive?.timer) clearInterval(curActive.timer);
       const tok = ++state.execTokenSeq;
@@ -352,6 +368,7 @@ export function createStreamRunner(deps) {
       const t0 = performance.now();
       ui.statusBadge.className = 'pane-timer is-live';
       ui.statusBadge.textContent = '0.0s';
+      ui.queue.begin(turn);
       ui.claimBusy(tok, thisRunId, isPrimaryCaller && seats.length === 1 ? localAbort : null, execId);
       const timer = setInterval(() => {
         if (ui.ownerToken !== tok || ui.stopping) { clearInterval(timer); return; }
@@ -375,7 +392,7 @@ export function createStreamRunner(deps) {
 
     const configuredRoles = seats.length === 1 && state.mode !== 'solo' ? [...activeRoles()] : [];
     const peerSeats = configuredRoles.length
-      ? configuredRoles.filter(r => r !== seats[0].role && !state.paneUI[r]?.busy).map(r => ({
+      ? configuredRoles.filter(r => r !== seats[0].role && !state.paneUI[r]?.busy && !state.paneUI[r]?.queue.active()).map(r => ({
           role: r, route: state.seatConfig[r].route, model: state.seatConfig[r].model || '', effort: state.seatConfig[r].effort || ''
         }))
       : [];
@@ -393,6 +410,7 @@ export function createStreamRunner(deps) {
       const ollamaPage = seats.length === 1 && seats[0].route === 'local:ollama' && pipeline === 'blind'
         ? crypto.randomUUID() : undefined;
       await apiStream('/stream', {
+        command_id: opts.commandId, expected_clear_epoch: opts.expectedClearEpoch,
         ollama_page: ollamaPage,
         pure_collab: opts.pureCollab ?? state.pureCollab,
         thread_id: tid, worktree: ctx.workspace?.path_id || '', prompt: promptText,
@@ -401,6 +419,8 @@ export function createStreamRunner(deps) {
       }, {
         meta: info => {
           clearPending();
+          if (gotMeta || info.thread_id !== tid) turn.failed = true;
+          turn.epochs = info.clear_seq;
           for (const seat of info.seats || []) {
             const entry = activeExecByRole[seat.role];
             if (!entry || !seat.exec_id) continue;
@@ -445,10 +465,15 @@ export function createStreamRunner(deps) {
           if (!ollamaPage || !ev?.challenge_id || gen !== state.threadGeneration || localAbort.signal.aborted) return;
           const b = ev.budget;
           const windowSize = b.window || (b.clue_4k ? '未知（4096 仅为线索）' : '未知');
+          const seat = state.paneUI[seats[0].role];
+          seat.awaitingInput = true;
+          syncSeatLockStates();
           const accept = window.confirm(t(
             `本地 Ollama 可能截断输入。窗口 ${windowSize}，按字节估算共 ${b.total} tokens（输入 ${b.input_estimate}、工具 ${b.tool_estimate}、输出预留 ${b.output_reserve}、余量 ${b.margin}）。\n仅本次继续本地对话？`,
             ev.warning + '\nContinue locally for this request only?'
           ));
+          seat.awaitingInput = false;
+          syncSeatLockStates();
           api('/ollama/confirm', { challenge_id: ev.challenge_id, page: ollamaPage, accept })
             .catch(() => notify(['本次确认失效，未重试。', 'Confirmation failed. No retry was sent.'], true));
         },
@@ -502,7 +527,7 @@ export function createStreamRunner(deps) {
             renderReasonTrace(blk, { hasAnswer: true, isLive: true });
             renderMarkdown(blk.mdBody, blk.raw);
           }
-          if (!entry.steps?.expanded()) owner.stream.scrollTop = owner.stream.scrollHeight;
+          if (!entry.steps?.expanded()) followLatest(owner.stream);
         },
         seat_done: ev => {
           if (gen !== state.threadGeneration) return;
@@ -514,6 +539,8 @@ export function createStreamRunner(deps) {
           const blk = entry.blk;
           const tok = entry.tok;
           if (!ui || !blk || ui.ownerToken !== tok || ui.stopping) return;
+          entry.success = ev.status === 'done';
+          if (!entry.success) turn.failed = true;
           blk.mdBody.classList.remove('is-streaming');
           if (blk.reasoning) renderReasonTrace(blk, { hasAnswer: Boolean(blk.raw), isLive: false });
           const sec = ((ev.elapsed_ms || 0) / 1000).toFixed(1) + 's';
@@ -532,7 +559,7 @@ export function createStreamRunner(deps) {
           }
           if (ev.status === 'error') {
             blk.mdBody.append(el('div', 'pane-error', ev.error || t('调用失败', 'Request failed')));
-            ui.stream.scrollTop = ui.stream.scrollHeight;
+            followLatest(ui.stream);
           } else if (ev.status === 'done') {
             applyLiveReply(ctx, ev, blk.raw);
             blk.workedFoot.textContent = ev.vote_status ? `Worked for ${sec} · ${ev.vote_status}` : `Worked for ${sec}`;
@@ -561,11 +588,19 @@ export function createStreamRunner(deps) {
             const rIdx = typeof lc.last_reset_turn_idx === 'number' ? lc.last_reset_turn_idx : turnIdx;
             const shrank = rIdx < Math.max(state.knownTurnCount || 0, turnIdx);
             if (shrank) evictedDuringTurn = true;
-            for (const r of roles) appendContextResetDivider(state.paneUI, r, rIdx, { appendOnly: shrank });
+            for (const r of roles) {
+              state.paneUI[r]?.queue.discard();
+              resetSeatStatus(state.paneUI[r]);
+              appendContextResetDivider(state.paneUI, r, rIdx, { appendOnly: shrank });
+            }
           }
         },
+        error: () => { turn.failed = true; },
         done: info => {
           if (gen !== state.threadGeneration) return;
+          if (doneSyncOpts) turn.failed = true;
+          turn.complete = gotMeta && Boolean(thisRunId) && info.run_id === thisRunId &&
+            info.thread_id === tid && info.complete === true && info.persisted === true;
           if (info.persisted === false) {
             notify(['警告：本轮会话未能写入磁盘，重启后可能无法保留；请检查磁盘空间与权限', 'Warning: session persistence failed; turn may not survive reload'], true);
           }
@@ -580,6 +615,7 @@ export function createStreamRunner(deps) {
           btnSeal.hidden = false;
           btnExport.hidden = false;
           doneSyncOpts = {
+            observe: snap => { turn.snapshot = snap; },
             threadId: state.currentThreadId, runId: info.run_id || '',
             expectedCount: Math.max(state.knownTurnCount || 0, turnIdx),
             allowEvictionResync: info.persisted !== false, forceResync: evictedDuringTurn && info.persisted !== false
@@ -587,6 +623,7 @@ export function createStreamRunner(deps) {
         }
       }, localAbort.signal);
     } catch (err) {
+      turn.failed = true;
       if (gen === state.threadGeneration) markUnconverged(true);
       if (err?.name !== 'AbortError') {
         if (!gotMeta && gen === state.threadGeneration) {
@@ -595,7 +632,9 @@ export function createStreamRunner(deps) {
             activeExecByRole[st.role]?.blk?.block?.remove();
             if (state.paneUI[st.role] && !state.paneUI[st.role].stream.children.length) renderPaneEmpty(st.role);
           }
-          opts.restoreOnEarlyFail?.();
+          if (opts.expectedClearEpoch !== undefined && err.status === 409 && err.message.includes('seat clear epoch changed')) {
+            state.paneUI[pendingRole].queue.discard();
+          } else opts.restoreOnEarlyFail?.();
         } else if (gen === state.threadGeneration) {
           for (const st of seats) {
             activeExecByRole[st.role]?.blk?.mdBody?.append(el('div', 'pane-error', t(...(err.translations || [err.message || '请求中断', err.message || 'Stream failed']))));
@@ -613,7 +652,7 @@ export function createStreamRunner(deps) {
       }
       if (!fromPane && state.activeMasterRun?.id === masterRunId) {
         state.activeMasterRun = null; state.masterStreaming = false; state.masterAbortCtrl = null;
-        syncSeatLockStates(); Object.values(state.paneUI).forEach(u => u?.drainPendingQueue?.());
+        syncSeatLockStates();
       }
       bumpStream(activeStreamKey, -1);
       if (doneSyncOpts && gen === state.threadGeneration) {
@@ -625,6 +664,17 @@ export function createStreamRunner(deps) {
       }
       if (gen === state.threadGeneration && streamTid === state.currentThreadId && !hasActiveStreamFor(streamTid, gen)) {
         await flushPendingEvictionResync(streamTid, gen);
+      }
+      if (gen === state.threadGeneration) {
+        const success = turn.complete && !turn.failed && !localAbort.signal.aborted &&
+          turn.snapshot?.turns?.some(t => t.run_id === thisRunId);
+        for (const entry of Object.values(activeExecByRole)) {
+          // A demo can run offline while the visible picker names a live provider.
+          const original = seats.find(s => s.role === entry.role);
+          const sameRoute = !original || original.route === state.seatConfig[entry.role].route;
+          state.paneUI[entry.role].queue.finish(turn, success && entry.success && sameRoute);
+        }
+        syncSeatLockStates();
       }
     }
   }
@@ -642,7 +692,7 @@ export function createStreamRunner(deps) {
       const targetPane = state.paneUI[targetRole] || state.paneUI.lead;
       const card = receipt(pack);
       targetPane.stream.append(card);
-      targetPane.stream.scrollTop = targetPane.stream.scrollHeight;
+      followLatest(targetPane.stream);
       notify(['已加盖本机 Ed25519 防篡改封条', 'Sealed locally with Ed25519']);
       ctx.refreshHistory();
     } catch (err) {

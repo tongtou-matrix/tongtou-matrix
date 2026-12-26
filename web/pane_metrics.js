@@ -1,8 +1,9 @@
 import { el, icon, t } from './api.js';
+import { followLatest } from './seat_scroll.js';
 import { SEAT_SPECS } from './welcome.js';
 
 function seatReport({ seat, status, open_count: count }) {
-  const name = SEAT_SPECS.find(s => s.role === seat)?.short || seat;
+  const name = el('span', '', SEAT_SPECS.find(s => s.role === seat)?.short || seat);
   if (status === 'reported_zero' && count === 0) {
     return el('span', 'status-pill is-ready', name, ['0 项', 'Clear']);
   }
@@ -162,7 +163,7 @@ export function appendContextResetDivider(paneUI, role, afterTurnIdx = 0, opts =
   }
   if (box.lastElementChild?.classList.contains('context-reset-divider')) return;
   box.append(divider);
-  box.scrollTop = box.scrollHeight;
+  followLatest(box);
 }
 
 export function appendUserBubble(paneUI, role, text, files = [], turnIdx = 0) {
@@ -178,7 +179,7 @@ export function appendUserBubble(paneUI, role, text, files = [], turnIdx = 0) {
       text));
   if (turnIdx > 0) bubble.dataset.turnIdx = String(turnIdx);
   box.append(bubble);
-  box.scrollTop = box.scrollHeight;
+  followLatest(box);
   return { bubble, fileRow };
 }
 
@@ -198,7 +199,7 @@ export function createAssistantBlock(paneUI, role, label = '', variant = '', tur
   if (turnIdx > 0) block.dataset.turnIdx = String(turnIdx);
   blkState.block = block;
   box.append(block);
-  box.scrollTop = box.scrollHeight;
+  followLatest(box);
   return blkState;
 }
 
@@ -276,7 +277,7 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
         v.author_adopt ? ['主笔确认 · ', 'Author confirmation · '] : ['复核票 · ', 'Review vote · '],
         `${v.role}: ${v.verdict} (blockers=${v.blockers})`)))) ;
   paneUI.lead.stream.append(strip);
-  paneUI.lead.stream.scrollTop = paneUI.lead.stream.scrollHeight;
+  followLatest(paneUI.lead.stream);
   return outcome;
 }
 

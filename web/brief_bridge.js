@@ -1,4 +1,5 @@
 import { action, api, el, field, localize, notify, t } from './api.js';
+import { addDraftPreview } from './markdown_preview.js';
 
 const base = '/briefs';
 const encoder = new TextEncoder();
@@ -199,7 +200,7 @@ function outboundSection(request, signal) {
   wrapCheck.onchange = () => output.replaceChildren();
   return el('section', 'drawer-card',
     el('h3', '', ['导出简报', 'Outbound Brief']),
-    field(['待脱敏文本（最多 64 KiB）', 'Text to redact (up to 64 KiB)'], text),
+    addDraftPreview(field(['待脱敏文本（最多 64 KiB）', 'Text to redact (up to 64 KiB)'], text)),
     wrapToggle,
     picker, output
   );
@@ -367,7 +368,7 @@ function inboundSection(request, refresh, signal, ctx) {
     if (version !== ownVersion || signal.aborted) return;
     checkText(input, inboundLimit);
     text.value = input;
-    text.oninput();
+    text.dispatchEvent(new Event('input'));
   }
   async function fillFile(file) {
     if (!/\.(md|txt)$/i.test(file?.name || '')) throw Error(t('请选择 .md 或 .txt 文件。', 'Choose a .md or .txt file.'));
@@ -553,7 +554,7 @@ function inboundSection(request, refresh, signal, ctx) {
     clipBanner,
     drop,
     field(['声明简报来源提供商（可选，防同源回音）', 'Declared brief source provider (optional, anti-echo)'], sourceSelect),
-    field(['待脱敏文本（最多 256 KiB）', 'Text to redact (up to 256 KiB)'], text),
+    addDraftPreview(field(['待脱敏文本（最多 256 KiB）', 'Text to redact (up to 256 KiB)'], text)),
     el('div', 'brief-controls', preview),
     output
   );

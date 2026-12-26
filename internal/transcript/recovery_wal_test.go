@@ -86,7 +86,7 @@ func TestWALOrderInvariantTR01AntiRollbackAndSessionBinding(t *testing.T) {
 	}); !errors.Is(err, ErrWALOrderViolation) {
 		t.Fatalf("expected ErrWALOrderViolation, got %v", err)
 	}
-	if err := w.ExecuteGuardedDispatch("s1", "t1", "", "ok", 2, 0, func() error { return nil }); err != nil {
+	if err := seedVerifiedCommand(w, "s1", "t1", "", 2); err != nil {
 		t.Fatalf("guarded dispatch: %v", err)
 	}
 
@@ -155,11 +155,11 @@ func TestWALConcurrentHandlesAndCapacityGuard(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			errs <- w1.ExecuteGuardedDispatch("s-conc", fmt.Sprintf("w1-%d", i), "", "ok", 1, 0, func() error { return nil })
+			errs <- seedVerifiedCommand(w1, "s-conc", fmt.Sprintf("w1-%d", i), "", 1)
 		}()
 		go func() {
 			defer wg.Done()
-			errs <- w2.ExecuteGuardedDispatch("s-conc", fmt.Sprintf("w2-%d", i), "", "ok", 1, 0, func() error { return nil })
+			errs <- seedVerifiedCommand(w2, "s-conc", fmt.Sprintf("w2-%d", i), "", 1)
 		}()
 	}
 	wg.Wait()

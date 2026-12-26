@@ -29,7 +29,7 @@ func TestEvaluateSessionRecoveryTR01ToTR08Matrix(t *testing.T) {
 	}
 	defer w.Close()
 
-	if err := w.ExecuteGuardedDispatch("sess-1", "t1", baseScan.Fingerprint, "done", 1, 0, func() error { return nil }); err != nil {
+	if err := seedVerifiedCommand(w, "sess-1", "t1", baseScan.Fingerprint, 1); err != nil {
 		t.Fatal(err)
 	}
 

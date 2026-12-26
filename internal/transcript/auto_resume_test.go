@@ -27,7 +27,7 @@ func TestPlanAutoResumeEG05PerRouteIsolationAndStateMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err := w.ExecuteGuardedDispatch("f4-s1", "t1", scan.Fingerprint, "ok", 1, 0, func() error { return nil }); err != nil {
+	if err := seedVerifiedCommand(w, "f4-s1", "t1", scan.Fingerprint, 1); err != nil {
 		t.Fatal(err)
 	}
 	cleanEval, err := EvaluateSessionRecovery(RecoveryEvalInput{
@@ -152,7 +152,7 @@ func TestRollbackSessionContextGuardsAndDiskImmutability(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err := w.ExecuteGuardedDispatch("rb-s1", "t1", scan.Fingerprint, "done", 2, 0, func() error { return nil }); err != nil {
+	if err := seedVerifiedCommand(w, "rb-s1", "t1", scan.Fingerprint, 2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -240,13 +240,29 @@ func TestRollbackSessionContextGuardsAndDiskImmutability(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer wi.Close()
-	_, _ = wi.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-i1", TaskID: "t-open", Phase: protocol.PhaseIntentRecorded, WorktreeFingerprint: scan.Fingerprint})
-	_, _ = wi.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-i1", TaskID: "t-open", Phase: protocol.PhaseDispatchStarted, WorktreeFingerprint: scan.Fingerprint})
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		c := protocol.CommandIntent{SessionID: "rb-i1", TaskID: "t-open", CommandID: "interleaved", Gen: 3, WorktreeFingerprint: scan.Fingerprint, Target: "seat", Payload: "request"}
+		_, err := wi.ExecuteCommand(c, func(c protocol.CommandIntent) (protocol.ResultReceipt, error) {
+			close(started)
+			<-release
+			return faultReceipt(c)
+		})
+		finished <- err
+	}()
+	select {
+	case <-started:
+	case err := <-finished:
+		t.Fatalf("dispatch failed before callback: %v", err)
+	}
 	rcptInter, interErr := rollbackSessionContextWithHook(ContextRollbackInput{
 		SessionID: "rb-i1", WALPath: walInter, WALKey: key, ExpectedMinGen: 3, WorktreeDir: ws, UserConfirmed: true,
 	}, func() {
 		// Concurrent writer seals t-open at seq N+1=4 before post-commit re-eval runs!
-		_, _ = wi.AppendDurable(RecoveryWALRecord{Gen: 3, SessionID: "rb-i1", TaskID: "t-open", Phase: protocol.PhaseReceiptSealed, WorktreeFingerprint: scan.Fingerprint})
+		close(release)
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
 	})
 	if !errors.Is(interErr, ErrRollbackPostCommitEvent) || !rcptInter.WALCommitted || rcptInter.Seq != 3 || rcptInter.Event.Kind != "" {
 		t.Fatalf("interleaved concurrent append must fail closed with WALCommitted=true and empty event, got rcpt=%+v err=%v", rcptInter, interErr)

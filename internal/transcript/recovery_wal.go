@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,12 +14,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 const (
+	walVersion = 2
 	// WALMaxFileBytes caps a single recovery WAL file (16 MiB).
 	WALMaxFileBytes = 16 * 1024 * 1024
 	// WALMaxRecordBytes caps a single JSONL WAL line (1 MiB, matching Scanner cap).
@@ -52,6 +55,13 @@ func procMutexForWAL(cleanPath string) *sync.Mutex {
 // RecoveryWALRecord is one HMAC-chained, monotonic-generation JSONL record
 // enforcing Plan V3.6 §6.1 persistence-before-dispatch and §6.3 anti-rollback.
 type RecoveryWALRecord struct {
+	Version             int                    `json:"version"`
+	CommandID           string                 `json:"command_id,omitempty"`
+	RequestDigest       string                 `json:"request_digest,omitempty"`
+	Infrastructure      bool                   `json:"infrastructure,omitempty"`
+	ResultDigest        string                 `json:"result_digest,omitempty"`
+	Verified            bool                   `json:"verified,omitempty"`
+	CrashID             string                 `json:"crash_id,omitempty"`
 	Seq                 uint64                 `json:"seq"`
 	Gen                 uint64                 `json:"gen"`
 	SessionID           string                 `json:"session_id"`
@@ -76,6 +86,8 @@ type walHighWaterMark struct {
 // WALReplayResult summarizes verified WAL history and §6.2 classification.
 type WALReplayResult struct {
 	Records            []RecoveryWALRecord
+	Commands           map[string]CommandState
+	uncommittedSeal    bool
 	SessionID          string
 	LastSeq            uint64
 	LastGen            uint64
@@ -98,11 +110,15 @@ func computeWALRecordMAC(key []byte, rec RecoveryWALRecord) ([]byte, error) {
 		return nil, ErrWALKeyInvalid
 	}
 	m := hmac.New(sha256.New, key)
-	canon := fmt.Sprintf("seq=%d|gen=%d|sess=%s|task=%s|phase=%s|ce=%d|br=%s|fp=%s|sum=%s|ts=%d|prev=%s",
-		rec.Seq, rec.Gen, rec.SessionID, rec.TaskID, rec.Phase,
-		rec.ClearEpoch, rec.BranchID, rec.WorktreeFingerprint, rec.Summary,
-		rec.RecordedAtUnix, rec.PrevMAC)
-	m.Write([]byte(canon))
+	// A different domain also makes pre-v2 readers reject the first new
+	// record even when they silently ignore unfamiliar JSON fields.
+	rec.MAC = ""
+	canon, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	m.Write([]byte("recovery-wal.v2\x00"))
+	m.Write(canon)
 	return m.Sum(nil), nil
 }
 
@@ -130,6 +146,10 @@ func readVerifiedHWM(walPath string, key []byte) (*walHighWaterMark, bool, error
 	if err := json.Unmarshal(raw, &h); err != nil {
 		return nil, true, err
 	}
+	canonical, err := json.Marshal(h)
+	if err != nil || !bytes.Equal(raw, append(canonical, '\n')) {
+		return nil, true, ErrWALCorruptOrMissing
+	}
 	got, err := hex.DecodeString(h.MAC)
 	want, cErr := computeHWMMAC(key, h)
 	if err != nil || cErr != nil || !hmac.Equal(got, want) {
@@ -151,23 +171,21 @@ func writeDurableHWM(walPath string, key []byte, sessionID string, maxGen, maxSe
 	}
 	raw = append(raw, '\n')
 	dst := hwmPathForWAL(walPath)
-	tmp := dst + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".tmp-*")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
 	if _, err := f.Write(raw); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := brand.SyncFile(f); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
 	return brand.AtomicRenameDurable(tmp, dst)
@@ -206,6 +224,9 @@ func (w *RecoveryWAL) Close() {
 	if w == nil {
 		return
 	}
+	pm := procMutexForWAL(w.path)
+	pm.Lock()
+	defer pm.Unlock()
 	clear(w.key)
 	w.key = nil
 }
@@ -229,88 +250,142 @@ func (w *RecoveryWAL) lockSerialized() (func(), error) {
 	}, nil
 }
 
-// AppendDurable serializes per-WAL appends across handles/processes, enforces
-// session/task/gen/epoch transition rules and 1MiB/16MiB capacity limits, fsyncs
-// file & parent dir, and updates the persisted anti-rollback high-water mark.
-func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, error) {
-	if w == nil || len(w.key) != 32 {
-		return RecoveryWALRecord{}, ErrWALKeyInvalid
+// transact serializes replay, claim and writes across handles/processes.
+// The lock must never be held across an external call.
+func (w *RecoveryWAL) transact(session string, fn func(*WALReplayResult) error) error {
+	if w == nil {
+		return ErrWALKeyInvalid
+	}
+	if strings.TrimSpace(session) == "" || !utf8.ValidString(session) {
+		return ErrWALSessionMismatch
 	}
 	if w.readOnly.Load() {
-		return RecoveryWALRecord{}, ErrWALReadOnly
-	}
-	if strings.TrimSpace(rec.SessionID) == "" {
-		return RecoveryWALRecord{}, errors.New("session_id required")
-	}
-	if len(rec.Summary) > protocol.MaxSummaryBytes {
-		return RecoveryWALRecord{}, errors.New("WAL summary exceeds MaxSummaryBytes")
+		return ErrWALReadOnly
 	}
 	unlock, err := w.lockSerialized()
 	if err != nil {
-		return RecoveryWALRecord{}, err
+		return err
 	}
 	defer unlock()
+	if len(w.key) != 32 {
+		return ErrWALKeyInvalid
+	}
+	// Check the persisted binding even when the WAL has been deleted.
+	if h, ok, err := readVerifiedHWM(w.path, w.key); err != nil {
+		return fmt.Errorf("%w: %v", ErrWALCorruptOrMissing, err)
+	} else if ok && h.SessionID != session {
+		return ErrWALSessionMismatch
+	}
+	rep := ReplayRecoveryWAL(w.path, w.key, 0)
+	if rep.AntiRollbackFailed || rep.TailTruncated || rep.State == protocol.RecoveryHalted {
+		return fmt.Errorf("%w: %s", ErrWALCorruptOrMissing, rep.Diagnostic)
+	}
+	if rep.SessionID != "" && rep.SessionID != session {
+		return ErrWALSessionMismatch
+	}
+	if rep.Commands == nil {
+		rep.Commands = make(map[string]CommandState)
+	}
+	return fn(&rep)
+}
 
-	// F2-03: verify HWM session binding BEFORE replay/mutation so another session's
-	// HWM can never be overwritten!
-	if hwm, hwmExists, hwmErr := readVerifiedHWM(w.path, w.key); hwmErr != nil {
-		return RecoveryWALRecord{}, fmt.Errorf("%w: %v", ErrWALCorruptOrMissing, hwmErr)
-	} else if hwmExists && hwm != nil && hwm.SessionID != rec.SessionID {
-		return RecoveryWALRecord{}, ErrWALSessionMismatch
-	}
+// AppendDurable accepts context events and legacy intent/start bookkeeping.
+// Only ExecuteCommand can seal a result or advance a claimed command.
+func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (out RecoveryWALRecord, err error) {
+	err = w.transact(rec.SessionID, func(rep *WALReplayResult) error {
+		if rec.Version != 0 && rec.Version != walVersion || rec.CommandID != "" || rec.RequestDigest != "" || rec.Infrastructure {
+			return ErrWALOrderViolation
+		}
+		if rec.Gen == 0 {
+			rec.Gen = max(rep.LastGen, 1)
+		}
+		switch rec.Phase {
+		case protocol.PhaseIntentRecorded, protocol.PhaseDispatchStarted:
+			cmd := legacyIntent(rec.SessionID, rec.TaskID, rec.WorktreeFingerprint, rec.Summary, rec.Gen, rec.ClearEpoch)
+			rec.CommandID = cmd.CommandID
+			var e error
+			rec.RequestDigest, e = cmd.RequestDigest()
+			if e != nil {
+				return e
+			}
+		case PhaseSessionCleared, PhaseSessionForked, PhaseSessionRollback:
+		default:
+			return ErrWALOrderViolation
+		}
+		if e := w.appendLocked(rep, rec); e != nil {
+			return e
+		}
+		out = rep.Records[len(rep.Records)-1]
+		return nil
+	})
+	return out, err
+}
 
-	replay := ReplayRecoveryWAL(w.path, w.key, 0)
-	if replay.AntiRollbackFailed || replay.TailTruncated || replay.State == protocol.RecoveryHalted {
-		return RecoveryWALRecord{}, fmt.Errorf("%w: %s", ErrWALCorruptOrMissing, replay.Diagnostic)
+func (w *RecoveryWAL) appendLocked(rep *WALReplayResult, rec RecoveryWALRecord) error {
+	if w.readOnly.Load() {
+		return ErrWALReadOnly
 	}
-	if replay.SessionID != "" && replay.SessionID != rec.SessionID {
-		return RecoveryWALRecord{}, ErrWALSessionMismatch
-	}
-	if rec.ClearEpoch < replay.LastClearEpoch {
-		return RecoveryWALRecord{}, fmt.Errorf("%w: clear_epoch rollback %d < %d", ErrWALOrderViolation, rec.ClearEpoch, replay.LastClearEpoch)
-	}
-	if rec.Gen == 0 {
-		if replay.LastGen == 0 {
-			rec.Gen = 1
-		} else {
-			rec.Gen = replay.LastGen
+	// Never let a later HWM advance promote an interrupted seal to success.
+	if rep.uncommittedSeal && (rec.Phase != protocol.PhaseUnknown || rec.CommandID != rep.Records[len(rep.Records)-1].CommandID) {
+		if err := w.persistLocked(rep, unknownRecord(rep.Records[len(rep.Records)-1])); err != nil {
+			return err
 		}
 	}
-	if err := validateTaskTransition(replay.Records, rec); err != nil {
-		return RecoveryWALRecord{}, err
-	}
+	return w.persistLocked(rep, rec)
+}
 
-	var prevMAC string
-	if len(replay.Records) > 0 {
-		last := replay.Records[len(replay.Records)-1]
-		prevMAC = last.MAC
-		if rec.Gen < last.Gen {
-			return RecoveryWALRecord{}, fmt.Errorf("%w: got %d < %d", ErrWALGenRollback, rec.Gen, last.Gen)
-		}
+func (w *RecoveryWAL) persistLocked(rep *WALReplayResult, rec RecoveryWALRecord) error {
+	if rec.ClearEpoch < rep.LastClearEpoch {
+		return ErrWALOrderViolation
 	}
-	rec.Seq = replay.LastSeq + 1
+	if rec.Gen < rep.LastGen {
+		return ErrWALGenRollback
+	}
+	rec.Version = walVersion
+	rec.Seq = rep.LastSeq + 1
+	rec.PrevMAC = ""
+	if len(rep.Records) > 0 {
+		rec.PrevMAC = rep.Records[len(rep.Records)-1].MAC
+	}
 	if rec.RecordedAtUnix == 0 {
 		rec.RecordedAtUnix = time.Now().UTC().Unix()
 	}
-	rec.PrevMAC = prevMAC
-	macBytes, err := computeWALRecordMAC(w.key, rec)
+	state, err := transition(rep, rec)
 	if err != nil {
-		return RecoveryWALRecord{}, err
+		return err
 	}
-	rec.MAC = hex.EncodeToString(macBytes)
-
+	mac, err := computeWALRecordMAC(w.key, rec)
+	if err != nil {
+		return err
+	}
+	rec.MAC = hex.EncodeToString(mac)
 	line, err := json.Marshal(rec)
 	if err != nil {
-		return RecoveryWALRecord{}, err
+		return err
 	}
-	line = append(line, '\n')
+	if err := w.writeLine(append(line, '\n')); err != nil {
+		return err
+	}
+	rep.track(rec, state)
+	rep.uncommittedSeal = rec.Phase == protocol.PhaseReceiptSealed
+	if err := brand.SyncDir(filepath.Dir(w.path)); err != nil {
+		return err
+	}
+	if err := writeDurableHWM(w.path, w.key, rec.SessionID, rec.Gen, rec.Seq); err != nil {
+		return err
+	}
+	rep.uncommittedSeal = false
+	return nil
+}
+
+func (w *RecoveryWAL) writeLine(line []byte) error {
 	if len(line) > WALMaxRecordBytes {
-		return RecoveryWALRecord{}, ErrWALCapacityExceeded
+		return ErrWALCapacityExceeded
 	}
 
 	st, stErr := os.Lstat(w.path)
 	if stErr != nil && !errors.Is(stErr, os.ErrNotExist) {
-		return RecoveryWALRecord{}, fmt.Errorf("inspect WAL: %w", stErr)
+		return fmt.Errorf("inspect WAL: %w", stErr)
 	}
 	created := errors.Is(stErr, os.ErrNotExist)
 	var origSize int64
@@ -319,16 +394,16 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 		flags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
 	} else {
 		if !st.Mode().IsRegular() {
-			return RecoveryWALRecord{}, errors.New("WAL path is not a regular file")
+			return errors.New("WAL path is not a regular file")
 		}
 		origSize = st.Size()
 	}
 	if origSize+int64(len(line)) > WALMaxFileBytes {
-		return RecoveryWALRecord{}, ErrWALCapacityExceeded
+		return ErrWALCapacityExceeded
 	}
 	f, err := os.OpenFile(w.path, flags, 0o600)
 	if err != nil {
-		return RecoveryWALRecord{}, err
+		return err
 	}
 	rollback := func(cause error) error {
 		var rErr error
@@ -345,102 +420,13 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (RecoveryWALRecord, e
 		return errors.Join(cause, rErr)
 	}
 	if _, err := f.Write(line); err != nil {
-		return RecoveryWALRecord{}, rollback(err)
+		return rollback(err)
 	}
 	if err := brand.SyncFile(f); err != nil {
-		return RecoveryWALRecord{}, rollback(err)
+		return rollback(err)
 	}
 	if err := f.Close(); err != nil {
-		return RecoveryWALRecord{}, err
-	}
-	if err := brand.SyncDir(filepath.Dir(w.path)); err != nil {
-		return RecoveryWALRecord{}, err
-	}
-	if err := writeDurableHWM(w.path, w.key, rec.SessionID, rec.Gen, rec.Seq); err != nil {
-		return RecoveryWALRecord{}, err
-	}
-	return rec, nil
-}
-
-type taskTrack struct {
-	phase      protocol.DispatchPhase
-	gen        uint64
-	clearEpoch uint64
-}
-
-func isDispatchPhase(p protocol.DispatchPhase) bool {
-	return p == protocol.PhaseIntentRecorded || p == protocol.PhaseDispatchStarted || p == protocol.PhaseReceiptSealed
-}
-
-func validateTaskTransition(prev []RecoveryWALRecord, next RecoveryWALRecord) error {
-	states := make(map[string]taskTrack)
-	for _, r := range prev {
-		if r.TaskID != "" && isDispatchPhase(r.Phase) {
-			states[r.TaskID] = taskTrack{phase: r.Phase, gen: r.Gen, clearEpoch: r.ClearEpoch}
-		}
-	}
-	switch next.Phase {
-	case protocol.PhaseIntentRecorded:
-		if strings.TrimSpace(next.TaskID) == "" {
-			return ErrWALOrderViolation
-		}
-		if _, exists := states[next.TaskID]; exists {
-			return ErrWALOrderViolation
-		}
-	case protocol.PhaseDispatchStarted:
-		tr, ok := states[next.TaskID]
-		if strings.TrimSpace(next.TaskID) == "" || !ok || tr.phase != protocol.PhaseIntentRecorded || tr.gen != next.Gen || tr.clearEpoch != next.ClearEpoch {
-			return ErrWALOrderViolation
-		}
-	case protocol.PhaseReceiptSealed:
-		tr, ok := states[next.TaskID]
-		if strings.TrimSpace(next.TaskID) == "" || !ok || tr.phase != protocol.PhaseDispatchStarted || tr.gen != next.Gen || tr.clearEpoch != next.ClearEpoch {
-			return ErrWALOrderViolation
-		}
-	case PhaseSessionCleared, PhaseSessionForked, PhaseSessionRollback:
-		// F2-01: session-level context events must never overwrite a task's dispatch state!
-		if strings.TrimSpace(next.TaskID) != "" {
-			return ErrWALOrderViolation
-		}
-	default:
-		return ErrWALOrderViolation
-	}
-	return nil
-}
-
-// ExecuteGuardedDispatch enforces §6.1: intent_recorded and dispatch_started
-// MUST both persist durably BEFORE dispatchFn is invoked; any persistence
-// failure guarantees ZERO external invocation.
-func (w *RecoveryWAL) ExecuteGuardedDispatch(sessionID, taskID, worktreeFP, summary string, gen, clearEpoch uint64, dispatchFn func() error) error {
-	if strings.TrimSpace(taskID) == "" {
-		return errors.New("task_id required for guarded dispatch")
-	}
-	if dispatchFn == nil {
-		return errors.New("dispatch function required")
-	}
-	if _, err := w.AppendDurable(RecoveryWALRecord{
-		Gen: gen, SessionID: sessionID, TaskID: taskID,
-		Phase: protocol.PhaseIntentRecorded, ClearEpoch: clearEpoch,
-		WorktreeFingerprint: worktreeFP, Summary: summary,
-	}); err != nil {
-		return fmt.Errorf("persist intent_recorded before dispatch: %w", err)
-	}
-	if _, err := w.AppendDurable(RecoveryWALRecord{
-		Gen: gen, SessionID: sessionID, TaskID: taskID,
-		Phase: protocol.PhaseDispatchStarted, ClearEpoch: clearEpoch,
-		WorktreeFingerprint: worktreeFP, Summary: summary,
-	}); err != nil {
-		return fmt.Errorf("persist dispatch_started before dispatch: %w", err)
-	}
-	if err := dispatchFn(); err != nil {
 		return err
-	}
-	if _, err := w.AppendDurable(RecoveryWALRecord{
-		Gen: gen, SessionID: sessionID, TaskID: taskID,
-		Phase: protocol.PhaseReceiptSealed, ClearEpoch: clearEpoch,
-		WorktreeFingerprint: worktreeFP, Summary: summary,
-	}); err != nil {
-		return fmt.Errorf("persist receipt_sealed after dispatch: %w", err)
 	}
 	return nil
 }

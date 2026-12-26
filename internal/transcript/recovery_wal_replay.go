@@ -1,14 +1,13 @@
 package transcript
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/hmac"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
@@ -39,11 +38,27 @@ func ReplayRecoveryWALForSession(path string, key []byte, expectedSession string
 			effectiveMinGen = hwm.MaxGen
 		}
 		effectiveMinSeq = hwm.MaxSeq
+		expectedSession = hwm.SessionID
 	}
+	out := readWAL(path, key, expectedSession, effectiveMinGen > 0 || hwmExists)
+	if out.AntiRollbackFailed {
+		return out
+	}
+	if out.LastGen < effectiveMinGen || out.LastSeq < effectiveMinSeq {
+		return WALReplayResult{
+			State:              protocol.RecoveryHalted,
+			AntiRollbackFailed: true,
+			LastGen:            out.LastGen,
+			Diagnostic:         fmt.Sprintf("WAL generation/seq rollback: gen=%d<%d seq=%d<%d", out.LastGen, effectiveMinGen, out.LastSeq, effectiveMinSeq),
+		}
+	}
+	return out.classify(effectiveMinSeq)
+}
 
+func readWAL(path string, key []byte, session string, hasFloor bool) WALReplayResult {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if effectiveMinGen > 0 || hwmExists {
+		if hasFloor {
 			return WALReplayResult{
 				State:              protocol.RecoveryHalted,
 				AntiRollbackFailed: true,
@@ -60,7 +75,7 @@ func ReplayRecoveryWALForSession(path string, key []byte, expectedSession string
 		return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: err.Error()}
 	}
 	if len(raw) == 0 {
-		if effectiveMinGen > 0 || hwmExists {
+		if hasFloor {
 			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: "empty WAL violates anti-rollback floor"}
 		}
 		return WALReplayResult{State: protocol.RecoveryClean}
@@ -69,105 +84,95 @@ func ReplayRecoveryWALForSession(path string, key []byte, expectedSession string
 	tailTruncated := false
 	if raw[len(raw)-1] != '\n' {
 		tailTruncated = true
-		if idx := strings.LastIndexByte(string(raw), '\n'); idx >= 0 {
+		if idx := bytes.LastIndexByte(raw, '\n'); idx >= 0 {
 			raw = raw[:idx+1]
 		} else {
-			if effectiveMinGen > 0 || hwmExists {
+			if hasFloor {
 				return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: "WAL truncated below trusted generation floor"}
 			}
 			return WALReplayResult{State: protocol.RecoveryUnknown, TailTruncated: true, Diagnostic: "WAL tail truncated on first record; dispatch state unconfirmed"}
 		}
 	}
 
-	var lines []string
-	sc := bufio.NewScanner(strings.NewReader(string(raw)))
-	sc.Buffer(make([]byte, 0, 64*1024), WALMaxRecordBytes)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	if err := sc.Err(); err != nil {
-		return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: err.Error()}
-	}
+	return replayLines(raw, key, session, tailTruncated)
+}
 
-	var out WALReplayResult
-	out.TailTruncated = tailTruncated
-	var prevMAC string
-	taskPhases := make(map[string]protocol.DispatchPhase)
-
-	for i, line := range lines {
+func replayLines(raw, key []byte, session string, tailTruncated bool) WALReplayResult {
+	out := WALReplayResult{TailTruncated: tailTruncated, Commands: make(map[string]CommandState)}
+	for len(raw) > 0 {
+		line, rest, _ := bytes.Cut(raw, []byte{'\n'})
+		raw = rest
+		if len(line)+1 > WALMaxRecordBytes {
+			return haltedWAL(ErrWALCapacityExceeded)
+		}
 		var r RecoveryWALRecord
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			if i == len(lines)-1 && !tailTruncated {
-				if out.LastGen < effectiveMinGen || out.LastSeq < effectiveMinSeq {
-					return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, LastGen: out.LastGen, Diagnostic: "WAL generation/seq below floor before malformed tail"}
-				}
+		if err := json.Unmarshal(line, &r); err != nil {
+			if len(raw) == 0 && !tailTruncated && !json.Valid(line) {
 				out.TailTruncated = true
-				out.State = protocol.RecoveryUnknown
-				out.Diagnostic = "WAL tail JSON corrupted mid-write; dispatch state unconfirmed"
-				return out
+				break
 			}
-			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: "malformed interior WAL record"}
+			return haltedWAL(err)
 		}
-		if r.Seq != uint64(i+1) || r.Gen < out.LastGen || r.ClearEpoch < out.LastClearEpoch || r.PrevMAC != prevMAC {
-			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: "WAL sequence, generation, clear_epoch, or prev_mac chain broken"}
+		if err := out.verifyRecord(line, r, key, session); err != nil {
+			return haltedWAL(err)
 		}
-		if out.SessionID == "" {
-			out.SessionID = r.SessionID
-		} else if r.SessionID != out.SessionID {
-			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: ErrWALSessionMismatch.Error()}
-		}
-		if expectedSession != "" && r.SessionID != expectedSession {
-			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: ErrWALSessionMismatch.Error()}
-		}
-		if err := validateTaskTransition(out.Records, r); err != nil {
-			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: err.Error()}
-		}
-		gotMAC, dErr := hex.DecodeString(r.MAC)
-		wantMAC, cErr := computeWALRecordMAC(key, r)
-		if dErr != nil || cErr != nil || !hmac.Equal(gotMAC, wantMAC) {
-			return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: "WAL record MAC verification failed"}
-		}
-		out.Records = append(out.Records, r)
-		out.LastSeq = r.Seq
-		out.LastGen = r.Gen
-		if r.ClearEpoch > out.LastClearEpoch {
-			out.Cleared = true
-			out.LastClearEpoch = r.ClearEpoch
-		}
-		if r.WorktreeFingerprint != "" {
-			out.LastFingerprint = r.WorktreeFingerprint
-		}
-		out.LastRecordedAtUnix = r.RecordedAtUnix
-		if r.TaskID != "" && isDispatchPhase(r.Phase) {
-			taskPhases[r.TaskID] = r.Phase
-		}
-		switch r.Phase {
-		case PhaseSessionCleared:
-			out.Cleared = true
-		case PhaseSessionForked:
-			out.Forked = true
-		case PhaseSessionRollback:
-			out.RolledBack = true
-		}
-		prevMAC = r.MAC
 	}
+	return out
+}
 
-	if out.LastGen < effectiveMinGen || out.LastSeq < effectiveMinSeq {
-		return WALReplayResult{
-			State:              protocol.RecoveryHalted,
-			AntiRollbackFailed: true,
-			LastGen:            out.LastGen,
-			Diagnostic:         fmt.Sprintf("WAL generation/seq rollback: gen=%d<%d seq=%d<%d", out.LastGen, effectiveMinGen, out.LastSeq, effectiveMinSeq),
+func haltedWAL(err error) WALReplayResult {
+	return WALReplayResult{State: protocol.RecoveryHalted, AntiRollbackFailed: true, Diagnostic: err.Error()}
+}
+
+func (out *WALReplayResult) verifyRecord(line []byte, r RecoveryWALRecord, key []byte, session string) error {
+	// Unknown versions, duplicate fields and lossy decoding all stop writes.
+	// In particular, a v1 transport ACK cannot become a verified result.
+	canonical, err := json.Marshal(r)
+	if err != nil || r.Version != walVersion || !bytes.Equal(canonical, line) {
+		return errors.New("unsupported or noncanonical WAL record; preserve original")
+	}
+	var prevMAC string
+	if len(out.Records) > 0 {
+		prevMAC = out.Records[len(out.Records)-1].MAC
+	}
+	if r.Seq != out.LastSeq+1 || r.Gen < out.LastGen || r.ClearEpoch < out.LastClearEpoch || r.PrevMAC != prevMAC {
+		return errors.New("WAL sequence, generation, clear_epoch, or prev_mac chain broken")
+	}
+	if (out.SessionID != "" && r.SessionID != out.SessionID) || (session != "" && r.SessionID != session) {
+		return ErrWALSessionMismatch
+	}
+	got, dErr := hex.DecodeString(r.MAC)
+	want, cErr := computeWALRecordMAC(key, r)
+	if dErr != nil || cErr != nil || !hmac.Equal(got, want) {
+		return ErrWALCorruptOrMissing
+	}
+	state, err := transition(out, r)
+	if err != nil {
+		return err
+	}
+	out.SessionID = r.SessionID
+	out.track(r, state)
+	return nil
+}
+
+func (out WALReplayResult) classify(effectiveMinSeq uint64) WALReplayResult {
+	if out.LastSeq > effectiveMinSeq && len(out.Records) > 0 {
+		last := out.Records[len(out.Records)-1]
+		if last.Phase == protocol.PhaseReceiptSealed {
+			out.uncommittedSeal = true
+			state := out.Commands[last.CommandID]
+			state.Phase, state.ResultDigest = protocol.PhaseUnknown, ""
+			out.Commands[last.CommandID] = state
 		}
 	}
-	for _, ph := range taskPhases {
-		if ph == protocol.PhaseDispatchStarted {
+	for _, state := range out.Commands {
+		if state.Phase == protocol.PhaseUnknown {
 			out.UnresolvedDispatch = true
-		} else if ph == protocol.PhaseIntentRecorded {
+		} else if state.Phase == protocol.PhaseIntentRecorded {
 			out.PendingIntent = true
 		}
 	}
-	if tailTruncated {
+	if out.TailTruncated {
 		out.State = protocol.RecoveryUnknown
 		out.Diagnostic = "WAL tail truncated mid-write; cannot confirm whether external dispatch started"
 		return out

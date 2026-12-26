@@ -155,6 +155,9 @@ func (s *studioState) tryAcquireWorktreeWrite(workDir, ownerID string) bool {
 		return false
 	}
 	norm := normalizeWorktreeLockKey(workDir)
+	if processTrees.Quarantined(treeScope(workDir, "")) {
+		return false
+	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	for activeDir, curOwner := range s.busyWorktrees {

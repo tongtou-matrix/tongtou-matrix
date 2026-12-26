@@ -93,6 +93,7 @@ func launchHelper(t *testing.T, mode string, opt TreeOptions) (*ManagedProcessTr
 	env = setEnv(env, "TONGTOU_PROC_PIDFILE", pidfile)
 	env = setEnv(env, "TONGTOU_PROC_READY", ready)
 	opt.Env = env
+	opt.Dir = dir
 	if opt.Grace == 0 && mode != "ignore" {
 		opt.Grace = 800 * time.Millisecond
 	}

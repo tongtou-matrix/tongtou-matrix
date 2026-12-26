@@ -82,8 +82,8 @@ func (s *iTermSetup) startLead(raw bool, task string) (string, error) {
 	if !s.leadCreated {
 		return pending, nil
 	}
-	out, err := exec.Command(s.plan.TmuxPath, "respawn-pane", "-k", "-t", tmuxExactPaneTarget(s.targets["lead"]),
-		"-c", s.plan.Worktree, wrapTmuxShellFallback(cmd)).CombinedOutput()
+	out, err := controlOutput(exec.Command(s.plan.TmuxPath, "respawn-pane", "-k", "-t", tmuxExactPaneTarget(s.targets["lead"]),
+		"-c", s.plan.Worktree, wrapTmuxShellFallback(cmd)), true)
 	if err != nil {
 		return "", fmt.Errorf("start lead: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

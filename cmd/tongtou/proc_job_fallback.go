@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"io"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/ipc"
 )
 
 const (
@@ -91,6 +95,10 @@ type ConsoleJobReport struct {
 
 // TreeOptions configures one managed launch.
 type TreeOptions struct {
+	Seat        string
+	command     *exec.Cmd
+	preStart    func() error
+	ctx         context.Context
 	DenyJob     bool
 	Grace       time.Duration
 	ExecTimeout time.Duration
@@ -101,6 +109,9 @@ type TreeOptions struct {
 }
 
 type treeRuntime interface {
+	Done() <-chan struct{}
+	Input() io.WriteCloser
+	Reap(time.Time) bool
 	Direct() ProcIdentity
 	Mode() string
 	Limits() bool
@@ -120,6 +131,9 @@ type treeRuntime interface {
 
 // ManagedProcessTree is the shared Job / process-group / fallback handle.
 type ManagedProcessTree struct {
+	lease      *ipc.TreeLease
+	identity   ipc.TreeIdentity
+	deadline   time.Time
 	rt         treeRuntime
 	grace      time.Duration
 	diagnostic string
@@ -176,7 +190,7 @@ func hookTrue(v *atomic.Value) bool {
 }
 
 func newManaged(rt treeRuntime, diagnostic string, grace time.Duration) *ManagedProcessTree {
-	if grace <= 0 {
+	if grace <= 0 || grace > directChildShutdown {
 		grace = directChildShutdown
 	}
 	return &ManagedProcessTree{rt: rt, diagnostic: diagnostic, grace: grace}
@@ -200,7 +214,7 @@ func (t *ManagedProcessTree) StampCreateTime(ns int64) {
 	t.rt.Stamp(ns)
 }
 
-// NoteIdentity registers an extra pid that is killed only when its creation time still matches.
+// NoteIdentity records an extra PID for audit, without granting signal rights.
 func (t *ManagedProcessTree) NoteIdentity(id ProcIdentity) {
 	t.mu.Lock()
 	t.extras = append(t.extras, id)
@@ -215,7 +229,9 @@ func (t *ManagedProcessTree) Shutdown() (AppJobReport, ConsoleJobReport) {
 		diag := t.diagnostic
 		extras := append([]ProcIdentity(nil), t.extras...)
 		t.mu.Unlock()
+		t.deadline = t.lease.BeginDrain(grace)
 		app, con := t.finish(grace, diag, extras)
+		t.lease.Finish(app.ZeroOrphansInScope)
 		t.mu.Lock()
 		t.app, t.con = app, con
 		t.mu.Unlock()

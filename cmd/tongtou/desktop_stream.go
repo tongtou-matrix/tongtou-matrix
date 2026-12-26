@@ -338,7 +338,6 @@ func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, n
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	adapter.ConfigureBackground(cmd)
 	cmd.Env = adapter.MergeCLIEnv(s.childEnv)
-	cmd.WaitDelay = 200 * time.Millisecond
 	return cmd, nil
 }
 
@@ -358,7 +357,7 @@ func (s *desktopCoreServer) runDesktopSubprocess(ctx context.Context, spec deskt
 	out := &limitedOutputWriter{max: 64 << 10}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
+	if err := runOwned(runCtx, cmd, ""); err != nil {
 		if runCtx.Err() != nil {
 			return cmd.Path, out.buf.String(), out.truncated, runCtx.Err()
 		}

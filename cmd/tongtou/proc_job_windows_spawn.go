@@ -5,6 +5,7 @@ package main
 import (
 	"io"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,16 +16,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// procThreadAttributeJobList is attribute 13 with the input bit.
-// golang.org/x/sys v0.49 does not export it.
-const procThreadAttributeJobList uintptr = 0x0002000D
-
-type processSpec struct {
-	job       windows.Handle
-	jobList   bool
-	suspended bool
-}
-
 type stdioSet struct {
 	inR, inW   *os.File
 	outR, outW *os.File
@@ -32,6 +23,9 @@ type stdioSet struct {
 }
 
 func (s *stdioSet) closeChildEnds() {
+	if s.errW == s.outW {
+		s.errW = nil
+	}
 	if s.inR != nil {
 		_ = s.inR.Close()
 		s.inR = nil
@@ -56,7 +50,7 @@ func (s *stdioSet) closeAll() {
 	s.inW, s.outR, s.errR = nil, nil, nil
 }
 
-func createProcess(name string, args []string, opt TreeOptions, spec processSpec) (*winTree, error) {
+func createProcess(name string, args []string, opt TreeOptions) (*winTree, error) {
 	if name == "" || strings.ContainsRune(name, 0) {
 		return nil, errString("empty command")
 	}
@@ -97,85 +91,36 @@ func createProcess(name string, args []string, opt TreeOptions, spec processSpec
 		}
 		envPtr = &envBuf[0]
 	}
-	flags := uint32(windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW)
-	if spec.suspended {
-		flags |= windows.CREATE_SUSPENDED
-	}
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW |
+		windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NEW_PROCESS_GROUP)
 	var pi windows.ProcessInformation
-	if spec.jobList {
-		err = createWithJobList(app, cmdLine, dir, envPtr, flags, spec.job, stdio, &pi)
-	} else {
-		err = createPlain(app, cmdLine, dir, envPtr, flags, stdio, &pi)
-	}
+	err = createAttributed(app, cmdLine, dir, envPtr, flags, stdio, &pi)
 	runtime.KeepAlive(envBuf)
 	runtime.KeepAlive(argv)
 	if err != nil {
 		return nil, err
 	}
 	stdio.closeChildEnds()
-	extra := make([]*os.File, 0, 2)
-	pipeR := make([]*os.File, 0, 2)
-	pipes := &sync.WaitGroup{}
-	startPump := func(w io.Writer, f *os.File) {
-		pipeR = append(pipeR, f)
-		pipes.Add(1)
-		go func() {
-			defer pipes.Done()
-			pump(w, f)
-		}()
-	}
-	if opt.Stdout != nil && stdio.outR != nil {
-		startPump(opt.Stdout, stdio.outR)
-	} else if stdio.outR != nil {
-		extra = append(extra, stdio.outR)
-	}
-	stdio.outR = nil
-	if opt.Stderr != nil && stdio.errR != nil {
-		startPump(opt.Stderr, stdio.errR)
-	} else if stdio.errR != nil {
-		extra = append(extra, stdio.errR)
-	}
-	stdio.errR = nil
 	child := &winTree{
 		pid:     int(pi.ProcessId),
 		process: pi.Process,
 		thread:  pi.Thread,
 		stdinW:  stdio.inW,
-		extra:   extra,
-		pipeR:   pipeR,
-		pipes:   pipes,
+		pipes:   &sync.WaitGroup{},
 		done:    make(chan struct{}),
 	}
-	stdio.inW = nil
+	child.startPump(opt.Stdout, stdio.outR)
+	child.startPump(opt.Stderr, stdio.errR)
 	kept = true
 	return child, nil
 }
 
-func createPlain(app, cmdLine, dir, env *uint16, flags uint32, stdio *stdioSet, pi *windows.ProcessInformation) error {
-	return createAttributed(app, cmdLine, dir, env, flags, stdio, 0, false, pi)
-}
-
-func createWithJobList(app, cmdLine, dir, env *uint16, flags uint32, job windows.Handle, stdio *stdioSet, pi *windows.ProcessInformation) error {
-	return createAttributed(app, cmdLine, dir, env, flags, stdio, job, true, pi)
-}
-
-func createAttributed(app, cmdLine, dir, env *uint16, flags uint32, stdio *stdioSet, job windows.Handle, withJob bool, pi *windows.ProcessInformation) error {
-	nAttr := uint32(1)
-	if withJob {
-		nAttr = 2
-	}
-	al, err := windows.NewProcThreadAttributeList(nAttr)
+func createAttributed(app, cmdLine, dir, env *uint16, flags uint32, stdio *stdioSet, pi *windows.ProcessInformation) error {
+	al, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
 		return err
 	}
 	defer al.Delete()
-	var jobs []windows.Handle
-	if withJob {
-		jobs = []windows.Handle{job}
-		if err = al.Update(procThreadAttributeJobList, unsafe.Pointer(&jobs[0]), unsafe.Sizeof(jobs[0])); err != nil {
-			return err
-		}
-	}
 	handles := stdio.inheritHandles()
 	if len(handles) == 0 {
 		return errString("no inherited handles")
@@ -190,7 +135,6 @@ func createAttributed(app, cmdLine, dir, env *uint16, flags uint32, stdio *stdio
 	fillStd(&si.StartupInfo, stdio)
 	flags |= windows.EXTENDED_STARTUPINFO_PRESENT
 	err = windows.CreateProcess(app, cmdLine, nil, nil, true, flags, env, dir, &si.StartupInfo, pi)
-	runtime.KeepAlive(jobs)
 	runtime.KeepAlive(handles)
 	runtime.KeepAlive(al)
 	return err
@@ -217,7 +161,7 @@ func (s *stdioSet) inheritHandles() []windows.Handle {
 	if s.outW != nil {
 		h = append(h, windows.Handle(s.outW.Fd()))
 	}
-	if s.errW != nil {
+	if s.errW != nil && s.errW != s.outW {
 		h = append(h, windows.Handle(s.errW.Fd()))
 	}
 	return h
@@ -238,6 +182,11 @@ func setupStdio(opt TreeOptions) (*stdioSet, error) {
 	if err != nil {
 		s.closeAll()
 		return nil, err
+	}
+	// Match os/exec's combined output contract with a single kernel pipe.
+	if opt.Stdout != nil && reflect.ValueOf(opt.Stdout).Comparable() && opt.Stdout == opt.Stderr {
+		s.errW = s.outW
+		return s, nil
 	}
 	s.errR, s.errW, err = childOutput(opt.Stderr)
 	if err != nil {
@@ -313,30 +262,19 @@ func createEnvBlock(env []string) ([]uint16, error) {
 	return b, nil
 }
 
-func pump(w io.Writer, f *os.File) {
-	_, _ = io.Copy(w, f)
-	_ = f.Close()
-}
-
-func toolhelpParentIs(pid, parent int) bool {
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return false
+func (w *winTree) startPump(dst io.Writer, f *os.File) {
+	if f == nil {
+		return
 	}
-	defer windows.CloseHandle(snap)
-	var pe windows.ProcessEntry32
-	pe.Size = uint32(unsafe.Sizeof(pe))
-	if err := windows.Process32First(snap, &pe); err != nil {
-		return false
-	}
-	for {
-		if int(pe.ProcessID) == pid {
-			return int(pe.ParentProcessID) == parent
+	w.pipeR = append(w.pipeR, f)
+	w.pipes.Go(func() {
+		defer f.Close()
+		if _, err := io.Copy(dst, f); err != nil {
+			w.mu.Lock()
+			w.outputCut = true
+			w.mu.Unlock()
 		}
-		if err := windows.Process32Next(snap, &pe); err != nil {
-			return false
-		}
-	}
+	})
 }
 
 func (w *winTree) JoinOutputs(limit time.Duration) {
@@ -346,11 +284,7 @@ func (w *winTree) JoinOutputs(limit time.Duration) {
 func (w *winTree) NoteRegistered([]ProcIdentity) {}
 
 func (w *winTree) joinLimited(limit time.Duration) {
-	if w.pipes == nil {
-		return
-	}
-	cut := drainWithin(limit, w.pipes.Wait, w.closePipeReads)
-	if !cut {
+	if len(w.pipeR) == 0 || !drainWithin(limit, w.pipes.Wait, w.closePipeReads) {
 		return
 	}
 	w.mu.Lock()

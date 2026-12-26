@@ -290,13 +290,9 @@ func (b *peerBridgeSession) returnWrite() {
 	b.resumeRoot()
 }
 
-func (b *peerBridgeSession) setRootPID(pid int) {
+func (b *peerBridgeSession) setRootGroup(group *ownedGroup) {
 	b.mu.Lock()
-	if pid == 0 {
-		b.rootGroup = nil
-	} else {
-		b.rootGroup = newOwnedGroup(pid)
-	}
+	b.rootGroup = group
 	b.mu.Unlock()
 }
 

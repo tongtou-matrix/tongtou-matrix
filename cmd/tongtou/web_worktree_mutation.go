@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 )
 
@@ -108,7 +107,7 @@ func (p *wtPin) merged(ctx context.Context) string {
 	if err == nil {
 		return ""
 	}
-	var exit *exec.ExitError
+	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return "worktree_unmerged"
 	}

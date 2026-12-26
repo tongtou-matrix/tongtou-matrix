@@ -12,6 +12,8 @@ type exitStatusError struct {
 	code int
 }
 
+func (e exitStatusError) ExitCode() int { return e.code }
+
 func (e exitStatusError) Error() string {
 	return fmt.Sprintf("exit status %d", e.code)
 }
@@ -26,7 +28,7 @@ func (t *ManagedProcessTree) ExitError() error {
 
 // RunManagedCommand launches through LaunchManagedTree and always Shutdowns.
 // ExecTimeout bounds the command itself. Grace is only the stop budget and stays intact.
-// Stream pause/resume stays on startOwned; native git is the production caller.
+// Native Git shares the same runtime as streaming calls.
 func RunManagedCommand(name string, args []string, opt TreeOptions) (string, string, AppJobReport, ConsoleJobReport, error) {
 	var stdout, stderr lockedBuffer
 	opt.Stdout = &stdout
@@ -44,16 +46,18 @@ func RunManagedCommand(name string, args []string, opt TreeOptions) (string, str
 	}
 	waitErr := tree.rt.WaitFor(budget)
 	app, con := tree.Shutdown()
-	tree.rt.JoinOutputs(200 * time.Millisecond)
 	out, errOut := stdout.String(), stderr.String()
+	if !app.ZeroOrphansInScope {
+		return out, errOut, app, con, errGroupUnconfirmed
+	}
+	if tree.rt.OutputIncomplete() {
+		return out, errOut, app, con, errString("incomplete command output")
+	}
 	if waitErr != nil {
 		return out, errOut, app, con, errWaitTimeout
 	}
 	if exitErr := tree.ExitError(); exitErr != nil {
 		return out, errOut, app, con, exitErr
-	}
-	if !app.ZeroOrphansInScope {
-		return out, errOut, app, con, errString("in-scope processes remain")
 	}
 	return out, errOut, app, con, nil
 }
@@ -83,7 +87,10 @@ func drainWithin(limit time.Duration, wait func(), closeReaders func()) bool {
 		return false
 	}
 	if limit <= 0 {
-		limit = 200 * time.Millisecond
+		if closeReaders != nil {
+			closeReaders()
+		}
+		return true
 	}
 	done := make(chan struct{})
 	go func() {

@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"time"
 )
 
 const gitMaintOff = "maintenance.auto=false"
@@ -151,14 +150,20 @@ func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, ex
 	} else {
 		cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
 	}
-	configureSubprocessGroup(cmd)
-	if desktopVersion {
-		cmd.WaitDelay = 200 * time.Millisecond
+	if !mutation {
+		return runOwned(ctx, cmd, "")
 	}
-	if mutation && !pin.mutationOK(cmd.Dir, args) {
-		return errWTChanged
+	group, err := startChecked(ctx, cmd, "", func() error {
+		if !pin.mutationOK(cmd.Dir, args) {
+			return errWTChanged
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	return cmd.Run()
+	err, _ = group.wait(ctx, cmd)
+	return err
 }
 
 func desktopGitVersionEnv(ctx context.Context, args []string) ([]string, bool) {

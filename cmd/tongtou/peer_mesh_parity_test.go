@@ -98,12 +98,12 @@ func testMeshCancel(t *testing.T, a *webApp, root string, parent bool) {
 	b.callerCtx = b02Context(ctx, "stream", b.threadID, fmt.Sprint("cancel-", parent))
 	defer a.closeLeadPeerBridge(b)
 	rootProcess := exec.CommandContext(ctx, "sleep", "10")
-	configureSubprocessGroup(rootProcess)
-	if err := rootProcess.Start(); err != nil {
+	group, err := startOwned(ctx, rootProcess)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rootProcess.Process.Kill(); _ = rootProcess.Wait() }()
-	b.setRootPID(rootProcess.Process.Pid)
+	defer func() { cancel(); _, _ = group.wait(ctx, rootProcess) }()
+	b.setRootGroup(group)
 	req, cancelReq := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancelReq()
 	done := make(chan error, 1)

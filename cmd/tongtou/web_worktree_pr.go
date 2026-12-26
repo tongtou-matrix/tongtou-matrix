@@ -33,7 +33,7 @@ type cleanupReceipt struct {
 func (p *wtPin) receiptScope(ctx context.Context) (cleanupReceipt, string, error) {
 	origin, err := worktreeGit(ctx, p.main.Path, "config", "--local", "--get-all", "remote.origin.url")
 	if err != nil {
-		var exit *exec.ExitError
+		var exit interface{ ExitCode() int }
 		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 			return cleanupReceipt{}, "", errWTChanged
 		}
@@ -163,8 +163,7 @@ func lookupWorktreePR(parent context.Context, origin string, scope cleanupReceip
 	cmd.Env = append(testCommandEnv(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
 	var out hunkGitOutput
 	cmd.Stdout = &out
-	configureSubprocessGroup(cmd)
-	if cmd.Run() != nil {
+	if runOwned(ctx, cmd, "") != nil {
 		return scope, "pr_unknown"
 	}
 	var rows []struct {

@@ -379,19 +379,21 @@ func smokeVerifyUpdateBinary(stagedBin, expectedVersion string) error {
 	defer scancel()
 	cmd := exec.CommandContext(sctx, stagedBin, "--version")
 	adapter.ConfigureBackground(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("ERR_UPDATE_SMOKE_FAILED: 新二进制 --version 自检失败 (%s)", strings.TrimSpace(string(out)))
+	var output lockedBuffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := runOwned(sctx, cmd, ""); err != nil {
+		return fmt.Errorf("ERR_UPDATE_SMOKE_FAILED: 新二进制 --version 自检失败 (%s): %w", strings.TrimSpace(output.String()), err)
 	}
 	want := strings.TrimSpace(expectedVersion)
 	if want == "" {
 		return errors.New("ERR_UPDATE_SMOKE_VERSION_MISMATCH: missing expected version")
 	}
-	fields := strings.Fields(strings.TrimSpace(string(out)))
+	out := strings.TrimSpace(output.String())
+	fields := strings.Fields(out)
 	matched := (len(fields) == 2 && fields[0] == "tongtou" && fields[1] == want) ||
 		(len(fields) == 1 && fields[0] == want)
 	if !matched {
-		return fmt.Errorf("ERR_UPDATE_SMOKE_VERSION_MISMATCH: got %q, expected exact version %q", strings.TrimSpace(string(out)), want)
+		return fmt.Errorf("ERR_UPDATE_SMOKE_VERSION_MISMATCH: got %q, expected exact version %q", out, want)
 	}
 	return nil
 }

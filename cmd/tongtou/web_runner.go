@@ -80,8 +80,7 @@ type localTestRun struct {
 	cmd        *exec.Cmd
 	ctx        context.Context
 	output     testOutput
-	drained    chan error
-	reader     *os.File
+	lines      *progressLines
 	argv       []string
 	root       os.FileInfo
 	workspace  string
@@ -203,12 +202,7 @@ func (a *webApp) launchTest(request *http.Request, run *localTestRun) (managedPr
 
 func (m *managedProcessRegistry) launch(run *localTestRun) error {
 	p := &run.proc
-	rd, wr, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer wr.Close()
-
+	var err error
 	args := run.argv
 	var cmd *exec.Cmd
 	if m.command != nil {
@@ -220,24 +214,24 @@ func (m *managedProcessRegistry) launch(run *localTestRun) error {
 	if cmd.Env == nil {
 		cmd.Env = testCommandEnv()
 	}
-	cmd.Stdout, cmd.Stderr = wr, wr
-	run.group, err = startOwned(run.ctx, cmd)
+	run.lines = &progressLines{p: &run.entry.track, goTest: p.Preset == "go_test" || p.Preset == "go_test_race"}
+	output := io.MultiWriter(&run.output, run.lines)
+	cmd.Stdout, cmd.Stderr = output, output
+	run.group, err = startChecked(run.ctx, cmd, "", func() error {
+		now, err := os.Stat(p.Worktree)
+		if err != nil || !os.SameFile(now, run.root) || !realWorktreeDir(p.Worktree) {
+			return errRunnerBinding
+		}
+		return nil
+	})
 	if err != nil {
-		rd.Close()
 		return err
 	}
-	p.PID = cmd.Process.Pid
-	if runtime.GOOS != "windows" && cmd.SysProcAttr != nil {
+	p.PID = run.group.pid
+	if runtime.GOOS != "windows" {
 		p.PGID = p.PID
 	}
-	run.cmd, run.reader, run.drained = cmd, rd, make(chan error, 1)
-	go func() {
-		defer rd.Close()
-		lines := &progressLines{p: &run.entry.track, goTest: p.Preset == "go_test" || p.Preset == "go_test_race"}
-		_, err := io.Copy(io.MultiWriter(&run.output, lines), rd)
-		lines.flush(time.Now())
-		run.drained <- err
-	}()
+	run.cmd = cmd
 	return nil
 }
 
@@ -271,11 +265,12 @@ func (run *localTestRun) abortPreparation() {
 
 func (a *webApp) waitTest(run *localTestRun) {
 	err, confirmed := run.group.wait(run.ctx, run.cmd)
+	run.lines.flush(time.Now())
 	e := run.entry
 	e.hub.mu.Lock()
 	p := &run.proc
 	p.EndedAt = time.Now().UTC()
-	p.ExitCode = run.cmd.ProcessState.ExitCode()
+	p.ExitCode = run.group.exitCode()
 	p.State = "passed"
 	switch {
 	case e.stopping || run.ctx.Err() == context.Canceled:
@@ -301,7 +296,7 @@ func (a *webApp) finishTestEvidence(run *localTestRun, result managedProcess, co
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()
 	post, postErr := snapshotTestTree(postCtx, result.Worktree)
-	if !run.drain() {
+	if run.group.tree.rt.OutputIncomplete() {
 		result.EvidenceError = "output_incomplete"
 	}
 	if postErr != nil {
@@ -337,17 +332,6 @@ func (a *webApp) finishTestEvidence(run *localTestRun, result managedProcess, co
 	e.proc = result
 	e.finishLocked()
 	e.hub.mu.Unlock()
-}
-
-func (run *localTestRun) drain() bool {
-	select {
-	case err := <-run.drained:
-		return err == nil
-	case <-time.After(2 * time.Second):
-		run.reader.Close()
-		<-run.drained
-		return false
-	}
 }
 
 var errRunnerBinding = errors.New("test worktree binding changed")

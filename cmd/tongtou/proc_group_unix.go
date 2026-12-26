@@ -4,256 +4,242 @@ package main
 
 import (
 	"io"
+	"os"
 	"os/exec"
+	"reflect"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 type unixTree struct {
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	pid        int
-	born       int64
-	mode       string
-	mu         sync.Mutex
-	waitErr    error
-	done       chan struct{}
-	registered []ProcIdentity
+	cmd              *exec.Cmd
+	leader           *os.Process
+	stdin            *os.File
+	pid              int
+	born, captured   int64
+	kernelBirth      bool
+	mode             string
+	mu               sync.Mutex
+	sealed, stopping bool
+	send             func(int, syscall.Signal) error
+	waitErr          error
+	done             chan struct{}
+	observed         error
+	pumps            sync.WaitGroup
+	readers          []*os.File
+	cut              atomic.Bool
 }
 
 var _ treeRuntime = (*unixTree)(nil)
 
-// LaunchManagedTree starts a process-group leader. DenyJob selects the fallback matrix.
-func LaunchManagedTree(name string, args []string, opt TreeOptions) (*ManagedProcessTree, error) {
+// Keep sole ownership of Wait until the last modifying signal. Even if the
+// leader exits immediately its unreaped PID pins the original process group.
+func launchPlatformTree(name string, args []string, opt TreeOptions) (*ManagedProcessTree, error) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return nil, errString("process group observation unsupported")
+	}
 	if name == "" {
 		return nil, errString("empty command")
 	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir = opt.Dir
-	if opt.Env != nil {
-		cmd.Env = opt.Env
+	cmd := opt.command
+	if cmd == nil {
+		cmd = exec.Command(name, args...)
+		cmd.Dir, cmd.Env = opt.Dir, opt.Env
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if opt.Stdout != nil {
-		cmd.Stdout = opt.Stdout
-	} else {
-		cmd.Stdout = io.Discard
-	}
-	if opt.Stderr != nil {
-		cmd.Stderr = opt.Stderr
-	} else {
-		cmd.Stderr = io.Discard
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	born := waitCreateTime(cmd.Process.Pid)
-	mode := modeProcessGroup
+	u := &unixTree{cmd: cmd, mode: modeProcessGroup, done: make(chan struct{}), send: syscall.Kill}
 	diag := ""
 	if jobDeniedNow(opt) {
-		mode = modeFallback
-		diag = JobDeniedDiagnostic
+		u.mode, diag = modeFallback, JobDeniedDiagnostic
 	}
-	u := &unixTree{
-		cmd:   cmd,
-		stdin: stdin,
-		pid:   cmd.Process.Pid,
-		born:  born,
-		mode:  mode,
-		done:  make(chan struct{}),
+	if err := u.start(opt); err != nil {
+		return nil, err
 	}
-	go u.wait()
+	u.leader = cmd.Process
+	u.pid = u.leader.Pid
+	// A birth signature from before Start remains valid only with this
+	// unreaped *os.Process when the kernel has no timestamp for a zombie.
+	if born, ok := lookupProcessCreateTime(u.pid); ok && born != 0 {
+		u.captured, u.kernelBirth = born, true
+	}
+	u.born = u.captured
+	go func() {
+		u.observed = observeLeader(u.pid)
+		close(u.done)
+	}()
 	return newManaged(u, diag, opt.Grace), nil
 }
 
-func (u *unixTree) wait() {
-	err := u.cmd.Wait()
-	u.mu.Lock()
-	u.waitErr = err
-	u.mu.Unlock()
-	close(u.done)
+// Own all pipe ends explicitly. cmd.Wait never waits for descendants
+// retaining a pipe or for a blocked stdin copy.
+func (u *unixTree) start(opt TreeOptions) error {
+	in, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	u.stdin = writer
+	u.cmd.Stdin = in
+	u.cmd.Stdout, u.cmd.Stderr = nil, nil
+	var writers []*os.File
+	defer func() {
+		for _, w := range writers {
+			_ = w.Close()
+		}
+	}()
+	for i, dst := range []io.Writer{opt.Stdout, opt.Stderr} {
+		if dst == nil {
+			continue
+		}
+		if i == 1 && opt.Stdout != nil && reflect.ValueOf(opt.Stdout).Comparable() && opt.Stdout == dst {
+			u.cmd.Stderr = u.cmd.Stdout
+			continue
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			_ = writer.Close()
+			return err
+		}
+		u.readers = append(u.readers, r)
+		writers = append(writers, w)
+		if i == 0 {
+			u.cmd.Stdout = w
+		} else {
+			u.cmd.Stderr = w
+		}
+		u.pumps.Go(func() {
+			defer r.Close()
+			if _, err := io.Copy(dst, r); err != nil {
+				u.cut.Store(true)
+			}
+		})
+	}
+	u.captured = time.Now().UnixNano()
+	if err := u.cmd.Start(); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	return nil
 }
 
-func (u *unixTree) ExitError() error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.waitErr
-}
-
+func (u *unixTree) Done() <-chan struct{} { return u.done }
+func (u *unixTree) Input() io.WriteCloser { return u.stdin }
+func (u *unixTree) ExitError() error      { u.mu.Lock(); defer u.mu.Unlock(); return u.waitErr }
 func (u *unixTree) Direct() ProcIdentity {
 	u.mu.Lock()
-	born := u.born
-	u.mu.Unlock()
-	return ProcIdentity{PID: u.pid, CreateTimeUnixNano: born}
+	defer u.mu.Unlock()
+	return ProcIdentity{PID: u.pid, CreateTimeUnixNano: u.born}
 }
-
-func (u *unixTree) Mode() string { return u.mode }
-
-func (u *unixTree) Limits() bool { return false }
-
-func (u *unixTree) Stamp(ns int64) {
-	u.mu.Lock()
-	u.born = ns
-	u.mu.Unlock()
-}
-
-func (u *unixTree) CloseStdin() error {
-	if u.stdin == nil {
-		return nil
-	}
-	err := u.stdin.Close()
-	u.stdin = nil
-	return err
-}
+func (u *unixTree) Mode() string      { return u.mode }
+func (u *unixTree) Limits() bool      { return false }
+func (u *unixTree) Stamp(ns int64)    { u.mu.Lock(); u.born = ns; u.mu.Unlock() }
+func (u *unixTree) CloseStdin() error { return u.stdin.Close() }
 
 func (u *unixTree) WaitFor(d time.Duration) error {
-	if u.exited() {
-		return nil
-	}
-	if d < 0 {
-		d = 0
+	select {
+	case <-u.done:
+		return u.observed
+	default:
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-u.done:
-		return nil
+		return u.observed
 	case <-timer.C:
-		if u.exited() {
-			return nil
-		}
 		return errWaitTimeout
 	}
 }
 
-func (u *unixTree) exited() bool {
-	select {
-	case <-u.done:
-		return true
-	default:
-		return false
-	}
-}
-
-func (u *unixTree) SignalGraceful() error {
-	return u.signal(syscall.SIGTERM, u.mode != modeFallback)
-}
-
-func (u *unixTree) ForceDirect() error {
-	return u.signal(syscall.SIGKILL, false)
-}
-
-func (u *unixTree) ForceGroup() error {
-	if u.mode == modeFallback {
-		return u.ForceDirect()
-	}
-	return u.signal(syscall.SIGKILL, true)
-}
-
-func (u *unixTree) JoinOutputs(time.Duration) {}
-
-func (u *unixTree) OutputIncomplete() bool { return false }
+func (u *unixTree) SignalGraceful() error { return u.signal(syscall.SIGTERM, u.mode != modeFallback) }
+func (u *unixTree) ForceDirect() error    { return u.signal(syscall.SIGKILL, false) }
+func (u *unixTree) ForceGroup() error     { return u.signal(syscall.SIGKILL, true) }
 
 func (u *unixTree) signal(sig syscall.Signal, group bool) error {
-	id := u.Direct()
-	if id.PID <= 1 || id.CreateTimeUnixNano == 0 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.sealed || u.pid <= 1 || u.cmd.Process != u.leader || u.leader.Pid != u.pid ||
+		u.born == 0 || u.born != u.captured || u.pid == syscall.Getpgrp() {
 		return errPIDReused
 	}
-	live, ok := lookupProcessCreateTime(id.PID)
-	alive := processAlive(id.PID)
-	if alive {
-		if !mayTerminate(id.PID, id.CreateTimeUnixNano, live, ok) {
+	if u.kernelBirth {
+		if now, ok := lookupProcessCreateTime(u.pid); ok && now != u.born {
 			return errPIDReused
 		}
-	} else if ok && live != id.CreateTimeUnixNano {
-		return errPIDReused
-	} else if group {
-		return u.signalRegisteredMembers(id.PID, id.CreateTimeUnixNano, sig)
 	}
-	pid := id.PID
+	if sig == syscall.SIGSTOP || sig == syscall.SIGCONT {
+		if u.stopping {
+			return errAlreadyExited
+		}
+	} else {
+		u.stopping = true
+	}
+	pid := u.pid
 	if group {
 		pid = -pid
 	}
-	err := syscall.Kill(pid, sig)
-	if err == syscall.ESRCH {
+	err := u.send(pid, sig)
+	// Darwin may report EPERM for a zombie-only group. Reap still
+	// requires an independent ESRCH before reporting zero.
+	if sig == syscall.SIGKILL && (err == syscall.ESRCH || group && err == syscall.EPERM) {
 		return nil
 	}
 	return err
 }
 
-func (u *unixTree) NoteRegistered(ids []ProcIdentity) {
+func (u *unixTree) Reap(deadline time.Time) bool {
 	u.mu.Lock()
-	u.registered = mergeIdentities(u.registered, ids)
+	u.sealed = true
 	u.mu.Unlock()
-}
-
-// signalRegisteredMembers signals only living members that hit the pre-shutdown
-// snapshot or a chain from one. A reused PGID member is not signaled.
-func (u *unixTree) signalRegisteredMembers(pgid int, leaderBorn int64, sig syscall.Signal) error {
-	if !u.pgidHasVerifiedMember(pgid, leaderBorn) {
-		return nil
-	}
-	u.mu.Lock()
-	known := append([]ProcIdentity(nil), u.registered...)
-	u.mu.Unlock()
-	members, live := groupMembers(pgid)
-	var first error
-	for _, m := range members {
-		if !memberMatchesSnapshot(m, pgid, leaderBorn, known, live) || !processAlive(m.PID) {
-			continue
+	reaped := make(chan bool, 1)
+	go func() {
+		<-u.done
+		err := u.cmd.Wait()
+		u.mu.Lock()
+		u.waitErr = err
+		u.mu.Unlock()
+		reaped <- u.observed == nil && u.cmd.ProcessState != nil
+	}()
+	select {
+	case ok := <-reaped:
+		if !ok {
+			return false
 		}
-		err := syscall.Kill(m.PID, sig)
-		if err != nil && err != syscall.ESRCH && first == nil {
-			first = err
-		}
-	}
-	return first
-}
-
-func (u *unixTree) pgidHasVerifiedMember(pgid int, leaderBorn int64) bool {
-	if pgid <= 1 || leaderBorn == 0 {
+	case <-time.After(time.Until(deadline)):
 		return false
 	}
-	u.mu.Lock()
-	known := append([]ProcIdentity(nil), u.registered...)
-	u.mu.Unlock()
-	members, live := groupMembers(pgid)
-	for _, m := range members {
-		if memberMatchesSnapshot(m, pgid, leaderBorn, known, live) && processAlive(m.PID) {
+	for time.Now().Before(deadline) {
+		if syscall.Kill(-u.pid, 0) == syscall.ESRCH {
 			return true
 		}
+		time.Sleep(min(10*time.Millisecond, time.Until(deadline)))
 	}
 	return false
 }
 
-func groupMembers(pgid int) ([]childProc, map[int]childProc) {
-	members := processesInGroup(pgid)
-	live := make(map[int]childProc, len(members))
-	for _, m := range members {
-		if m.BornOK && m.Born != 0 {
-			live[m.PID] = m
-		}
+func (u *unixTree) JoinOutputs(limit time.Duration) {
+	if len(u.readers) == 0 {
+		return
 	}
-	return members, live
+	if drainWithin(limit, u.pumps.Wait, func() {
+		for _, r := range u.readers {
+			_ = r.Close()
+		}
+	}) {
+		u.cut.Store(true)
+	}
 }
 
+func (u *unixTree) OutputIncomplete() bool        { return u.cut.Load() }
+func (u *unixTree) NoteRegistered([]ProcIdentity) {}
 func (u *unixTree) Enumerate() ([]ProcIdentity, []ProcIdentity) {
-	kids, err := enumerateChildren(u.pid)
-	if err != nil {
-		return nil, nil
-	}
+	kids, _ := enumerateChildren(u.pid)
 	return splitEnumerated(u.pid, kids)
 }
-
-func (u *unixTree) Release() {
-	_ = u.CloseStdin()
-}
+func (u *unixTree) Release() { _ = u.CloseStdin() }
 
 func terminatePID(pid int, expect int64) error {
 	live, ok := lookupProcessCreateTime(pid)

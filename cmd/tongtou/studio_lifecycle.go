@@ -293,7 +293,7 @@ func backgroundCompactAGY(dir string, sessionIDs []string) {
 				_ = b02Dispatch(e, func() (b02Result, error) {
 					cmd := bin.CommandContext(ctx, "conversations", "compact", "--yes", sid)
 					cmd.Env = adapter.MergeCLIEnv(filteredCLIEnv("agy"))
-					return b02Result{}, cmd.Run()
+					return b02Result{}, runOwned(ctx, cmd, bin.Name)
 				})
 			}
 		}

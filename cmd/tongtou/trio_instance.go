@@ -22,7 +22,7 @@ func createTrioSession(bin, session, worktree, token, command string) (string, s
 	if command != "" {
 		args = append(args, command)
 	}
-	out, err := exec.Command(bin, args...).Output()
+	out, err := controlOutput(exec.Command(bin, args...), false)
 	if err != nil {
 		return "", "", fmt.Errorf("tmux new-session failed for %s: %w", session, err)
 	}
@@ -35,7 +35,7 @@ func createTrioSession(bin, session, worktree, token, command string) (string, s
 		return "", "", errors.New("invalid tmux creation identity")
 	}
 	id := parts[1]
-	if err := exec.Command(bin, "set-option", "-o", "-t", id, "@tongtou_instance", token).Run(); err != nil {
+	if err := runTerminalControl(exec.Command(bin, "set-option", "-o", "-t", id, "@tongtou_instance", token)); err != nil {
 		return "", "", errors.Join(fmt.Errorf("stamp instance %s: %w", session, err), removeOwnedTrioSession(bin, session, token, creation))
 	}
 	observation, err := observeTrioSession(bin, session)
@@ -65,7 +65,7 @@ func ownedSessionID(observation, session, token, creation string) (string, error
 }
 
 func observeTrioSession(bin, session string) (string, error) {
-	out, err := exec.Command(bin, "display-message", "-p", "-t", tmuxExactPaneTarget(session), trioCreationFormat+"|#{@tongtou_instance}").Output()
+	out, err := controlOutput(exec.Command(bin, "display-message", "-p", "-t", tmuxExactPaneTarget(session), trioCreationFormat+"|#{@tongtou_instance}"), false)
 	if err != nil {
 		return "", fmt.Errorf("verify identity %s: %w", session, err)
 	}
@@ -81,7 +81,7 @@ func removeOwnedTrioSession(bin, session, token, creation string) error {
 	if err != nil {
 		return fmt.Errorf("refuse rollback of %s: %w", session, err)
 	}
-	if err := exec.Command(bin, "kill-session", "-t", id).Run(); err != nil {
+	if err := runTerminalControl(exec.Command(bin, "kill-session", "-t", id)); err != nil {
 		return fmt.Errorf("kill %s: %w", session, err)
 	}
 	return nil

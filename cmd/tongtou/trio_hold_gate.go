@@ -252,7 +252,7 @@ func (s *iTermSetup) bootHold(raw bool, task string) (string, error) {
 }
 
 func respawnPane(plan trioPlan, target, cmd string) error {
-	out, err := exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", tmuxExactPaneTarget(target), "-c", plan.Worktree, wrapTmuxShellFallback(cmd)).CombinedOutput()
+	out, err := controlOutput(exec.Command(plan.TmuxPath, "respawn-pane", "-k", "-t", tmuxExactPaneTarget(target), "-c", plan.Worktree, wrapTmuxShellFallback(cmd)), true)
 	if err != nil {
 		return fmt.Errorf("respawn %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
 	}

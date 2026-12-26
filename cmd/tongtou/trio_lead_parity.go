@@ -175,7 +175,7 @@ func readInstanceToken(tmuxPath, target string) (string, error) {
 	if tmuxPath == "" || strings.TrimSpace(target) == "" {
 		return "", errors.New("instance token missing")
 	}
-	out, err := exec.Command(tmuxPath, "show-options", "-v", "-t", tmuxExactPaneTarget(target), "@tongtou_instance").Output()
+	out, err := controlOutput(exec.Command(tmuxPath, "show-options", "-v", "-t", tmuxExactPaneTarget(target), "@tongtou_instance"), false)
 	token := strings.TrimSpace(string(out))
 	if err != nil || !rollbackSessionRe.MatchString(token) {
 		return "", errors.New("instance token missing")

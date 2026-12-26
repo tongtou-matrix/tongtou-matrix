@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -265,7 +264,7 @@ func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit de
 		}
 		emit(chunk, reasoning)
 	}
-	stderrText, readErr, waitErr := drainOwned(runCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
+	stderrText, readErr, waitErr := drainSeat(runCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
 		if jsonMode {
 			return readBoundedNDJSONLines(stdout, func(line string) {
 				if line[0] != '{' {
@@ -296,7 +295,7 @@ func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit de
 				return nil
 			}
 		}
-	})
+	}, name, 8192)
 	if errors.Is(waitErr, errGroupUnconfirmed) {
 		if e := currentExecution(ctx); e != nil {
 			e.hub.mu.Lock()
@@ -351,58 +350,6 @@ func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit de
 		}
 	}
 	return nil
-}
-
-// drainBoundedPipe reads all bytes from r to EOF (preventing pipe-buffer deadlocks)
-// while retaining only up to max bytes in memory.
-func drainBoundedPipe(r io.Reader, max int) (string, error) {
-	var buf bytes.Buffer
-	lw := &limitedWriter{buf: &buf, max: max}
-	_, err := io.Copy(lw, r)
-	return buf.String(), err
-}
-
-// drainCommandPipesConcurrently attaches both stdout and stderr pipes, starts cmd,
-// drains both pipes concurrently from process start to avoid 64KB OS pipe deadlocks,
-// and waits for both drain goroutines before calling cmd.Wait().
-func drainCommandPipesConcurrently(cmd *exec.Cmd, onStdout func(io.Reader) error, stderrMax int) (stderrText string, readErr error, waitErr error) {
-	return drainCommandPipesConcurrentlyWithTouch(cmd, nil, onStdout, stderrMax)
-}
-
-func drainCommandPipesConcurrentlyWithTouch(cmd *exec.Cmd, touch func(), onStdout func(io.Reader) error, stderrMax int, root ...*peerBridgeSession) (stderrText string, readErr error, waitErr error) {
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err, nil
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err, nil
-	}
-	if err := cmd.Start(); err != nil {
-		return "", nil, fmt.Errorf("failed to start %s: %w", cmd.Path, err)
-	}
-	if len(root) > 0 && root[0] != nil {
-		root[0].setRootPID(cmd.Process.Pid)
-	}
-	var outReader io.Reader = stdout
-	var errReader io.Reader = stderrPipe
-	if touch != nil {
-		outReader = &activityReader{r: stdout, touch: touch}
-		errReader = &activityReader{r: stderrPipe, touch: touch}
-	}
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		stderrText, _ = drainBoundedPipe(errReader, stderrMax)
-	}()
-	if onStdout != nil {
-		readErr = onStdout(outReader)
-	}
-	_, _ = io.Copy(io.Discard, outReader)
-	wg.Wait()
-	waitErr = cmd.Wait()
-	return stderrText, readErr, waitErr
 }
 
 var (

@@ -145,12 +145,12 @@ func (s *trioSeatState) activate(dir string, watch bool) error {
 		return fmt.Errorf("ERR_SENT_AUDIT_FAILED: pending reconciliation (dispatch_id=%s): %w", l.DispatchID, err)
 	}
 	if watch {
-		cmd := exec.CommandContext(context.Background(), selfBinaryPath(), "trio", "--watch-lease", l.DispatchID, "--session", s.Session, "--to", s.Role, "--state-dir", dir)
-		configureSubprocessGroup(cmd)
-		if err := cmd.Start(); err != nil {
+		ctx := context.Background()
+		cmd := exec.CommandContext(ctx, selfBinaryPath(), "trio", "--watch-lease", l.DispatchID, "--session", s.Session, "--to", s.Role, "--state-dir", dir)
+		if g, err := startOwned(ctx, cmd); err != nil {
 			fmt.Fprintf(os.Stderr, "lease watcher unavailable, will recheck before dispatch: %v\n", err)
 		} else {
-			go func() { _ = cmd.Wait() }()
+			go func() { _, _ = g.wait(ctx, cmd) }()
 		}
 	}
 	return nil

@@ -419,11 +419,11 @@ func TestConcurrentPipeDrainNoDeadlockAndPromptedBrief(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
 
 	var stdoutBytes int64
-	stderrText, readErr, waitErr := drainCommandPipesConcurrently(cmd, func(r io.Reader) error {
+	stderrText, readErr, waitErr := drainSeat(ctx, cmd, nil, nil, func(r io.Reader) error {
 		n, err := io.Copy(io.Discard, r)
 		stdoutBytes = n
 		return err
-	}, 4096)
+	}, "", 4096)
 	if readErr != nil || waitErr != nil {
 		t.Fatalf("concurrent pipe drain failed: readErr=%v waitErr=%v", readErr, waitErr)
 	}

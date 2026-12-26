@@ -395,7 +395,7 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 		{"status-right", rightFmt},
 	}
 	for _, kv := range opts {
-		if out, err := exec.Command(tmuxPath, "set-option", "-t", id, kv[0], kv[1]).CombinedOutput(); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
+		if out, err := controlOutput(exec.Command(tmuxPath, "set-option", "-t", id, kv[0], kv[1]), true); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
 			cause := fmt.Errorf("tmux %s watermark %s: %w (%s)", pane.Role, kv[0], err, strings.TrimSpace(string(out)))
 			return errors.Join(cause, removeOwnedTrioSession(tmuxPath, subSession, token, ""))
 		}
@@ -450,7 +450,7 @@ func splitITermSeats(uuid, rightTopExec, rightBotExec string) error {
 	error "SESSION_NOT_FOUND"
 end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 
-	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
+	out, err := controlOutput(exec.Command("/usr/bin/osascript", "-e", script), true)
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "ALREADY_SPLIT") {

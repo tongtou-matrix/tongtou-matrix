@@ -22,143 +22,93 @@ func gracefulBudget(grace time.Duration) time.Duration {
 	return window
 }
 
-func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []ProcIdentity) (AppJobReport, ConsoleJobReport) {
-	mode := t.rt.Mode()
-	leader := t.rt.Direct()
-	start := time.Now()
-	deadline := start.Add(grace)
-	graceEnd := start.Add(gracefulBudget(grace))
-	if graceEnd.After(deadline) {
-		graceEnd = deadline
-	}
-	earlyG, earlyC := t.rt.Enumerate()
-	t.rt.NoteRegistered(append(append([]ProcIdentity{}, earlyG...), earlyC...))
+// All modifying operations precede Reap. The platform verifies the entire
+// PGID or Job, including descendants absent from the diagnostic snapshot.
+func (t *ManagedProcessTree) stop(grace time.Duration) (bool, error) {
+	end := t.deadline.Add(gracefulBudget(grace) - grace)
 	_ = t.rt.CloseStdin()
-
-	poll := 50 * time.Millisecond
-	if until := time.Until(graceEnd); poll > until {
-		poll = until
-		if poll < 0 {
-			poll = 0
-		}
+	if !t.matches() {
+		return false, errPIDReused
 	}
-	exited := t.rt.WaitFor(poll) == nil
-	if !exited && time.Now().Before(graceEnd) {
+	exited := t.rt.WaitFor(min(50*time.Millisecond, time.Until(end))) == nil
+	if !exited && time.Now().Before(end) && t.matches() {
 		_ = t.rt.SignalGraceful()
-		remain := time.Until(graceEnd)
-		if remain < 0 {
-			remain = 0
-		}
-		exited = t.rt.WaitFor(remain) == nil
+		exited = t.rt.WaitFor(time.Until(end)) == nil
 	}
+	if !t.matches() {
+		return false, errPIDReused
+	}
+	if t.rt.Mode() == modeFallback {
+		if exited {
+			return false, nil
+		}
+		return true, t.rt.ForceDirect()
+	}
+	return !exited, t.rt.ForceGroup()
+}
 
-	var forceErr error
-	leaderForced := false
+func (t *ManagedProcessTree) finish(grace time.Duration, diag string, extras []ProcIdentity) (AppJobReport, ConsoleJobReport) {
+	leader := t.rt.Direct()
+	mode := t.rt.Mode()
+	app := AppJobReport{Code: reportApp, Mode: mode, Diagnostic: diag, ResourceLimitsEnforced: t.rt.Limits() && mode == modeJob}
+	con := ConsoleJobReport{Code: reportConsole, Mode: mode, Diagnostic: diag}
+	detail := residualClaimWithdrawn
 	if mode == modeFallback {
-		if !exited {
-			forceErr = t.rt.ForceDirect()
-			leaderForced = forceErr == nil
-		}
-	} else {
-		forceErr = t.rt.ForceGroup()
-		if !exited && forceErr == nil {
-			leaderForced = true
+		detail = residualNotGuaranteed
+		app.EnumeratedGrandchildren, con.Observed = t.rt.Enumerate()
+	}
+	con.AuditResiduals = []AuditResidual{{Kind: residualExternalConsole, Detail: detail}}
+	forced, err := t.stop(grace)
+	failures := forceFailure(leader, err)
+	ids := app.EnumeratedGrandchildren
+	killed := make([]bool, len(ids))
+	if mode == modeFallback && t.matches() {
+		for i, id := range ids {
+			killed[i], failures = terminateStored(id, failures)
 		}
 	}
-	if remain := time.Until(deadline); remain > 0 {
-		_ = t.rt.WaitFor(remain)
-	}
-
-	lateG, lateC := t.rt.Enumerate()
-	grands := mergeIdentities(earlyG, lateG)
-	consoles := mergeIdentities(earlyC, lateC)
-	failures := forceFailure(leader, forceErr)
-	groupReaped := mode != modeFallback && forceErr == nil
-	grandForced := make([]bool, len(grands))
-	for i, g := range grands {
-		if mode == modeFallback {
-			grandForced[i], failures = terminateStored(g, failures)
-			continue
-		}
-		grandForced[i] = groupReaped && g.CreateTimeUnixNano != 0
-	}
-	extraIDs := make([]ProcIdentity, 0, len(extras))
-	extraForced := make([]bool, 0, len(extras))
-	for _, extra := range extras {
-		if extra.PID == leader.PID {
-			continue
-		}
-		extraIDs = append(extraIDs, extra)
-		live, ok := lookupProcessCreateTime(extra.PID)
-		forced := false
-		if mayTerminate(extra.PID, extra.CreateTimeUnixNano, live, ok) {
-			forced, failures = terminateStored(extra, failures)
-		}
-		extraForced = append(extraForced, forced)
-	}
-	waitKnownDead(deadline, leader, leaderForced, grands, grandForced, extraIDs, extraForced)
-
-	limit := time.Until(deadline)
-	if limit < 200*time.Millisecond {
-		limit = 200 * time.Millisecond
-	}
+	clean := t.rt.Reap(t.deadline) && err == nil && t.matches()
+	t.rt.JoinOutputs(time.Until(t.deadline))
 	t.rt.Release()
-	t.rt.JoinOutputs(limit)
-	failures = appendOutputCut(failures, t.rt.OutputIncomplete())
-
-	direct := []directOutcome{{Identity: leader, Outcome: identityOutcome(leader, leaderForced)}}
-	scope := append([]directOutcome(nil), direct...)
-	for i, extra := range extraIDs {
-		outcome := identityOutcome(extra, extraForced[i])
-		row := directOutcome{Identity: extra, Outcome: outcome}
-		direct = append(direct, row)
-		scope = append(scope, row)
-	}
-	for i, g := range grands {
-		scope = append(scope, directOutcome{Identity: g, Outcome: identityOutcome(g, grandForced[i])})
-	}
-
-	app := AppJobReport{
-		Code:                    reportApp,
-		Mode:                    mode,
-		Diagnostic:              diag,
-		ResourceLimitsEnforced:  t.rt.Limits() && mode == modeJob,
-		Direct:                  direct,
-		EnumeratedGrandchildren: grands,
-		AuditResiduals:          failures,
-		ZeroOrphansInScope:      scopeClean(scope),
-	}
+	app.AuditResiduals = appendOutputCut(failures, t.rt.OutputIncomplete())
 	if mode == modeFallback {
-		app.AuditResiduals = append(app.AuditResiduals, AuditResidual{
-			Kind:   residualUnenumerated,
-			Detail: residualNotGuaranteed,
-		})
+		app.AuditResiduals = append(app.AuditResiduals, AuditResidual{Kind: residualUnenumerated, Detail: residualNotGuaranteed})
+		waitKnownDead(t.deadline, leader, forced, ids, killed)
+	}
+	t.reportOutcome(&app, leader, extras, killed, clean, forced)
+	return app, con
+}
+
+func (t *ManagedProcessTree) reportOutcome(app *AppJobReport, leader ProcIdentity, extras []ProcIdentity, killed []bool, clean, forced bool) {
+	outcome := outcomeExited
+	if forced {
+		outcome = outcomeKilled
+	}
+	if !clean {
+		outcome = identityOutcome(leader, forced)
+	}
+	app.Direct = []directOutcome{{Identity: leader, Outcome: outcome}}
+	// A PID supplied by a caller alone is not a tree membership proof.
+	// Only the fallback's own pre-stop enumeration can authorize a signal.
+	for _, id := range extras {
+		if id.PID == leader.PID {
+			continue
+		}
+		app.Direct = append(app.Direct, directOutcome{Identity: id, Outcome: identityOutcome(id, false)})
+	}
+	scope := append([]directOutcome(nil), app.Direct...)
+	for i, id := range app.EnumeratedGrandchildren {
+		scope = append(scope, directOutcome{Identity: id, Outcome: identityOutcome(id, killed[i])})
 	}
 	for _, row := range scope {
 		if row.Outcome == outcomeSkippedReuse {
-			app.AuditResiduals = append(app.AuditResiduals, AuditResidual{
-				Kind:     residualPIDReuse,
-				Detail:   residualNotGuaranteed,
-				Identity: row.Identity,
-			})
+			app.AuditResiduals = append(app.AuditResiduals, AuditResidual{Kind: residualPIDReuse, Detail: residualNotGuaranteed, Identity: row.Identity})
 		}
 	}
-	consoleDetail := residualClaimWithdrawn
-	if mode == modeFallback {
-		consoleDetail = residualNotGuaranteed
+	app.ZeroOrphansInScope = clean && scopeClean(scope) && !time.Now().After(t.deadline)
+	if !app.ZeroOrphansInScope {
+		app.AuditResiduals = append(app.AuditResiduals, AuditResidual{Kind: "quarantine", Detail: errGroupUnconfirmed.Error(), Identity: leader})
 	}
-	con := ConsoleJobReport{
-		Code:                      reportConsole,
-		Mode:                      mode,
-		Diagnostic:                diag,
-		ExternalConsoleGuaranteed: false,
-		Observed:                  consoles,
-		AuditResiduals: []AuditResidual{{
-			Kind:   residualExternalConsole,
-			Detail: consoleDetail,
-		}},
-	}
-	return app, con
 }
 
 func forceFailure(id ProcIdentity, err error) []AuditResidual {
@@ -190,12 +140,12 @@ func terminateStored(id ProcIdentity, failures []AuditResidual) (bool, []AuditRe
 	return false, failures
 }
 
-func waitKnownDead(deadline time.Time, leader ProcIdentity, leaderForced bool, grands []ProcIdentity, grandForced []bool, extras []ProcIdentity, extraForced []bool) {
+func waitKnownDead(deadline time.Time, leader ProcIdentity, leaderForced bool, grands []ProcIdentity, grandForced []bool) {
 	for time.Now().Before(deadline) {
-		if !stillTracked(leader, leaderForced) && !idsPending(grands, grandForced) && !idsPending(extras, extraForced) {
+		if !stillTracked(leader, leaderForced) && !idsPending(grands, grandForced) {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(min(10*time.Millisecond, time.Until(deadline)))
 	}
 }
 
@@ -221,29 +171,6 @@ func idsPending(ids []ProcIdentity, forced []bool) bool {
 		}
 	}
 	return false
-}
-
-func mergeIdentities(first, second []ProcIdentity) []ProcIdentity {
-	index := make(map[int]int, len(first)+len(second))
-	out := make([]ProcIdentity, 0, len(first)+len(second))
-	for _, id := range first {
-		if _, ok := index[id.PID]; ok {
-			continue
-		}
-		index[id.PID] = len(out)
-		out = append(out, id)
-	}
-	for _, id := range second {
-		if at, ok := index[id.PID]; ok {
-			if out[at].Image == "" {
-				out[at].Image = id.Image
-			}
-			continue
-		}
-		index[id.PID] = len(out)
-		out = append(out, id)
-	}
-	return out
 }
 
 func identityOutcome(id ProcIdentity, forced bool) string {

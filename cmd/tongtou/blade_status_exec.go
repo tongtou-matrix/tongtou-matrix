@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -46,20 +45,19 @@ func runOfficialCLIStatus(ctx context.Context, workdir string, argv ...string) (
 		cmd.Dir = workdir
 	}
 	cmd.Env = adapter.MergeCLIEnv(officialStatusEnv(cli.Name))
-	cmd.WaitDelay = 200 * time.Millisecond
 	cmd.Stdin = bytes.NewReader(nil)
 	var buf bytes.Buffer
 	capw := &capWriter{dst: &buf, lim: 64 << 10}
 	cmd.Stdout = capw
 	cmd.Stderr = io.Discard
-	err = cmd.Run()
+	err = runOwned(ctx, cmd, cli.Name)
 	if capw.truncated {
 		return "", -1, errCLIStatusTruncated
 	}
 	if err == nil {
 		return buf.String(), 0, nil
 	}
-	var exitErr *exec.ExitError
+	var exitErr interface{ ExitCode() int }
 	if errors.As(err, &exitErr) {
 		if ctx.Err() != nil || exitErr.ExitCode() < 0 {
 			return "", exitErr.ExitCode(), err

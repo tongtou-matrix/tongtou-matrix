@@ -69,7 +69,7 @@ func tmuxTargetAlive(tmuxBin, target string) bool {
 	if tmuxBin == "" || strings.TrimSpace(target) == "" {
 		return false
 	}
-	out, err := exec.Command(tmuxBin, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}").Output()
+	out, err := controlOutput(exec.Command(tmuxBin, "display-message", "-p", "-t", tmuxExactPaneTarget(target), "#{pane_id}"), false)
 	got := strings.TrimSpace(string(out))
 	return err == nil && isTmuxPaneID(got) && (!isTmuxPaneID(target) || got == target)
 }
@@ -95,7 +95,7 @@ func configureTmuxTrioLayout(tmuxPath string, plan trioPlan, paneIDs [3]string) 
 		{"status-interval", "10"},
 	}
 	for _, kv := range sessionOpts {
-		_ = exec.Command(tmuxPath, "set-option", "-t", plan.Session, kv[0], kv[1]).Run()
+		_ = runTerminalControl(exec.Command(tmuxPath, "set-option", "-t", plan.Session, kv[0], kv[1]))
 	}
 	windowOpts := [][2]string{
 		{"pane-border-status", "bottom"},
@@ -104,7 +104,7 @@ func configureTmuxTrioLayout(tmuxPath string, plan trioPlan, paneIDs [3]string) 
 		{"pane-active-border-style", "fg=#38bdf8"},
 	}
 	for _, kv := range windowOpts {
-		_ = exec.Command(tmuxPath, "set-option", "-w", "-t", plan.Session, kv[0], kv[1]).Run()
+		_ = runTerminalControl(exec.Command(tmuxPath, "set-option", "-w", "-t", plan.Session, kv[0], kv[1]))
 	}
 	since := time.Now().Unix()
 	for i := 0; i < len(paneIDs) && i < len(plan.Panes); i++ {
@@ -122,7 +122,7 @@ func configureTmuxTrioLayout(tmuxPath string, plan trioPlan, paneIDs [3]string) 
 			{"@tongtou_quota", quotaStr},
 		}
 		for _, kv := range paneOpts {
-			_ = exec.Command(tmuxPath, "set-option", "-p", "-t", pid, kv[0], kv[1]).Run()
+			_ = runTerminalControl(exec.Command(tmuxPath, "set-option", "-p", "-t", pid, kv[0], kv[1]))
 		}
 	}
 }

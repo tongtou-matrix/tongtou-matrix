@@ -3,6 +3,9 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestProcJobHelper(t *testing.T) {
@@ -22,6 +27,10 @@ func TestProcJobHelper(t *testing.T) {
 	case "eof":
 		winReady()
 		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "combined":
+		_, _ = io.WriteString(os.Stdout, "out1")
+		_, _ = io.WriteString(os.Stderr, "err")
+		_, _ = io.WriteString(os.Stdout, "out2")
 	case "group":
 		spawnWinGrand()
 		winReady()
@@ -232,20 +241,68 @@ func TestAJob01DenyJobReapsMatchedDescendant(t *testing.T) {
 	}
 }
 
-func TestAJob01AssignDenialConfirmsTermination(t *testing.T) {
-	SetAssignDenialHook(func() bool { return true })
-	t.Cleanup(func() { SetAssignDenialHook(nil) })
-	before := assignDenialConfirmed.Load()
-	tree, _ := launchWin(t, "sleep", TreeOptions{Grace: time.Second})
-	if assignDenialConfirmed.Load() <= before {
-		t.Fatal("suspended child termination was not confirmed")
+func TestWinB03AssignDenialConfirmsTermination(t *testing.T) {
+	for _, denied := range []string{"job", "assign"} {
+		t.Run(denied, func(t *testing.T) {
+			SetJobDenialHook(func() bool { return denied == "job" })
+			SetAssignDenialHook(func() bool { return denied == "assign" })
+			t.Cleanup(func() {
+				SetJobDenialHook(nil)
+				SetAssignDenialHook(nil)
+			})
+			before := assignDenialConfirmed.Load()
+			ready := t.TempDir() + "\\ready"
+			env := setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "sleep")
+			env = setEnv(env, "TONGTOU_PROC_READY", ready)
+			tree, err := LaunchManagedTree(os.Args[0], []string{"-test.run=^TestProcJobHelper$"}, TreeOptions{Env: env})
+			if tree != nil {
+				tree.Shutdown()
+				t.Fatal("unmanaged fallback returned")
+			}
+			if !errors.Is(err, errJobPolicyDenied) || errors.Is(err, errGroupUnconfirmed) {
+				t.Fatalf("job denial: %v", err)
+			}
+			want := uint32(0)
+			if denied == "assign" {
+				want = 1
+			}
+			if got := assignDenialConfirmed.Load() - before; got != want {
+				t.Fatalf("confirmed suspended terminations %d, want %d", got, want)
+			}
+			if _, err := os.Stat(ready); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("suspended process ran: %v", err)
+			}
+		})
 	}
-	if tree.UserDiagnostic() != JobDeniedDiagnostic {
-		t.Fatal(tree.UserDiagnostic())
+}
+
+func TestWinB03PrivateJob(t *testing.T) {
+	tree, _ := launchWin(t, "eof", TreeOptions{})
+	w := tree.rt.(*winTree)
+	var flags uint32
+	getFlags := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetHandleInformation")
+	ok, _, err := getFlags.Call(uintptr(w.job), uintptr(unsafe.Pointer(&flags)))
+	if ok == 0 || flags&windows.HANDLE_FLAG_INHERIT != 0 || !jobLimitsConfirmed(w.job) {
+		t.Fatalf("job flags=%x ok=%d error=%v", flags, ok, err)
+	}
+	if jobEmpty(w.job) || !w.identityMatches(w.Direct()) {
+		t.Fatal("expected active leader in private job")
 	}
 	app, _ := tree.Shutdown()
-	if app.Mode != modeFallback || app.Diagnostic != JobDeniedDiagnostic {
-		t.Fatalf("mode %s diag %s", app.Mode, app.Diagnostic)
+	if !app.ZeroOrphansInScope || !app.ResourceLimitsEnforced || w.job != 0 {
+		t.Fatalf("shutdown did not verify and release job: %+v", app)
+	}
+}
+
+func TestWinB03CombinedOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcJobHelper$")
+	cmd.Env = setEnv(os.Environ(), "TONGTOU_PROC_HELPER", "combined")
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	if err := runOwned(ctx, cmd, ""); err != nil || buf.String() != "out1errout2" {
+		t.Fatalf("combined output=%q err=%v", buf.String(), err)
 	}
 }
 

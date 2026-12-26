@@ -163,7 +163,7 @@ func checkITerm2TabSinglePane(uuid string) error {
 	end repeat
 	error "SESSION_NOT_FOUND"
 end tell`, appleScriptEscape(uuid))
-	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
+	out, err := controlOutput(exec.Command("/usr/bin/osascript", "-e", script), true)
 	if err == nil {
 		return nil
 	}
@@ -371,7 +371,7 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 			attached := false
 			attachDeadline := time.Now().Add(8 * time.Second)
 			for time.Now().Before(attachDeadline) {
-				out, err := exec.Command(tmuxPath, "list-clients", "-t", exactSess).Output()
+				out, err := controlOutput(exec.Command(tmuxPath, "list-clients", "-t", exactSess), false)
 				if err == nil && strings.TrimSpace(string(out)) != "" {
 					attached = true
 					break
@@ -388,7 +388,7 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 			promptOK := false
 			promptDeadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(promptDeadline) {
-				capOut, err := exec.Command(tmuxPath, "capture-pane", "-p", "-t", exactPane).Output()
+				capOut, err := controlOutput(exec.Command(tmuxPath, "capture-pane", "-p", "-t", exactPane), false)
 				if err == nil && shellPromptReady(string(capOut)) {
 					promptOK = true
 					break
@@ -402,14 +402,14 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 				return
 			}
 
-			if out, err := exec.Command(tmuxPath, "send-keys", "-l", "-t", exactPane, "--", "clear && "+s.Command).CombinedOutput(); err != nil {
+			if out, err := controlOutput(exec.Command(tmuxPath, "send-keys", "-l", "-t", exactPane, "--", "clear && "+s.Command), true); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Sprintf("seat %s (%s): send-keys failed: %s", s.Role, s.Session, strings.TrimSpace(string(out))))
 				mu.Unlock()
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
-			if out, err := exec.Command(tmuxPath, "send-keys", "-t", exactPane, "Enter").CombinedOutput(); err != nil {
+			if out, err := controlOutput(exec.Command(tmuxPath, "send-keys", "-t", exactPane, "Enter"), true); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Sprintf("seat %s (%s): Enter send failed: %s", s.Role, s.Session, strings.TrimSpace(string(out))))
 				mu.Unlock()

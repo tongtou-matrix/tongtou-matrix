@@ -2,6 +2,8 @@
 
 package main
 
+func observeLeader(int) error { return errGroupUnconfirmed }
+
 func lookupProcessCreateTime(pid int) (int64, bool) {
 	return 0, false
 }

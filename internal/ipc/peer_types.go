@@ -77,6 +77,10 @@ func (l *PeerCheckedTLSListener) Accept() (net.Conn, error) {
 					l.expected.PID, l.expected.UID, l.expected.StartTimeNS, actual.PID, actual.UID, actual.StartTimeNS)
 				l.onRejected(reason, actual, perr)
 			}
+			// An unverified transport cannot be fixed by accepting another peer.
+			if errors.Is(perr, ErrWindowsPipeUnverifiedEG18a) {
+				return nil, perr
+			}
 			continue
 		}
 		return tls.Server(c, l.tlsCfg), nil

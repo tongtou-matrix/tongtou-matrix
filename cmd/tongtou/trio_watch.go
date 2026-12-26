@@ -50,6 +50,7 @@ type trioWatchdog struct {
 	seats           map[string]*watchSeatState
 	persistedDedup  map[string]bool
 	startGeneration uint64
+	receipts        watchReceiptCursor
 }
 
 func newTrioWatchdog(stateDir, session string, interval, stallTimeout, compactTimeout time.Duration, autonomous bool) *trioWatchdog {
@@ -124,6 +125,13 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 	if err != nil {
 		return res, err
 	}
+	arrived, err := w.receipts.poll(w.StateDir, w.Session)
+	if err != nil {
+		return res, err
+	}
+	if arrived {
+		res.Wake = append(res.Wake, "RECEIPT")
+	}
 	effAuto := w.effectiveAutonomous(manifest.Worktree)
 	res.Autonomous = effAuto
 	tmuxBin := manifest.TmuxPath
@@ -135,6 +143,7 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 	}
 
 	reachableCount := 0
+	newPrompt := false
 	for _, pane := range manifest.Panes {
 		if strings.TrimSpace(pane.TmuxSession) == "" {
 			continue
@@ -144,6 +153,10 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 			reachableCount++
 		}
 		res.Seats = append(res.Seats, snap)
+		newPrompt = newPrompt || snap.newPrompt
+	}
+	if newPrompt {
+		res.Wake = append(res.Wake, watchStateNeedsUser)
 	}
 	res.SessionAlive = reachableCount > 0
 	return res, nil
@@ -265,6 +278,7 @@ func (w *trioWatchdog) handleAwaitingUser(_ string, pane trioPaneManifest, probe
 
 	promptHash := watchScreenHash(probe.ScreenText)
 	if st.LastNeedsUserHash != promptHash {
+		snap.newPrompt = true
 		st.LastNeedsUserHash = promptHash
 		_ = w.emitBus("handoff", "watch", "lead", fmt.Sprintf("SEAT_NEEDS_USER seat=%s pane=%s hash=%s detail=%s", pane.Role, probe.PaneID, promptHash, probe.Detail))
 	}
@@ -370,13 +384,10 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = "bare-shell restart already sent; awaiting CLI boot"
 		return
 	}
-	restartCmd := strings.TrimSpace(pane.Command)
-	if restartCmd == "" {
-		if _, derived, _, err := trioSeatCommand(pane.CLI, w.Session, pane.Role); err == nil {
-			restartCmd = derived
-		}
-	}
-	if restartCmd == "" {
+	// A manifest can describe an earlier interactive launch, including
+	// arbitrary shell text. A restart may only start a known CLI, unprompted.
+	_, restartCmd, _, err := trioSeatCommand(pane.CLI, w.Session, pane.Role)
+	if err != nil || !validSeatRoleSet[pane.Role] {
 		return
 	}
 	// Serialize the final permission check and dispatch with revoke and kill-all.

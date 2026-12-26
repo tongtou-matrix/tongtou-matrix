@@ -308,7 +308,11 @@ func (w *RecoveryWAL) AppendDurable(rec RecoveryWALRecord) (out RecoveryWALRecor
 			if e != nil {
 				return e
 			}
-		case PhaseSessionCleared, PhaseSessionForked, PhaseSessionRollback:
+		case PhaseSessionCleared:
+			if rec.ClearEpoch <= rep.LastClearEpoch {
+				return ErrWALOrderViolation
+			}
+		case PhaseSessionForked, PhaseSessionRollback:
 		default:
 			return ErrWALOrderViolation
 		}

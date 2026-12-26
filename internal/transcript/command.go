@@ -57,6 +57,11 @@ func (w *RecoveryWAL) execute(c protocol.CommandIntent, fn DispatchCommand, retr
 	}
 	claimed := false
 	err = w.transact(c.SessionID, func(rep *WALReplayResult) error {
+		// Cache hits bypass persistLocked. Never return a pre-clear result
+		// as the active command, even when its original digest matches.
+		if c.ClearEpoch < rep.LastClearEpoch {
+			return ErrWALOrderViolation
+		}
 		var exists bool
 		state, exists = rep.Commands[c.CommandID]
 		if exists && state.RequestDigest != r.RequestDigest {
@@ -109,15 +114,18 @@ func (w *RecoveryWAL) finish(r RecoveryWALRecord, state CommandState, receipt pr
 		}
 		state = current
 		r.Gen, r.ClearEpoch = rep.LastGen, rep.LastClearEpoch
+		sameEpoch := r.Gen == current.origin.Gen && r.ClearEpoch == current.origin.ClearEpoch
 		if callErr != nil {
-			if !current.awaiting {
+			// The durable start already replays as unknown. A stale
+			// failure must not refresh the current recovery baseline.
+			if !current.awaiting || !sameEpoch {
 				return nil
 			}
 			return w.appendLocked(rep, unknownRecord(r))
 		}
 		r.ResultDigest, r.Verified = receipt.ResultDigest, true
 		r.Phase = protocol.PhaseReceiptSealed
-		if !current.awaiting || r.Gen != current.origin.Gen || r.ClearEpoch != current.origin.ClearEpoch {
+		if !current.awaiting || !sameEpoch {
 			r.Phase = protocol.PhaseLateEvidence
 		}
 		if err := w.appendLocked(rep, r); err != nil {

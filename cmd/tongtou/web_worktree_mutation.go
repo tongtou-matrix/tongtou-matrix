@@ -9,9 +9,24 @@ import (
 	"path/filepath"
 )
 
+// Reject before acquiring a writer, creating state or requesting PR proof.
+func allowWorktreeCapability(w http.ResponseWriter) bool {
+	if checkWorktreeWriteCapability(worktreePlatform) {
+		return true
+	}
+	writeJSONStatus(w, http.StatusForbidden, map[string]string{
+		"error": "worktree_write_unverified", "evidenceGap": nativeGitEvidenceGap,
+		"diagnostic": NativeGitUnverifiedDiagnostic,
+	})
+	return false
+}
+
 // Keep the stop generation sampled at entry. Serialize the final local
 // mutation with kill-all, never holding this lock over a PR lookup.
 func (a *webApp) worktreePermit(generation uint64) (func(), bool) {
+	if !checkWorktreeWriteCapability(worktreePlatform) {
+		return nil, false
+	}
 	path, err := autonomousPrefPath(a.autonomousStateDir())
 	if err != nil {
 		return nil, false
@@ -29,6 +44,9 @@ func (a *webApp) worktreePermit(generation uint64) (func(), bool) {
 }
 
 func (a *webApp) addWorktree(ctx context.Context, w http.ResponseWriter, main, current worktreeInfo, target, sha string) ([]wtRisk, bool) {
+	if !allowWorktreeCapability(w) {
+		return nil, false
+	}
 	s := a.studio
 	owner := "worktree-add-" + rand.Text()
 	if !s.tryAcquireWorktreeWrite(target, owner) {
@@ -137,6 +155,9 @@ func (p *wtPin) clean(ctx context.Context, w http.ResponseWriter) bool {
 }
 
 func (a *webApp) removeWorktree(ctx context.Context, w http.ResponseWriter, main, tree worktreeInfo, online bool) bool {
+	if !allowWorktreeCapability(w) {
+		return false
+	}
 	s := a.studio
 	owner := "worktree-remove-" + rand.Text()
 	if !s.tryAcquireWorktreeWrite(tree.Path, owner) {

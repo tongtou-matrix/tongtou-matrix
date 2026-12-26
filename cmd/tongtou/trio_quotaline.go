@@ -194,7 +194,7 @@ func tmuxPctColor(usedPct int) string {
 	if usedPct >= 85 {
 		return "#f43f5e"
 	}
-	if usedPct >= 60 {
+	if usedPct >= leadAutoCompactThreshold {
 		return "#f59e0b"
 	}
 	return "#22c55e"
@@ -268,10 +268,10 @@ func formatClaudeQuotaLine(toks, cachedLow, cachedLatest int, tmuxStyled bool) s
 	pct := min(100, int((int64(max(0, toks))*100)/200000))
 	kStr := fmt.Sprintf("%.1fk", float64(max(0, toks))/1000.0)
 	if !tmuxStyled {
-		return fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 自动压缩就绪", pct, kStr)
+		return fmt.Sprintf("● | ctx %d%% (%s/200k) | Claude 就绪", pct, kStr)
 	}
 	col := tmuxPctColor(pct)
-	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩", col, pct, kStr)
+	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/200k) #[fg=#475569]│ #[fg=#f59e0b]Claude 就绪", col, pct, kStr)
 }
 
 func formatGrokQuotaLine(toks int, found, tmuxStyled bool) string {
@@ -323,9 +323,9 @@ func renderTerminalQuotaLineScoped(seat, worktree string, sinceUnix int64, tmuxS
 		toks, cachedLow, cachedLatest, found := readLatestClaudeLiveMetrics(worktree, sinceUnix)
 		if !found {
 			if !tmuxStyled {
-				return "● | ctx 未知 | Claude 自动压缩就绪"
+				return "● | ctx 未知 | Claude 就绪"
 			}
-			return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#f59e0b]Claude 自动压缩"
+			return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#f59e0b]Claude 就绪"
 		}
 		return formatClaudeQuotaLine(toks, cachedLow, cachedLatest, tmuxStyled)
 

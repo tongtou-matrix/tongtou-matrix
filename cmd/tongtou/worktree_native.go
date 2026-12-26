@@ -96,8 +96,17 @@ func nativeGitEnv() []string {
 	)
 }
 
+// Both write paths require runtime evidence for the platform (EG-29).
+// The native path additionally requires Git >= 2.54.0. The Web path
+// has its own pinned checkout and privilege checks.
+var worktreePlatform = runtime.GOOS
+
+func checkWorktreeWriteCapability(goos string) bool {
+	return goos == "darwin" || goos == "linux"
+}
+
 func nativeFeatureEnabled(goos string, verOK bool) bool {
-	return verOK && goos != "windows"
+	return verOK && checkWorktreeWriteCapability(goos)
 }
 
 // CheckNativeWorktreeGate runs "<git> version" and fail-closes below 2.54.0.
@@ -134,13 +143,13 @@ func evalNativeGitGate(raw string, residuals []string, runErr error) (NativeGate
 		}
 		return gate, runErr
 	}
-	enabled := nativeFeatureEnabled(runtime.GOOS, true)
+	enabled := nativeFeatureEnabled(worktreePlatform, eligible)
 	gate := NativeGate{
 		Enabled:         enabled,
 		VersionEligible: true,
 		FeatureEnabled:  enabled,
 		Version:         raw,
-		Longpaths:       runtime.GOOS == "windows",
+		Longpaths:       worktreePlatform == "windows",
 		Residuals:       residuals,
 	}
 	if !enabled {

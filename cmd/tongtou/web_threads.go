@@ -218,10 +218,17 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 }
 
 func (s *studioState) upsertTurnWithWorktree(threadID, mode, worktree string, turn threadTurn) *studioThread {
-	return s.upsertTurnWithClearSnapshot(threadID, mode, worktree, turn, nil)
+	return s.upsertTurnWithClearSnapshot(threadID, mode, worktree, turn, s.snapshotClearSeqs(threadID))
 }
 
 func (s *studioState) upsertTurnWithClearSnapshot(threadID, mode, worktree string, turn threadTurn, startClearSeq map[string]uint64) *studioThread {
+	// Synchronous callers may omit the stamp when constructing a turn.
+	turn.Seats = append([]threadSeatTurn(nil), turn.Seats...)
+	for i := range turn.Seats {
+		if turn.Seats[i].ClearEpoch == 0 {
+			turn.Seats[i].ClearEpoch = startClearSeq[turn.Seats[i].Role]
+		}
+	}
 	th, _ := s.tryUpsertTurnWithClearSnapshot(threadID, mode, worktree, turn, startClearSeq)
 	return th
 }
@@ -239,13 +246,14 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range turn.Seats {
-		if turn.Seats[i].ClearEpoch == 0 {
-			if startClearSeq != nil {
-				turn.Seats[i].ClearEpoch = startClearSeq[turn.Seats[i].Role]
-			} else {
-				turn.Seats[i].ClearEpoch = s.currentClearSeqLocked(threadID, turn.Seats[i].Role)
-			}
+	// Zero is a real epoch. Never restamp an incoming result. A peer
+	// child takes its own snapshot when it acquires the seat.
+	stale := false
+	for _, seat := range turn.Seats {
+		if seat.ClearEpoch != s.currentClearSeqLocked(threadID, seat.Role) ||
+			(seat.Prompt == "" && seat.ClearEpoch != startClearSeq[seat.Role]) {
+			stale = true
+			break
 		}
 	}
 	now := time.Now().UTC()
@@ -255,6 +263,14 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			thCopy.Turns = append(append([]threadTurn(nil), orig.Turns...), turn)
 			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 			s.syncThreadClearSeqLocked(&thCopy)
+			if stale {
+				// As on save failure, return a detached view of the attempted
+				// turn for scrollback. No ledger, swap or thread is published.
+				return cloneSwapThread(&thCopy), errStaleClearEpoch
+			}
+			if len(orig.Turns) == 0 && orig.Title == "" {
+				thCopy.Title = truncateTitle(turn.Prompt)
+			}
 			if err := s.recordSoloReply(&thCopy, mode, turn); err != nil {
 				return cloneSwapThread(orig), err
 			}
@@ -276,6 +292,9 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			return cloneSwapThread(&thCopy), saveErr
 		}
 	}
+	if stale {
+		return &studioThread{ID: threadID}, errStaleClearEpoch
+	}
 	id := threadID
 	if id == "" {
 		id = "th-" + rand.Text()[:12]
@@ -293,14 +312,7 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		return th, err
 	}
 	s.syncThreadClearSeqLocked(th)
-	prefix := id + "|"
-	var claimedKeys []string
-	for k, v := range s.pendingSessions {
-		if strings.HasPrefix(k, prefix) {
-			th.CLISessions[strings.TrimPrefix(k, prefix)] = v
-			claimedKeys = append(claimedKeys, k)
-		}
-	}
+	claimedKeys := s.stagePendingSessionsLocked(th)
 	next := append([]*studioThread{th}, s.threads...)
 	saveErr := s.saveThreadsCandidateLockedWithTarget(next, th.ID, turn.RunID)
 	if saveErr == nil {
@@ -312,6 +324,18 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		}
 	}
 	return cloneSwapThread(th), saveErr
+}
+
+func (s *studioState) stagePendingSessionsLocked(th *studioThread) []string {
+	prefix := th.ID + "|"
+	var keys []string
+	for k, v := range s.pendingSessions {
+		if strings.HasPrefix(k, prefix) {
+			th.CLISessions[strings.TrimPrefix(k, prefix)] = v
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) error {
@@ -355,6 +379,8 @@ func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) e
 	})
 }
 
+var errStaleClearEpoch = errors.New("seat clear epoch changed")
+
 func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 	lc, _, _ := s.tryClearSeatContext(threadID, role)
 	return lc
@@ -366,6 +392,9 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 	nextSeq := uint64(0)
 	if threadID != "" {
 		nextSeq = s.currentClearSeqLocked(threadID, role) + 1
+		if nextSeq == 0 {
+			return *newDefaultLifecycle(), 0, errStaleClearEpoch
+		}
 	}
 	clearEphemeralLocked := func() {
 		if threadID == "" {
@@ -387,7 +416,17 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 			}
 		}
 	}
-	for idx, orig := range s.threads {
+	// A pre-minted ID can be cleared before its first turn. Persist its
+	// epoch in the same atomic snapshot, without publishing on failure.
+	candidate := s.threads
+	var claimedKeys []string
+	if threadID != "" && s.findThreadLocked(threadID) == nil {
+		th := &studioThread{ID: threadID, UpdatedAt: time.Now().UTC(), Turns: []threadTurn{}, CLISessions: make(map[string]string)}
+		claimedKeys = s.stagePendingSessionsLocked(th)
+		s.syncThreadClearSeqLocked(th)
+		candidate = append([]*studioThread{th}, s.threads...)
+	}
+	for idx, orig := range candidate {
 		if orig.ID != threadID {
 			continue
 		}
@@ -431,10 +470,13 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 		}
 		setLifecycleSeatUsageSource(thCopy.Lifecycle, role, usageSourceUnknown)
 		thCopy.Lifecycle.LastEvent = role + " single-seat soft-clear (/clear; scrollback kept, distinct from Web full-thread /new and Terminal Codex /new)"
-		next := append([]*studioThread(nil), s.threads...)
+		next := append([]*studioThread(nil), candidate...)
 		next[idx] = &thCopy
 		if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 			return *newDefaultLifecycle(), 0, err
+		}
+		for _, k := range claimedKeys {
+			delete(s.pendingSessions, k)
 		}
 		clearEphemeralLocked()
 		actualLC, actualIdx := s.committedClearResultLocked(orig.ID, role, turnCount, *cloneLifecycle(thCopy.Lifecycle))

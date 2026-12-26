@@ -206,6 +206,9 @@ func ValidateRecoveryCopyForStates(hitStates []protocol.RecoveryState, texts ...
 
 // PlanAutoResume converts an F2 RecoveryEvalResult into an actionable F4 resume plan.
 func PlanAutoResume(eval RecoveryEvalResult, routeID string, policy RouteResumePolicy) (AutoResumePlan, error) {
+	if pkt := eval.ResumePacket; pkt != nil && pkt.ClearEpoch != eval.WAL.LastClearEpoch {
+		return AutoResumePlan{}, ErrWALOrderViolation
+	}
 	if len(policy.Entries) == 0 {
 		policy = DefaultRouteResumePolicy()
 	}
@@ -387,9 +390,8 @@ func rollbackSessionContextWithHook(in ContextRollbackInput, afterAppend func())
 	if gen == 0 {
 		gen = 1
 	}
-	clearEpoch := in.ClearEpoch
-	if clearEpoch < eval.WAL.LastClearEpoch {
-		clearEpoch = eval.WAL.LastClearEpoch
+	if in.ClearEpoch < eval.WAL.LastClearEpoch {
+		return ContextRollbackReceipt{}, ErrWALOrderViolation
 	}
 	w, err := OpenRecoveryWAL(in.WALPath, in.WALKey)
 	if err != nil {
@@ -399,7 +401,7 @@ func rollbackSessionContextWithHook(in ContextRollbackInput, afterAppend func())
 
 	rec, err := w.AppendDurable(RecoveryWALRecord{
 		Gen:                 gen,
-		ClearEpoch:          clearEpoch,
+		ClearEpoch:          in.ClearEpoch,
 		SessionID:           in.SessionID,
 		Phase:               PhaseSessionRollback,
 		WorktreeFingerprint: eval.WAL.LastFingerprint,

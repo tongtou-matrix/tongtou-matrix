@@ -282,8 +282,7 @@ func resetClosedRolesLocked(target *studioThread, lc *threadLifecycle, roles []s
 	}
 }
 
-// seatClearSeq consults the in-memory cache first. Publish only after the
-// candidate has been saved, so a failed close leaves both views untouched.
+// Publish only after a successful save so a failed close leaves both views untouched.
 func (s *studioState) publishClearSeqLocked(th *studioThread) {
 	if s.threadClearSeq == nil {
 		s.threadClearSeq = make(map[string]map[string]uint64)

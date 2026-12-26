@@ -200,12 +200,11 @@ func (s *studioState) commitConvergenceOutcome(
 			return false, *newDefaultLifecycle(), errors.New("turn not found for convergence commit")
 		}
 		thCopy.UpdatedAt = time.Now().UTC()
-		var oldLeadSIDs []string
 		var lc threadLifecycle
 		alreadyClosed := wasAlreadyConverged || (thCopy.Lifecycle != nil && runID != "" && thCopy.Lifecycle.LastClosedRunID == runID)
 		if converged && !alreadyClosed {
 			var closeErr error
-			oldLeadSIDs, lc, closeErr = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false, participatingDeputyRoles(seats), runID)
+			_, lc, closeErr = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false, participatingDeputyRoles(seats), runID)
 			if closeErr != nil {
 				return false, *newDefaultLifecycle(), closeErr
 			}
@@ -222,7 +221,6 @@ func (s *studioState) commitConvergenceOutcome(
 		if committed := s.findThreadLocked(threadID); committed != nil && committed.Lifecycle != nil {
 			lc = *cloneLifecycle(committed.Lifecycle)
 		}
-		backgroundCompactAGY(s.stateDir, oldLeadSIDs)
 		return converged, lc, nil
 	}
 	return false, *newDefaultLifecycle(), errors.New("thread not found for convergence commit")

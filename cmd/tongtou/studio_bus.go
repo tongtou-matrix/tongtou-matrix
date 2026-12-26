@@ -210,13 +210,13 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		threadID = "th-" + rand.Text()[:12]
 	}
 	runID := "run-h-" + rand.Text()
-	startClearSeq := a.studio.snapshotClearSeqs(threadID)
 	execID := runID + ":handoff:" + in.ToRole
 	if !a.studio.tryAcquireSeatRun(threadID, in.ToRole, execID) {
 		http.Error(w, "seat "+in.ToRole+" is currently busy", http.StatusConflict)
 		return
 	}
 	defer a.studio.releaseSeatRun(threadID, in.ToRole, execID)
+	startClearSeq := a.studio.snapshotClearSeqs(threadID)
 	flush, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unavailable", 500)

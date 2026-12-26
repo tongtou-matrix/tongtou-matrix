@@ -168,7 +168,9 @@ func (out WALReplayResult) classify(effectiveMinSeq uint64) WALReplayResult {
 	for _, state := range out.Commands {
 		if state.Phase == protocol.PhaseUnknown {
 			out.UnresolvedDispatch = true
-		} else if state.Phase == protocol.PhaseIntentRecorded {
+		} else if state.Phase == protocol.PhaseIntentRecorded && state.origin.ClearEpoch == out.LastClearEpoch {
+			// A clear retires undispatched work. Unknown effects above
+			// still require reconciliation across the clear boundary.
 			out.PendingIntent = true
 		}
 	}

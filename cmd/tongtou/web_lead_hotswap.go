@@ -244,6 +244,9 @@ func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studio
 	role := in.Role
 	var brief string
 	if role == "lead" {
+		if th.ClearSeq[role] == ^uint64(0) {
+			return errStaleClearEpoch
+		}
 		brief = leadCheckpoint(th)
 	} else if len(th.Turns) > 0 {
 		brief = reviewerSwapBrief(th, role, from.Label, to.Label)

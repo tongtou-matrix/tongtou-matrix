@@ -1,20 +1,18 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"fmt"
 	"maps"
 	"strings"
 	"time"
 
-	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 const (
 	leadEffectiveWindowTokens = 1000000
-	leadAutoCompactThreshold  = 60 // post-slice Lead compaction watermark
+	leadAutoCompactThreshold  = 60 // local checkpoint accounting only
 	claudeCacheTTLSec         = 300
 	claudeCacheWarnSec        = 200
 )
@@ -226,7 +224,7 @@ func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, 
 	nowUnix := time.Now().Unix()
 
 	for _, sr := range results {
-		if sr.Status != "done" {
+		if sr.Status != "done" || sr.ClearEpoch != s.currentClearSeqLocked(threadID, sr.Role) {
 			continue
 		}
 		if isClaudeSeat(sr.Route, sr.Model) {
@@ -276,35 +274,11 @@ func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, 
 	return *cloneLifecycle(lc), nil
 }
 
-func backgroundCompactAGY(dir string, sessionIDs []string) {
-	if len(sessionIDs) == 0 {
-		return
-	}
-	bin, err := adapter.ResolveCLI("agy")
-	if err != nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		for _, sid := range sessionIDs {
-			if cliSessionIDRe.MatchString(sid) {
-				e := b02Effect{Dir: dir, Session: sid, Entry: "compact", Target: "agy", Payload: []string{bin.Path, "conversations", "compact", "--yes", sid}}
-				_ = b02Dispatch(e, func() (b02Result, error) {
-					cmd := bin.CommandContext(ctx, "conversations", "compact", "--yes", sid)
-					cmd.Env = adapter.MergeCLIEnv(filteredCLIEnv("agy"))
-					return b02Result{}, runOwned(ctx, cmd, bin.Name)
-				})
-			}
-		}
-	}()
-}
-
 // closeSliceGovernance executes post-slice context hygiene once a step reaches verdict/seal (idle):
 // 1. Seals a self-contained Caliber-A sha256_16 handoff brief for the next step.
 // 2. Resets Deputy A, Deputy B, and 4th Blade seat contexts (scrollback kept) to prevent token snowballing.
 // 3. Marks the current decomposed step done and advances ActiveStep.
-// 4. Compacts Lead context automatically if LeadPct >= 60% (or when forceCompactLead is requested).
+// 4. Accounts for a local checkpoint at 60%. Only an explicit reset drops the Lead session.
 func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, forceCompactLead bool) threadLifecycle {
 	lc, _ := s.tryCloseSliceGovernance(threadID, synthesis, sha16, forceCompactLead)
 	return lc
@@ -341,7 +315,7 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			s.syncThreadClearSeqLocked(&thCopy)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 			resetRoles := []string{"deputy_a", "deputy_b", "blade"}
-			oldLeadSIDs, lc, closeErr := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
+			_, lc, closeErr := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
 			if closeErr != nil {
 				return *newDefaultLifecycle(), nil, 0, closeErr
 			}
@@ -354,7 +328,6 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			}
 			s.publishClearSeqLocked(&thCopy)
 			actualLC, actualIdx := s.committedCloseResultLocked(orig.ID, len(thCopy.Turns), lc)
-			backgroundCompactAGY(s.stateDir, oldLeadSIDs)
 			return actualLC, resetRoles, actualIdx, nil
 		}
 	}
@@ -364,6 +337,11 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle, error) {
 	if err := ledgerCloseError(target); err != nil {
 		return nil, *newDefaultLifecycle(), err
+	}
+	for _, role := range resetRoles {
+		if target.ClearSeq[role] == ^uint64(0) {
+			return nil, *newDefaultLifecycle(), errStaleClearEpoch
+		}
 	}
 	if target.Lifecycle == nil {
 		target.Lifecycle = newDefaultLifecycle()
@@ -379,7 +357,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 			if sha16 == "" {
 				sha16 = last.SynthesisSHA16
 			}
-		} else if len(last.Seats) > 0 {
+		} else if len(last.Seats) > 0 && last.Seats[0].ClearEpoch == target.ClearSeq[last.Seats[0].Role] {
 			briefSource = last.Seats[0].Output
 		}
 	}
@@ -400,11 +378,19 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		handoffSHA = got
 	}
 	handoffBrief, handoffDigest := lc.LatestHandoffBrief, lc.LatestHandoffSHA16
+	suppressed := maps.Clone(lc.HandoffCleared)
 	if redactedBrief != "" {
 		handoffBrief = capHandoffBrief(redactedBrief, handoffSHA, maxHandoffBriefBytes)
 		handoffDigest = handoffSHA
+		// Re-closing an old turn must not undo a later manual clear.
+		// Only a fresh synthesis or a newer turn can replace that handoff.
+		for role := range suppressed {
+			if strings.TrimSpace(synthesis) != "" || target.ClearedTurnIdx[role] < len(target.Turns) {
+				delete(suppressed, role)
+			}
+		}
 	}
-	needCompact := (lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID)) || forceCompactLead
+	needCompact := !suppressed["lead"] && (forceCompactLead || lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID))
 	var compText, cSha string
 	if needCompact {
 		var digest strings.Builder
@@ -424,7 +410,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 		lc.LatestHandoffBrief = handoffBrief
 		lc.LatestHandoffSHA16 = handoffDigest
 		lc.HandoffTurnIdx = len(target.Turns)
-		lc.HandoffCleared = nil
+		lc.HandoffCleared = suppressed
 	}
 
 	// Reset only the targeted non-lead roles (participating seats on auto-converge, or all deputies when idle)
@@ -463,15 +449,16 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	if needCompact {
 		lc.CompactedBrief = compText
 		lc.CompactedSHA16 = cSha
-		oldLeadSIDs = clearRoleSessionsLocked(target, "lead")
-		if lc.ClaudeLastActive != nil {
+		if forceCompactLead {
+			oldLeadSIDs = clearRoleSessionsLocked(target, "lead")
 			delete(lc.ClaudeLastActive, "lead")
 		}
+		// This estimate describes the sealed checkpoint, never a verified client reset.
+		eventMsg += fmt.Sprintf("; lead ctx %d%%, local checkpoint only", lc.LeadPct)
 		lc.LeadCompactions++
 		lc.LeadTokens = max(1200, (len(compText)+3)/4)
 		lc.LeadUsageSource = usageSourceEstimated
 		lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
-		eventMsg += fmt.Sprintf("; lead compacted on slice close (ctx -> %d%%)", lc.LeadPct)
 	}
 	syncLifecycleUsageSources(lc)
 	lc.ClaudeLastActiveUnix = maxClaudeActiveUnix(lc.ClaudeLastActive)

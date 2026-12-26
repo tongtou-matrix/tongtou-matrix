@@ -148,7 +148,29 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trimmedTID := strings.TrimSpace(in.ThreadID)
-	startClearSeq := a.studio.snapshotClearSeqs(trimmedTID)
+	runID := "run-" + rand.Text()[:16]
+	threadID := trimmedTID
+	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
+		threadID = "th-" + rand.Text()[:12]
+	}
+	var acquiredRoles []string
+	for _, st := range in.Seats {
+		if !a.studio.tryAcquireSeatRun(threadID, st.Role, runID) {
+			for _, rName := range acquiredRoles {
+				a.studio.releaseSeatRun(threadID, rName, runID)
+			}
+			http.Error(w, fmt.Sprintf("seat %s is already busy in this session", st.Role), http.StatusConflict)
+			return
+		}
+		acquiredRoles = append(acquiredRoles, st.Role)
+	}
+	defer func() {
+		for _, rName := range acquiredRoles {
+			a.studio.releaseSeatRun(threadID, rName, runID)
+		}
+	}()
+	// Read epochs and history only after all directly addressed seats are reserved.
+	startClearSeq := a.studio.snapshotClearSeqs(threadID)
 	normWorkDir := ""
 	if workDir != "" {
 		normWorkDir = normalizeWorktreeLockKey(workDir)
@@ -156,8 +178,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	// Build prior thread history per role (respecting /clear watermarks, worktree isolation & per-seat prompts)
 	var existingTh *studioThread
 	priorByRole := map[string][]chatMessage{}
-	if trimmedTID != "" {
-		if th := a.studio.getThread(trimmedTID); th != nil {
+	if threadID != "" {
+		if th := a.studio.getThread(threadID); th != nil {
 			existingTh = th
 			for idx, turn := range th.Turns {
 				turnWT := turn.Worktree
@@ -171,7 +193,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					if st.Status != "done" || st.Output == "" {
 						continue
 					}
-					if st.ClearEpoch < startClearSeq[st.Role] {
+					if st.ClearEpoch != startClearSeq[st.Role] {
 						continue
 					}
 					clearCut := 0
@@ -195,27 +217,6 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	runID := "run-" + rand.Text()[:16]
-	threadID := trimmedTID
-	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
-		threadID = "th-" + rand.Text()[:12]
-	}
-	var acquiredRoles []string
-	for _, st := range in.Seats {
-		if !a.studio.tryAcquireSeatRun(threadID, st.Role, runID) {
-			for _, rName := range acquiredRoles {
-				a.studio.releaseSeatRun(threadID, rName, runID)
-			}
-			http.Error(w, fmt.Sprintf("seat %s is already busy in this session", st.Role), http.StatusConflict)
-			return
-		}
-		acquiredRoles = append(acquiredRoles, st.Role)
-	}
-	defer func() {
-		for _, rName := range acquiredRoles {
-			a.studio.releaseSeatRun(threadID, rName, runID)
-		}
-	}()
 	reqPerm := in.Permission
 	permDowngraded := false
 	if reqPerm == "workspace" && len(in.Seats) == 1 && !strings.HasPrefix(in.Seats[0].Route, "cli:") {

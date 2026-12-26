@@ -24,10 +24,10 @@ func TestSlice3R4dParseReviseReload(t *testing.T) {
 	if st.issues == nil || st.issues.OpenBlockers() != 3 || st.issues.CurrentBaseline != review || st.issues.SynthesisSHA != wholeFileDigest(first) {
 		t.Fatalf("freeze baseline=%s synthesis=%s open=%d", st.issues.CurrentBaseline, st.issues.SynthesisSHA, st.issues.OpenBlockers())
 	}
-	if err := matrixBlocksClose(dir, "run-r4d", wholeFileDigest(first), voteBallotSHA16(st.votes)); err == nil {
+	if err := matrixBlocksClose(dir, "run-r4d", wholeFileDigest(first), voteBallotSHA16(st.votes), review); err == nil {
 		t.Fatal("open issues were treated as zero blockers")
 	}
-	revised := "revised manuscript\nISSUE Q1 question closed closure evidence"
+	revised := "revised manuscript\nISSUE Q1 question closed closure evidence\nISSUE VOTE-lead-R0 code_review closed requirement checked"
 	st.synthesis = revised
 	st.votes = []seatVoteRecord{{Role: "lead", Verdict: "ACCEPT", Blockers: 0, Note: "ISSUE C1 code_review closed second closure", SHA25616: wholeFileSHA16(revised)}}
 	if err := trackConvergenceMatrix(dir, "run-r4d", 1, &st); err != nil {
@@ -40,7 +40,7 @@ func TestSlice3R4dParseReviseReload(t *testing.T) {
 	if loaded.OpenBlockers() != 0 || loaded.CurrentBaseline != review || loaded.SynthesisSHA != wholeFileDigest(revised) || loaded.QuestionCount != 1 || loaded.CodeReviewCount != 2 {
 		t.Fatalf("reload base=%s synthesis=%s q=%d c=%d open=%d", loaded.CurrentBaseline, loaded.SynthesisSHA, loaded.QuestionCount, loaded.CodeReviewCount, loaded.OpenBlockers())
 	}
-	if err := matrixBlocksClose(dir, "run-r4d", wholeFileDigest(revised), voteBallotSHA16(st.votes)); err != nil {
+	if err := matrixBlocksClose(dir, "run-r4d", wholeFileDigest(revised), voteBallotSHA16(st.votes), review); err != nil {
 		t.Fatal(err)
 	}
 	const grammar = "ISSUE <id> <question|code_review> <open|closed> [reason=<reason>] <evidence>"
@@ -50,7 +50,7 @@ func TestSlice3R4dParseReviseReload(t *testing.T) {
 }
 
 func TestSlice3R4dRejectsConflictIllegalAndUnevidencedClose(t *testing.T) {
-	_, err := collectIssueEntries(true, nil, []threadSeatTurn{{Output: "ISSUE Q1 question open\nISSUE Q1 question closed hidden"}}, "", nil)
+	_, err := parseIssueTexts([]string{"ISSUE Q1 question open\nISSUE Q1 question closed hidden"})
 	if err == nil || !strings.Contains(err.Error(), "conflict") {
 		t.Fatalf("same-id conflict: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestSlice3R4dRejectsConflictIllegalAndUnevidencedClose(t *testing.T) {
 
 func TestSlice3R4dMissingMatrixCountsBaselinesAndEmptySwitch(t *testing.T) {
 	dir := testStateDir(t)
-	if !errors.Is(matrixBlocksClose(dir, "missing", strings.Repeat("ab", 32), "0123456789abcdef"), errMatrixAbsent) {
+	if !errors.Is(matrixBlocksClose(dir, "missing", strings.Repeat("ab", 32), "0123456789abcdef", "base"), errMatrixAbsent) {
 		t.Fatal("missing matrix was ignored")
 	}
 	historical := prTurn("not yet converged")
@@ -101,7 +101,7 @@ func TestSlice3R4dMissingMatrixCountsBaselinesAndEmptySwitch(t *testing.T) {
 	if isTurnConverged(historical, dir) {
 		t.Fatal("converged replay skipped a missing matrix")
 	}
-	if err := saveFrozenMatrix(dir, historical.RunID, historical.WholeFileSHA256, voteBallotSHA16(historical.Votes), wholeFileDigest("review object")); err != nil {
+	if err := saveFrozenMatrix(dir, historical.RunID, historical.WholeFileSHA256, voteBallotSHA16(historical.Votes), reviewBaseFor(historical)); err != nil {
 		t.Fatal(err)
 	}
 	if !isTurnConverged(historical, dir) {

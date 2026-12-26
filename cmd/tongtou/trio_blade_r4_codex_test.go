@@ -302,6 +302,10 @@ func TestCodexR4B12PromptFileExactIndentationAndVisibleSHA16(t *testing.T) {
 
 	sdir := testStateDir(t)
 	sid := "tongtou-r4-codex-b12"
+	plan := trioPlan{Session: sid, Panes: []trioPanePlan{{Role: "lead", CLI: "codex", Provider: "openai"}}}
+	if err := saveTrioManifestWithState(sdir, plan, map[string]string{"lead": "%0"}); err != nil {
+		t.Fatal(err)
+	}
 	repo := t.TempDir()
 	tmpDir := t.TempDir()
 

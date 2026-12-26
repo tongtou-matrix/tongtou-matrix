@@ -96,7 +96,7 @@ func voterIdentity(v seatVoteRecord) (string, error) {
 		return "", evidenceGapErr("unknown voter identity")
 	}
 	id, err := seal.CanonicalIdentity(p)
-	if err != nil {
+	if err != nil || validSeatRoleSet[id] {
 		return "", evidenceGapErr("unknown voter identity")
 	}
 	return id, nil
@@ -189,20 +189,13 @@ func voteIdentitiesAllow(votes []seatVoteRecord, writers []string) bool {
 	if len(votes) < 2 || len(writers) == 0 {
 		return false
 	}
-	if allPlaceholderProviders(votes) {
-		return true
-	}
-	n, err := countIndependentAccepts(votes, writers)
-	return err == nil && n >= len(votes)-1
-}
-
-func allPlaceholderProviders(votes []seatVoteRecord) bool {
 	for _, v := range votes {
-		if !isVotePlaceholder(v.Provider) {
+		if _, err := voterIdentity(v); err != nil {
 			return false
 		}
 	}
-	return true
+	n, err := countIndependentAccepts(votes, writers)
+	return err == nil && n >= len(votes)-1
 }
 
 func writerIdentitySet(turn threadTurn) []string {
@@ -241,7 +234,10 @@ func compactWriterIDsChecked(role, provider, route string) ([]string, error) {
 	var out []string
 	add := func(raw string) error {
 		raw = strings.TrimSpace(raw)
-		if raw == "" || isVotePlaceholder(raw) {
+		if isVotePlaceholder(raw) {
+			return evidenceGapErr("placeholder writer identity")
+		}
+		if raw == "" {
 			return nil
 		}
 		id, err := seal.CanonicalIdentity(raw)

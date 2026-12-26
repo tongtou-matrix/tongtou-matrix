@@ -20,31 +20,46 @@ var errD09Unconfigured = errors.New("EVIDENCE_GAP: d09 snapshot unconfigured")
 
 var d09CommitRe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
-func gateBusD09(rawDir string, require bool) error {
-	rawDir = strings.TrimSpace(rawDir)
+func resolveBusSealDir(rawDir string) (string, error) {
 	if rawDir == "." {
-		return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
+		return "", evidenceGapErr("d09 state directory unresolved")
 	}
 	stateDir, err := resolveStateDir(rawDir)
 	if err != nil {
-		return evidenceGapErr("EVIDENCE_GAP: d09 state directory unresolved")
+		return "", evidenceGapErr("d09 state directory unresolved")
 	}
-	if !require && d09ConfigRequires(stateDir) {
-		require = true
-	}
-	snapErr := checkPostCommitSnapshot(stateDir)
-	if snapErr == nil {
-		return nil
-	}
-	if errors.Is(snapErr, errD09Unconfigured) && !require {
-		return nil
-	}
-	return snapErr
+	return stateDir, nil
 }
 
-func d09ConfigRequires(stateDir string) bool {
+func gateBusD09(rawDir string, require bool) error {
+	stateDir, err := resolveBusSealDir(rawDir)
+	if err != nil {
+		return err
+	}
+	return gateBusD09Resolved(stateDir, require)
+}
+
+func gateBusD09Resolved(stateDir string, require bool) error {
+	configured, err := d09ConfigRequires(stateDir)
+	if err != nil {
+		return err
+	}
+	err = checkPostCommitSnapshot(stateDir)
+	if errors.Is(err, errD09Unconfigured) && !require && !configured {
+		return nil
+	}
+	return err
+}
+
+func d09ConfigRequires(stateDir string) (bool, error) {
 	info, err := os.Lstat(filepath.Join(stateDir, "d09.required"))
-	return err == nil && info.Mode().IsRegular()
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false, evidenceGapErr("invalid or inaccessible d09.required")
+	}
+	return true, nil
 }
 
 func checkPostCommitSnapshot(dir string) error {

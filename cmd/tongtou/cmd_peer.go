@@ -185,7 +185,8 @@ func (s *studioState) commitConvergenceOutcome(
 				// Reconcile inside the same lock that publishes closure.
 				if len(activeRun) > 0 && !wasAlreadyConverged {
 					for _, st := range seats {
-						if st.ClearEpoch != thCopy.ClearSeq[st.Role] || activeRun[0].Err() != nil {
+						autoReset := thCopy.Turns[i].Resign != nil && autoClosedDraft(&thCopy, runID, st)
+						if (st.ClearEpoch != thCopy.ClearSeq[st.Role] && !autoReset) || activeRun[0].Err() != nil {
 							execConfirmed = false
 						}
 					}
@@ -196,7 +197,7 @@ func (s *studioState) commitConvergenceOutcome(
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
-				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy, thCopy.Turns[i].Gaps) != nil || matrixBlocksClose(s.stateDir, runID, thCopy.Turns[i].WholeFileSHA256, voteBallotSHA16(votesCopy)) != nil || !voteIdentitiesAllow(votesCopy, writerIdentitySet(thCopy.Turns[i])) {
+				if validateConvergenceTurnPayloads(reviewTask(thCopy.Turns[i]), seats, thCopy.Turns[i].Critiques, synthesis, votesCopy, thCopy.Turns[i].Gaps) != nil || matrixBlocksClose(s.stateDir, runID, thCopy.Turns[i].WholeFileSHA256, voteBallotSHA16(votesCopy), reviewBaseFor(thCopy.Turns[i])) != nil || !voteIdentitiesAllow(votesCopy, writerIdentitySet(thCopy.Turns[i])) {
 					execConfirmed = false
 				}
 				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i], s.stateDir) {

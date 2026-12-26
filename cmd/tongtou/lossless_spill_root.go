@@ -45,7 +45,14 @@ func spillLosslessBytes(stateDir string, raw []byte) (spilledBytes, error) {
 		return spilledBytes{}, err
 	}
 	defer root.Close()
-	return spillIntoRoot(root, raw)
+	spill, err := spillIntoRoot(root, raw)
+	if err != nil {
+		return spilledBytes{}, err
+	}
+	if err := verifyLosslessRoot(root); err != nil {
+		return spilledBytes{}, err
+	}
+	return spill, nil
 }
 
 func spillIntoRoot(root *os.Root, raw []byte) (spilledBytes, error) {
@@ -125,6 +132,9 @@ func readSpilledBytes(stateDir, rel, expectSHA string) ([]byte, error) {
 	if len(raw) > maxLosslessSpillBytes || digestHex(raw) != expectSHA {
 		return nil, evidenceGapErr("lossless spill tampered")
 	}
+	if err := verifyLosslessRoot(root); err != nil {
+		return nil, err
+	}
 	return raw, nil
 }
 
@@ -133,24 +143,49 @@ func openLosslessRoot(stateDir string) (*os.Root, error) {
 		return nil, evidenceGapErr("state dir missing for lossless spill")
 	}
 	dir := filepath.Join(stateDir, "lossless")
-	if err := privateDirectory(dir); err != nil {
-		return nil, err
+	checked, err := openPrivateDirectory(dir, true)
+	if err != nil {
+		return nil, evidenceGapErr("private lossless directory unavailable")
 	}
+	defer checked.Close()
+	// Keep the validated handle live until the confined root is bound to it.
 	root, err := os.OpenRoot(dir)
 	if err != nil {
+		return nil, evidenceGapErr("lossless root unavailable")
+	}
+	if err := matchLosslessRoot(root, checked); err != nil {
+		root.Close()
 		return nil, err
 	}
-	linfo, lerr := os.Lstat(dir)
-	rinfo, rerr := root.Stat(".")
-	if lerr != nil || rerr != nil || !os.SameFile(linfo, rinfo) || !rinfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0 {
-		root.Close()
-		return nil, evidenceGapErr("lossless spill root changed during open")
-	}
-	if runtime.GOOS != "windows" && rinfo.Mode()&0o077 != 0 {
-		root.Close()
-		return nil, evidenceGapErr("lossless spill root permissions")
-	}
 	return root, nil
+}
+
+func matchLosslessRoot(root *os.Root, checked *os.File) error {
+	original, oerr := checked.Stat()
+	pinned, perr := root.Stat(".")
+	named, nerr := os.Lstat(root.Name())
+	if oerr != nil || perr != nil || nerr != nil || !named.IsDir() ||
+		!os.SameFile(original, pinned) || !os.SameFile(pinned, named) {
+		return evidenceGapErr("lossless root identity changed")
+	}
+	if runtime.GOOS != "windows" && pinned.Mode().Perm() != 0700 {
+		return evidenceGapErr("lossless spill root permissions")
+	}
+	return nil
+}
+
+// Verify the binding again without creating missing directories. All writes
+// still go through the original root, even if a rename follows this check.
+func verifyLosslessRoot(root *os.Root) error {
+	if root == nil {
+		return evidenceGapErr("missing lossless root")
+	}
+	checked, err := openPrivateDirectory(root.Name(), false)
+	if err != nil {
+		return evidenceGapErr("lossless root no longer private or present")
+	}
+	defer checked.Close()
+	return matchLosslessRoot(root, checked)
 }
 
 func spillBaseName(rel string) (string, error) {

@@ -67,6 +67,7 @@ type threadLifecycle struct {
 	ClaudeCacheTTLSec    int               `json:"claude_cache_ttl_sec"`
 	ClaudeCacheWarnSec   int               `json:"claude_cache_warn_sec"`
 	SlicesClosed         int               `json:"slices_closed"`
+	CloseClearSeq        map[string]uint64 `json:"close_clear_seq,omitempty"`
 	LastClosedRunID      string            `json:"last_closed_run_id,omitempty"`
 	LastResetRoles       []string          `json:"last_reset_roles,omitempty"`
 	LastResetTurnIdx     int               `json:"last_reset_turn_idx,omitempty"`
@@ -127,6 +128,7 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 		cp.Steps = make([]taskStepItem, len(lc.Steps))
 		copy(cp.Steps, lc.Steps)
 	}
+	cp.CloseClearSeq = maps.Clone(lc.CloseClearSeq)
 	cp.HandoffCleared = maps.Clone(lc.HandoffCleared)
 	cp.ClaudeLastActive = maps.Clone(lc.ClaudeLastActive)
 	cp.UsageSources = maps.Clone(cp.UsageSources)
@@ -420,6 +422,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	lc.LastResetTurnIdx = len(target.Turns)
 	if runID != "" {
 		lc.LastClosedRunID = runID
+		lc.CloseClearSeq = maps.Clone(target.ClearSeq)
 	}
 	lc.SlicesClosed++
 

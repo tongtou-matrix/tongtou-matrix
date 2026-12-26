@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -121,7 +122,15 @@ func TestConvergenceQuorumDynamicChairAndBudget(t *testing.T) {
 						t.Error("wrong chair", spec.Role)
 					}
 					verdicts.Add(1)
-					emit("confirmed decision", false)
+					decision := "confirmed decision"
+					if round := verdicts.Load() - 2; round >= 0 {
+						for _, st := range tc.turn.Seats {
+							if st.Role != spec.Role {
+								decision += fmt.Sprintf("\nISSUE VOTE-%s-R%d code_review closed verified revised limits", st.Role, round)
+							}
+						}
+					}
+					emit(decision, false)
 				}
 				return nil
 			}
@@ -231,7 +240,7 @@ func TestConvergenceQuorumToolbarChair(t *testing.T) {
 			}
 			events := parityPost(t, a, "stream", in, 200)
 			got := a.studio.getThread(parityID).Turns[0]
-			if !isTurnConverged(got, a.studio.stateDir) || got.Quorum == nil || got.Quorum.ChairRole != tc.chair ||
+			if got.Converged || isTurnConverged(got, a.studio.stateDir) || got.Grade != "simulated" || got.Quorum == nil || got.Quorum.ChairRole != tc.chair ||
 				!slices.Equal(got.Quorum.ExpectedRoles, tc.roles) || int(calls.Load()) != 3*len(tc.roles) {
 				t.Fatalf("wrong toolbar result: runs=%d events=%s", calls.Load(), events)
 			}

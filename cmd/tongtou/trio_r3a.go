@@ -51,13 +51,10 @@ func requireStartupChecks(checks []trioSeatCheck) error {
 }
 
 func launchFreshTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMode bool, initialPrompt string) error {
-	newOut, err := exec.Command(plan.TmuxPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", plan.Session, "-c", plan.Worktree).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("tmux new-session failed: %s", strings.TrimSpace(string(newOut)))
-	}
 	token := fmt.Sprintf("inst-%d", timeNowUnix())
-	if err := stampTrioInstance(plan.TmuxPath, plan.Session, token); err != nil {
-		return errors.Join(err, killFreshTrioSession(plan.TmuxPath, plan.Session))
+	_, p0, err := createTrioSession(plan.TmuxPath, plan.Session, plan.Worktree, token, "")
+	if err != nil {
+		return err
 	}
 	cleanup := func() error {
 		return rollbackCreatedTrioSessions(plan.TmuxPath, []string{plan.Session}, token)
@@ -68,7 +65,6 @@ func launchFreshTmuxTrio(plan trioPlan, stateDirOverride string, rawMode, contMo
 		}
 		return errors.New(reason)
 	}
-	p0 := strings.TrimSpace(string(newOut))
 	var stderr bytes.Buffer
 	split1 := exec.Command(plan.TmuxPath, "split-window", "-h", "-l", "48%", "-P", "-F", "#{pane_id}", "-t", p0, "-c", plan.Worktree, wrapTmuxShellFallback(plan.Panes[1].Command))
 	split1.Stderr = &stderr

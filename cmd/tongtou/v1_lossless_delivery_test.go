@@ -143,7 +143,7 @@ func TestV1Case1Realistic41322ByteLosslessRoundTrip(t *testing.T) {
 			if round == 1 {
 				emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: "+longBlocker, false)
 			} else {
-				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified full 41322 bytes"), false)
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ISSUE VOTE-deputy_a-R0 code_review closed verified full 41322 bytes and tail sentinel"), false)
 			}
 		}
 		return nil

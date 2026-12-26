@@ -121,3 +121,16 @@ func TestD09SealRejectsStaleBinding(t *testing.T) {
 		t.Fatal("short head accepted")
 	}
 }
+
+func TestApprovedRouteFamiliesRejectWriterAliases(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"cli:agy-claude", "anthropic"}, {"cli:claude", "cli:agy-claude"},
+		{"sonnet", "opus"}, {"gpt", "api:openai"}, {"sub:glm-coding", "glm"},
+	} {
+		got, err := CanonicalIdentity(pair[0])
+		want, otherErr := CanonicalIdentity(pair[1])
+		if err != nil || otherErr != nil || got != want || RejectWriterVote(pair[0], pair[1]) == nil {
+			t.Fatalf("same vendor %q / %q resolved as %q / %q: %v %v", pair[0], pair[1], got, want, err, otherErr)
+		}
+	}
+}

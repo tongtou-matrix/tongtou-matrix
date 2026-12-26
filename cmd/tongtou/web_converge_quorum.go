@@ -76,17 +76,18 @@ func sameDraftRoles(expected, actual []threadSeatTurn) bool {
 
 func (a *webApp) refreshConvergenceDrafts(threadID, runID string, expected []threadSeatTurn, opts []string) ([]threadSeatTurn, string) {
 	th := a.studio.getThread(threadID)
-	turn, drafts := collectThreadMultiSeatDrafts(th, runID)
+	turn, drafts := collectReviewDrafts(th, runID, a.studio.stateDir)
+	resign := turnNeedsResign(turn, a.studio.stateDir)
 	if turn == nil || turn.Truncated || !sameDraftRoles(expected, drafts) ||
-		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID && !staleWholeFileBallot(turn)) {
+		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID && !resign) {
 		return nil, ""
 	}
-	if turn.Converged && !staleWholeFileBallot(turn) {
+	if turn.Converged && !resign {
 		return nil, ""
 	}
 	cur := a.studio.snapshotClearSeqs(threadID)
 	for _, st := range drafts {
-		if st.ClearEpoch < cur[st.Role] {
+		if st.ClearEpoch != cur[st.Role] && !(resign && cur[st.Role] == th.ClearSeq[st.Role] && autoClosedDraft(th, runID, st)) {
 			return nil, ""
 		}
 	}
@@ -156,13 +157,15 @@ func (s *studioState) claimFormalBatch(tid, run string) (bool, error) {
 	defer s.mu.Unlock()
 	claimed := false
 	err := s.updateTurnAndSaveLocked(tid, run, func(turn *threadTurn) bool {
-		resign := staleWholeFileBallot(turn)
+		previous := priorBallot(turn, s.stateDir)
+		resign := previous != nil
 		if turn.FormalStarted && !resign {
 			return false
 		}
 		claimed = true
 		turn.FormalStarted = true
 		if resign {
+			turn.Resign = previous
 			turn.Converged = false
 		}
 		return true

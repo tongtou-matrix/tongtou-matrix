@@ -82,7 +82,7 @@ func classifySeatBoot(probe seatLiveProbe, cli, worktree string) (string, error)
 		if !observedProcessIsCLI(probe, cli) {
 			return "failed", fmt.Errorf("process %q is not %s", observedProcess(probe), cli)
 		}
-		if probe.MatchedProcess != "" && processArgsContradict(probe.MatchedProcess, cli) {
+		if processArgsContradict(observedProcess(probe), cli) {
 			return "failed", fmt.Errorf("process args contradict configured model or effort for %s", cli)
 		}
 		if !screenShowsModelAndEffort(probe.ScreenText, cli) {
@@ -145,56 +145,110 @@ func effortWordMatches(text, effort string) bool {
 	return re.MatchString(text)
 }
 
-func parseObservedModelEffort(raw string) (model string, hasModel bool, effort string, hasEffort bool) {
-	fields := strings.Fields(raw)
-	for i := 0; i < len(fields); i++ {
-		f := strings.Trim(fields[i], `"'`)
-		switch {
-		case f == "--model" || f == "-m":
-			if i+1 < len(fields) {
-				model, hasModel = strings.Trim(fields[i+1], `"'`), true
-				i++
-			}
-		case f == "--effort":
-			if i+1 < len(fields) {
-				effort, hasEffort = strings.Trim(fields[i+1], `"'`), true
-				i++
-			}
-		default:
-			if rest, ok := strings.CutPrefix(f, "model_reasoning_effort="); ok {
-				effort, hasEffort = strings.Trim(rest, `"'`), true
-			}
-		}
-	}
-	return model, hasModel, effort, hasEffort
-}
-
+// Check explicit flags rather than trusting settings mentioned in terminal history.
+// An absent, ambiguous or malformed setting cannot attest a configured seat.
 func processArgsContradict(raw, cli string) bool {
 	model, effort := seatModelEffort(cli)
-	if model == "" && effort == "" {
+	if cli == "kimi" {
+		// Kimi may run as python -m kimi_cli. No model or effort is promised.
 		return false
 	}
-	seenModel, hasModel, seenEffort, hasEffort := parseObservedModelEffort(raw)
-	if hasModel && model != "" && foldModelText(seenModel) != foldModelText(model) {
-		return true
-	}
-	if hasEffort && effort != "" && foldModelText(seenEffort) != foldModelText(effort) {
-		return true
-	}
-	return false
-}
-
-func screenShowsModelAndEffort(screen, cli string) bool {
-	model, effort := seatModelEffort(cli)
 	if model == "" {
 		return true
 	}
-	foldedScreen, foldedModel := foldModelText(screen), foldModelText(model)
-	if !strings.Contains(foldedScreen, foldedModel) {
-		return false
+	seen := map[string]string{}
+	fields := strings.Fields(raw)
+	for i := 0; i < len(fields); i++ {
+		arg := strings.Trim(fields[i], "\"'")
+		key, value, inline := strings.Cut(arg, "=")
+		switch key {
+		case "-m", "--model":
+			key = "model"
+		case "model_reasoning_effort":
+			if !inline {
+				return true
+			}
+			key = "effort"
+		case "--effort":
+			key = "effort"
+		default:
+			if strings.HasPrefix(arg, "-m") || (strings.HasPrefix(arg, "-") && strings.Contains(arg, "effort")) || strings.HasPrefix(arg, "model_reasoning_effort") || strings.HasPrefix(arg, "--model") {
+				return true
+			}
+			continue
+		}
+		if !inline {
+			i++
+			if i == len(fields) {
+				return true
+			}
+			value = fields[i]
+		}
+		value = strings.Trim(value, "\"'")
+		if value == "" || seen[key] != "" {
+			return true
+		}
+		seen[key] = value
 	}
-	if effort == "" || effortWordMatches(foldedModel, effort) {
+	return seen["model"] != model || seen["effort"] != effort
+}
+
+func modelSegment(seg string) bool {
+	return footerPrimaryGPTRe.MatchString(seg) || footerPrimaryGrokRe.MatchString(seg) ||
+		footerPrimaryGeminiRe.MatchString(seg) || footerPrimaryClaudeRe.MatchString(seg) ||
+		trioExtraModelFooter.MatchString(seg)
+}
+
+// Only one verified footer row may supply both values. Never join a model
+// from the transcript with an effort word from another line.
+func screenShowsModelAndEffort(screen, cli string) bool {
+	if cli == "kimi" {
 		return true
 	}
-	return effortWordMatches(screen, effort)
+	model, effort := seatModelEffort(cli)
+	if model == "" {
+		return false
+	}
+	expected := foldModelText(model + " " + effort)
+	_, badge := trioSeatDefaultArgs(cli)
+	lines := strings.Split(normalizeScreenText(screen), "\n")
+	found := false
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if !isKnownStatusFooterLine(line) {
+			break
+		}
+		inner, _ := unwrapBoxFrame(line)
+		segs, _ := splitFooterSegments(strings.ToLower(inner))
+		for j := 0; j < len(segs); j++ {
+			part := stripLeadingStatusBullet(segs[j])
+			if effortSegment.MatchString(part) {
+				return false
+			}
+			if !modelSegment(part) {
+				continue
+			}
+			if found {
+				return false
+			}
+			if j+1 < len(segs) && effortSegment.MatchString(segs[j+1]) {
+				j++
+				part += " " + segs[j]
+			}
+			if effort != "" && !strings.HasSuffix(part, " "+effort) && !strings.HasSuffix(part, "("+effort+")") {
+				return false
+			}
+			current := foldModelText(strings.TrimPrefix(part, "agy "))
+			if current != expected && current != foldModelText(badge) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
+
+var effortSegment = regexp.MustCompile("^" + footerEffortWord + "$")

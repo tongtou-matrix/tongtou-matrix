@@ -11,6 +11,7 @@ import (
 var errMatrixAbsent = errors.New("issue matrix absent")
 
 type issueMatrixDisk struct {
+	Round1SHA       string                `json:"round1_sha,omitempty"`
 	Frozen          bool                  `json:"frozen"`
 	Round1          []IssueEntry          `json:"round1"`
 	InitialBaseline string                `json:"initial_baseline"`
@@ -33,7 +34,7 @@ func matrixDiskFrom(m *IssueMatrix) issueMatrixDisk {
 		current = map[string]IssueEntry{}
 	}
 	return issueMatrixDisk{
-		Frozen: m.Frozen, Round1: append([]IssueEntry(nil), m.Round1Issues...),
+		Round1SHA: discoveryDigest(m.Round1Issues), Frozen: m.Frozen, Round1: append([]IssueEntry(nil), m.Round1Issues...),
 		InitialBaseline: m.InitialBaseline, CurrentBaseline: m.CurrentBaseline,
 		QuestionCount: m.QuestionCount, CodeReviewCount: m.CodeReviewCount,
 		LastRound: m.LastRound, History: hist, Current: current,
@@ -67,7 +68,21 @@ func loadIssueMatrix(dir, runID string) (*IssueMatrix, error) {
 	return replayIssueMatrix(disk)
 }
 
+// Older matrices had no first-round evidence. Keep their empty digest valid.
+func discoveryDigest(items []IssueEntry) string {
+	for _, item := range items {
+		if item.Evidence != "" {
+			b, _ := json.Marshal(items)
+			return digestHex(b)
+		}
+	}
+	return ""
+}
+
 func replayIssueMatrix(disk issueMatrixDisk) (*IssueMatrix, error) {
+	if disk.Round1SHA != discoveryDigest(disk.Round1) {
+		return nil, evidenceGapErr("issue matrix initial discovery mismatch")
+	}
 	if strings.TrimSpace(disk.InitialBaseline) == "" || disk.SynthesisSHA == "" || disk.WholeFileSHA == "" || disk.SynthesisSHA != disk.WholeFileSHA {
 		return nil, evidenceGapErr("issue matrix manuscript binding mismatch")
 	}
@@ -190,7 +205,7 @@ func entriesFromChanges(changes []IssueChange) []IssueEntry {
 			status = issueOpen
 		}
 		out = append(out, IssueEntry{
-			ID: change.ID, Category: change.Category, Status: status,
+			ID: change.ID, VoteRole: change.VoteRole, Category: change.Category, Status: status,
 			ReopenReason: change.Reason, Evidence: change.Evidence,
 		})
 	}
@@ -209,10 +224,13 @@ func sameEntries(got, want map[string]IssueEntry) bool {
 	return true
 }
 
-func matrixBlocksClose(dir, runID, wholeFileSHA, ballot16 string) error {
+func matrixBlocksClose(dir, runID, wholeFileSHA, ballot16, expectedReviewBase string) error {
 	m, err := loadIssueMatrix(dir, runID)
 	if err != nil {
 		return err
+	}
+	if expectedReviewBase == "" || m.InitialBaseline != expectedReviewBase || m.CurrentBaseline != expectedReviewBase {
+		return evidenceGapErr("review object changed since freeze")
 	}
 	if m.current == nil || m.OpenBlockers() != 0 {
 		return evidenceGapErr("issue matrix still has open blockers")

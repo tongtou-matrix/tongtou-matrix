@@ -47,11 +47,11 @@ func privateDirectory(root string) error {
 }
 
 func checkPrivateDirectory(root string, create bool) error {
-	h, err := brand.OpenStateDir(root, create)
+	f, err := openPrivateDirectory(root, create)
 	if err != nil {
-		return windowsStateError(err)
+		return err
 	}
-	if err := windows.CloseHandle(h); err != nil {
+	if err := f.Close(); err != nil {
 		return errState
 	}
 	return nil
@@ -119,4 +119,12 @@ func stateKey(root string) ([]byte, error) {
 		return nil, errCipher
 	}
 	return key, nil
+}
+
+func openPrivateDirectory(root string, create bool) (*os.File, error) {
+	h, err := brand.OpenStateDir(root, create)
+	if err != nil {
+		return nil, windowsStateError(err)
+	}
+	return os.NewFile(uintptr(h), root), nil
 }

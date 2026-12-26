@@ -35,7 +35,7 @@ func (s *studioState) setSynthesis(threadID, runID, text string) error {
 			t.SynthesisDerivativeSHA256 = classed.DerivativeSHA256
 		}
 		stampReviewGaps(&t.Gaps, "", "", clean, nil, nil)
-		t.Truncated = t.Gaps.blocksAccept()
+		t.Truncated = t.Truncated || t.Gaps.blocksAccept()
 		t.Votes = nil
 		t.Converged = false
 		return true

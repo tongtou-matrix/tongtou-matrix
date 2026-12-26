@@ -86,10 +86,10 @@ func TestHandoffP3NeverSpills(t *testing.T) {
 	}
 }
 
-func freezeEmptyMatrix(t *testing.T, dir, runID, whole, ballot string) {
+func freezeEmptyMatrix(t *testing.T, dir, runID, whole, ballot, base string) {
 	t.Helper()
 	m := &IssueMatrix{RunID: runID, WholeFileSHA: whole, SynthesisSHA: whole, BallotSHA16: ballot}
-	if err := m.FreezeRound1(whole, nil); err != nil {
+	if err := m.FreezeRound1(base, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := saveIssueMatrix(dir, runID, m); err != nil {

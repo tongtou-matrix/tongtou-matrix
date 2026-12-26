@@ -196,6 +196,7 @@ func TestBusB07B08StrictVotingCorruptLedgerAndAtomicSeal(t *testing.T) {
 	manifestRaw, _ := json.Marshal(trioSessionManifest{
 		Session: sid, Backend: "tmux", Worktree: tmpDir,
 		Panes: []trioPaneManifest{
+			{Role: "lead", CLI: "agy", Provider: "google"},
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "deputy_b", CLI: "grok", Provider: "xai"},
 		},
@@ -209,6 +210,7 @@ func TestBusB07B08StrictVotingCorruptLedgerAndAtomicSeal(t *testing.T) {
 	manifestRaw, _ = json.Marshal(trioSessionManifest{
 		Session: sid, Backend: "tmux", Worktree: tmpDir,
 		Panes: []trioPaneManifest{
+			{Role: "lead", CLI: "agy", Provider: "google"},
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
 		},
@@ -358,6 +360,7 @@ func TestBladeB11B12CoverageVerdictsModeAndEndToEndSeal(t *testing.T) {
 	e2eManifest, _ := json.Marshal(trioSessionManifest{
 		Session: sid, Backend: "tmux", Worktree: repo,
 		Panes: []trioPaneManifest{
+			{Role: "lead", CLI: "agy", Provider: "google"},
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "blade", CLI: "claude", Provider: "anthropic"},
 		},

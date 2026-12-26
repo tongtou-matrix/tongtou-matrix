@@ -55,7 +55,7 @@ func TestReplayRejectsTamperAndNilCurrent(t *testing.T) {
 	if err := saveIssueMatrix(dir, "run-r3b", m); err != nil {
 		t.Fatal(err)
 	}
-	if err := matrixBlocksClose(dir, "run-r3b", m.WholeFileSHA, m.BallotSHA16); err != nil {
+	if err := matrixBlocksClose(dir, "run-r3b", m.WholeFileSHA, m.BallotSHA16, m.InitialBaseline); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "matrix", "run-r3b.json")

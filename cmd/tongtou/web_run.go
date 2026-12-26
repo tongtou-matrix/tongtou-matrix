@@ -395,7 +395,7 @@ func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
 	if !voteIdentitiesAllow(turn.Votes, writerIdentitySet(turn)) {
 		return false
 	}
-	if stateDir != "" && matrixBlocksClose(stateDir, turn.RunID, turn.WholeFileSHA256, voteBallotSHA16(turn.Votes)) != nil {
+	if stateDir == "" || matrixBlocksClose(stateDir, turn.RunID, turn.WholeFileSHA256, voteBallotSHA16(turn.Votes), reviewBaseFor(turn)) != nil {
 		return false
 	}
 	participants := turn.ConvergeSeats

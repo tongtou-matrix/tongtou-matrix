@@ -179,7 +179,7 @@ func validateClaudeExecEnv(label, workDir string, execEnv, extraEnv []string) er
 	return nil
 }
 
-func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
+func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) (result error) {
 	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true, "qwen": true, "kimi": true}
 	if !allowed[name] {
 		return errors.New("unsupported CLI seat")
@@ -228,13 +228,23 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		resumeID = ""
 		spec.SessionID = ""
 	}
-	fullPrompt := buildCLIFullPrompt(spec)
 	model := strings.TrimSpace(spec.Model)
 	if model == "default" {
 		model = ""
 	}
 	if model != "" && !modelName.MatchString(model) {
 		return errors.New("invalid model name")
+	}
+	fullPrompt, finish, err := prepareCLIPrompt(spec)
+	if err != nil {
+		return err
+	}
+	if finish != nil {
+		defer func() {
+			if ferr := finish(); ferr != nil {
+				result = errors.Join(result, ferr)
+			}
+		}()
 	}
 	effort := validEffort(spec.Effort)
 	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)

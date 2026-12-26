@@ -109,7 +109,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outboundPrompt := cleanPrompt
-	diffCut := false
+	diffCut := in.AttachDiff && workDir == ""
 	var attachedFiles, skippedFiles []string
 	if len(in.Files) > 0 {
 		for _, rel := range in.Files {
@@ -129,12 +129,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AttachDiff && workDir != "" {
 		gitInfo := inspectWorkspaceGit(r.Context(), workDir)
-		if diff, _ := gitInfo["diff"].(string); strings.TrimSpace(diff) != "" {
+		diff, available := gitInfo["diff"].(string)
+		// The workspace response also carries an empty diff on a failed Git
+		// read. Only a successful read sets the completeness flag.
+		upstream, read := gitInfo["diff_incomplete"].(bool)
+		diffCut = !available || !read || upstream
+		if strings.TrimSpace(diff) != "" {
 			shown, cut := takePreview(diff, maxLosslessPreviewBytes)
-			if upstream, _ := gitInfo["diff_incomplete"].(bool); upstream {
-				cut = true
-			}
-			diffCut = cut
+			diffCut = diffCut || cut
 			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + shown + "\n```"
 		}
 	}
@@ -430,6 +432,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Seats:     results,
 		Envelopes: initEnvelopes,
 	}
+	turn.InputSHA256 = wholeFileDigest(outboundPrompt)
+	turn.Gaps.Attachments = len(skippedFiles) > 0
 	turn.Gaps.Diff = diffCut
 	stampReviewGaps(&turn.Gaps, cleanPrompt, "", "", results, nil)
 	turn.Truncated = turn.Gaps.blocksAccept()

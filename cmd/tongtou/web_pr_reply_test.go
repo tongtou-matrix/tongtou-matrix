@@ -52,7 +52,7 @@ func prSetTurns(f wtFixture, turns ...threadTurn) {
 		if whole == "" {
 			whole = wholeFileDigest(turn.Synthesis)
 		}
-		if err := saveFrozenMatrix(s.stateDir, turn.RunID, whole, voteBallotSHA16(turn.Votes), whole); err != nil {
+		if err := saveFrozenMatrix(s.stateDir, turn.RunID, whole, voteBallotSHA16(turn.Votes), reviewBaseFor(turn)); err != nil {
 			panic(err)
 		}
 	}

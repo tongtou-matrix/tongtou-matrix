@@ -233,6 +233,26 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
 		threadID = "th-" + rand.Text()[:12]
 	}
+	runID := "run-h-" + rand.Text()
+	startClearSeq := a.studio.snapshotClearSeqs(threadID)
+	execID := runID + ":handoff:" + in.ToRole
+	if !a.studio.tryAcquireSeatRun(threadID, in.ToRole, execID) {
+		http.Error(w, "seat "+in.ToRole+" is currently busy", http.StatusConflict)
+		return
+	}
+	defer a.studio.releaseSeatRun(threadID, in.ToRole, execID)
+	flush, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", 500)
+		return
+	}
+	select {
+	case a.studio.streamSem <- struct{}{}:
+		defer func() { <-a.studio.streamSem }()
+	default:
+		http.Error(w, "too many concurrent streams", 429)
+		return
+	}
 	admitted, admitCode, admitErr := admitHandoff(a, handoffRequest{
 		ThreadID: threadID, FromRole: in.FromRole, ToRole: in.ToRole, ToRoute: in.ToRoute,
 		Content: in.Content, Note: in.Note, Worktree: in.Worktree, Permission: in.Permission,
@@ -241,32 +261,10 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, admitErr.Error(), admitCode)
 		return
 	}
+	defer admitted.root.Close()
 	body, workDir := admitted.Body, admitted.WorkDir
 	in.Note = admitted.Note
 	mLabel, mProv := admitted.Label, admitted.Provider
-	runID := "run-h-" + rand.Text()
-	startClearSeq := a.studio.snapshotClearSeqs(threadID)
-	execID := runID + ":handoff:" + in.ToRole
-	if !a.studio.tryAcquireSeatRun(threadID, in.ToRole, execID) {
-		_ = failDelivery(a.studio.stateDir, &admitted.Delivery)
-		http.Error(w, "seat "+in.ToRole+" is currently busy", http.StatusConflict)
-		return
-	}
-	defer a.studio.releaseSeatRun(threadID, in.ToRole, execID)
-	flush, ok := w.(http.Flusher)
-	if !ok {
-		_ = failDelivery(a.studio.stateDir, &admitted.Delivery)
-		http.Error(w, "streaming unavailable", 500)
-		return
-	}
-	select {
-	case a.studio.streamSem <- struct{}{}:
-		defer func() { <-a.studio.streamSem }()
-	default:
-		_ = failDelivery(a.studio.stateDir, &admitted.Delivery)
-		http.Error(w, "too many concurrent streams", 429)
-		return
-	}
 	a.studio.markThreadRun(threadID, 1)
 	defer a.studio.markThreadRun(threadID, -1)
 
@@ -284,7 +282,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		bindOriginalArtifact(&env, admitted.Delivery)
 	}
 	if !minted || env.Validate() != nil {
-		if derr := failDelivery(a.studio.stateDir, &admitted.Delivery); derr != nil {
+		if derr := admitted.settle(false); derr != nil {
 			sse.send("error", map[string]string{"message": derr.Error()})
 			sse.send("done", map[string]any{"ok": false, "complete": false, "persisted": false, "thread_id": threadID, "run_id": runID})
 			return
@@ -307,8 +305,8 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	prompt.WriteString(body)
 	finalPrompt := a.studio.pendingSwapContext(threadID, in.ToRole, false) + prompt.String()
-	if perr := screenFinalHandoffPrompt(finalPrompt); perr != nil {
-		if derr := failDelivery(a.studio.stateDir, &admitted.Delivery); derr != nil {
+	if perr := admitted.preflight(finalPrompt); perr != nil {
+		if derr := admitted.settle(false); derr != nil {
 			sse.send("error", map[string]string{"message": derr.Error()})
 			sse.send("done", map[string]any{"ok": false, "complete": false, "persisted": false, "thread_id": threadID, "run_id": runID})
 			return
@@ -336,11 +334,12 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	var outBuf, reasonBuf strings.Builder
 	reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 	err := a.execSeatStream(hCtx, seatExecSpec{
-		ThreadID: threadID,
-		Role:     in.ToRole,
-		Route:    in.ToRoute,
-		Model:    in.ToModel,
-		Effort:   in.ToEffort,
+		losslessRoot: admitted.root,
+		ThreadID:     threadID,
+		Role:         in.ToRole,
+		Route:        in.ToRoute,
+		Model:        in.ToModel,
+		Effort:       in.ToEffort,
 		OnUsage: func(u seatUsage) {
 			applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 		},
@@ -369,7 +368,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		status, errMsg = "error", redact.RedactCrashText(err.Error())
 	}
 	deliveryPersisted := true
-	if persistErr := settleDelivery(a.studio.stateDir, &admitted.Delivery, err == nil && !hStopped); persistErr != nil {
+	if persistErr := admitted.settle(err == nil && !hStopped); persistErr != nil {
 		deliveryPersisted = false
 		sse.send("error", map[string]string{"message": persistErr.Error()})
 	} else {

@@ -309,7 +309,7 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 	}
 	res.MatchedProcess = matched
 	res.MatchedPID = matchedPID
-	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-J", "-S", "-40", "-t", res.PaneID)
+	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-J", "-t", res.PaneID)
 	if capErr != nil {
 		res.Status, res.Detail = seatStatusUnknown, "capture-pane failed"
 		return res

@@ -43,6 +43,7 @@ type deliveryRecord struct {
 }
 
 type handoffAdmitted struct {
+	root     *os.Root // owned by the handler until terminal settlement
 	Body     string
 	Note     string
 	WorkDir  string
@@ -83,7 +84,11 @@ func admitHandoff(a *webApp, in handoffRequest) (handoffAdmitted, int, error) {
 	if err != nil {
 		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
 	}
-	defer root.Close()
+	defer func() {
+		if root != nil {
+			root.Close()
+		}
+	}()
 	body, spillRel, err := deliverVerifiedField(root, in.Content)
 	if err != nil {
 		return handoffAdmitted{}, handoffIOStatus(err), err
@@ -129,7 +134,9 @@ func admitHandoff(a *webApp, in handoffRequest) (handoffAdmitted, int, error) {
 	if err := writeDeliveryRecord(root, rec); err != nil {
 		return handoffAdmitted{}, http.StatusUnprocessableEntity, err
 	}
-	return handoffAdmitted{Body: body, Note: note, WorkDir: workDir, Label: label, Provider: prov, Delivery: rec}, 0, nil
+	admitted := handoffAdmitted{root: root, Body: body, Note: note, WorkDir: workDir, Label: label, Provider: prov, Delivery: rec}
+	root = nil
+	return admitted, 0, nil
 }
 
 func deliverVerifiedField(root *os.Root, raw string) (string, string, error) {
@@ -189,6 +196,9 @@ func writeDeliveryRecord(root *os.Root, rec deliveryRecord) error {
 	if root == nil || rec.InstanceID == "" || strings.ContainsAny(rec.InstanceID, `/\.`) {
 		return evidenceGapErr("delivery instance id rejected")
 	}
+	if err := verifyLosslessRoot(root); err != nil {
+		return err
+	}
 	name := "delivery-" + rec.InstanceID + ".json"
 	raw, err := protocolJSON(rec)
 	if err != nil {
@@ -204,20 +214,14 @@ func writeDeliveryRecord(root *os.Root, rec deliveryRecord) error {
 		_ = root.Remove(tmp)
 		return err
 	}
-	if err = root.Rename(tmp, name); err != nil {
+	if err = verifyLosslessRoot(root); err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
 		_ = root.Remove(tmp)
 		return err
 	}
-	return nil
-}
-
-func markDeliveryDelivered(stateDir, instanceID string) {
-	rec, err := loadDeliveryRecord(stateDir, instanceID)
-	if err != nil {
-		return
-	}
-	rec.Staged, rec.Delivered, rec.Failed = false, true, false
-	_ = saveDeliveryRecord(stateDir, rec)
+	return verifyLosslessRoot(root)
 }
 
 func loadDeliveryRecord(stateDir, instanceID string) (deliveryRecord, error) {

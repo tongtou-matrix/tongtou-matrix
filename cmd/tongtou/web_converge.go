@@ -50,6 +50,10 @@ func (a *webApp) runCrossExamAndVerdict(
 	if len(draftSeats) < 2 || ctx.Err() != nil {
 		return false, nil
 	}
+	if err := a.studio.checkDraftInputs(threadID, runID, task, draftSeats); err != nil {
+		sse.send("error", map[string]string{"message": err.Error()})
+		return false, nil
+	}
 	if ok, err := a.studio.claimFormalBatch(threadID, runID); err != nil || !ok {
 		return false, err
 	}
@@ -127,10 +131,10 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 		return false, serr
 	}
-	for _, cr := range critiques {
-		if cr.Status != "done" || strings.TrimSpace(cr.Output) == "" {
-			return false, nil
-		}
+	reviewBase, checkErr := a.studio.checkReviewInputs(threadID, runID, task, draftSeats, critiques, "")
+	if checkErr != nil {
+		sse.send("error", map[string]string{"message": checkErr.Error()})
+		return false, nil
 	}
 	if ctx.Err() != nil {
 		return false, nil
@@ -174,7 +178,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "exec_id": vExecID})
 		return false, nil
 	}
-	synthesis, serr := emitScreenedVerdict(sse, a.studio, chair.Role, vExecID, rawSynthesis)
+	synthesis, serr := a.studio.screenReviewVerdict(threadID, runID, sse, chair.Role, vExecID, rawSynthesis)
 	if serr != nil {
 		return false, serr
 	}
@@ -197,13 +201,17 @@ func (a *webApp) runCrossExamAndVerdict(
 		sse.send("envelope", vEnv)
 	}
 
+	if err := a.studio.checkSigningInputs(threadID, runID, task, draftSeats, critiques, synthesis, reviewBase); err != nil {
+		return false, err
+	}
 	votes, votesOK := a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
 	st, aborted, renErr := a.runBoundedRenegotiation(ctx, ledger, sse, threadID, runID, instID, locale, workDir, draftSeats, byRoute, convergeRoundState{
-		synthesis: synthesis,
-		sha16:     sha16,
-		evasions:  evasions,
-		votes:     votes,
-		votesOK:   votesOK,
+		reviewBase: reviewBase,
+		synthesis:  synthesis,
+		sha16:      sha16,
+		evasions:   evasions,
+		votes:      votes,
+		votesOK:    votesOK,
 	})
 	if ledger.saveErr != nil {
 		return false, ledger.saveErr
@@ -350,7 +358,7 @@ func (a *webApp) crossExamConflict(turn *threadTurn) string {
 	if a.controls.isRunStopped(turn.RunID) {
 		return "run_stopped"
 	}
-	if (turn.FormalStarted || turn.Converged) && !staleWholeFileBallot(turn) {
+	if (turn.FormalStarted || turn.Converged) && !turnNeedsResign(turn, a.studio.stateDir) {
 		return "review_already_started"
 	}
 	if turn.Truncated || len(turn.Seats) == 0 {
@@ -385,7 +393,7 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	if th.Lifecycle != nil {
 		preSlices = th.Lifecycle.SlicesClosed
 	}
-	preTarget, preDrafts := collectThreadMultiSeatDrafts(th, in.RunID)
+	preTarget, preDrafts := collectReviewDrafts(th, in.RunID, a.studio.stateDir)
 	if reason := a.crossExamConflict(preTarget); reason != "" {
 		http.Error(w, reason, http.StatusConflict)
 		return
@@ -427,7 +435,7 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "step version changed before lock acquisition", http.StatusConflict)
 		return
 	}
-	target, draftSeats := collectThreadMultiSeatDrafts(freshTh, preTarget.RunID)
+	target, draftSeats := collectReviewDrafts(freshTh, preTarget.RunID, a.studio.stateDir)
 	if reason := a.crossExamConflict(target); reason != "" {
 		http.Error(w, reason, http.StatusConflict)
 		return

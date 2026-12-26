@@ -5,18 +5,18 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
-func failDelivery(dir string, rec *deliveryRecord) error {
-	rec.Staged = false
-	rec.Delivered = false
-	rec.Failed = true
-	return saveDeliveryRecord(dir, *rec)
-}
-
-func settleDelivery(dir string, rec *deliveryRecord, delivered bool) error {
-	rec.Staged = false
-	rec.Delivered = delivered
-	rec.Failed = !delivered
-	return saveDeliveryRecord(dir, *rec)
+// Publish the terminal state only after the same directory acknowledges it.
+// Keep the original staged instance ID available for recovery on failure.
+func (h *handoffAdmitted) settle(delivered bool) error {
+	next := h.Delivery
+	next.Staged = false
+	next.Delivered = delivered
+	next.Failed = !delivered
+	if err := writeDeliveryRecord(h.root, next); err != nil {
+		return evidenceGapErr("delivery settlement failed for instance " + next.InstanceID)
+	}
+	h.Delivery = next
+	return nil
 }
 
 func bindOriginalArtifact(env *protocol.Envelope, rec deliveryRecord) {
@@ -35,4 +35,11 @@ func screenFinalHandoffPrompt(prompt string) error {
 		return evidenceGapErr("redaction verification failed")
 	}
 	return nil
+}
+
+func (h *handoffAdmitted) preflight(prompt string) error {
+	if err := verifyLosslessRoot(h.root); err != nil {
+		return err
+	}
+	return screenFinalHandoffPrompt(prompt)
 }

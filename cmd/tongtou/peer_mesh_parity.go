@@ -123,7 +123,7 @@ func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn
 	if b != nil && b.quorum != nil {
 		turn.Quorum = b.quorum
 		stampReviewGaps(&turn.Gaps, "", b.quorum.Topic, "", nil, nil)
-		turn.Truncated = turn.Gaps.blocksAccept()
+		turn.Truncated = turn.Truncated || turn.Gaps.blocksAccept()
 		stampMeshSeat(&turn.Seats[0], b.quorum, true)
 		return
 	}
@@ -140,7 +140,7 @@ func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn
 	}
 	turn.Quorum = newMeshQuorum(chair, turn.Prompt, roles)
 	stampReviewGaps(&turn.Gaps, "", turn.Quorum.Topic, "", nil, nil)
-	turn.Truncated = turn.Gaps.blocksAccept()
+	turn.Truncated = turn.Truncated || turn.Gaps.blocksAccept()
 	for i := range turn.Seats {
 		stampMeshSeat(&turn.Seats[i], turn.Quorum, true)
 	}

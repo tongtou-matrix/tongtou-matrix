@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -50,6 +51,8 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
+	stateDir               string
+	losslessRoot           *os.Root // borrowed for the duration of a handoff
 	confirmOllama          adapter.OllamaConfirm
 	MeshLine               string
 	PeerChild              bool
@@ -256,6 +259,9 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if a.studio != nil {
+		spec.stateDir = a.studio.stateDir
 	}
 	if a.execSeatHook != nil || !strings.HasPrefix(spec.Route, "cli:") {
 		emit = progressEmit(ctx, emit)

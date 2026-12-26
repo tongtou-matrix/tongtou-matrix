@@ -184,7 +184,7 @@ func TestBoundedMultiRoundConvergenceAndEarlyExit(t *testing.T) {
 				if n == 2 && strings.Contains(spec.Prompt, "此前轮次阻塞回溯") && strings.Contains(spec.Prompt, "missing timeout") {
 					sawPriorHistory.Store(true)
 				}
-				emit("Revised Verdict round "+string(rune('0'+n))+" with timeout and rollback.", false)
+				emit("Revised Verdict round "+string(rune('0'+n))+" with timeout and rollback.\nISSUE VOTE-deputy_a-R"+string(rune('0'+n-1))+" code_review closed revised timeout and rollback", false)
 			case strings.Contains(spec.Prompt, "第三阶"):
 				emit("Initial Verdict draft.", false)
 			case strings.Contains(spec.Prompt, "第四阶"):

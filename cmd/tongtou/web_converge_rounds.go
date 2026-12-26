@@ -162,19 +162,14 @@ func (a *webApp) runBoundedRenegotiation(
 	byRoute map[string]studioModel,
 	st convergeRoundState,
 ) (convergeRoundState, bool, error) {
-	var task string
-	var critiques []threadSeatTurn
-	var gaps materialGaps
-	if th := a.studio.getThread(threadID); th != nil {
-		for i := len(th.Turns) - 1; i >= 0; i-- {
-			if th.Turns[i].RunID == runID {
-				task = th.Turns[i].Prompt
-				critiques = th.Turns[i].Critiques
-				gaps = th.Turns[i].Gaps
-				break
-			}
-		}
+	frozen, err := a.studio.reviewTurn(threadID, runID)
+	if err != nil {
+		return st, true, err
 	}
+	if st.reviewBase == "" || frozenReviewBase(frozen, draftSeats) != st.reviewBase {
+		return st, true, evidenceGapErr("review inputs changed during signing")
+	}
+	task, critiques, gaps := reviewTask(frozen), frozen.Critiques, frozen.Gaps
 	if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes, gaps); gapErr != nil {
 		st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
 		st.votesOK = false
@@ -186,7 +181,7 @@ func (a *webApp) runBoundedRenegotiation(
 	var priorRounds []string
 	st.critiques = critiques
 	st.drafts = draftSeats
-	st.reviewBase = wholeFileDigest(task)
+
 	if err := trackConvergenceMatrix(a.studio.stateDir, runID, 0, &st); err != nil {
 		st.votesOK = false
 		sse.send("error", map[string]string{"message": err.Error()})
@@ -194,7 +189,7 @@ func (a *webApp) runBoundedRenegotiation(
 	}
 
 	for round := 1; round <= maxRenegotiateRounds; round++ {
-		if !st.votesOK || ledger.saveErr != nil || allVotesMatchDigest(st.votes, draftSeats, st.sha16, st.evasions) || ctx.Err() != nil {
+		if !st.votesOK || ledger.saveErr != nil || (allVotesMatchDigest(st.votes, draftSeats, st.sha16, st.evasions) && st.issues.OpenBlockers() == 0) || ctx.Err() != nil {
 			break
 		}
 		execID := fmt.Sprintf("%s:verdict-r%d:%s", instID, round, chair.Role)
@@ -223,7 +218,7 @@ func (a *webApp) runBoundedRenegotiation(
 			Model:      chair.Model,
 			Effort:     chair.Effort,
 			System:     "Resolve every contested blocker from root cause in one consolidated pass without punting choices and produce a zero-conflict Verdict.\n" + singlePassReviewRule(locale),
-			Prompt:     renegotiatePromptWithHistory(locale, round, maxRoundsOrDefault(maxRenegotiateRounds), st.synthesis, st.votes, st.evasions, priorRounds),
+			Prompt:     renegotiatePromptWithHistory(locale, round, maxRoundsOrDefault(maxRenegotiateRounds), st.synthesis, st.votes, st.evasions, priorRounds) + openIssueInstructions(st.issues),
 			Permission: "read_only",
 			WorkDir:    workDir,
 			Locale:     locale,
@@ -258,7 +253,7 @@ func (a *webApp) runBoundedRenegotiation(
 			priorRounds = append(priorRounds, summary)
 		}
 		rawRevision := revBuf.String()
-		cleanRevision, serr := emitScreenedVerdict(sse, a.studio, chair.Role, execID, rawRevision)
+		cleanRevision, serr := a.studio.screenReviewVerdict(threadID, runID, sse, chair.Role, execID, rawRevision)
 		if serr != nil {
 			return st, true, serr
 		}
@@ -296,6 +291,9 @@ func (a *webApp) runBoundedRenegotiation(
 		if vEnv, ok := mintBusEnvelope(runID, fmt.Sprintf("verdict-rev%d", round+1), chair.Role, "*", "verdict", "sha256_16="+st.sha16+" "+st.synthesis); ok {
 			ledger.append(a.studio, threadID, runID, vEnv)
 			sse.send("envelope", vEnv)
+		}
+		if err := a.studio.checkSigningInputs(threadID, runID, task, draftSeats, critiques, st.synthesis, st.reviewBase); err != nil {
+			return st, true, err
 		}
 		st.votes, st.votesOK = a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
 		if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes, gaps); gapErr != nil {

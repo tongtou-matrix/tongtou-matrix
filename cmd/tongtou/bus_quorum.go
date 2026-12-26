@@ -137,13 +137,13 @@ func resolveVerifiedSeatProvider(stateDir, session, seat, explicit, taskID strin
 			for _, pane := range m.Panes {
 				if strings.EqualFold(pane.Role, s) && strings.TrimSpace(pane.Provider) != "" {
 					mProv := strings.ToLower(strings.TrimSpace(pane.Provider))
-					return mProv, exp != "" && exp != mProv, true
+					return mProv, conflictingProvider(exp, mProv), true
 				}
 			}
 			for _, pane := range m.Panes {
 				if strings.EqualFold(pane.CLI, s) && strings.TrimSpace(pane.Provider) != "" {
 					mProv := strings.ToLower(strings.TrimSpace(pane.Provider))
-					return mProv, exp != "" && exp != mProv, true
+					return mProv, conflictingProvider(exp, mProv), true
 				}
 			}
 		}
@@ -153,7 +153,7 @@ func resolveVerifiedSeatProvider(stateDir, session, seat, explicit, taskID strin
 				strings.EqualFold(strings.TrimSpace(rec.Role), "blade") &&
 				bladeReceiptMatchesTask(rec, taskID) {
 				mProv := strings.ToLower(strings.TrimSpace(rec.Provider))
-				return mProv, exp != "" && exp != mProv, true
+				return mProv, conflictingProvider(exp, mProv), true
 			}
 		}
 	}
@@ -241,14 +241,7 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 	if tid == "" {
 		return eval, errors.New("ERR_TASK_ID_REQUIRED: --require-votes requires explicit --task-id to scope quorum to a single round")
 	}
-	latestBySeat := map[string]busRecord{}
-	for _, r := range recs {
-		if isVoteRecord(r) && r.TaskID == tid {
-			if prev, ok := latestBySeat[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
-				latestBySeat[r.Envelope.FromSeat] = r
-			}
-		}
-	}
+	latestBySeat := taskVotes(recs, tid)
 	providerSet, verifiedProviderSet := map[string]bool{}, map[string]bool{}
 	var unknownProviders, conflictProviders, unverifiedVoters []string
 	for _, seat := range requiredVoters {
@@ -368,7 +361,11 @@ func runBusSeal(rest []string) error {
 	if err := seal.VerifyDomainDigest(seal.DomainWholeFileVote, seal.DomainWholeFileVote, wholeFileDigest(raw), nil, []byte(raw), wholeFileDigest(raw)); err != nil {
 		return err
 	}
-	if err := gateBusD09(*dir, *requireD09); err != nil {
+	stateDir, err := resolveBusSealDir(*dir)
+	if err != nil {
+		return err
+	}
+	if err := gateBusD09Resolved(stateDir, *requireD09); err != nil {
 		return err
 	}
 	sha16 = wholeFileSHA16(raw)
@@ -406,7 +403,7 @@ func runBusSeal(rest []string) error {
 		return failOut(errors.New("ERR_TASK_ID_REQUIRED: --require-votes requires explicit --task-id to scope quorum to a single round"))
 	}
 	if len(requiredVoters) > 0 || *broadcast {
-		busPath, berr := resolveBusFile(*dir, *session)
+		busPath, berr := resolveBusFile(stateDir, *session)
 		if berr != nil {
 			return berr
 		}
@@ -421,15 +418,11 @@ func runBusSeal(rest []string) error {
 			return rerr
 		}
 		if len(requiredVoters) > 0 {
-			if err := rejectAuthorRequiredVoters(*from, requiredVoters); err != nil {
+			if eval, err = evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, stateDir, sid); err != nil {
 				return failOut(err)
 			}
-			if *requireCrossVendor {
-				if err := rejectAuthorVendorVotes(*dir, sid, strings.TrimSpace(*from), requiredVoters, recs, tid); err != nil {
-					return failOut(err)
-				}
-			}
-			if eval, err = evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, *dir, sid); err != nil {
+			if err := checkRequiredVoteIdentities(stateDir, sid, strings.TrimSpace(*from), requiredVoters, recs, tid, *requireCrossVendor); err != nil {
+				eval.ConsensusVerified, eval.CrossVendorVerified = false, false
 				return failOut(err)
 			}
 		}
@@ -441,7 +434,7 @@ func runBusSeal(rest []string) error {
 				return errors.New("verdict envelope rejected by pkg/protocol validation")
 			}
 			if _, aerr := appendBusRecordLocked(busPath, maxSeq, busRecord{
-				Envelope: env, TaskID: tid, SHA16: sha16, Provider: inferSeatProvider(*dir, sid, strings.TrimSpace(*from), ""),
+				Envelope: env, TaskID: tid, SHA16: sha16, Provider: inferSeatProvider(stateDir, sid, strings.TrimSpace(*from), ""),
 				VotesChecked: eval.VotesChecked, ConsensusVerified: eval.ConsensusVerified, Voters: eval.Voters, VoteSeqs: eval.VoteSeqs,
 			}); aerr != nil {
 				return fmt.Errorf("failed to broadcast sealed verdict: %w", aerr)

@@ -80,7 +80,7 @@ func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	case "qwen":
 		return []string{"-m", "qwen3-coder-plus"}, "Qwen3-Coder-Plus"
 	case "kimi":
-		return nil, "Kimi K3.1 Pro"
+		return nil, "unknown"
 	default:
 		return nil, cliName
 	}
@@ -353,14 +353,14 @@ func runTrio(args []string) error {
 
 // preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a seat with
 // immutable @tongtou_session watermarks and a live 10-second bottom quota status bar.
-func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan, deferLaunch bool) error {
-	args := []string{"new-session", "-d", "-s", subSession, "-c", worktree}
+func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan, deferLaunch bool, token string) error {
+	command := ""
 	if !deferLaunch {
-		args = append(args, pane.Command)
+		command = pane.Command
 	}
-	out, err := exec.Command(tmuxPath, args...).CombinedOutput()
+	id, _, err := createTrioSession(tmuxPath, subSession, worktree, token, command)
 	if err != nil {
-		return fmt.Errorf("tmux seat %s init failed: %s", pane.Role, strings.TrimSpace(string(out)))
+		return err
 	}
 	selfQ := shellSingleQuote(selfBinaryPath())
 	_, modeBadge := trioSeatDefaultArgs(pane.CLI)
@@ -391,9 +391,9 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 		{"status-right", rightFmt},
 	}
 	for _, kv := range opts {
-		if out, err := exec.Command(tmuxPath, "set-option", "-t", tmuxExactPaneTarget(subSession), kv[0], kv[1]).CombinedOutput(); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
-			_ = exec.Command(tmuxPath, "kill-session", "-t", "="+subSession).Run()
-			return fmt.Errorf("tmux %s watermark %s: %w (%s)", pane.Role, kv[0], err, strings.TrimSpace(string(out)))
+		if out, err := exec.Command(tmuxPath, "set-option", "-t", id, kv[0], kv[1]).CombinedOutput(); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
+			cause := fmt.Errorf("tmux %s watermark %s: %w (%s)", pane.Role, kv[0], err, strings.TrimSpace(string(out)))
+			return errors.Join(cause, removeOwnedTrioSession(tmuxPath, subSession, token, ""))
 		}
 	}
 	return nil

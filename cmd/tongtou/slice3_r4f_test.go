@@ -29,7 +29,7 @@ func TestR4fRosterFollowsPlanPanes(t *testing.T) {
 	plan.Continue = false
 	historical := map[string]string{
 		"lead": "task-window-01", "deputy_a": "task-window-01-deputy-a",
-		"deputy_b": "task-window-01-deputy-b", "blade": "task-window-01-a",
+		"deputy_b": "task-window-01-b",
 	}
 	if err := crossWindowForPlan(plan, historical)(); err == nil {
 		t.Fatal("historical alias accepted without continue")
@@ -82,7 +82,7 @@ func TestR4fKimiReadyAndEffortBoundary(t *testing.T) {
 func TestR4fConnectFailedBlocksResend(t *testing.T) {
 	dir := testStateDir(t)
 	plan := trioPlan{Session: "task-window-01", TmuxPath: "/bin/echo"}
-	if err := writeTrioConnectPhase(dir, plan.Session, "connect_failed"); err != nil {
+	if err := writeTrioPhase(dir, plan.Session, "inst-r4f", "please do the task", "connect_failed"); err != nil {
 		t.Fatal(err)
 	}
 	err := deliverTrioLead(plan, dir, plan.Session, "please do the task", "inst-r4f")
@@ -164,8 +164,8 @@ func TestR4fCustomRouteKeepsWriterAndIssueOverride(t *testing.T) {
 		critiques: []threadSeatTurn{{Role: "deputy_a", Output: "ISSUE Q1 question open"}},
 		votes:     []seatVoteRecord{{Role: "deputy_a", Verdict: "CONTEST", Blockers: 1, Note: "ISSUE Q1 question open still blocked"}},
 	}
-	if err := trackConvergenceMatrix(dir, "run-r4f-issue", 0, &st); err != nil || st.issues == nil || st.issues.OpenBlockers() != 1 {
-		t.Fatalf("vote open should override the close: err=%v open=%d", err, openOrNeg(st))
+	if err := trackConvergenceMatrix(dir, "run-r4f-issue", 0, &st); err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Fatalf("vote and synthesis conflict should fail: err=%v open=%d", err, openOrNeg(st))
 	}
 	clean := convergeRoundState{
 		synthesis: "ISSUE C1 code_review closed fixed it", reviewBase: review,

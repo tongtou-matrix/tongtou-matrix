@@ -95,55 +95,30 @@ func runTrioDeliveryGate(scope firstTurnScope, scopeErr error, crossWindow func(
 	}
 	if deliver != nil {
 		if err := deliver(); err != nil {
-			return err
+			return fail(err)
 		}
 	}
 	if attach == nil {
 		return nil
 	}
-	return attach()
-}
-
-func finishITermTrioLead(plan trioPlan, stateDir, target, pending string, cont, raw bool, prompt string, created []string, targets map[string]string, token string) error {
-	plan.Continue = plan.Continue || cont
-	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
-	var checks []trioSeatCheck
-	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
-		var err error
-		checks, err = waitAndVerifyPlan(plan, targets, 12*time.Second)
-		if err != nil {
-			return err
-		}
-		if err := requireStartupChecks(checks); err != nil {
-			return err
-		}
-		return nil
-	}, func() error {
-		if err := requireStartupChecks(checks); err != nil {
-			return err
-		}
-		if len(created) > 0 {
-			if _, err := publishTrioManifestClaim(stateDir, plan, targets); err != nil {
-				return errors.Join(err, rollbackCreatedTrioSessions(plan.TmuxPath, created, token))
-			}
-		}
-		if !cont && !raw && strings.TrimSpace(prompt) == "" {
-			fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
-		}
-		return deliverTrioLead(plan, stateDir, target, pending, token)
-	}, func() error {
-		return attachRecorded(plan, stateDir, target)
-	}, func() error {
-		return rollbackCreatedTrioSessions(plan.TmuxPath, created, token)
-	})
+	if err := attach(); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 func finishReusedTrioLead(plan trioPlan, stateDir string, raw bool, prompt string) error {
 	plan.Continue = true
-	targets, terr := distinctReusedTargets(stateDir, plan)
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
-	if terr != nil && scopeErr == nil {
-		scopeErr = terr
+	if scopeErr != nil {
+		return scopeErr
+	}
+	targets, err := distinctReusedTargets(stateDir, plan)
+	if err != nil {
+		return err
+	}
+	if err := planRosterSessions(plan, targets); err != nil {
+		return err
 	}
 	var checks []trioSeatCheck
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
@@ -165,6 +140,7 @@ func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending, token string, co
 	plan.Continue = plan.Continue || cont
 	scope, scopeErr := bindPlanTargets(os.Getenv, plan.Session)
 	var checks []trioSeatCheck
+	var claim manifestClaim
 	return runTrioDeliveryGate(scope, scopeErr, crossWindowForPlan(plan, targets), func() error {
 		var err error
 		checks, err = waitAndVerifyPlan(plan, targets, 12*time.Second)
@@ -177,34 +153,36 @@ func finishTmuxTrioLead(plan trioPlan, stateDir, lead, pending, token string, co
 			return err
 		}
 		if created {
-			if _, err := publishTrioManifestClaim(stateDir, plan, targets); err != nil {
-				if rollback != nil {
-					if rerr := rollback(""); rerr != nil {
-						return errors.Join(err, rerr)
-					}
-				}
+			var err error
+			claim, err = publishTrioManifestClaim(stateDir, plan, targets)
+			if err != nil {
 				return err
 			}
 		}
-		return startTmuxTrioBrief(plan, stateDir, lead, pending, token, cont)
-	}, func() error {
-		return attachRecorded(plan, stateDir, plan.Session)
-	}, func() error {
-		if !created || rollback == nil {
-			return nil
+		for _, pane := range plan.Panes[1:] {
+			reportColdResume(plan, stateDir, pane, cont, "")
 		}
-		return rollback("")
+		pending = reportColdResume(plan, stateDir, plan.Panes[0], cont, pending)
+		return deliverTrioLead(plan, stateDir, lead, pending, token)
+	}, func() error {
+		return attachRecorded(plan, stateDir, plan.Session, pending, token)
+	}, func() error {
+		err := claim.undo()
+		if created && rollback != nil {
+			err = errors.Join(err, rollback(""))
+		}
+		return err
 	})
 }
 
-func attachRecorded(plan trioPlan, stateDir, target string) error {
+func attachRecorded(plan trioPlan, stateDir, target, task, token string) error {
 	err := attachTmuxSession(plan.TmuxPath, target)
+	if task == "" {
+		return err
+	}
 	phase := "attached"
 	if err != nil {
 		phase = "connect_failed"
 	}
-	if werr := writeTrioConnectPhase(stateDir, plan.Session, phase); werr != nil {
-		return errors.Join(err, werr)
-	}
-	return err
+	return errors.Join(err, writeTrioPhase(stateDir, plan.Session, token, task, phase))
 }

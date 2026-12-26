@@ -18,6 +18,7 @@ const (
 )
 
 type IssueEntry struct {
+	VoteRole     string `json:"vote_role,omitempty"`
 	ID           string
 	Category     string
 	Status       string
@@ -27,6 +28,7 @@ type IssueEntry struct {
 }
 
 type IssueChange struct {
+	VoteRole     string `json:"vote_role,omitempty"`
 	Round        int
 	ID           string
 	From         string
@@ -81,7 +83,6 @@ func (m *IssueMatrix) FreezeRound1(baseline string, entries []IssueEntry) error 
 		entry.OpenedRound = 1
 		entry.Status = issueOpen
 		entry.ReopenReason = ""
-		entry.Evidence = ""
 		m.current[entry.ID] = entry
 		m.Round1Issues = append(m.Round1Issues, entry)
 		m.count(entry.Category)
@@ -102,7 +103,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 	}
 	working, proof := entries, ""
 	if len(m.current) == 0 && baseline != m.CurrentBaseline {
-		working, proof = dropEmptyBaselineProof(entries)
+		working, proof = splitBaselineProof(entries)
 		if proof == "" {
 			return evidenceGapErr("baseline changed without baseline_changed evidence")
 		}
@@ -130,7 +131,7 @@ func (m *IssueMatrix) ApplyRound(round int, baseline string, entries []IssueEntr
 			entry.OpenedRound = round
 			entry.Status = issueOpen
 			snap[entry.ID] = entry
-			hist = append(hist, IssueChange{Round: round, ID: entry.ID, To: issueOpen, Reason: entry.ReopenReason, Evidence: entry.Evidence, PrevBaseline: prevBase, NextBaseline: baseline, Category: entry.Category})
+			hist = append(hist, IssueChange{Round: round, ID: entry.ID, VoteRole: entry.VoteRole, To: issueOpen, Reason: entry.ReopenReason, Evidence: entry.Evidence, PrevBaseline: prevBase, NextBaseline: baseline, Category: entry.Category})
 			continue
 		}
 		from := prev.Status
@@ -213,8 +214,8 @@ func validateRoundBatch(prev map[string]IssueEntry, round int, entries []IssueEn
 		}
 		prior, known := prev[id]
 		if round1 {
-			if entry.ReopenReason != "" || entry.Evidence != "" {
-				return nil, evidenceGapErr("round-1 issue cannot carry a reopen reason")
+			if entry.ReopenReason != "" || entry.Status == issueClosed {
+				return nil, evidenceGapErr("round-1 discovery must be open without a reopen reason")
 			}
 			if entry.Category != issueQuestion && entry.Category != issueCodeReview {
 				return nil, evidenceGapErr("issue category must be question or code_review")
@@ -223,7 +224,7 @@ func validateRoundBatch(prev map[string]IssueEntry, round int, entries []IssueEn
 			continue
 		}
 		if !known {
-			if entry.ReopenReason != reopenNewRegression || strings.TrimSpace(entry.Evidence) == "" {
+			if entry.Status == issueClosed || (entry.ReopenReason != reopenNewRegression && entry.VoteRole == "") || strings.TrimSpace(entry.Evidence) == "" {
 				return nil, evidenceGapErr("new issue " + id + " requires new_regression evidence")
 			}
 			if entry.Category != issueQuestion && entry.Category != issueCodeReview {

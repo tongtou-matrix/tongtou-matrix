@@ -192,16 +192,18 @@ func CanonicalIdentity(raw string) (string, error) {
 	}
 mapped:
 	switch tok {
-	case "grok", "codex", "agy", "claude", "qwen", "kimi", "deepseek", "glm", "minimax", "lead", "deputy_a", "deputy_b", "blade":
+	case "grok", "codex", "agy", "claude", "qwen", "kimi", "deepseek", "glm", "minimax", "doubao", "ollama", "lead", "deputy_a", "deputy_b", "blade":
 		return tok, nil
 	case "xai":
 		return "grok", nil
-	case "openai":
+	case "openai", "gpt":
 		return "codex", nil
 	case "google", "antigravity", "gemini":
 		return "agy", nil
-	case "anthropic":
+	case "anthropic", "agy-claude", "sonnet", "opus":
 		return "claude", nil
+	case "glm-coding", "qwen-coding", "kimi-coding", "minimax-coding", "doubao-coding":
+		return strings.TrimSuffix(tok, "-coding"), nil
 	case "deepseek-reasoner":
 		return "deepseek", nil
 	case "deputy-a", "right-top", "right_top", "chair":

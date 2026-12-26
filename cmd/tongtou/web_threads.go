@@ -40,6 +40,8 @@ type threadSeatTurn struct {
 }
 
 type threadTurn struct {
+	InputSHA256               string              `json:"input_sha256,omitempty"`
+	Resign                    *resignReceipt      `json:"resign,omitempty"`
 	FormalStarted             bool                `json:"formal_started,omitempty"`
 	Quorum                    *convergenceQuorum  `json:"quorum,omitempty"`
 	ID                        string              `json:"turn_id"`
@@ -365,7 +367,7 @@ func (s *studioState) setCritiques(threadID, runID string, critiques []threadSea
 	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
 		t.Critiques = clean
 		stampReviewGaps(&t.Gaps, "", "", "", nil, clean)
-		t.Truncated = t.Gaps.blocksAccept()
+		t.Truncated = t.Truncated || t.Gaps.blocksAccept()
 		return true
 	})
 }

@@ -226,6 +226,7 @@ func TestBusB07RoundScopedQuorumAndManifestCrossVendor(t *testing.T) {
 	manifestRaw, _ := json.Marshal(trioSessionManifest{
 		Session: sid, Backend: "tmux", Worktree: tmpDir,
 		Panes: []trioPaneManifest{
+			{Role: "lead", CLI: "agy", Provider: "google"},
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
 		},

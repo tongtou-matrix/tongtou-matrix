@@ -278,6 +278,7 @@ func TestBusSealFailClosedEvasionsAndQuorum(t *testing.T) {
 	sameManifest, _ := json.Marshal(trioSessionManifest{
 		Session: sid, Backend: "tmux", Worktree: tmpDir,
 		Panes: []trioPaneManifest{
+			{Role: "lead", CLI: "agy", Provider: "google"},
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "deputy_b", CLI: "grok", Provider: "xai"},
 		},
@@ -294,6 +295,7 @@ func TestBusSealFailClosedEvasionsAndQuorum(t *testing.T) {
 	crossManifest, _ := json.Marshal(trioSessionManifest{
 		Session: sid, Backend: "tmux", Worktree: tmpDir,
 		Panes: []trioPaneManifest{
+			{Role: "lead", CLI: "agy", Provider: "google"},
 			{Role: "deputy_a", CLI: "grok", Provider: "xai"},
 			{Role: "deputy_b", CLI: "codex", Provider: "openai"},
 		},

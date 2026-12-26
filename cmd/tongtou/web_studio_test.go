@@ -194,8 +194,8 @@ func TestStudioConvergePersistenceAndFileConfinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := app2.studio.listThreads()
-	if len(list) != 1 || !list[0].Converged {
-		t.Fatalf("expected persisted converged thread, got %+v", list)
+	if len(list) != 1 || list[0].Converged || list[0].LastGrade != "simulated" {
+		t.Fatalf("offline votes must remain simulated after reload, got %+v", list)
 	}
 	th := app2.studio.getThread(list[0].ID)
 	if th == nil || len(th.Turns) != 1 || len(th.Turns[0].Critiques) != 3 || th.Turns[0].Synthesis == "" {

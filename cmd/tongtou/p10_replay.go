@@ -66,11 +66,7 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 		}
 		voteID, err := seal.CanonicalIdentity(voteP)
 		seatID, serr := seal.CanonicalIdentity(seatP)
-		if err != nil || serr != nil {
-			if !isVotePlaceholder(voteP) || voteP != seatP {
-				return false
-			}
-		} else if voteID != seatID {
+		if err != nil || serr != nil || validSeatRoleSet[seatID] || voteID != seatID {
 			return false
 		}
 		if strings.TrimSpace(st.Route) == "" {
@@ -80,13 +76,7 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 			continue
 		}
 		routeID, rerr := seal.CanonicalIdentity(st.Route)
-		if rerr != nil {
-			if !isVotePlaceholder(seatP) {
-				return false
-			}
-			continue
-		}
-		if serr == nil && routeID != seatID {
+		if rerr != nil || routeID != seatID {
 			return false
 		}
 	}

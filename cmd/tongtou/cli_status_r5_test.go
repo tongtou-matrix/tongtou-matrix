@@ -189,7 +189,7 @@ func TestBladeLiveReceiptSubscriptionStatus(t *testing.T) {
 		mu.Lock()
 		cmds = nil
 		mu.Unlock()
-		code, out, errText := captureRun(t, "blade", "--via", via, "--worktree", wd, "--prompt", "ping", "--json")
+		code, out, errText := captureRun(t, "blade", "--state-dir", testStateDir(t), "--via", via, "--worktree", wd, "--prompt", "ping", "--json")
 		var doc map[string]any
 		if code != 0 || json.Unmarshal([]byte(out), &doc) != nil || doc["exec_ok"] != true || doc["subscription_status"] != want || len(cmds) != n {
 			t.Fatalf("%s code=%d status=%v cmds=%v out=%s err=%s", via, code, doc["subscription_status"], cmds, out, errText)

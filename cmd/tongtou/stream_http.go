@@ -58,19 +58,6 @@ func peerToolSchemaDefinition() []map[string]any {
 	}
 }
 
-func looksLikeUnsupportedTools400(err error) bool {
-	if err == nil {
-		return false
-	}
-	lower := strings.ToLower(err.Error())
-	for _, kw := range []string{"tool", "function", "schema", "unrecognized", "unsupported", "unknown field"} {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
-}
-
 func stripNativeToolHint(sys string) string {
 	for _, marker := range []string{"\n【多屏协同环境】", "\n【一窗三屏多向直通", "\n[Multi-Pane Workbench]", "\n[Mesh Bus", "\n[Peer Mesh]"} {
 		if idx := strings.Index(sys, marker); idx >= 0 {
@@ -121,6 +108,7 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 	msgs := openAIMessages(spec, scrubOut)
 
 	allowTools := spec.PeerTool != nil
+	wireRound := 0
 
 	for round := 0; round <= maxPeerCallsPerTurn; round++ {
 		withTools := allowTools && round < maxPeerCallsPerTurn
@@ -135,13 +123,14 @@ func (a *webApp) runOpenAI(ctx context.Context, preset adapter.OpenAICompatPrese
 			msgs[0]["content"] = scrubOut(system)
 		}
 		roundCtx, cancelRound := context.WithTimeout(ctx, 3*time.Minute)
-		textOut, reasonOut, toolCalls, status, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, model, spec.Effort, msgs, withTools, emit, spec.confirmOllama)
+		textOut, reasonOut, toolCalls, _, err := a.doOneOpenAIRound(roundCtx, preset, endpoint, key, spec, msgs, withTools, emit, wireRound)
+		wireRound++
 		cancelRound()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if status == http.StatusBadRequest && allowTools && round == 0 && textOut == "" && reasonOut == "" && len(toolCalls) == 0 && looksLikeUnsupportedTools400(err) {
+			if err == errB02ToolsRejected && allowTools && round == 0 {
 				allowTools = false
 				if spec.leadAlone {
 					spec.DirectChat = true
@@ -228,11 +217,12 @@ func (spec seatExecSpec) httpPeerReply(ctx context.Context, tc *httpToolCall, sc
 func (a *webApp) doOneOpenAIRound(
 	ctx context.Context,
 	preset adapter.OpenAICompatPreset,
-	endpoint, key, model, effort string,
+	endpoint, key string,
+	spec seatExecSpec,
 	msgs []map[string]any,
 	withTools bool,
 	emit deltaFunc,
-	confirm adapter.OllamaConfirm,
+	round int,
 ) (string, string, []httpToolCall, int, error) {
 	local := preset.Name == "ollama"
 	if local {
@@ -242,7 +232,7 @@ func (a *webApp) doOneOpenAIRound(
 		}
 		key = ""
 	}
-	payload, err := openAIWire(model, effort, msgs, withTools, local)
+	payload, err := openAIWire(spec.Model, spec.Effort, msgs, withTools, local)
 	if err != nil {
 		return "", "", nil, 0, err
 	}
@@ -266,35 +256,36 @@ func (a *webApp) doOneOpenAIRound(
 		return "", "", nil, 0, errGatewayChanged
 	}
 	if local {
-		if _, err = adapter.CheckOllamaRound(ctx, client, model, payload, confirm); err != nil {
+		if _, err = adapter.CheckOllamaRound(ctx, client, spec.Model, payload, spec.confirmOllama); err != nil {
 			return "", "", nil, 0, err
 		}
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if errors.Is(err, adapter.ErrRelaySSRFBlocked) {
-			return "", "", nil, 0, adapter.ErrRelaySSRFBlocked
-		}
-		if preset.Name == "ollama" {
-			return "", "", nil, 0, fmt.Errorf("cannot connect to local Ollama (%s): ensure ollama serve is running", preset.BaseURL)
-		}
-		return "", "", nil, 0, fmt.Errorf("request to %s failed: %v", preset.Name, err)
+	effect := a.b02HTTP(ctx, endpoint, payload, round)
+	// Solo and collaborative turns have different tool withdrawal policies.
+	if spec.leadAlone {
+		effect.Payload = struct {
+			Wire      any
+			LeadAlone bool
+		}{effect.Payload, true}
 	}
-	defer resp.Body.Close()
-	observeResponse(ctx, resp)
+	return a.b02OpenAIRound(effect, client, req, preset, key, withTools, emit)
+}
+
+func (a *webApp) parseOpenAIRound(resp *http.Response, preset adapter.OpenAICompatPreset, withTools bool, emit deltaFunc, payloadLen int) (string, string, []httpToolCall, int, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 513))
+		if readErr == nil && len(raw) <= 512 && resp.StatusCode == http.StatusBadRequest && withTools &&
+			strings.EqualFold(strings.TrimSpace(string(raw)), "unsupported tools") {
+			return "", "", nil, resp.StatusCode, errB02ToolsRejected
+		}
 		if strings.HasPrefix(preset.Name, "custom:") {
 			// Never expose a gateway's untrusted error body or a partial reflected key.
-			if resp.StatusCode == http.StatusBadRequest && withTools && looksLikeUnsupportedTools400(errors.New(string(raw))) {
-				return "", "", nil, resp.StatusCode, errors.New("gateway rejected tools")
-			}
 			return "", "", nil, resp.StatusCode, fmt.Errorf("gateway HTTP %d", resp.StatusCode)
 		}
 		snippet := truncateUTF8(strings.TrimSpace(redact.RedactCrashText(string(raw))), 200)
 		return "", "", nil, resp.StatusCode, fmt.Errorf("%s HTTP %d: %s", preset.Name, resp.StatusCode, snippet)
 	}
-	a.studio.recordHTTPQuotaHeaders(preset.Name, resp.Header, (len(payload)+3)/4)
+	a.studio.recordHTTPQuotaHeaders(preset.Name, resp.Header, (payloadLen+3)/4)
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
 		return openAIJSONReply(resp, preset.Name, emit)
@@ -398,7 +389,7 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 			emit(d.Content, false)
 		}
 		if fr := strings.TrimSpace(chunk.Choices[0].FinishReason); fr != "" {
-			if ferr := validateOpenAIFinishReason(providerName, fr, false); ferr != nil {
+			if ferr := validateOpenAIFinishReason(providerName, fr); ferr != nil {
 				return nil, ferr
 			}
 			sawTerminator = true
@@ -455,18 +446,15 @@ func parseOpenAISSEStreamWithTools(body io.Reader, providerName string, emit del
 			out = append(out, *tc)
 		}
 	}
-	if local && (len(out) != len(byIdx) || !validOllamaTools(out)) {
+	if local && (len(out) != len(byIdx) || !validOpenAITools(out)) {
 		return nil, errors.New("OLLAMA_PARTIAL_TOOL")
 	}
 	return out, nil
 }
 
-func validateOpenAIFinishReason(providerName, reason string, allowEmpty bool) error {
+func validateOpenAIFinishReason(providerName, reason string) error {
 	r := strings.ToLower(strings.TrimSpace(reason))
 	if r == "" {
-		if allowEmpty {
-			return nil
-		}
 		return fmt.Errorf("%s incomplete response (missing finish_reason)", providerName)
 	}
 	switch r {

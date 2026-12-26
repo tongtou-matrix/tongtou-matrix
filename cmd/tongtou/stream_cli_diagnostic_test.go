@@ -140,7 +140,7 @@ func TestCLIStreamDiagnosticPriority(t *testing.T) {
 			t.Setenv("TONGTOU_TEST_STDERR", tc.stderr)
 			t.Setenv("TONGTOU_TEST_FAIL", tc.fail)
 			var output strings.Builder
-			err := runStreamCLIOnce(t.Context(), tc.cli, seatExecSpec{Prompt: "hello", Permission: "read_only"}, func(v string, _ bool) { output.WriteString(v) })
+			err := runStreamCLIOnce(t.Context(), tc.cli, seatExecSpec{stateDir: testStateDir(t), Route: "cli:" + tc.cli, Prompt: "hello", Permission: "read_only"}, func(v string, _ bool) { output.WriteString(v) })
 			if tc.want == "" {
 				if err != nil || output.String() != "ok" {
 					t.Fatalf("successful text misclassified: %v, %q", err, output.String())

@@ -8,7 +8,9 @@ import (
 )
 
 var (
-	errTransportOnly   = errors.New("legacy transport completed without a result")
+	// ErrTransportOnly reports successful submission without a verifiable
+	// outcome. ExecuteCommand persists unknown and returns any storage error.
+	ErrTransportOnly   = errors.New("legacy transport completed without a result")
 	ErrCommandConflict = errors.New("command_id already bound to another request")
 	ErrResultUnknown   = errors.New("command result unconfirmed")
 )
@@ -130,7 +132,7 @@ func (w *RecoveryWAL) finish(r RecoveryWALRecord, state CommandState, receipt pr
 		state = rep.Commands[r.CommandID]
 		return nil
 	})
-	if callErr == errTransportOnly && err == nil {
+	if callErr == ErrTransportOnly && err == nil {
 		return state, nil
 	}
 	if callErr != nil || err != nil {
@@ -143,7 +145,17 @@ func (w *RecoveryWAL) finish(r RecoveryWALRecord, state CommandState, receipt pr
 // for a failed recovery attempt. Re-reporting an attempt is idempotent.
 // The second distinct failure appends only a queue stop, never a new effect.
 func (w *RecoveryWAL) RecordRecoveryCrash(c protocol.CommandIntent, crashID string) error {
-	return w.auditCommand(c, func(s CommandState, r *RecoveryWALRecord) error {
+	r, err := intentRecord(c)
+	if err != nil {
+		return err
+	}
+	return w.RecordRecoveryCrashByID(c.SessionID, c.CommandID, r.RequestDigest, crashID)
+}
+
+// RecordRecoveryCrashByID lets a supervisor report a failed attempt without
+// retaining the private request body. The MAC-verified origin is authoritative.
+func (w *RecoveryWAL) RecordRecoveryCrashByID(session, id, digest, crashID string) error {
+	return w.auditCommand(session, id, digest, func(s CommandState, r *RecoveryWALRecord) error {
 		if crashID == "" {
 			return ErrWALOrderViolation
 		}
@@ -160,8 +172,21 @@ func (w *RecoveryWAL) RecordRecoveryCrash(c protocol.CommandIntent, crashID stri
 
 // AppendLateEvidence cannot seal a result, restart a queue or call a provider.
 func (w *RecoveryWAL) AppendLateEvidence(c protocol.CommandIntent, receipt protocol.ResultReceipt) error {
-	return w.auditCommand(c, func(_ CommandState, r *RecoveryWALRecord) error {
-		if err := receipt.Validate(c.CommandID, r.RequestDigest); err != nil {
+	r, err := intentRecord(c)
+	if err != nil {
+		return err
+	}
+	if err := receipt.Validate(c.CommandID, r.RequestDigest); err != nil {
+		return err
+	}
+	return w.AppendLateEvidenceByID(c.SessionID, receipt)
+}
+
+// AppendLateEvidenceByID reconciles a verified late result against its original
+// command in the WAL, even after process restart.
+func (w *RecoveryWAL) AppendLateEvidenceByID(session string, receipt protocol.ResultReceipt) error {
+	return w.auditCommand(session, receipt.CommandID, receipt.RequestDigest, func(_ CommandState, r *RecoveryWALRecord) error {
+		if err := receipt.Validate(r.CommandID, r.RequestDigest); err != nil {
 			return err
 		}
 		r.Phase, r.ResultDigest, r.Verified = protocol.PhaseLateEvidence, receipt.ResultDigest, true
@@ -169,28 +194,41 @@ func (w *RecoveryWAL) AppendLateEvidence(c protocol.CommandIntent, receipt proto
 	})
 }
 
-func (w *RecoveryWAL) auditCommand(c protocol.CommandIntent, update func(CommandState, *RecoveryWALRecord) error) error {
-	r, err := intentRecord(c)
-	if err != nil {
-		return err
-	}
-	return w.transact(c.SessionID, func(rep *WALReplayResult) error {
-		s, ok := rep.Commands[c.CommandID]
+func (w *RecoveryWAL) auditCommand(session, id, digest string, update func(CommandState, *RecoveryWALRecord) error) error {
+	return w.transact(session, func(rep *WALReplayResult) error {
+		s, ok := rep.Commands[id]
 		if !ok {
 			return ErrWALOrderViolation
 		}
-		if s.RequestDigest != r.RequestDigest {
+		if s.RequestDigest != digest {
 			return ErrCommandConflict
 		}
-		r.Gen, r.ClearEpoch, r.Phase = rep.LastGen, rep.LastClearEpoch, ""
+		r := s.origin
+		r.Gen, r.ClearEpoch, r.Phase, r.RecordedAtUnix = rep.LastGen, rep.LastClearEpoch, "", 0
 		if err := update(s, &r); err != nil {
 			return err
 		}
-		if r.Phase == "" {
+		if r.Phase == "" || (r.Phase == protocol.PhaseLateEvidence && rep.hasEvidence(id, r.ResultDigest)) {
 			return nil
 		}
 		return w.appendLocked(rep, r)
 	})
+}
+
+func (rep *WALReplayResult) hasEvidence(id, digest string) bool {
+	for i := len(rep.Records) - 1; i >= 0; i-- {
+		r := rep.Records[i]
+		if r.CommandID != id {
+			continue
+		}
+		if r.Phase == protocol.PhaseHalted {
+			break
+		}
+		if r.Phase == protocol.PhaseLateEvidence && r.ResultDigest == digest {
+			return true
+		}
+	}
+	return false
 }
 
 func legacyIntent(session, task, fp, summary string, gen, epoch uint64) protocol.CommandIntent {
@@ -211,7 +249,7 @@ func (w *RecoveryWAL) ExecuteGuardedDispatch(sessionID, taskID, worktreeFP, summ
 		if err := dispatchFn(); err != nil {
 			return protocol.ResultReceipt{}, err
 		}
-		return protocol.ResultReceipt{}, errTransportOnly
+		return protocol.ResultReceipt{}, ErrTransportOnly
 	})
 	return err
 }

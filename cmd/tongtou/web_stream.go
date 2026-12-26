@@ -22,6 +22,7 @@ type streamSeatReq struct {
 }
 
 type streamRequest struct {
+	CommandID       string          `json:"command_id,omitempty"`
 	OllamaPage      string          `json:"ollama_page,omitempty"`
 	ConfiguredRoles []string        `json:"configured_roles,omitempty"`
 	ThreadID        string          `json:"thread_id,omitempty"`
@@ -307,7 +308,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	for i, seat := range in.Seats {
 		i, seat := i, seat
-		seatCtx := seatCtxs[i]
+		seatCtx := b02Request(seatCtxs[i], "stream", trimmedTID, in.CommandID, in)
 		execID := seatExecIDs[i]
 		m := byRoute[seat.Route]
 		mdl, eff := specs[i].Model, specs[i].Effort

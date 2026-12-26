@@ -221,7 +221,7 @@ func deliverTrioLead(plan trioPlan, stateDir, target, pending, token string) err
 	if err := claimTrioPhase(stateDir, plan.Session, token, pending, "maybe_delivered"); err != nil {
 		return err
 	}
-	if err := runTrioLauncherInitialSend(stateDir, plan.Session, "lead", msg); err != nil {
+	if err := runTrioLauncherInitialSend(stateDir, plan.Session, "lead", msg, sanitizeDispatchMessage(pending)); err != nil {
 		return fmt.Errorf("请核对左席 %q 的简报投递状态，文件 %q (%w)", target, path, err)
 	}
 	if err := writeTrioPhase(stateDir, plan.Session, token, pending, "delivered"); err != nil {

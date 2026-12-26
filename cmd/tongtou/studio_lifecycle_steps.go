@@ -439,6 +439,7 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 			ask = "Break the following large task into 3 to 5 sequential, independently verifiable steps. Output strictly one numbered line per step as `1. Short Title: Concrete deliverable & verification criteria`:\n\n" + cleanPrompt
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+		ctx = b02Request(ctx, "decompose", in.ThreadID, r.Header.Get("Idempotency-Key"), in)
 		dispatchErr := a.execSeatStream(ctx, seatExecSpec{
 			Role: "lead", Route: route, Model: in.Model, Effort: "low",
 			System: sys, Prompt: ask, Permission: "read_only",
@@ -451,6 +452,10 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		if errors.Is(dispatchErr, context.Canceled) || r.Context().Err() != nil {
 			worktreeError(w, 409, "decompose_cancelled")
+			return
+		}
+		if dispatchErr != nil {
+			worktreeError(w, http.StatusBadGateway, "decompose_dispatch_failed")
 			return
 		}
 	}

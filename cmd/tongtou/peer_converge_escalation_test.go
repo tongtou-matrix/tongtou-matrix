@@ -26,6 +26,8 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 
 	t.Setenv("TONGTOU_PEER_URL", "")
 	t.Setenv("TONGTOU_PEER_CAP", "")
+	t.Setenv("TONGTOU_PEER_STATE_DIR", dir)
+	t.Setenv("TONGTOU_PEER_SESSION", "th-natconv01")
 
 	var sawCrossExam, sawVerdict, sawVote atomic.Bool
 	app.execSeatHook = func(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {

@@ -264,16 +264,16 @@ func TestLiveTmuxThreeSeatMeshSimulation(t *testing.T) {
 		text, err := c.CombinedOutput()
 		return fmt.Sprintf("%v %s", err, text)
 	}
-	reset := func(role string) {
+	reset := func(role, commandID string) {
 		t.Helper()
 		old := state(role).ResetEpoch
-		out := runAs("lead", "trio", "--state-dir", dir, "--send", "--to", role, "--reset-idle")
+		out := runAs("lead", "trio", "--state-dir", dir, "--send", "--to", role, "--reset-idle", "--command-id", commandID)
 		st := state(role)
 		if !strings.Contains(out, "RESET_OK") || st.ResetEpoch != old+1 || st.RosterDelivered || st.InboundLease != nil {
 			t.Fatal(out, st)
 		}
 	}
-	reset(b)
+	reset(b, "before-parallel")
 	for _, cross := range []bool{false, true} {
 		ch := make(chan string, 2)
 		for _, p := range [][2]string{{a, b}, {b, a}} {
@@ -318,7 +318,7 @@ func TestLiveTmuxThreeSeatMeshSimulation(t *testing.T) {
 		t.Fatal(out, read(b+".payload"))
 	}
 	idle()
-	reset(b)
+	reset(b, "before-draft")
 	n := read(b + ".entered")
 	out = runAs(a, "peer", "--state-dir", dir, "--to", b, msg+" dirty-check")
 	if !strings.Contains(out, "ERR_DRAFT_OWNERSHIP_MISMATCH") || read(b+".entered") != n || state(b).InboundLease != nil || state(b).RosterDelivered {

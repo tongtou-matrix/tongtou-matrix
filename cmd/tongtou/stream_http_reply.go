@@ -29,7 +29,7 @@ func invalidOllamaUsage(raw json.RawMessage) bool {
 		u.Completion != nil && (*u.Completion < 0 || *u.Completion >= adapter.OllamaOutputReserve)
 }
 
-func validOllamaTools(calls []httpToolCall) bool {
+func validOpenAITools(calls []httpToolCall) bool {
 	if len(calls) > 16 {
 		return false
 	}
@@ -71,7 +71,7 @@ func openAIJSONReply(resp *http.Response, provider string, emit deltaFunc) (stri
 	}
 	if len(single.Choices) > 0 {
 		msg := single.Choices[0].Message
-		if local && (invalidOllamaUsage(single.Usage) || len(single.Choices) != 1 || !validOllamaTools(msg.ToolCalls)) {
+		if local && (invalidOllamaUsage(single.Usage) || len(single.Choices) != 1 || !validOpenAITools(msg.ToolCalls)) {
 			return "", "", nil, resp.StatusCode, errors.New("OLLAMA_PARTIAL_RESPONSE")
 		}
 		if msg.ReasoningContent != "" {
@@ -80,7 +80,7 @@ func openAIJSONReply(resp *http.Response, provider string, emit deltaFunc) (stri
 		if msg.Content != "" {
 			emit(msg.Content, false)
 		}
-		if ferr := validateOpenAIFinishReason(provider, single.Choices[0].FinishReason, !local); ferr != nil {
+		if ferr := validateOpenAIFinishReason(provider, single.Choices[0].FinishReason); ferr != nil {
 			return msg.Content, msg.ReasoningContent, nil, resp.StatusCode, ferr
 		}
 		if msg.Content == "" && msg.ReasoningContent == "" && len(msg.ToolCalls) == 0 {

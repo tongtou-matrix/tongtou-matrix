@@ -244,6 +244,9 @@ func (s *runSession) consume(ctx context.Context, id string, confirm bool, in ru
 			return runPreview{}, errRunDenied
 		}
 	}
+	// Retain the consumed, owner-bound authorization as the stable identity
+	// of this batch. A second explicit confirmation is a separate effect.
+	card.ID = id
 	return card, nil
 }
 

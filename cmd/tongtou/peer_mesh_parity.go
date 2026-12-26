@@ -83,6 +83,9 @@ func (b *peerBridgeSession) augmentLeadSpec(addr string, spec *seatExecSpec) {
 		}
 		spec.rootBridge = b
 		spec.ExtraEnv = []string{"TONGTOU_PEER_URL=http://" + addr, "TONGTOU_PEER_CAP=" + b.secret}
+		if b.app != nil {
+			spec.ExtraEnv = append(spec.ExtraEnv, "TONGTOU_PEER_STATE_DIR="+b.app.b02Dir(), "TONGTOU_PEER_SESSION="+b.threadID, "TONGTOU_PEER_TURN="+digestHex([]byte(b02ScopeOf(b.callerCtx).id)))
+		}
 		spec.MeshLine = cliPeerMeshLine(prefix, shellSingleQuote(selfBinaryPath()), spec.DirectChat)
 	case strings.HasPrefix(spec.Route, "custom:"):
 		spec.Permission = "read_only"

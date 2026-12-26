@@ -67,7 +67,21 @@ func replayTrioScreen(t *testing.T, dir, sid, to, msg string, reset bool, r tmux
 		}
 		return screen, err
 	}
-	return runTrioControlledSendWithDeps(dir, sid, to, msg, reset, runner, l)
+	// Replayed screens are independent user rounds, including identical
+	// text in a fresh composer after a denied draft.
+	path, err := dispatchJournalPath(dir, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offset int64
+	if info, e := os.Stat(path); e == nil {
+		offset = info.Size()
+	} else if !os.IsNotExist(e) {
+		t.Fatal(e)
+	}
+	return runTrioControlledSendWithSendDeps(dir, sid, to, msg, reset, trioSendDeps{
+		runner: runner, lister: l, commandID: fmt.Sprintf("fixture-%d", offset),
+	})
 }
 
 func TestTrioLeaseUnwrappedAndUnknown(t *testing.T) {
@@ -223,7 +237,8 @@ func TestTrioLeaseTwoEnvelopesPerTier(t *testing.T) {
 			}
 			return "", nil
 		}
-		for range 2 {
+		for round := range 2 {
+			deps.commandID = fmt.Sprintf("ask-%d", round)
 			if err := runTrioControlledSendWithSendDeps(dir, sid, role, "ask", false, deps); err != nil {
 				t.Fatal(err)
 			}

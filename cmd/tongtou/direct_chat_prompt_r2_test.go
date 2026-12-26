@@ -46,7 +46,10 @@ func rememberSession(t *testing.T, spec *seatExecSpec, id string) {
 func succeedBoundTurn(t *testing.T, app *webApp, spec seatExecSpec) {
 	t.Helper()
 	prev := app.execSeatHook
-	app.execSeatHook = func(context.Context, seatExecSpec, deltaFunc) error { return nil }
+	app.execSeatHook = func(_ context.Context, _ seatExecSpec, emit deltaFunc) error {
+		emit("confirmed answer", false)
+		return nil
+	}
 	t.Cleanup(func() { app.execSeatHook = prev })
 	if err := app.execSeatStream(context.Background(), spec, func(string, bool) {}); err != nil {
 		t.Fatal(err)

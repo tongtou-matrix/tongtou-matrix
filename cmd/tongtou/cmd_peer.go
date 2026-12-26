@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -46,25 +45,11 @@ func runPeerCLI(args []string) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tongtou-Peer-Token", tok)
-	resp, err := client.Do(req)
+	replies, err := b02PeerDispatch(client, req, to, payload)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
-			return fmt.Errorf("peer dispatch timed out waiting for teammate reply: %w", err)
-		}
-		return fmt.Errorf("peer dispatch failed: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("peer dispatch HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var parsed struct {
-		Replies []peerDispatchReply `json:"replies"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return err
 	}
-	for _, r := range parsed.Replies {
+	for _, r := range replies {
 		if r.VoteStatus != "" {
 			fmt.Fprintf(os.Stdout, "=== [%s · %s (%s) · status=%s · %s] ===\n", r.Role, r.Label, r.Model, r.Status, r.VoteStatus)
 		} else {
@@ -233,7 +218,7 @@ func (s *studioState) commitConvergenceOutcome(
 		if committed := s.findThreadLocked(threadID); committed != nil && committed.Lifecycle != nil {
 			lc = *cloneLifecycle(committed.Lifecycle)
 		}
-		backgroundCompactAGY(oldLeadSIDs)
+		backgroundCompactAGY(s.stateDir, oldLeadSIDs)
 		return converged, lc, nil
 	}
 	return false, *newDefaultLifecycle(), errors.New("thread not found for convergence commit")
@@ -339,7 +324,7 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	sse := &sseWriter{w: w, flush: flush}
 	var synth strings.Builder
-	ctx := executionContext(r.Context())
+	ctx := b02Context(executionContext(r.Context()), "synthesize", th.ID, target.RunID)
 	err := a.execSeatStream(ctx, seatExecSpec{
 		Role:       "lead",
 		Route:      route,

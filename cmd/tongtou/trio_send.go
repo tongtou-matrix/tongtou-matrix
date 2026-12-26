@@ -321,7 +321,7 @@ func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, rese
 		return fmt.Errorf("ERR_PANE_UNPINNED: probe did not return a valid immutable pane ID/PID for %q", targetTmux)
 	}
 	pinnedPane, pinnedPID := probe.PaneID, probe.PanePID
-	dispatchID := generateDispatchID()
+	dispatchID := b02TrioID(sid, fromSeat, toRole, cleanMsg, resetIdle, deps)
 
 	if err := verifyDispatchWorktree(manifest, probe); err != nil {
 		return err
@@ -359,88 +359,114 @@ func sendTrioDispatch(stateDirOverride, sessionArg, toRole, message string, rese
 		DispatchID: dispatchID, Session: sid, Role: toRole, Target: pinnedPane,
 		Summary: truncatePreviewWithMarker(summaryText, busSummaryInlineThreshold), Status: dispatchStatusPending, UpdatedAt: time.Now().UTC(),
 	}
+	wire := assembledMsg
+	if resetIdle {
+		wire = trioSeatResetCommand(targetCLI)
+	}
+	effect := b02Effect{Dir: stateDirOverride, Session: sid, Entry: "trio", ID: dispatchID, Target: toRole,
+		Payload: b02TrioPayload{From: fromSeat, To: target, Worktree: manifest.Worktree, Pane: pinnedPane, PID: pinnedPID, Reset: resetIdle,
+			Message: wire, Brief: deps.brief}}
+	if !resetIdle && caller == callerPeerSeat {
+		var cursor trioReplyCursor
+		if err := cursor.pin(stateDirOverride, sid, fromSeat, toRole, dispatchID); err != nil {
+			return err
+		}
+		pendingRec.From, pendingRec.AfterSeq = fromSeat, cursor.after
+	}
+	if receipt != nil {
+		receipt.effect = &effect
+	}
 	if jerr := writeJournal(stateDirOverride, pendingRec); jerr != nil {
 		return fmt.Errorf("ERR_DISPATCH_PERSIST_FAILED: aborted with 0 keys sent (dispatch_id=%s): %w", dispatchID, jerr)
 	}
 
-	if resetIdle {
-		resetCmd := trioSeatResetCommand(targetCLI)
-		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", resetCmd); err != nil {
-			return fmt.Errorf("tmux reset send failed: %s", out)
+	err = b02TerminalDispatch(effect, func() error {
+		if resetIdle {
+			resetCmd := trioSeatResetCommand(targetCLI)
+			if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", resetCmd); err != nil {
+				return fmt.Errorf("tmux reset send failed: %s", out)
+			}
+			time.Sleep(150 * time.Millisecond)
+			if err := verifyBeforeEnter(resetCmd, true); err != nil {
+				return err
+			}
+			if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
+				return fmt.Errorf("tmux Enter send failed: %s", out)
+			}
+			state.ResetEpoch++
+			state.RosterDelivered = false
+			if err := state.save(); err != nil {
+				return fmt.Errorf("ERR_SENT_AUDIT_FAILED: reset submitted (dispatch_id=%s): %w", dispatchID, err)
+			}
+			if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "handoff", "reset", fromSeat, fmt.Sprintf("[%s] reset-idle: %s", dispatchID, resetCmd)); err != nil {
+				return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
+			}
+			return nil
 		}
-		time.Sleep(150 * time.Millisecond)
-		if err := verifyBeforeEnter(resetCmd, true); err != nil {
+
+		if strings.Contains(assembledMsg, "\n") || len(assembledMsg) > 180 {
+			tmp, terr := os.CreateTemp("", "tongtou-send-*")
+			if terr != nil {
+				return fmt.Errorf("create paste temp file: %w", terr)
+			}
+			tmpPath := tmp.Name()
+			defer os.Remove(tmpPath)
+			_ = tmp.Chmod(0o600)
+			if _, werr := tmp.WriteString(assembledMsg); werr != nil {
+				_ = tmp.Close()
+				return fmt.Errorf("write paste temp file: %w", werr)
+			}
+			if cerr := tmp.Close(); cerr != nil {
+				return fmt.Errorf("close paste temp file: %w", cerr)
+			}
+			bufName := fmt.Sprintf("tt-%d-%d", os.Getpid(), time.Now().UnixNano())
+			if out, err := execFn(tmuxBin, "load-buffer", "-b", bufName, tmpPath); err != nil {
+				return fmt.Errorf("tmux load-buffer failed: %s", out)
+			}
+			if out, err := execFn(tmuxBin, "paste-buffer", "-p", "-d", "-b", bufName, "-t", pinnedPane); err != nil {
+				_, _ = execFn(tmuxBin, "delete-buffer", "-b", bufName)
+				return fmt.Errorf("tmux paste-buffer failed: %s", out)
+			}
+			time.Sleep(200 * time.Millisecond)
+		} else {
+			if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", assembledMsg); err != nil {
+				return fmt.Errorf("tmux literal send failed: %s", out)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if err := verifyBeforeEnter(assembledMsg, false); err != nil {
 			return err
 		}
-		if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
-			return fmt.Errorf("tmux Enter send failed: %s", out)
-		}
-		state.ResetEpoch++
-		state.RosterDelivered = false
-		if err := state.save(); err != nil {
-			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: reset submitted (dispatch_id=%s): %w", dispatchID, err)
-		}
-		if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "handoff", "reset", fromSeat, fmt.Sprintf("[%s] reset-idle: %s", dispatchID, resetCmd)); err != nil {
-			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
-		}
-		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s pane=%s tmux=%s cmd=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, resetCmd, dispatchID)
-		return nil
-	}
-
-	if strings.Contains(assembledMsg, "\n") || len(assembledMsg) > 180 {
-		tmp, terr := os.CreateTemp("", "tongtou-send-*")
-		if terr != nil {
-			return fmt.Errorf("create paste temp file: %w", terr)
-		}
-		tmpPath := tmp.Name()
-		defer os.Remove(tmpPath)
-		_ = tmp.Chmod(0o600)
-		if _, werr := tmp.WriteString(assembledMsg); werr != nil {
-			_ = tmp.Close()
-			return fmt.Errorf("write paste temp file: %w", werr)
-		}
-		if cerr := tmp.Close(); cerr != nil {
-			return fmt.Errorf("close paste temp file: %w", cerr)
-		}
-		bufName := fmt.Sprintf("tt-%d-%d", os.Getpid(), time.Now().UnixNano())
-		if out, err := execFn(tmuxBin, "load-buffer", "-b", bufName, tmpPath); err != nil {
-			return fmt.Errorf("tmux load-buffer failed: %s", out)
-		}
-		if out, err := execFn(tmuxBin, "paste-buffer", "-p", "-d", "-b", bufName, "-t", pinnedPane); err != nil {
-			_, _ = execFn(tmuxBin, "delete-buffer", "-b", bufName)
-			return fmt.Errorf("tmux paste-buffer failed: %s", out)
-		}
-		time.Sleep(200 * time.Millisecond)
-	} else {
-		if out, err := execFn(tmuxBin, "send-keys", "-l", "-t", pinnedPane, "--", assembledMsg); err != nil {
-			return fmt.Errorf("tmux literal send failed: %s", out)
-		}
-		time.Sleep(150 * time.Millisecond)
-	}
-	if err := verifyBeforeEnter(assembledMsg, false); err != nil {
-		return err
-	}
-	if caller == callerPeerSeat {
-		if receipt != nil && receipt.wait {
-			if err := receipt.pin(stateDirOverride, sid, fromSeat, toRole, dispatchID); err != nil {
+		if caller == callerPeerSeat {
+			if receipt != nil && receipt.wait {
+				if err := receipt.pin(stateDirOverride, sid, fromSeat, toRole, dispatchID); err != nil {
+					return err
+				}
+			}
+			if err := state.reserve(probe, dispatchID, fromSeat); err != nil {
 				return err
 			}
 		}
-		if err := state.reserve(probe, dispatchID, fromSeat); err != nil {
-			return err
+		if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
+			return fmt.Errorf("tmux Enter delivery uncertain (dispatch_id=%s): %s: %w", dispatchID, out, err)
 		}
-	}
-	if out, err := execFn(tmuxBin, "send-keys", "-t", pinnedPane, "Enter"); err != nil {
-		return fmt.Errorf("tmux Enter delivery uncertain (dispatch_id=%s): %s: %w", dispatchID, out, err)
-	}
-	if caller == callerPeerSeat {
-		if err := state.activate(stateDirOverride, receipt != nil); err != nil {
-			return err
+		if caller == callerPeerSeat {
+			if err := state.activate(stateDirOverride, receipt != nil && deps.runner == nil); err != nil {
+				return err
+			}
 		}
+		if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "brief", "brief", fromSeat, fmt.Sprintf("[%s] %s", dispatchID, cleanMsg)); err != nil {
+			return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	if err := finalizeDispatchPostEnter(stateDirOverride, deps, pendingRec, "brief", "brief", fromSeat, fmt.Sprintf("[%s] %s", dispatchID, cleanMsg)); err != nil {
-		return fmt.Errorf("ERR_SENT_AUDIT_FAILED: keys delivered (dispatch_id=%s); %w", dispatchID, err)
+	if resetIdle {
+		fmt.Fprintf(os.Stdout, "RESET_OK session=%s to=%s pane=%s tmux=%s cmd=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, wire, dispatchID)
+	} else {
+		fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, dispatchID)
 	}
-	fmt.Fprintf(os.Stdout, "DISPATCH_OK session=%s to=%s pane=%s tmux=%s dispatch_id=%s\n", sid, toRole, pinnedPane, targetTmux, dispatchID)
 	return nil
 }

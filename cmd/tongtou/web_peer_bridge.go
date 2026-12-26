@@ -127,7 +127,7 @@ func (a *webApp) maybeOpenLeadPeerBridge(
 		callerRole:          caller.Role,
 		callerRoute:         caller.Route,
 		callerLabel:         cLabel,
-		callerCtx:           callerCtx,
+		callerCtx:           b02Request(callerCtx, "stream", threadID, in.CommandID, in),
 		sse:                 sse,
 		threadID:            threadID,
 		runID:               runID,
@@ -319,6 +319,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			peerCtx, disconnect := context.WithCancelCause(peerCtx)
 			defer disconnect(nil)
 			stopForward := context.AfterFunc(reqCtx, func() { disconnect(context.DeadlineExceeded) })
+			peerCtx = b02Request(peerCtx, "peer", sess.threadID, "", []any{b02ScopeOf(baseCtx).id, fromRole, seat.Role, cleanTask, converge, delegate})
 			peerCtx, closeControl := a.beginSeat(peerCtx, sess.runID, execID, seat.Role, seat.Route)
 			defer closeControl()
 			cancelCleared := false

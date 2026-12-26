@@ -238,7 +238,10 @@ func runBlade(args []string) error {
 		visiblePromptInput = redact.RedactCrashText(rawPromptInput)
 	}
 
-	sdir, _ := resolveStateDir(*stateDir)
+	sdir, stateErr := resolveStateDir(*stateDir)
+	if stateErr != nil && *stateDir != "" {
+		return stateErr
+	}
 	coverage, includedFiles, omittedFiles, diffTruncated := "full", []string{}, []string{}, false
 	attachedFileRaw, attachedFileText, diffText := "", "", ""
 	if *attachFile != "" && root != "" {
@@ -339,8 +342,10 @@ func runBlade(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	var outBuf strings.Builder
+	ctx = b02Context(ctx, "blade", busSID, strings.TrimSpace(*taskIDFlag))
 	if err = bladeStreamRunner(ctx, cliName, seatExecSpec{
-		Role: "blade", Route: execRoute, Model: modelSlug, Effort: eff,
+		stateDir: sdir,
+		Role:     "blade", Route: execRoute, Model: modelSlug, Effort: eff,
 		System: sysPrompt, Prompt: cleanBrief, Permission: "read_only", WorkDir: root, Locale: "zh-CN",
 		OnSubscriptionVerified: func(st string) { subStatus = st },
 	}, func(chunk string, reasoning bool) {

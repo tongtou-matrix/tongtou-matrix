@@ -57,6 +57,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	if ok, err := a.studio.claimFormalBatch(threadID, runID); err != nil || !ok {
 		return false, err
 	}
+	ctx = a.studio.b02FormalContext(ctx, threadID, runID)
 	ledger := newConvergenceLedger(len(draftSeats))
 	instID := runID + ":" + rand.Text()[:6]
 
@@ -79,7 +80,7 @@ func (a *webApp) runCrossExamAndVerdict(
 			started := time.Now()
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam", "exec_id": cxExecID})
 			var outBuf, reasonBuf strings.Builder
-			err := ledger.exec(cxCtx, a, seatExecSpec{
+			err := ledger.exec(b02Phase(cxCtx, "cross"), a, seatExecSpec{
 				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,
@@ -148,7 +149,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	sse.send("seat_start", map[string]any{"role": chair.Role, "route": chair.Route, "model": chair.Model, "phase": "verdict", "exec_id": vExecID})
 	started := time.Now()
 	var synthBuf strings.Builder
-	err := ledger.exec(vCtx, a, seatExecSpec{
+	err := ledger.exec(b02Phase(vCtx, "verdict"), a, seatExecSpec{
 		ThreadID:   threadID,
 		Role:       chair.Role,
 		Route:      chair.Route,
@@ -204,7 +205,7 @@ func (a *webApp) runCrossExamAndVerdict(
 	if err := a.studio.checkSigningInputs(threadID, runID, task, draftSeats, critiques, synthesis, reviewBase); err != nil {
 		return false, err
 	}
-	votes, votesOK := a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
+	votes, votesOK := a.pollSignOffVotes(b02Phase(ctx, "vote"), ledger, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
 	st, aborted, renErr := a.runBoundedRenegotiation(ctx, ledger, sse, threadID, runID, instID, locale, workDir, draftSeats, byRoute, convergeRoundState{
 		reviewBase: reviewBase,
 		synthesis:  synthesis,

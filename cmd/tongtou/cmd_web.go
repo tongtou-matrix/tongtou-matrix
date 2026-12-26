@@ -94,6 +94,7 @@ func (a *webApp) snapshot() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pending, scanErr := b02Scan(a.state.dir)
 	packID, dialogue := "", "not_run"
 	switch s.StageID {
 	case "pack":
@@ -102,6 +103,7 @@ func (a *webApp) snapshot() (map[string]any, error) {
 		dialogue = s.State
 	}
 	return map[string]any{
+		"unresolved_commands": pending, "recovery_incomplete": scanErr != nil,
 		"locale": a.locale, "version": Version, "snapshot_id": s.SnapshotID,
 		"view_seq": audit.Count + 1, "five_phase": map[string]any{"phase": s.StageID},
 		"task_id": s.TaskID, "state": s.State,

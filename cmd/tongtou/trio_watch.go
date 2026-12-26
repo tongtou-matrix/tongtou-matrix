@@ -397,6 +397,12 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = fmt.Sprintf("restart cap (%d) reached; stopped", watchMaxAutoRestarts)
 		return
 	}
+	// A newly started watcher cannot infer a second exit from the same
+	// bare shell. It must observe a live seat before another restart.
+	if cur > 0 && st.LastActivePID == 0 {
+		snap.Detail = "unconfirmed prior restart; awaiting observed boot"
+		return
+	}
 	// Fail-closed: write audit log BEFORE sending restart command.
 	if err := w.writeAudit(watchAuditEntry{
 		Session: w.Session, Role: pane.Role, CLI: pane.CLI, PaneID: probe.PaneID,
@@ -406,20 +412,9 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = "audit write failed; 0 keys sent: " + err.Error()
 		return
 	}
-	if err := saveWatchRestartCount(w.StateDir, w.Session, pane.Role, cur+1); err != nil {
-		snap.Detail = "restart count persist failed; 0 keys sent: " + err.Error()
-		return
-	}
-	execFn := w.Runner
-	if execFn == nil {
-		execFn = defaultTmuxRunner
-	}
-	if _, err := execFn(tmuxBin, "send-keys", "-l", "-t", probe.PaneID, "--", restartCmd); err != nil {
-		snap.Detail = "auto-restart literal send failed: " + err.Error()
-		return
-	}
-	if _, err := execFn(tmuxBin, "send-keys", "-t", probe.PaneID, "Enter"); err != nil {
-		snap.Detail = "auto-restart Enter failed: " + err.Error()
+	if err := w.b02Restart(tmuxBin, pane, probe, restartCmd, cur+1); err != nil {
+		st.LastActivePID = 0
+		snap.Detail = err.Error()
 		return
 	}
 	st.RestartedShellKey = shellKey

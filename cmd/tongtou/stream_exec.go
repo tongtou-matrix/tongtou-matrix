@@ -260,9 +260,8 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if a.studio != nil {
-		spec.stateDir = a.studio.stateDir
-	}
+	spec.stateDir = a.b02Dir()
+	ctx = b02SeatContext(ctx, spec)
 	if a.execSeatHook != nil || !strings.HasPrefix(spec.Route, "cli:") {
 		emit = progressEmit(ctx, emit)
 	}
@@ -278,8 +277,13 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		rulesGen = a.studio.bindMeshSession(&spec)
 		trackRules = !spec.DirectChat && !spec.PeerChild
 	}
+	if cli, ok := strings.CutPrefix(spec.Route, "cli:"); ok && spec.Permission != "workspace" && noReadOnlyCLI(cli) {
+		return readOnlyCLIRefusal(cli)
+	}
 	if a.execSeatHook != nil {
-		return a.execSeatHook(ctx, spec, emit)
+		return b02Stream(ctx, b02StreamEffect(ctx, spec, "seat"), emit, func(out deltaFunc) error {
+			return a.execSeatHook(ctx, spec, out)
+		})
 	}
 	switch {
 	case spec.Route == "sim:offline":

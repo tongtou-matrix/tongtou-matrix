@@ -13,6 +13,7 @@ import (
 )
 
 const sessionF4Usage = `usage:
+  tongtou session pending [--state-dir DIR] [--json] [--reconcile]
   tongtou session recover --wal PATH --key-fd N --session ID [--worktree DIR] [--state-meta PATH] [--expected-gen N] [--rescan] [--unscanned] [--json]
   tongtou session resume-plan --wal PATH --key-fd N --session ID --route ID [--worktree DIR] [--state-meta PATH] [--expected-gen N] [--json]
   tongtou session rollback --wal PATH --key-fd N --session ID [--worktree DIR] [--state-meta PATH] [--expected-gen N] [--clear-epoch N] --confirm [--json]
@@ -68,8 +69,16 @@ func runSessionResumePlanCmd(args []string) int {
 		return 1
 	}
 	if *asJSON {
-		_ = json.NewEncoder(os.Stdout).Encode(plan)
+		_ = json.NewEncoder(os.Stdout).Encode(struct {
+			transcript.AutoResumePlan
+			Commands []b02Unresolved `json:"unresolved_commands"`
+		}{plan, b02UnresolvedCommands(eval.WAL)})
 	} else {
+		for _, row := range b02UnresolvedCommands(eval.WAL) {
+			if err := b02Print(os.Stdout, row); err != nil {
+				return 1
+			}
+		}
 		fmt.Fprintf(os.Stdout, "action=%s state=%s route=%s eg05_downgraded=%t headline=%s\n",
 			plan.Action, plan.PrimaryState, plan.RouteID, plan.DowngradedByEG05, plan.HeadlineZH)
 		fmt.Fprintf(os.Stdout, "note=%s\n", plan.ActionNoteZH)

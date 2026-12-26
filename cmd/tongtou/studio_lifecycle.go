@@ -276,7 +276,7 @@ func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, 
 	return *cloneLifecycle(lc), nil
 }
 
-func backgroundCompactAGY(sessionIDs []string) {
+func backgroundCompactAGY(dir string, sessionIDs []string) {
 	if len(sessionIDs) == 0 {
 		return
 	}
@@ -289,7 +289,10 @@ func backgroundCompactAGY(sessionIDs []string) {
 		defer cancel()
 		for _, sid := range sessionIDs {
 			if cliSessionIDRe.MatchString(sid) {
-				_ = exec.CommandContext(ctx, bin, "conversations", "compact", "--yes", sid).Run()
+				e := b02Effect{Dir: dir, Session: sid, Entry: "compact", Target: "agy", Payload: []string{bin, "conversations", "compact", "--yes", sid}}
+				_ = b02Dispatch(e, func() (b02Result, error) {
+					return b02Result{}, exec.CommandContext(ctx, bin, "conversations", "compact", "--yes", sid).Run()
+				})
 			}
 		}
 	}()
@@ -343,7 +346,7 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			}
 			s.publishClearSeqLocked(&thCopy)
 			actualLC, actualIdx := s.committedCloseResultLocked(orig.ID, len(thCopy.Turns), lc)
-			backgroundCompactAGY(oldLeadSIDs)
+			backgroundCompactAGY(s.stateDir, oldLeadSIDs)
 			return actualLC, resetRoles, actualIdx, nil
 		}
 	}

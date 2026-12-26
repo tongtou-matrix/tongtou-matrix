@@ -140,6 +140,9 @@ func TestV090LeadRestartAndDelivery(t *testing.T) {
 	}
 	in := streamRequest{ThreadID: parityID, Prompt: "continue", Seats: []streamSeatReq{{Role: "lead", Route: from}}}
 	for _, fail := range []bool{true, false} {
+		if !fail {
+			in.CommandID = "explicit-new-turn"
+		}
 		a.execSeatHook = func(_ context.Context, spec seatExecSpec, emit deltaFunc) error {
 			if len(spec.History) != 0 || strings.Contains(spec.Prompt, "old-transcript") || strings.Count(spec.Prompt, brief) != 1 || !strings.HasSuffix(spec.Prompt, "continue") {
 				t.Errorf("unexpected retry prompt/history %q %v", spec.Prompt, spec.History)

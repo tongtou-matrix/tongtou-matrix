@@ -211,7 +211,7 @@ func (a *webApp) runBoundedRenegotiation(
 		})
 		rStarted := time.Now()
 		var revBuf strings.Builder
-		rErr := ledger.exec(rCtx, a, seatExecSpec{
+		rErr := ledger.exec(b02Phase(rCtx, fmt.Sprintf("revise.%d", round)), a, seatExecSpec{
 			ThreadID:   threadID,
 			Role:       chair.Role,
 			Route:      chair.Route,
@@ -295,7 +295,7 @@ func (a *webApp) runBoundedRenegotiation(
 		if err := a.studio.checkSigningInputs(threadID, runID, task, draftSeats, critiques, st.synthesis, st.reviewBase); err != nil {
 			return st, true, err
 		}
-		st.votes, st.votesOK = a.pollSignOffVotes(ctx, ledger, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
+		st.votes, st.votesOK = a.pollSignOffVotes(b02Phase(ctx, fmt.Sprintf("vote.%d", round)), ledger, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
 		if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes, gaps); gapErr != nil {
 			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
 			st.votesOK = false

@@ -285,11 +285,11 @@ func TestBladeLiveDispatchProbesOnceInStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _ = captureRun(t, "blade", "--via", "claude", "--worktree", wd, "--prompt", "ping"); len(cmds) != 1 || cmds[0] != "claude auth status --json" || dirs[0] != abs {
+	if _, _, _ = captureRun(t, "blade", "--state-dir", testStateDir(t), "--via", "claude", "--worktree", wd, "--prompt", "ping"); len(cmds) != 1 || cmds[0] != "claude auth status --json" || dirs[0] != abs {
 		t.Fatalf("claude cmds=%v dirs=%v want %s", cmds, dirs, abs)
 	}
 	cmds, dirs = nil, nil
-	if _, _, _ = captureRun(t, "blade", "--via", "agy", "--worktree", wd, "--prompt", "ping"); len(cmds) != 2 || cmds[0] != "agy login --status" || cmds[1] != "agy models" || dirs[0] != abs || dirs[1] != abs {
+	if _, _, _ = captureRun(t, "blade", "--state-dir", testStateDir(t), "--via", "agy", "--worktree", wd, "--prompt", "ping"); len(cmds) != 2 || cmds[0] != "agy login --status" || cmds[1] != "agy models" || dirs[0] != abs || dirs[1] != abs {
 		t.Fatalf("agy cmds=%v dirs=%v", cmds, dirs)
 	}
 }

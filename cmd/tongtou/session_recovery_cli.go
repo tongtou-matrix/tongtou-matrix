@@ -66,6 +66,8 @@ func runSessionCmd(args []string) int {
 		return 0
 	}
 	switch args[0] {
+	case "pending":
+		return runB02Recovery(args[1:])
 	case "recover":
 		return runSessionRecoverCmd(args[1:])
 	case "resume-plan":
@@ -175,6 +177,7 @@ func runSessionRecoverCmd(args []string) int {
 
 	if *asJSON {
 		out := struct {
+			Commands      []b02Unresolved                  `json:"unresolved_commands"`
 			PrimaryState  protocol.RecoveryState           `json:"primary_state"`
 			HitStates     []protocol.RecoveryState         `json:"hit_states"`
 			Prohibitions  []protocol.ProhibitionToken      `json:"prohibitions"`
@@ -185,6 +188,7 @@ func runSessionRecoverCmd(args []string) int {
 			ReadOnlyGuard bool                             `json:"readonly_self_guard"`
 			SameDiskNote  string                           `json:"same_disk_note"`
 		}{
+			Commands:      b02UnresolvedCommands(res.WAL),
 			PrimaryState:  res.Decision.PrimaryState,
 			HitStates:     res.Decision.HitStates,
 			Prohibitions:  res.Decision.Prohibitions,
@@ -199,6 +203,11 @@ func runSessionRecoverCmd(args []string) int {
 	} else {
 		fmt.Fprintf(os.Stdout, "state=%s hits=%v prohibitions=%v readonly=%t headline=%s\n",
 			res.Decision.PrimaryState, res.Decision.HitStates, res.Decision.Prohibitions, res.ReadOnlySelfGuard, res.Decision.HeadlineZH)
+		for _, row := range b02UnresolvedCommands(res.WAL) {
+			if err := b02Print(os.Stdout, row); err != nil {
+				return 1
+			}
+		}
 		if len(res.Decision.DriftUnverifiedGuide) > 0 {
 			fmt.Fprintf(os.Stdout, "guide=%s\n", strings.Join(res.Decision.DriftUnverifiedGuide, " | "))
 		}

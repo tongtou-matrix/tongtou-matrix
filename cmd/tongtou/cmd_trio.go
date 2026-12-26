@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE (--message TEXT | --reset-idle)] [--worktree DIR] [--session NAME] [--dry-run] [--json] [initial prompt...]
+const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send [--command-id ID] --to ROLE (--message TEXT | --reset-idle)] [--worktree DIR] [--session NAME] [--dry-run] [--json] [initial prompt...]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
@@ -214,6 +214,7 @@ func runTrio(args []string) error {
 	verifySID := fs.String("verify", "", "verify live readiness & division-of-labor of an active trio session")
 	watchID := fs.String("watch-lease", "", "reconcile an inbound dispatch")
 	sendMode := fs.Bool("send", false, "guarded cross-pane dispatch with anti-cross-window watermark verification")
+	commandID := fs.String("command-id", "", "stable ID for an explicit dispatch round")
 	sendTo := fs.String("to", "", "target role for --send (lead, deputy_a or deputy_b)")
 	sendMsg := fs.String("message", "", "prompt text for --send")
 	resetIdle := fs.Bool("reset-idle", false, "safely reset an idle seat (/new or /clear) with READY_IDLE gate")
@@ -231,6 +232,9 @@ func runTrio(args []string) error {
 	explicitFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 	initialPrompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if explicitFlags["command-id"] && (!*sendMode || !validB02TrioID(*commandID)) {
+		return errors.New("invalid --command-id for trio --send")
+	}
 	if explicitFlags["watch-lease"] {
 		if *watchID == "" || *sendMode || *resetIdle || *verifySID != "" || initialPrompt != "" || *dryRun {
 			return errors.New(trioUsage)
@@ -250,7 +254,7 @@ func runTrio(args []string) error {
 		if *dryRun {
 			return errors.New("--dry-run cannot be combined with --send")
 		}
-		return runExternalTrioSend(*stateDir, *session, *sendTo, *sendMsg, *resetIdle)
+		return runExternalTrioSend(*stateDir, *session, *sendTo, *sendMsg, *resetIdle, *commandID)
 	}
 	if strings.TrimSpace(*verifySID) != "" {
 		if initialPrompt != "" {

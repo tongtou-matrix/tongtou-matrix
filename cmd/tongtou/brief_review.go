@@ -305,7 +305,7 @@ func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) (
 	var result briefSeatResult
 	err := redact.ErrRedactionFailed
 	if cleanBriefDispatch(req) {
-		result, err = tx.runner(ctx, req)
+		result, err = tx.runner(b02Context(ctx, "brief", "", req.IdempotencyKey), req)
 	}
 	if code := ollamaCode(err); code != "" {
 		r.ModelCalls--
@@ -494,6 +494,6 @@ func (a *webApp) briefHTTPRound(ctx context.Context, spec seatExecSpec, req brie
 	if err != nil {
 		return err
 	}
-	_, _, _, _, err = a.doOneOpenAIRound(ctx, preset, endpoint, key, spec.Model, spec.Effort, messages, false, emit, nil)
+	_, _, _, _, err = a.doOneOpenAIRound(ctx, preset, endpoint, key, spec, messages, false, emit, 0)
 	return err
 }

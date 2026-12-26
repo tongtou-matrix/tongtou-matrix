@@ -328,7 +328,7 @@ func filteredCLIEnv(cliName string, extra ...string) []string {
 		eq := strings.IndexByte(kv, '=')
 		if eq > 0 {
 			k := strings.ToUpper(kv[:eq])
-			peer := i >= len(rawEnv) && (k == "TONGTOU_PEER_CAP" || k == "TONGTOU_PEER_URL")
+			peer := i >= len(rawEnv) && (k == "TONGTOU_PEER_CAP" || k == "TONGTOU_PEER_URL" || k == "TONGTOU_PEER_STATE_DIR" || k == "TONGTOU_PEER_SESSION" || k == "TONGTOU_PEER_TURN")
 			if blocked[k] || (!peer && isHostTerminalSessionEnv(k)) || (cliName != "grok" && grokCredentialEnv(k)) {
 				continue
 			}

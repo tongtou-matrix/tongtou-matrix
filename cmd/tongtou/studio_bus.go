@@ -214,6 +214,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ThreadID   string `json:"thread_id"`
 		RunID      string `json:"run_id"`
+		CommandID  string `json:"command_id,omitempty"`
 		FromRole   string `json:"from_role"`
 		ToRole     string `json:"to_role"`
 		ToRoute    string `json:"to_route"`
@@ -229,6 +230,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid handoff parameters", 400)
 		return
 	}
+	scope := b02Request(r.Context(), "handoff", strings.TrimSpace(in.ThreadID), in.CommandID, in)
 	threadID := strings.TrimSpace(in.ThreadID)
 	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
 		threadID = "th-" + rand.Text()[:12]
@@ -324,7 +326,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 			defer a.studio.releaseWorktreeWrite(workDir, execID)
 		}
 	}
-	hCtx, cancelHandoff := a.beginSeat(executionContext(r.Context()), runID, execID, in.ToRole, in.ToRoute)
+	hCtx, cancelHandoff := a.beginSeat(executionContext(scope), runID, execID, in.ToRole, in.ToRoute)
 	defer func() {
 		cancelHandoff()
 		a.studio.clearSeatCancel(execID, in.ToRole)

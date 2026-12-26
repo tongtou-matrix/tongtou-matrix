@@ -15,21 +15,8 @@ import (
 )
 
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
-	if spec.SessionID != "" {
-		emittedAny := false
-		wrappedEmit := func(chunk string, reasoning bool) {
-			if chunk != "" {
-				emittedAny = true
-			}
-			emit(chunk, reasoning)
-		}
-		err := runStreamCLIOnce(ctx, name, spec, wrappedEmit)
-		if err == nil || ctx.Err() != nil || emittedAny || !looksLikeStaleSessionErr(err) {
-			return err
-		}
-		// Self-heal only when zero bytes/tools were emitted and the CLI rejected an expired session ID
-		spec.SessionID = ""
-	}
+	// A diagnostic or empty stdout after launch cannot prove non-dispatch.
+	// A fresh session requires a new explicit command from the caller.
 	return runStreamCLIOnce(ctx, name, spec, emit)
 }
 
@@ -249,6 +236,13 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	effort := validEffort(spec.Effort)
 	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)
 
+	effect := b02StreamEffect(ctx, spec, name)
+	return b02Stream(ctx, effect, emit, func(out deltaFunc) error {
+		return runPreparedCLI(ctx, name, spec, out, binPath, args, execEnv, jsonMode)
+	})
+}
+
+func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc, binPath string, args, execEnv []string, jsonMode bool) error {
 	idleDur := cliIdleTimeout
 	if spec.Role == "lead" {
 		idleDur = cliLeadIdleTimeout
@@ -340,6 +334,9 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			msg = cliDiagnosticText(readErr.Error(), maxCLIDetail)
 		}
 		return fmt.Errorf("%s exited with error: %s", name, msg)
+	}
+	if diagnostics.frame != "" && emittedText {
+		return fmt.Errorf("%s reported a failed result", name)
 	}
 	if !emittedText {
 		if msg := diagnostics.detail(stderrText); msg != "" {

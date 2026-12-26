@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -226,7 +227,7 @@ func (m *managedProcessRegistry) launch(run *localTestRun) error {
 		return err
 	}
 	p.PID = cmd.Process.Pid
-	if cmd.SysProcAttr != nil {
+	if runtime.GOOS != "windows" && cmd.SysProcAttr != nil {
 		p.PGID = p.PID
 	}
 	run.cmd, run.reader, run.drained = cmd, rd, make(chan error, 1)

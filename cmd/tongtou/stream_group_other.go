@@ -5,6 +5,9 @@ package main
 import (
 	"context"
 	"os/exec"
+	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 type ownedGroup struct{ pid int }
@@ -15,7 +18,8 @@ func startOwned(ctx context.Context, cmd *exec.Cmd) (*ownedGroup, error) {
 		return nil, err
 	}
 	cmd.Cancel = nil
-	cmd.WaitDelay = 0
+	adapter.ConfigureBackground(cmd)
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

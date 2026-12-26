@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
@@ -26,8 +26,11 @@ const (
 )
 
 var (
-	bladeStreamRunner   = runStreamCLI
-	bladeLookPath       = exec.LookPath
+	bladeStreamRunner = runStreamCLI
+	bladeLookPath     = func(name string) (string, error) {
+		cli, err := adapter.ResolveCLI(name)
+		return cli.Path, err
+	}
 	bladeAGYSubProbe    = probeAGYStatus
 	bladeClaudeSubProbe = probeClaudeStatus
 )

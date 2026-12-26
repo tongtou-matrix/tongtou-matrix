@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -242,7 +241,7 @@ func (LiveRouteProber) BinaryFound(_ context.Context, cli string) bool {
 	if cli == "" {
 		return false
 	}
-	_, err := exec.LookPath(cli)
+	_, err := ResolveCLI(cli)
 	return err == nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -315,6 +316,10 @@ func filteredCLIEnv(cliName string, extra ...string) []string {
 		"kimi":   "MOONSHOT_API_KEY",
 	}[cliName]
 	blocked := map[string]bool{"AGY_CLI_AUTO_COMPACT_OVERRIDE": true}
+	// A verified Windows Node entry must not preload arbitrary modules.
+	if runtime.GOOS == "windows" {
+		blocked["NODE_OPTIONS"], blocked["NODE_PATH"] = true, true
+	}
 	for _, p := range allStudioHTTPPresets() {
 		if p.APIKeyEnv != "" && !strings.EqualFold(p.APIKeyEnv, allowedKey) {
 			blocked[strings.ToUpper(p.APIKeyEnv)] = true

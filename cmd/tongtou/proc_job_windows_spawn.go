@@ -11,6 +11,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"golang.org/x/sys/windows"
 )
 
@@ -295,7 +296,7 @@ func markInherit(f *os.File, on bool) error {
 
 func createEnvBlock(env []string) ([]uint16, error) {
 	var b []uint16
-	for _, e := range env {
+	for _, e := range adapter.MergeCLIEnv(env) {
 		if strings.ContainsRune(e, 0) {
 			return nil, errString("env contains NUL")
 		}

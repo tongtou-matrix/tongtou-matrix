@@ -5,10 +5,10 @@ import (
 	"crypto/rand"
 	"fmt"
 	"maps"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -280,7 +280,7 @@ func backgroundCompactAGY(dir string, sessionIDs []string) {
 	if len(sessionIDs) == 0 {
 		return
 	}
-	bin, err := exec.LookPath("agy")
+	bin, err := adapter.ResolveCLI("agy")
 	if err != nil {
 		return
 	}
@@ -289,9 +289,11 @@ func backgroundCompactAGY(dir string, sessionIDs []string) {
 		defer cancel()
 		for _, sid := range sessionIDs {
 			if cliSessionIDRe.MatchString(sid) {
-				e := b02Effect{Dir: dir, Session: sid, Entry: "compact", Target: "agy", Payload: []string{bin, "conversations", "compact", "--yes", sid}}
+				e := b02Effect{Dir: dir, Session: sid, Entry: "compact", Target: "agy", Payload: []string{bin.Path, "conversations", "compact", "--yes", sid}}
 				_ = b02Dispatch(e, func() (b02Result, error) {
-					return b02Result{}, exec.CommandContext(ctx, bin, "conversations", "compact", "--yes", sid).Run()
+					cmd := bin.CommandContext(ctx, "conversations", "compact", "--yes", sid)
+					cmd.Env = adapter.MergeCLIEnv(filteredCLIEnv("agy"))
+					return b02Result{}, cmd.Run()
 				})
 			}
 		}

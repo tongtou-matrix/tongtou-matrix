@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"unicode/utf8"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 func TestHandoffEarlyExitsNeverStage(t *testing.T) {
@@ -99,72 +99,59 @@ func TestHandoffSettlementRequiresStagedRoot(t *testing.T) {
 }
 
 func TestStreamCLIExcessPromptUsesVerifiedAttachment(t *testing.T) {
-	dir := testStateDir(t)
-	spec := seatExecSpec{stateDir: dir, Prompt: "small", Permission: "read_only"}
-	if arg, finish, err := prepareCLIPrompt(spec); err != nil || finish != nil || arg != buildCLIFullPrompt(spec) {
-		t.Fatalf("short CLI prompt changed: %v", err)
-	}
-	if cliPromptLimit("windows") >= 16<<10 || cliPromptLimit("linux") > 64<<10 {
-		t.Fatal("unsafe command line limit")
-	}
-	// Combine a legal-length field with wrapper/history bytes across a
-	// multi-byte boundary. The limit must apply to the entire invocation.
-	spec.System = strings.Repeat("文", 100)
-	spec.Prompt = strings.Repeat("甲", maxLosslessTransportBytes/3)
+	spec := seatExecSpec{stateDir: testStateDir(t), Prompt: strings.Repeat("甲", maxLosslessTransportBytes/3), System: strings.Repeat("文", 100)}
 	full := buildCLIFullPrompt(spec)
-	ref, finish, err := prepareCLIPrompt(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := finish(); err != nil {
-			t.Error(err)
-		}
-	}()
-	if len(ref) > cliPromptLimit(runtime.GOOS) || strings.Contains(ref, spec.Prompt) || !strings.Contains(ref, digestHex([]byte(full))) {
-		t.Fatal("missing whole digest or invalid short reference")
-	}
-	for _, cli := range []string{"agy", "claude", "grok", "codex", "gemini", "qwen", "kimi"} {
-		args, _ := buildCLIInvocationArgs(cli, spec, ref, "", "", "")
-		if !strings.Contains(strings.Join(args, " "), ref) {
-			t.Fatalf("missing reference for %s", cli)
-		}
-	}
-	var recovered strings.Builder
-	for _, line := range strings.Split(ref, "\n") {
-		if !strings.HasPrefix(line, "file=") {
-			continue
-		}
-		var path, hash string
-		var size int
-		if _, err := fmt.Sscanf(line, "file=%q bytes=%d sha256=%s", &path, &size, &hash); err != nil {
+	for _, version := range []string{"1.0.13", "unverified", "1.0.90", "1.0.91", "2.0.1"} {
+		plan, err := prepareCLIInput(adapter.CLIExecutable{Name: "grok", Version: version}, spec)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if filepath.Dir(path) != filepath.Join(dir, "lossless") {
-			t.Fatal("non-private attachment path")
+		if version == "1.0.91" || version == "2.0.1" {
+			if plan.file != "" || plan.finish != nil || string(plan.stdin) != full {
+				t.Fatalf("unexpected stdin for %s", version)
+			}
+			continue
 		}
-		b, err := readSpilledBytes(dir, filepath.Base(path), hash)
-		if err != nil || !utf8.Valid(b) || len(b) != size {
-			t.Fatalf("attachment readback error: %v", err)
+		if plan.finish == nil {
+			t.Fatal("missing file cleanup")
 		}
-		recovered.Write(b)
-	}
-	if recovered.String() != full {
-		t.Fatal("incomplete attachment")
+		defer plan.finish()
+		b, err := os.ReadFile(plan.file)
+		if err != nil || string(b) != full || plan.stdin != nil {
+			t.Fatalf("incomplete native file %v", err)
+		}
+		if err := plan.finish(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(plan.file); !os.IsNotExist(err) {
+			t.Fatal("attachment survived")
+		}
 	}
 }
 
 func TestStreamCLIAttachmentFailsClosed(t *testing.T) {
 	spec := seatExecSpec{Prompt: strings.Repeat("text ", 15000)}
-	if ref, _, err := prepareCLIPrompt(spec); ref != "" || !errors.Is(err, errEvidenceGap) {
+	if plan, err := prepareCLIInput(adapter.CLIExecutable{Name: "grok"}, spec); plan.file != "" || !errors.Is(err, errEvidenceGap) {
 		t.Fatalf("missing state directory: %v", err)
 	}
 	spec.stateDir = testStateDir(t)
 	spec.Prompt += "core_p3 secret"
-	if ref, _, err := prepareCLIPrompt(spec); ref != "" || !errors.Is(err, errEvidenceGap) {
+	if plan, err := prepareCLIInput(adapter.CLIExecutable{Name: "grok"}, spec); plan.file != "" || !errors.Is(err, errEvidenceGap) {
 		t.Fatalf("forbidden payload: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(spec.stateDir, "lossless")); !os.IsNotExist(err) {
 		t.Fatal("forbidden payload staged")
+	}
+}
+
+func TestHandoffOverTransportCapStopsBeforeStaging(t *testing.T) {
+	state := testStateDir(t)
+	app := parityApp(t, state)
+	in := handoffRequest{ThreadID: "th-w2-limit", ToRole: "deputy_a", ToRoute: "cli:grok", FromRole: "lead", Content: wireBody(maxLosslessTransportBytes + 1)}
+	if _, code, err := admitHandoff(app, in); code != http.StatusRequestEntityTooLarge || !errors.Is(err, errEvidenceGap) {
+		t.Fatal(code, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "lossless")); !os.IsNotExist(err) {
+		t.Fatal("oversize input staged")
 	}
 }

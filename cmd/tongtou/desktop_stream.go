@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
@@ -335,7 +336,8 @@ func (s *desktopCoreServer) buildDesktopSubprocessCommand(ctx context.Context, n
 		return nil, fmt.Errorf("desktop-core: executable %q not in approved PATH: %w", name, err)
 	}
 	cmd := exec.CommandContext(ctx, resolved, args...)
-	cmd.Env = append([]string(nil), s.childEnv...)
+	adapter.ConfigureBackground(cmd)
+	cmd.Env = adapter.MergeCLIEnv(s.childEnv)
 	cmd.WaitDelay = 200 * time.Millisecond
 	return cmd, nil
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
@@ -376,7 +377,9 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 func smokeVerifyUpdateBinary(stagedBin, expectedVersion string) error {
 	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scancel()
-	out, err := exec.CommandContext(sctx, stagedBin, "--version").CombinedOutput()
+	cmd := exec.CommandContext(sctx, stagedBin, "--version")
+	adapter.ConfigureBackground(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ERR_UPDATE_SMOKE_FAILED: 新二进制 --version 自检失败 (%s)", strings.TrimSpace(string(out)))
 	}

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 // bladeExecStatus runs one official status command. Tests replace it.
@@ -18,7 +20,8 @@ var bladeExecStatus = runOfficialCLIStatus
 var errCLIStatusTruncated = errors.New("status output truncated")
 
 func officialStatusEnv(bin string) []string {
-	name := strings.TrimSuffix(strings.ToLower(filepath.Base(bin)), ".exe")
+	base := filepath.Base(bin)
+	name := strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
 	if name != "agy" && name != "claude" {
 		name = "claude"
 	}
@@ -34,18 +37,22 @@ func runOfficialCLIStatus(ctx context.Context, workdir string, argv ...string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cli, err := adapter.ResolveCLI(argv[0])
+	if err != nil {
+		return "", -1, err
+	}
+	cmd := cli.CommandContext(ctx, argv[1:]...)
 	if workdir != "" {
 		cmd.Dir = workdir
 	}
-	cmd.Env = officialStatusEnv(argv[0])
+	cmd.Env = adapter.MergeCLIEnv(officialStatusEnv(cli.Name))
 	cmd.WaitDelay = 200 * time.Millisecond
 	cmd.Stdin = bytes.NewReader(nil)
 	var buf bytes.Buffer
 	capw := &capWriter{dst: &buf, lim: 64 << 10}
 	cmd.Stdout = capw
 	cmd.Stderr = io.Discard
-	err := cmd.Run()
+	err = cmd.Run()
 	if capw.truncated {
 		return "", -1, errCLIStatusTruncated
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,8 +81,11 @@ func TestCLIDiagnosticBounds(t *testing.T) {
 // A copy of this test executable stands in for each CLI. Use real process
 // pipes on Windows too, without a shell, a browser or any provider login.
 func init() {
-	if len(os.Args) < 2 || os.Args[1] != "-p" || os.Getenv("TONGTOU_TEST_DIAGNOSTIC") != "fixture" {
+	if len(os.Args) < 2 || (os.Args[1] != "--input-format" && os.Args[1] != "--prompt-file" && os.Args[1] != "-p") || os.Getenv("TONGTOU_TEST_DIAGNOSTIC") != "fixture" {
 		return
+	}
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		os.Exit(2)
 	}
 	os.Stdout.WriteString(os.Getenv("TONGTOU_TEST_STDOUT"))
 	os.Stderr.WriteString(os.Getenv("TONGTOU_TEST_STDERR"))

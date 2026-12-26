@@ -3,7 +3,6 @@ package main
 import (
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
@@ -398,8 +397,8 @@ func (s *studioState) models() []studioModel {
 	for _, dc := range domesticCLISpecs {
 		c := cliCatalog[dc.name]
 		installed := false
-		if cand, err := exec.LookPath(dc.name); err == nil {
-			if info, serr := os.Lstat(cand); serr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
+		if cand, err := adapter.ResolveCLI(dc.name); err == nil {
+			if info, serr := os.Lstat(cand.Path); serr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
 				installed = true
 			}
 		}

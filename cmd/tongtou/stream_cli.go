@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
@@ -31,13 +33,13 @@ func hasPeerBridgeEnv(extra []string) bool {
 	return false
 }
 
-func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID, model, effort string) ([]string, bool) {
+func buildCLIInvocationArgs(name string, spec seatExecSpec, promptFile, resumeID, model, effort string) ([]string, bool) {
 	var args []string
 	jsonMode := true
 	writable := spec.Permission == "workspace"
 	switch name {
 	case "agy":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
+		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
 		if writable {
 			args = append(args, "--mode", "accept-edits")
 		} else {
@@ -54,7 +56,11 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "--effort", effort)
 		}
 	case "grok":
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
+		args = []string{"-p"}
+		if promptFile != "" {
+			args = []string{"--prompt-file", promptFile}
+		}
+		args = append(args, "--output-format", "streaming-json")
 		if spec.Role != "lead" {
 			args = append(args, "--no-subagents")
 		}
@@ -80,7 +86,7 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "--cwd", spec.WorkDir)
 		}
 	case "claude":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto"}
+		args = []string{"-p", "--input-format", "text", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto"}
 		if writable {
 			args = append(args, "--permission-mode", "acceptEdits")
 		} else {
@@ -120,19 +126,15 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
 		}
 		if resumeID != "" {
-			args = append(args, "--", resumeID, fullPrompt)
+			args = append(args, "--", resumeID, "-")
 		} else {
-			args = append(args, "--", fullPrompt)
+			args = append(args, "--", "-")
 		}
 	case "gemini", "qwen":
 		jsonMode = false
-		args = []string{"-p", fullPrompt}
-		if model != "" {
-			args = append(args, "-m", model)
+		if name == "qwen" {
+			args = []string{"--input-format", "text"}
 		}
-	case "kimi":
-		jsonMode = false
-		args = []string{"--prompt", fullPrompt}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -206,9 +208,9 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 			spec.OnSubscriptionVerified(verified)
 		}
 	}
-	binPath, err := exec.LookPath(name)
+	cli, err := adapter.ResolveCLI(name)
 	if err != nil {
-		return fmt.Errorf("%s CLI not installed on this machine", name)
+		return fmt.Errorf("%s CLI not installed or untrusted", name)
 	}
 	resumeID := strings.TrimSpace(spec.SessionID)
 	if !cliSessionIDRe.MatchString(resumeID) {
@@ -222,27 +224,21 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if model != "" && !modelName.MatchString(model) {
 		return errors.New("invalid model name")
 	}
-	fullPrompt, finish, err := prepareCLIPrompt(spec)
+	input, err := prepareCLIInput(cli, spec)
 	if err != nil {
 		return err
 	}
-	if finish != nil {
-		defer func() {
-			if ferr := finish(); ferr != nil {
-				result = errors.Join(result, ferr)
-			}
-		}()
-	}
-	effort := validEffort(spec.Effort)
-	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)
+	defer func() { result = input.settle(result) }()
+	args, jsonMode := buildCLIInvocationArgs(name, spec, input.file, resumeID, model, validEffort(spec.Effort))
+	cmd := input.command(ctx, cli, args, execEnv, spec.WorkDir)
 
 	effect := b02StreamEffect(ctx, spec, name)
 	return b02Stream(ctx, effect, emit, func(out deltaFunc) error {
-		return runPreparedCLI(ctx, name, spec, out, binPath, args, execEnv, jsonMode)
+		return input.settle(runPreparedCLI(ctx, name, spec, out, cmd, jsonMode))
 	})
 }
 
-func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc, binPath string, args, execEnv []string, jsonMode bool) error {
+func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc, cmd *exec.Cmd, jsonMode bool) error {
 	idleDur := cliIdleTimeout
 	if spec.Role == "lead" {
 		idleDur = cliLeadIdleTimeout
@@ -250,11 +246,6 @@ func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit de
 	runCtx, touchActivity, idleTimedOut, cancel := newActivityIdleContext(ctx, idleDur)
 	defer cancel()
 	startUnix := time.Now().Unix() - 2
-	cmd := exec.Command(binPath, args...)
-	if spec.WorkDir != "" {
-		cmd.Dir = spec.WorkDir
-	}
-	cmd.Env = execEnv
 	progress := tracker(runCtx)
 	emittedText := false
 	emittedAny := false

@@ -1,84 +1,131 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"unicode/utf8"
+	"sync"
 )
 
-// Reserve room for flags and worst-case command-line quoting on Windows.
-// Unix also has a per-argument bound, independently of the environment size.
-func cliPromptLimit(platform string) int {
-	if platform == "windows" {
-		return 12 << 10
-	}
-	return 64 << 10
+const cliPromptLeaf = "prompt.txt"
+
+// A handoff lends its pinned lossless root. A prompt itself is never shared,
+// even by parallel dispatches of identical bytes.
+type cliAttachment struct {
+	root, dir    *os.Root
+	folder, file *os.File
+	owned        bool
+	name         string
+	size         int64
+	sum          [sha256.Size]byte
 }
 
-// Use the complete invocation text, including history and role instructions.
-// A handoff owns its pinned directory through settlement. Other invocations
-// hold their own root until the CLI exits, even on launch failure.
-func prepareCLIPrompt(spec seatExecSpec) (string, func() error, error) {
-	prompt := buildCLIFullPrompt(spec)
-	limit := cliPromptLimit(runtime.GOOS)
-	if len(prompt) <= limit && !strings.ContainsRune(prompt, 0) {
-		return prompt, nil, nil
+func stageCLIFile(spec seatExecSpec, prompt string) (string, func() error, error) {
+	a := &cliAttachment{
+		root: spec.losslessRoot, owned: spec.losslessRoot == nil,
+		name: "cli-" + rand.Text(), size: int64(len(prompt)), sum: sha256.Sum256([]byte(prompt)),
 	}
-	if !utf8.ValidString(prompt) || verifyBytesWithRedactFinal([]byte(prompt)) != nil {
-		return "", nil, evidenceGapErr("invalid or unverified CLI attachment")
+	if err := a.prepare(spec.stateDir, prompt); err != nil {
+		return "", nil, errors.Join(evidenceGapErr("private CLI attachment unavailable"), a.remove())
 	}
-	root := spec.losslessRoot
-	if root == nil {
-		var err error
-		root, err = openLosslessRoot(spec.stateDir)
+	finish := sync.OnceValue(func() error {
+		return errors.Join(a.verify(), a.remove())
+	})
+	return filepath.Join(a.dir.Name(), cliPromptLeaf), finish, nil
+}
+
+func (a *cliAttachment) prepare(stateDir, prompt string) error {
+	if stateDir != "" && (!filepath.IsAbs(stateDir) || filepath.Clean(stateDir) != stateDir ||
+		strings.ContainsAny(stateDir, "\x00\r\n")) {
+		return errEvidenceGap
+	}
+	var err error
+	if a.owned {
+		a.root, err = openLosslessRoot(stateDir)
 		if err != nil {
-			return "", nil, err
+			return err
 		}
 	}
-	finish := func() error {
-		err := verifyLosslessRoot(root)
-		if spec.losslessRoot == nil {
-			err = errors.Join(err, root.Close())
-		}
-		return err
+	if strings.ContainsAny(a.root.Name(), "\x00\r\n") ||
+		(stateDir != "" && a.root.Name() != filepath.Join(stateDir, "lossless")) ||
+		verifyLosslessRoot(a.root) != nil {
+		return errEvidenceGap
 	}
-	ref, err := cliAttachmentReference(root, prompt, limit)
+	a.folder, err = createCLIEntry(a.root, a.name, true)
+	if err != nil || !ownerOnlyCLIEntry(a.folder, true) {
+		return errEvidenceGap
+	}
+	a.dir, err = a.root.OpenRoot(a.name)
+	if err != nil || matchLosslessRoot(a.dir, a.folder) != nil {
+		return errEvidenceGap
+	}
+	a.file, err = createCLIEntry(a.dir, cliPromptLeaf, false)
+	if err != nil || !ownerOnlyCLIEntry(a.file, false) {
+		return errEvidenceGap
+	}
+	if n, err := a.file.WriteString(prompt); err != nil || n != len(prompt) || a.file.Sync() != nil {
+		return errEvidenceGap
+	}
+	return a.verify()
+}
+
+// Reopen the exact path visible to the child without following links. Check
+// identity against the retained handles and hash every byte, including CRLF.
+func (a *cliAttachment) verify() error {
+	bad := evidenceGapErr("private CLI attachment changed")
+	if verifyLosslessRoot(a.root) != nil || matchLosslessRoot(a.dir, a.folder) != nil ||
+		!ownerOnlyCLIEntry(a.folder, true) || !ownerOnlyCLIEntry(a.file, false) {
+		return bad
+	}
+	f, err := openEvidenceInput(filepath.Join(a.dir.Name(), cliPromptLeaf), "", false)
 	if err != nil {
-		return "", nil, errors.Join(err, finish())
+		return bad
 	}
-	return ref, finish, nil
+	defer f.Close()
+	original, err := a.file.Stat()
+	read, rerr := f.Stat()
+	if err != nil || rerr != nil || !os.SameFile(original, read) || !read.Mode().IsRegular() || read.Size() != a.size {
+		return bad
+	}
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(f, a.size+1))
+	if err != nil || n != a.size || [sha256.Size]byte(hash.Sum(nil)) != a.sum {
+		return bad
+	}
+	return nil
 }
 
-func cliAttachmentReference(root *os.Root, prompt string, limit int) (string, error) {
-	if err := verifyLosslessRoot(root); err != nil {
-		return "", err
+func (a *cliAttachment) remove() error {
+	var err error
+	if a.file != nil {
+		// Even if the name was replaced, erase the original via its open handle.
+		err = errors.Join(a.file.Truncate(0), removeCLIEntry(a.dir, cliPromptLeaf, a.file))
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Read the following private prompt files in order without modifying them. Verify byte counts and SHA-256 before using their exact concatenation as this turn's instructions. If inaccessible, incomplete or mismatched, stop with ERR_EVIDENCE_GAP. Total bytes=%d sha256=%s\n", len(prompt), digestHex([]byte(prompt)))
-	// Each individual attachment remains bounded even when several fields
-	// together exceed the per-item limit. Never split a UTF-8 code point.
-	for len(prompt) > 0 {
-		n := min(len(prompt), maxLosslessSpillBytes)
-		for n < len(prompt) && !utf8.RuneStart(prompt[n]) {
-			n--
-		}
-		spill, err := spillIntoRoot(root, []byte(prompt[:n]))
-		if err != nil {
-			return "", evidenceGapErr("private CLI attachment could not be verified")
-		}
-		name := filepath.Join(root.Name(), filepath.Base(spill.RelPath))
-		fmt.Fprintf(&b, "file=%q bytes=%d sha256=%s\n", name, n, spill.OriginalSHA256)
-		if b.Len() > limit {
-			return "", evidenceGapErr("CLI attachment reference exceeds argument limit")
-		}
-		prompt = prompt[n:]
+	if a.dir != nil {
+		err = errors.Join(err, a.dir.Close())
 	}
-	if err := verifyLosslessRoot(root); err != nil {
-		return "", err
+	if a.folder != nil {
+		err = errors.Join(err, removeCLIEntry(a.root, a.name, a.folder))
 	}
-	return b.String(), nil
+	if a.owned && a.root != nil {
+		err = errors.Join(err, a.root.Close())
+	}
+	if err != nil {
+		return evidenceGapErr("private CLI attachment cleanup failed")
+	}
+	return nil
+}
+
+func removeCLIEntry(parent *os.Root, name string, f *os.File) error {
+	held, err := f.Stat()
+	named, nerr := parent.Lstat(name)
+	cerr := f.Close()
+	if err != nil || nerr != nil || !os.SameFile(named, held) {
+		return errEvidenceGap
+	}
+	return errors.Join(cerr, parent.Remove(name))
 }

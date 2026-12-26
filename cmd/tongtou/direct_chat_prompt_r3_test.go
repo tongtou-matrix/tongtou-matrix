@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -16,15 +16,12 @@ func TestP3PromptSink(t *testing.T) {
 	if os.Getenv("TT_P3_SINK") != "on" {
 		return
 	}
-	prompt := ""
-	if i := slices.Index(os.Args, "--"); i >= 0 {
-		args := os.Args[i+1:]
-		if len(args) > 1 {
-			prompt = args[len(args)-1]
-		}
+	prompt, err := io.ReadAll(os.Stdin)
+	if err != nil || os.Args[len(os.Args)-1] != "-" {
+		os.Exit(2)
 	}
 	if dest := os.Getenv("TT_P3_PROMPT"); dest != "" {
-		if err := os.WriteFile(dest, []byte(prompt), 0600); err != nil {
+		if err := os.WriteFile(dest, prompt, 0600); err != nil {
 			os.Exit(1)
 		}
 	}

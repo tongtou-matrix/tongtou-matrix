@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 const desktopNoProxyValue = "127.0.0.1,localhost,.internal"
@@ -49,6 +51,10 @@ func SanitizeDesktopChildEnv(baseEnv []string, extraTrustedPathDirs []string) []
 	out := make([]string, 0, len(desktopAllowedEnvKeys)+4)
 	seen := map[string]bool{}
 	var existingPath string
+	pathKey := "PATH"
+	if runtime.GOOS == "windows" {
+		baseEnv = adapter.MergeCLIEnv(baseEnv)
+	}
 	for _, kv := range baseEnv {
 		eq := strings.IndexByte(kv, '=')
 		if eq <= 0 {
@@ -68,6 +74,9 @@ func SanitizeDesktopChildEnv(baseEnv []string, extraTrustedPathDirs []string) []
 		}
 		if upper == "PATH" {
 			existingPath = v
+			if runtime.GOOS == "windows" {
+				pathKey = k
+			}
 			continue
 		}
 		if upper == "NO_PROXY" {
@@ -82,7 +91,7 @@ func SanitizeDesktopChildEnv(baseEnv []string, extraTrustedPathDirs []string) []
 	}
 	safePath := BuildSafeDesktopPATH(runtime.GOOS, existingPath, extraTrustedPathDirs)
 	if safePath != "" {
-		out = append(out, "PATH="+safePath)
+		out = append(out, pathKey+"="+safePath)
 	}
 	out = append(out, "NO_PROXY="+desktopNoProxyValue, "no_proxy="+desktopNoProxyValue, desktopManagedLoopbackKey+"=1")
 	return out
@@ -253,10 +262,10 @@ func isInsideApprovedDir(dir string, approvedDirs []string) bool {
 }
 
 func envValue(env []string, key string) string {
-	prefix := key + "="
 	for _, kv := range env {
-		if strings.HasPrefix(kv, prefix) {
-			return kv[len(prefix):]
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && (k == key || runtime.GOOS == "windows" && strings.EqualFold(k, key)) {
+			return v
 		}
 	}
 	return ""

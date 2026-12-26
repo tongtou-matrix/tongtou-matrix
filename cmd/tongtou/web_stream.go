@@ -44,8 +44,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	rawPrompt := strings.TrimSpace(in.Prompt)
-	if rawPrompt == "" {
+	rawPrompt := in.Prompt
+	if strings.TrimSpace(rawPrompt) == "" {
 		http.Error(w, "prompt required", 400)
 		return
 	}

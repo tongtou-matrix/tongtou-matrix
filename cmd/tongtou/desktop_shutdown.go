@@ -128,30 +128,16 @@ func (h *controlHub) shutdownBounded(deadline time.Time) error {
 	h.mu.Unlock()
 	h.stop(stopTarget{global: true, reason: "server_shutdown"})
 	done := make(chan struct{})
+	var clean bool
 	go func() {
+		clean = h.persistent.drain(true)
 		h.jobs.Wait()
 		close(done)
 	}()
-	if deadline.IsZero() {
-		<-done
-		return nil
-	}
-	if !time.Now().Before(deadline) {
-		select {
-		case <-done:
-			return nil
-		default:
-			return errDesktopBusinessUnconfirmed
-		}
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case <-done:
-		return nil
-	case <-timer.C:
+	if waitDrainDone(done, deadline) != nil || !clean {
 		return errDesktopBusinessUnconfirmed
 	}
+	return nil
 }
 
 func readServeErr(serveErr <-chan error, dl time.Time) (error, bool) {

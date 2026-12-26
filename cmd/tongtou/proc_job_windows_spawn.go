@@ -282,7 +282,7 @@ func (w *winTree) startPump(dst io.Writer, f *os.File) {
 	w.pipeR = append(w.pipeR, f)
 	w.pipes.Go(func() {
 		defer f.Close()
-		if _, err := io.Copy(dst, f); err != nil {
+		if err := copyTreeOutput(dst, f); err != nil {
 			w.mu.Lock()
 			w.outputCut = true
 			w.mu.Unlock()

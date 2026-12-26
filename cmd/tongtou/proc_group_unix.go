@@ -112,7 +112,7 @@ func (u *unixTree) start(opt TreeOptions) error {
 		}
 		u.pumps.Go(func() {
 			defer r.Close()
-			if _, err := io.Copy(dst, r); err != nil {
+			if err := copyTreeOutput(dst, r); err != nil {
 				u.cut.Store(true)
 			}
 		})

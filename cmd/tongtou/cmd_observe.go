@@ -46,18 +46,27 @@ func collectObservation() (observe.Snapshot, observe.AuditReport, error) {
 	return snapshot, report, nil
 }
 
-func stateObservation(s *localState) (observe.Snapshot, observe.AuditReport, error) {
+func stateObservation(s *localState, seats ...observe.SeatObserveInput) (observe.Snapshot, observe.AuditReport, error) {
 	view, err := s.audit.Snapshot()
 	if err != nil {
 		return observe.Snapshot{}, observe.AuditReport{}, err
 	}
 	events := view.EventLog()
 	if len(events) == 0 {
-		return observe.Snapshot{SnapshotID: "snap-empty", State: "idle", AuditChainValid: true}, observe.AuditReport{Valid: true}, nil
+		snap := observe.Snapshot{SnapshotID: "snap-empty", State: "idle", AuditChainValid: true}
+		for _, seat := range seats {
+			if seat.Lifecycle != nil {
+				if snap.SeatLifecycles == nil {
+					snap.SeatLifecycles = make(map[string]observe.SeatLifecycle)
+				}
+				snap.SeatLifecycles[seat.Seat] = *seat.Lifecycle
+			}
+		}
+		return snap, observe.AuditReport{Valid: true}, nil
 	}
 	collector := observe.NewCollector(view)
 	ctx := context.Background()
-	snap, err := collector.Collect(ctx, events[len(events)-1].TaskID, nil)
+	snap, err := collector.Collect(ctx, events[len(events)-1].TaskID, seats)
 	if err != nil {
 		return snap, observe.AuditReport{}, err
 	}

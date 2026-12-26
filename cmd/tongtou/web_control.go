@@ -12,6 +12,7 @@ import (
 )
 
 type controlHub struct {
+	persistent   persistentSeats
 	mu           sync.Mutex
 	closed       bool
 	jobs         sync.WaitGroup
@@ -406,6 +407,10 @@ func (h *controlHub) stop(t stopTarget) (stopResult, int) {
 	for _, cancel := range callbacks {
 		cancel()
 	}
+	if t.global && t.reason != "server_shutdown" && !h.persistent.drain(false) {
+		res.ProgressState = progressCancelling
+		res.ReapConfirmed = false
+	}
 	if !res.ReapConfirmed {
 		return res, 202
 	}
@@ -463,6 +468,7 @@ func (h *controlHub) shutdown() {
 	h.closed = true
 	h.mu.Unlock()
 	h.stop(stopTarget{global: true, reason: "server_shutdown"})
+	h.persistent.drain(true)
 	h.jobs.Wait()
 }
 

@@ -228,6 +228,9 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		return err
 	}
 	defer func() { result = input.settle(result) }()
+	if spec.persistent != nil {
+		return spec.persistent.dispatch(ctx, cli, spec, model, execEnv, string(input.stdin), emit)
+	}
 	args, jsonMode := buildCLIInvocationArgs(name, spec, input.file, resumeID, model, validEffort(spec.Effort))
 	if spec.peer != nil && spec.nativePeer() {
 		args, err = adapter.PeerCLIArgs(name, selfBinaryPath(), args)

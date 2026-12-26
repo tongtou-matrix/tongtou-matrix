@@ -86,11 +86,15 @@ func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webA
 }
 
 func (a *webApp) snapshot() (map[string]any, error) {
+	return a.snapshotFor([32]byte{})
+}
+
+func (a *webApp) snapshotFor(owner [32]byte) (map[string]any, error) {
 	summary, err := a.state.transcripts.SnapshotSummary()
 	if err != nil {
 		return nil, err
 	}
-	s, audit, err := stateObservation(a.state)
+	s, audit, err := stateObservation(a.state, a.controls.persistent.observations(owner)...)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +107,7 @@ func (a *webApp) snapshot() (map[string]any, error) {
 		dialogue = s.State
 	}
 	return map[string]any{
+		"seat_lifecycles":     s.SeatLifecycles,
 		"unresolved_commands": pending, "recovery_incomplete": scanErr != nil,
 		"locale": a.locale, "version": Version, "snapshot_id": s.SnapshotID,
 		"view_seq": audit.Count + 1, "five_phase": map[string]any{"phase": s.StageID},
@@ -185,7 +190,7 @@ func (a *webApp) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET required", 405)
 		return
 	}
-	s, err := a.snapshot()
+	s, err := a.snapshotFor(webIdentityFrom(r.Context()).session)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
@@ -198,7 +203,7 @@ func (a *webApp) serveDiff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET required", 405)
 		return
 	}
-	s, err := a.snapshot()
+	s, err := a.snapshotFor(webIdentityFrom(r.Context()).session)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
@@ -225,7 +230,7 @@ func (a *webApp) serveEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for {
-		s, err := a.snapshot()
+		s, err := a.snapshotFor(webIdentityFrom(r.Context()).session)
 		if err != nil {
 			return
 		}

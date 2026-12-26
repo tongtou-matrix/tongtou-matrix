@@ -51,6 +51,8 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
+	persistent             *persistentSeats
+	generation             sessionGeneration
 	peerRound              *peerRound
 	peer                   *peerBinding
 	peerContinuations      *int
@@ -278,8 +280,17 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		}
 	}
 	if spec.ThreadID != "" && strings.HasPrefix(spec.Route, "cli:") {
-		rulesGen = a.studio.bindMeshSession(&spec)
-		trackRules = !spec.DirectChat && !spec.PeerChild
+		if persistentEnabled(spec) {
+			// Never promote an ephemeral thread ID into the legacy resume store.
+			spec.SessionID = ""
+			spec.persistent = &a.controls.persistent
+			a.studio.mu.RLock()
+			spec.generation = a.studio.sessionGenerationLocked(spec.ThreadID, spec.Role)
+			a.studio.mu.RUnlock()
+		} else {
+			rulesGen = a.studio.bindMeshSession(&spec)
+			trackRules = !spec.DirectChat && !spec.PeerChild
+		}
 	}
 	if cli, ok := strings.CutPrefix(spec.Route, "cli:"); ok && spec.Permission != "workspace" && noReadOnlyCLI(cli) {
 		return readOnlyCLIRefusal(cli)

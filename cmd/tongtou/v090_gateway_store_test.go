@@ -412,7 +412,7 @@ func TestCustomGatewayBlindReview(t *testing.T) {
 		}
 	}))
 	got := reviewResult(t, reviewCommit(a, preview))
-	if got.State != "done" || got.ReviewGrade != "same_vendor_warning" || calls != 2 || len(got.AuthorizedProviders) != 1 {
+	if got.State != "blocked" || got.ReviewGrade != "same_vendor_warning" || calls != 0 || got.ModelCalls != 0 || len(got.AuthorizedProviders) != 1 {
 		t.Fatal(got.State, got.StopReason, got.ReviewGrade, calls)
 	}
 }

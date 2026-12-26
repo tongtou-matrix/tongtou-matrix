@@ -198,7 +198,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid handoff parameters", 400)
 		return
 	}
-	if !a.enforceHandoffHeterogeneity(w, strings.TrimSpace(in.ThreadID), in.FromRole, in.ToRole, in.ToRoute, in.ToModel) {
+	if !a.enforceHandoffHeterogeneity(w, strings.TrimSpace(in.ThreadID), strings.TrimSpace(in.RunID), in.FromRole, in.ToRole, in.ToRoute, in.ToModel) {
 		return
 	}
 	scope := b02Request(r.Context(), "handoff", strings.TrimSpace(in.ThreadID), in.CommandID, in)

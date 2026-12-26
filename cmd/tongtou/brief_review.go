@@ -217,6 +217,12 @@ func (a *webApp) commitBriefReview(r *http.Request, in briefCommitRequest) ([]by
 	if tx.refusal != "" {
 		return tx.finish("blocked", tx.refusal)
 	}
+	if len(tx.requests) >= 2 {
+		if rep := checkBriefRequestsHeterogeneity(tx.requests); !rep.Allowed {
+			tx.receipt.ReviewGrade = rep.Grade
+			return tx.finish("blocked", rep.ReasonCode)
+		}
+	}
 	if reason := a.checkBriefBatch(r.Context(), tx.requests); reason != "" {
 		return tx.finish("blocked", reason)
 	}

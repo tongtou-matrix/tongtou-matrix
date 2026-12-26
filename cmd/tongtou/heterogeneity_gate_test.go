@@ -203,13 +203,80 @@ func TestS207CrossChannelHeterogeneityFullChain(t *testing.T) {
 		t.Fatal("expected valid 3-vendor control group to pass voteIdentitiesAllow")
 	}
 
-	// 8. B08: All-pairs brief grade must NOT award cross_vendor_blind when deepseek + doubao/deepseek + qwen collide.
-	b08Grade := briefGrade([]briefSeatDispatch{
+	// 8. B08: All-pairs brief grade & pre-dispatch gate reject deepseek + doubao/deepseek + qwen with 0 calls.
+	b08Reqs := []briefSeatDispatch{
 		{briefSeat: briefSeat{Role: "lead", Route: "api:deepseek", Model: "deepseek-chat"}, Provider: "deepseek", ProviderTrust: provenance.ProviderTrustOfficial},
 		{briefSeat: briefSeat{Role: "deputy_a", Route: "sub:doubao-coding", Model: "deepseek-v3"}, Provider: "doubao", ProviderTrust: provenance.ProviderTrustOfficial},
 		{briefSeat: briefSeat{Role: "deputy_b", Route: "api:qwen", Model: "qwen-plus"}, Provider: "qwen", ProviderTrust: provenance.ProviderTrustOfficial},
-	})
-	if b08Grade != "same_vendor_warning" {
+	}
+	if b08Grade := briefGrade(b08Reqs); b08Grade != "same_vendor_warning" {
 		t.Fatalf("expected same_vendor_warning for deepseek + doubao/deepseek + qwen, got %q", b08Grade)
+	}
+	if rep := checkBriefRequestsHeterogeneity(b08Reqs); rep.Allowed {
+		t.Fatalf("expected pre-dispatch brief check to block deepseek + doubao/deepseek + qwen, got %+v", rep)
+	}
+
+	// 9. R3 closures: spoofed swap in.Seats cannot overwrite server lead; single-seat follow-up turn keeps trio peers;
+	// tampered VendorFamilies/CatalogVersion rejected; agy(claude)+api:gemini+codex allowed; explicit historical run_id handoff blocked; DEFAULT frozen.
+	thSpoof := "th-s207spoof"
+	app.studio.upsertTurn(thSpoof, "trio", threadTurn{
+		ID: "t1", RunID: "run-hist-1", Prompt: "p1", Mode: "trio",
+		Seats: []threadSeatTurn{
+			{Role: "lead", Route: "cli:claude", Model: "claude-sonnet-5-5", Status: "done", Output: "ok"},
+			{Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7", Status: "done", Output: "ok"},
+			{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra", Status: "done", Output: "ok"},
+		},
+	})
+	app.studio.upsertTurn(thSpoof, "trio", threadTurn{
+		ID: "t2", RunID: "run-hist-2", Prompt: "p2", Mode: "trio",
+		Seats: []threadSeatTurn{
+			{Role: "lead", Route: "cli:claude", Model: "claude-sonnet-5-5", Status: "done", Output: "solo lead followup"},
+		},
+	})
+	if rec := post("/api/v1/seat/swap", seatSwapRequest{
+		ThreadID: thSpoof, Role: "deputy_b", FromRoute: "cli:codex", ToRoute: "cli:agy-claude", ToModel: "claude-opus-5-5",
+		Seats: []streamSeatReq{{Role: "lead", Route: "cli:grok", Model: "grok-4.7"}, {Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7"}, {Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra"}},
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when swap request spoofs lead seat, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/api/v1/seat/swap", seatSwapRequest{
+		ThreadID: thSpoof, Role: "deputy_b", FromRoute: "cli:codex", ToRoute: "cli:agy-claude", ToModel: "claude-opus-5-5",
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on trio thread after 1-seat followup turn, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/api/v1/handoff", map[string]any{
+		"thread_id": thSpoof, "run_id": "run-hist-1", "from_role": "lead", "to_role": "deputy_b",
+		"to_route": "cli:agy-claude", "to_model": "claude-opus-5-5", "content": "check",
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on explicit historical run_id same-vendor handoff, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("/api/v1/handoff", map[string]any{
+		"thread_id": "th-missing-99", "run_id": "run-missing-99", "from_role": "lead", "to_role": "deputy_b",
+		"to_route": "cli:grok", "to_model": "grok-4.7", "content": "check",
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on nonexistent explicit run_id handoff, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// B05: agy(claude) + api:gemini + codex is genuinely 3 distinct families (anthropic, google, openai)!
+	if rep := checkStudioHeterogeneity(models, []streamSeatReq{
+		{Role: "lead", Route: "cli:agy", Model: "claude-sonnet-5-5"},
+		{Role: "deputy_a", Route: "api:gemini", Model: "gemini-2.5-pro"},
+		{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra"},
+	}); !rep.Allowed || rep.Grade != "cross_vendor_independent" {
+		t.Fatalf("expected agy(claude)+api:gemini+codex allowed, got %+v", rep)
+	}
+	// B02: tampered VendorFamilies or CatalogVersion rejected!
+	tamperedFam := append([]seatVoteRecord(nil), validVotes...)
+	tamperedFam[2].VendorFamilies = []string{"google"}
+	if voteIdentitiesAllow(tamperedFam, []string{"lead", "google", "cli:agy"}) {
+		t.Fatal("expected voteIdentitiesAllow to reject tampered VendorFamilies")
+	}
+	tamperedVer := append([]seatVoteRecord(nil), validVotes...)
+	tamperedVer[2].CatalogVersion = "unknown-version"
+	if voteIdentitiesAllow(tamperedVer, []string{"lead", "google", "cli:agy"}) {
+		t.Fatal("expected voteIdentitiesAllow to reject tampered CatalogVersion")
+	}
+	// B06: uppercase DEFAULT normalized identically!
+	if got := normalizeModelChoice("DEFAULT", "deepseek-chat"); got != "deepseek-chat" {
+		t.Fatalf("expected DEFAULT -> deepseek-chat, got %q", got)
 	}
 }

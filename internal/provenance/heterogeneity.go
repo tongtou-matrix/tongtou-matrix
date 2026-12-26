@@ -260,11 +260,11 @@ func routeCatalogFamily(route, prov, trust string) string {
 	switch route {
 	case "cli:agy-claude", "cli:claude", "api:anthropic", "sub:claude":
 		return "anthropic"
-	case "cli:gemini", "api:gemini", "cli:google":
+	case "cli:gemini", "api:gemini":
 		return "google"
-	case "cli:codex", "api:openai", "cli:openai":
+	case "cli:codex", "api:openai":
 		return "openai"
-	case "cli:grok", "api:grok", "cli:xai":
+	case "cli:grok", "api:grok":
 		return "xai"
 	case "api:deepseek":
 		return "deepseek"
@@ -356,18 +356,20 @@ func EvaluateLineupHeterogeneity(seats []LineupSeat) HeterogeneityReport {
 				})
 				continue
 			}
-			pa := strings.ToLower(strings.TrimSpace(seats[i].Provider))
-			pb := strings.ToLower(strings.TrimSpace(seats[j].Provider))
-			if pa != "" && pa == pb {
-				rep.Conflicts = append(rep.Conflicts, VendorConflict{
-					SeatA:  a.Role,
-					SeatB:  b.Role,
-					RouteA: a.Route,
-					RouteB: b.Route,
-					Family: pa,
-					Kind:   "same_vendor_family",
-					Reason: fmt.Sprintf("%s (%s) and %s (%s) share relay/provider host %s", a.Role, a.Route, b.Role, b.Route, pa),
-				})
+			if a.Status == VendorStatusUnverifiedRelay && b.Status == VendorStatusUnverifiedRelay {
+				pa := strings.ToLower(strings.TrimSpace(seats[i].Provider))
+				pb := strings.ToLower(strings.TrimSpace(seats[j].Provider))
+				if pa != "" && pa == pb {
+					rep.Conflicts = append(rep.Conflicts, VendorConflict{
+						SeatA:  a.Role,
+						SeatB:  b.Role,
+						RouteA: a.Route,
+						RouteB: b.Route,
+						Family: pa,
+						Kind:   "same_vendor_family",
+						Reason: fmt.Sprintf("%s (%s) and %s (%s) share relay/provider host %s", a.Role, a.Route, b.Role, b.Route, pa),
+					})
+				}
 			}
 		}
 	}

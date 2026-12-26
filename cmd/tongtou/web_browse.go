@@ -190,7 +190,7 @@ func allSeatsLocalRoute(seats []streamSeatReq) bool {
 
 func normalizeModelChoice(val, fallback string) string {
 	v := strings.TrimSpace(val)
-	if v == "" || v == "default" {
+	if v == "" || strings.EqualFold(v, "default") {
 		return fallback
 	}
 	return v

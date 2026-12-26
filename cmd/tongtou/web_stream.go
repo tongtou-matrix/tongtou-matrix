@@ -49,7 +49,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "prompt required", 400)
 		return
 	}
-	if !a.validateStreamInput(w, in) {
+	if !a.validateStreamInput(w, &in) {
 		return
 	}
 	flush, ok := w.(http.Flusher)

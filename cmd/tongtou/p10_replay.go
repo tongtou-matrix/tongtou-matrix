@@ -77,12 +77,17 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 		if strings.TrimSpace(v.Model) != "" && strings.TrimSpace(st.Model) != "" && strings.TrimSpace(v.Model) != strings.TrimSpace(st.Model) {
 			return false
 		}
-		lineup = append(lineup, provenance.LineupSeat{
-			Role:     st.Role,
-			Route:    firstNonEmpty(st.Route, v.Route),
-			Provider: seatP,
-			Model:    firstNonEmpty(st.Model, v.Model),
-		})
+		ls := provenance.LineupSeat{
+			Role:          st.Role,
+			Route:         firstNonEmpty(st.Route, v.Route),
+			Provider:      seatP,
+			Model:         firstNonEmpty(st.Model, v.Model),
+			ProviderTrust: seatProviderTrust(firstNonEmpty(st.Route, v.Route), seatP, ""),
+		}
+		if !verifyVoteProvenanceFields(v, provenance.ResolveSeatVendorFamilies(ls)) {
+			return false
+		}
+		lineup = append(lineup, ls)
 		if strings.TrimSpace(st.Route) == "" {
 			continue
 		}

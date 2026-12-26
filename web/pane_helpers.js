@@ -157,7 +157,8 @@ function modelFamilySlug(model = '') {
   if (mdl.includes('claude') || mdl.includes('sonnet') || mdl.includes('opus') || mdl.includes('haiku')) add('anthropic');
   if (mdl.includes('gemini') || mdl === 'orchestrator') add('google');
   if (mdl.includes('grok')) add('xai');
-  if (mdl.includes('gpt') || mdl.includes('codex') || /^o[134]([-.]|$)/.test(mdl)) add('openai');
+  const tail = mdl.includes('/') ? mdl.slice(mdl.lastIndexOf('/') + 1) : mdl;
+  if (mdl.includes('gpt') || mdl.includes('codex') || /^o[134]([-.]|$)/.test(tail)) add('openai');
   if (mdl.includes('deepseek')) add('deepseek');
   if (mdl.includes('qwen')) add('qwen');
   if (mdl.includes('kimi') || mdl.includes('moonshot')) add('kimi');
@@ -205,7 +206,7 @@ export function evaluateClientHeterogeneity(activeSeats, models) {
   const resolved = activeSeats.map(s => {
     const m = byRoute[s.route] || { route: s.route, provider: s.provider || '' };
     const r = resolveClientVendorFamilies(m, s.model || '');
-    return { role: s.role, route: s.route, model: s.model || '', ...r };
+    return { role: s.role, route: s.route, model: s.model || '', provider: (m.provider || '').toLowerCase(), ...r };
   });
   const simCount = resolved.filter(r => r.status === 'simulated').length;
   if (simCount === resolved.length) {
@@ -234,6 +235,10 @@ export function evaluateClientHeterogeneity(activeSeats, models) {
       const shared = a.families.find(f => b.families.includes(f));
       if (shared) {
         conflicts.push({ seatA: a.role, seatB: b.role, routeA: a.route, routeB: b.route, family: shared, kind: 'same_vendor_family' });
+        conflictingRoles.add(a.role);
+        conflictingRoles.add(b.role);
+      } else if (a.status === 'unverified_relay' && b.status === 'unverified_relay' && a.provider && a.provider === b.provider) {
+        conflicts.push({ seatA: a.role, seatB: b.role, routeA: a.route, routeB: b.route, family: a.provider, kind: 'same_vendor_family' });
         conflictingRoles.add(a.role);
         conflictingRoles.add(b.role);
       }

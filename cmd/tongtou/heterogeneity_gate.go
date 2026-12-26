@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,7 +15,7 @@ type seatSwapConflictError struct {
 
 func (e seatSwapConflictError) Error() string { return e.report.ReasonEN }
 
-// resolveEffectiveSeatModel resolves empty and "default" identically to the active catalog model.
+// resolveEffectiveSeatModel resolves empty and case-insensitive "default" identically to the active catalog model.
 func resolveEffectiveSeatModel(m studioModel, raw string, ok bool) string {
 	mdl := strings.TrimSpace(raw)
 	if mdl != "" && !strings.EqualFold(mdl, "default") {
@@ -76,6 +75,21 @@ func writeHeterogeneityConflict(w http.ResponseWriter, rep provenance.Heterogene
 	})
 }
 
+func freezeStreamRequestModels(models []studioModel, in *streamRequest) {
+	byRoute := make(map[string]studioModel, len(models))
+	for _, m := range models {
+		byRoute[m.Route] = m
+	}
+	for i := range in.Seats {
+		m, ok := byRoute[in.Seats[i].Route]
+		in.Seats[i].Model = resolveEffectiveSeatModel(m, in.Seats[i].Model, ok)
+	}
+	for i := range in.PeerSeats {
+		m, ok := byRoute[in.PeerSeats[i].Route]
+		in.PeerSeats[i].Model = resolveEffectiveSeatModel(m, in.PeerSeats[i].Model, ok)
+	}
+}
+
 // mergeStreamParticipants combines Seats and PeerSeats by role, rejecting contradictory definitions.
 func mergeStreamParticipants(models []studioModel, in streamRequest) ([]streamSeatReq, *provenance.HeterogeneityReport) {
 	byRoute := make(map[string]studioModel, len(models))
@@ -127,9 +141,10 @@ func mergeStreamParticipants(models []studioModel, in streamRequest) ([]streamSe
 	return merged, nil
 }
 
-func (a *webApp) enforceStreamHeterogeneity(w http.ResponseWriter, in streamRequest) bool {
+func (a *webApp) enforceStreamHeterogeneity(w http.ResponseWriter, in *streamRequest) bool {
 	models := a.studio.models()
-	merged, conflict := mergeStreamParticipants(models, in)
+	freezeStreamRequestModels(models, in)
+	merged, conflict := mergeStreamParticipants(models, *in)
 	if conflict != nil {
 		writeHeterogeneityConflict(w, *conflict)
 		return false
@@ -144,7 +159,8 @@ func (a *webApp) enforceStreamHeterogeneity(w http.ResponseWriter, in streamRequ
 	return true
 }
 
-func effectiveSwapSeatsLocked(th *studioThread, in seatSwapRequest) []streamSeatReq {
+// reconstructThreadRosterLocked scans all turns oldest->newest (matching Web restoration) plus PendingLead.
+func reconstructThreadRosterLocked(th *studioThread) (map[string]streamSeatReq, []string) {
 	byRole := map[string]streamSeatReq{}
 	order := []string{}
 	add := func(role, route, model string) {
@@ -156,29 +172,70 @@ func effectiveSwapSeatsLocked(th *studioThread, in seatSwapRequest) []streamSeat
 		}
 		byRole[role] = streamSeatReq{Role: role, Route: route, Model: model}
 	}
-	if th != nil && len(th.Turns) > 0 {
-		last := th.Turns[len(th.Turns)-1]
-		for _, st := range last.Seats {
-			add(st.Role, st.Route, st.Model)
+	if th != nil {
+		for _, turn := range th.Turns {
+			for _, st := range turn.Seats {
+				add(st.Role, st.Route, st.Model)
+			}
 		}
 		if th.PendingLead != nil && th.PendingLead.Route != "" {
 			add("lead", th.PendingLead.Route, th.PendingLead.Model)
 		}
 	}
-	for _, st := range in.Seats {
-		add(st.Role, st.Route, st.Model)
-	}
-	add(in.Role, in.ToRoute, in.ToModel)
-	out := make([]streamSeatReq, 0, len(order))
-	for _, role := range order {
-		out = append(out, byRole[role])
-	}
-	return out
+	return byRole, order
 }
 
 func validateSeatSwapHeterogeneityLocked(models []studioModel, th *studioThread, in seatSwapRequest) (provenance.HeterogeneityReport, bool) {
-	effective := effectiveSwapSeatsLocked(th, in)
+	byRoute := make(map[string]studioModel, len(models))
+	for _, m := range models {
+		byRoute[m.Route] = m
+	}
+	serverSeats, order := reconstructThreadRosterLocked(th)
+	// Never let caller-supplied in.Seats overwrite an existing server-recorded peer seat.
+	for _, st := range in.Seats {
+		if st.Role == "" || st.Route == "" || st.Role == in.Role {
+			continue
+		}
+		if existing, exists := serverSeats[st.Role]; exists {
+			em, eok := byRoute[existing.Route]
+			sm, sok := byRoute[st.Route]
+			if existing.Route != st.Route || resolveEffectiveSeatModel(em, existing.Model, eok) != resolveEffectiveSeatModel(sm, st.Model, sok) {
+				return provenance.HeterogeneityReport{
+					CatalogVersion: provenance.VendorCatalogVersion,
+					Allowed:        false,
+					Grade:          "assisted_review",
+					ReasonCode:     "ROLE_DEFINITION_CONFLICT",
+					ReasonZH:       fmt.Sprintf("换席请求中的席位 %s 与服务端当前阵容冲突，已拒绝覆盖", st.Role),
+					ReasonEN:       fmt.Sprintf("swap request seat %s contradicts server-recorded thread roster", st.Role),
+				}, false
+			}
+			continue
+		}
+		order = append(order, st.Role)
+		serverSeats[st.Role] = st
+	}
+	prevSeat, hadPrev := serverSeats[in.Role]
+	if !hadPrev {
+		order = append(order, in.Role)
+	}
+	serverSeats[in.Role] = streamSeatReq{Role: in.Role, Route: in.ToRoute, Model: in.ToModel}
+	effective := make([]streamSeatReq, 0, len(order))
+	for _, role := range order {
+		effective = append(effective, serverSeats[role])
+	}
 	if len(effective) < 2 {
+		// On a multi-seat thread with only one recorded seat, allow same-vendor tier shift on that role,
+		// but block cross-vendor swap lacking peer provenance.
+		if th != nil && th.Mode != "" && th.Mode != "solo" && (!hadPrev || prevSeat.Route != in.ToRoute) {
+			return provenance.HeterogeneityReport{
+				CatalogVersion: provenance.VendorCatalogVersion,
+				Allowed:        false,
+				Grade:          "assisted_review",
+				ReasonCode:     "UNVERIFIED_OR_AMBIGUOUS_VENDOR",
+				ReasonZH:       "多席会话缺少同伴席位记录，无法校验三家异源，禁止跨厂换席落盘",
+				ReasonEN:       "multi-seat thread lacks peer seat provenance for cross-vendor swap check",
+			}, false
+		}
 		return provenance.HeterogeneityReport{Allowed: true, CatalogVersion: provenance.VendorCatalogVersion}, true
 	}
 	rep := checkStudioHeterogeneity(models, effective)
@@ -205,7 +262,7 @@ func (a *webApp) enforceCrossExamDrafts(w http.ResponseWriter, preTarget *thread
 	return true
 }
 
-func (a *webApp) enforceHandoffHeterogeneity(w http.ResponseWriter, threadID, fromRole, toRole, toRoute, toModel string) bool {
+func (a *webApp) enforceHandoffHeterogeneity(w http.ResponseWriter, threadID, runID, fromRole, toRole, toRoute, toModel string) bool {
 	if fromRole == toRole {
 		return true
 	}
@@ -222,17 +279,40 @@ func (a *webApp) enforceHandoffHeterogeneity(w http.ResponseWriter, threadID, fr
 		}
 		byRole[role] = streamSeatReq{Role: role, Route: route, Model: model}
 	}
-	if th != nil && len(th.Turns) > 0 {
-		for _, st := range th.Turns[len(th.Turns)-1].Seats {
-			add(st.Role, st.Route, st.Model)
+	if runID != "" {
+		if th == nil {
+			writeHeterogeneityConflict(w, provenance.HeterogeneityReport{
+				CatalogVersion: provenance.VendorCatalogVersion, Allowed: false, Grade: "assisted_review",
+				ReasonCode: "UNVERIFIED_OR_AMBIGUOUS_VENDOR",
+				ReasonZH:   "跨席转交指定的来源回合不存在，禁止放行",
+				ReasonEN:   "handoff source run_id not found in thread history",
+			})
+			return false
 		}
-		if th.PendingLead != nil && th.PendingLead.Route != "" {
-			add("lead", th.PendingLead.Route, th.PendingLead.Model)
+		foundRun := false
+		for _, turn := range th.Turns {
+			if turn.RunID == runID {
+				foundRun = true
+				for _, st := range turn.Seats {
+					add(st.Role, st.Route, st.Model)
+				}
+				break
+			}
 		}
+		if !foundRun {
+			writeHeterogeneityConflict(w, provenance.HeterogeneityReport{
+				CatalogVersion: provenance.VendorCatalogVersion, Allowed: false, Grade: "assisted_review",
+				ReasonCode: "UNVERIFIED_OR_AMBIGUOUS_VENDOR",
+				ReasonZH:   fmt.Sprintf("跨席转交指定的来源回合 %s 不存在，禁止放行", runID),
+				ReasonEN:   fmt.Sprintf("handoff source run_id %s not found in thread", runID),
+			})
+			return false
+		}
+	} else if th != nil && len(th.Turns) > 0 {
+		byRole, order = reconstructThreadRosterLocked(th)
 	}
 	if _, hasFrom := byRole[fromRole]; !hasFrom {
-		// No recorded thread context for a one-off handoff; allow standalone non-thread handoffs only when thread has no prior turns.
-		if th != nil && len(th.Turns) > 0 {
+		if runID != "" || len(byRole) >= 2 {
 			writeHeterogeneityConflict(w, provenance.HeterogeneityReport{
 				CatalogVersion: provenance.VendorCatalogVersion, Allowed: false, Grade: "assisted_review",
 				ReasonCode: "UNVERIFIED_OR_AMBIGUOUS_VENDOR",
@@ -255,116 +335,7 @@ func (a *webApp) enforceHandoffHeterogeneity(w http.ResponseWriter, threadID, fr
 	return true
 }
 
-// checkCandidateSealHeterogeneity validates the frozen seats inside the actual candidate payload being sealed.
-func checkCandidateSealHeterogeneity(models []studioModel, raw []byte) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	var doc struct {
-		Seats []struct {
-			Role     string `json:"role"`
-			Route    string `json:"route"`
-			Model    string `json:"model"`
-			Provider string `json:"provider"`
-		} `json:"seats"`
-		Results []struct {
-			Seat     string `json:"seat"`
-			Provider string `json:"provider"`
-			Model    string `json:"model"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
-	}
-	if len(doc.Seats) >= 2 {
-		reqs := make([]streamSeatReq, len(doc.Seats))
-		for i, st := range doc.Seats {
-			reqs[i] = streamSeatReq{Role: st.Role, Route: st.Route, Model: st.Model}
-		}
-		if rep := checkStudioHeterogeneity(models, reqs); !rep.Allowed {
-			return fmt.Errorf("%w: %s", errRunConflict, rep.ReasonEN)
-		}
-		return nil
-	}
-	if len(doc.Results) >= 2 {
-		seats := make([]provenance.LineupSeat, len(doc.Results))
-		for i, r := range doc.Results {
-			seats[i] = provenance.LineupSeat{Role: r.Seat, Provider: r.Provider, Model: r.Model}
-		}
-		if rep := provenance.EvaluateLineupHeterogeneity(seats); !rep.Allowed {
-			return fmt.Errorf("%w: %s", errRunConflict, rep.ReasonEN)
-		}
-	}
-	return nil
-}
-
-// checkVotesHeterogeneity verifies pairwise vendor-family disjointness across distinct voter seats.
-func checkVotesHeterogeneity(votes []seatVoteRecord) bool {
-	if len(votes) < 2 {
-		return true
-	}
-	seats := make([]provenance.LineupSeat, 0, len(votes))
-	for _, v := range votes {
-		route := strings.TrimSpace(v.Route)
-		prov := strings.TrimSpace(v.Provider)
-		if route == "" && strings.Contains(prov, ":") {
-			route = prov
-		}
-		if route == "" && prov == "" {
-			return false
-		}
-		seats = append(seats, provenance.LineupSeat{
-			Role:     v.Role,
-			Route:    route,
-			Provider: prov,
-			Model:    strings.TrimSpace(v.Model),
-		})
-	}
-	return provenance.EvaluateLineupHeterogeneity(seats).Allowed
-}
-
-func checkBusVoterFamilies(voters []string, providers map[string]string) error {
-	if len(voters) < 2 {
-		return nil
-	}
-	seats := make([]provenance.LineupSeat, 0, len(voters))
-	for _, seat := range voters {
-		prov := strings.TrimSpace(providers[seat])
-		if prov == "" {
-			return fmt.Errorf("ERR_CROSS_VENDOR_UNMET: voter %s missing verified provider", seat)
-		}
-		ls := provenance.LineupSeat{Role: seat, Provider: prov}
-		if strings.Contains(prov, ":") {
-			ls.Route = prov
-		}
-		seats = append(seats, ls)
-	}
-	rep := provenance.EvaluateLineupHeterogeneity(seats)
-	if !rep.Allowed {
-		return fmt.Errorf("ERR_CROSS_VENDOR_UNMET: %s", rep.ReasonEN)
-	}
-	return nil
-}
-
-func annotateModelVendor(m *studioModel) {
-	if m == nil {
-		return
-	}
-	res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{
-		Route:         m.Route,
-		Provider:      m.Provider,
-		Model:         resolveEffectiveSeatModel(*m, m.ActiveModel, true),
-		ProviderTrust: seatProviderTrust(m.Route, m.Provider, m.ProviderTrust),
-	})
-	m.CatalogVersion = res.CatalogVersion
-	if len(res.Families) > 0 {
-		m.VendorFamily = strings.Join(res.Families, ",")
-	} else {
-		m.VendorFamily = res.Status
-	}
-}
-
-func (a *webApp) validateStreamInput(w http.ResponseWriter, in streamRequest) bool {
+func (a *webApp) validateStreamInput(w http.ResponseWriter, in *streamRequest) bool {
 	if len(in.Seats) == 0 || len(in.Seats) > 4 || len(in.PeerSeats) > 4 {
 		http.Error(w, "1 to 4 seats required", 400)
 		return false

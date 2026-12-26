@@ -178,6 +178,30 @@ func TestPeerConcurrentAppend(t *testing.T) {
 	}
 }
 
+func TestPeerWindowsSocketCleanup(t *testing.T) {
+	dir := testStateDir(t)
+	for _, earlyClose := range []bool{false, true} {
+		peer, err := listenWindowsPeer(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Authentication can close the listener before the deferred cleanup.
+		if earlyClose {
+			if err := peer.Listener.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, before := os.Lstat(peer.Endpoint)
+		peer.Cleanup()
+		if before != nil {
+			t.Fatalf("socket should remain until cleanup (early close %t): %v", earlyClose, before)
+		}
+		if _, err := os.Lstat(peer.Endpoint); !os.IsNotExist(err) {
+			t.Fatalf("socket not removed (early close %t): %v", earlyClose, err)
+		}
+	}
+}
+
 func TestMCPPeerRelayChild(t *testing.T) {
 	if os.Getenv("TT_PEER_TEST_CHILD") == "1" {
 		os.Exit(run([]string{"mcp", "--peer-mode"}))

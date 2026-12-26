@@ -24,6 +24,10 @@ func listenPeer(dir string) (*ipc.DesktopTransportListener, error) {
 	if runtime.GOOS != "windows" {
 		return ipc.ListenDesktopTransport("")
 	}
+	return listenWindowsPeer(dir)
+}
+
+func listenWindowsPeer(dir string) (*ipc.DesktopTransportListener, error) {
 	// Windows AF_UNIX stream in a private directory. No named pipe or TCP.
 	name := filepath.Join(dir, "p-"+rand.Text()[:16]+".sock")
 	if len(name) > ipc.MaxUnixSunPathBytes || checkPrivateDirectory(dir, false) != nil {
@@ -33,29 +37,48 @@ func listenPeer(dir string) (*ipc.DesktopTransportListener, error) {
 	if err != nil {
 		return nil, errPeerBinding
 	}
-	return &ipc.DesktopTransportListener{Transport: "uds", Endpoint: name, Listener: l, Cleanup: func() { _ = l.Close() }}, nil
+	// Windows cannot unlink the socket while the listener handle is open.
+	l.SetUnlinkOnClose(false)
+	return &ipc.DesktopTransportListener{
+		Transport: "uds", Endpoint: name, Listener: l,
+		Cleanup: func() {
+			_ = l.Close()
+			_ = os.Remove(name)
+		},
+	}, nil
 }
 
 func (b *peerBinding) startStdio(ctx context.Context) (string, func(), error) {
 	if err := b.Check(ctx); err != nil {
 		return "", nil, err
 	}
-	t, err := listenPeer(b.round.app.b02Dir())
-	if err != nil {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		clear(key)
 		return "", nil, errPeerBinding
 	}
-	key := make([]byte, 32)
-	rand.Read(key)
+	t, err := listenPeer(b.round.app.b02Dir())
+	if err != nil {
+		clear(key)
+		return "", nil, errPeerBinding
+	}
 	binding := hex.EncodeToString(key) + "@" + t.Endpoint
 	live, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer clear(key)
-		stop := context.AfterFunc(live, func() { _ = t.Listener.Close() })
-		defer stop()
+		closed := make(chan struct{})
+		stop := context.AfterFunc(live, func() {
+			_ = t.Listener.Close()
+			close(closed)
+		})
 		defer t.Cleanup()
 		b.servePeerConnection(live, t.Listener, key)
+		if !stop() {
+			// A second Close may return before the first releases the handle.
+			<-closed
+		}
 	}()
 	return binding, func() { cancel(); <-done }, nil
 }
@@ -103,7 +126,9 @@ func authenticatePeer(c net.Conn, key []byte, host bool) bool {
 	}
 	verify := func(role byte) bool {
 		challenge, proof := make([]byte, 32), make([]byte, 32)
-		rand.Read(challenge)
+		if _, err := rand.Read(challenge); err != nil {
+			return false
+		}
 		if _, err := c.Write(challenge); err != nil {
 			return false
 		}

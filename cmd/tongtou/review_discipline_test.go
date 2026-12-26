@@ -110,7 +110,7 @@ func TestSinglePassReviewDisciplineBuiltIntoTerminalWebAndBlade(t *testing.T) {
 			"verdict":     verdictPrompt(tc.locale, "audit auth", seats, critiques),
 			"renegotiate": renegotiatePrompt(tc.locale, "prev synth", votes, nil),
 			"renegHist":   renegotiatePromptWithHistory(tc.locale, 1, 3, "prev synth", votes, nil, nil),
-			"vote":        votePrompt(tc.locale, "0123456789abcdef", "final synth"),
+			"vote":        votePrompt(tc.locale, "final synth", (threadTurn{RunID: "task", SynthesisRevision: 1, Synthesis: "final synth"}).synthesisTicket(), "lead", true),
 		} {
 			if !strings.Contains(got, tc.want) {
 				t.Fatalf("%s(%s) missing single-pass discipline: %q", name, tc.locale, got)

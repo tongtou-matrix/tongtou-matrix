@@ -77,6 +77,9 @@ func newStudioState(worktree, stateDir string) *studioState {
 		busyWorktrees:    make(map[string]string),
 	}
 	st.loadThreadsFromDisk()
+	for _, th := range st.threads {
+		recheckStoredBallots(th, st.stateDir)
+	}
 	return st
 }
 

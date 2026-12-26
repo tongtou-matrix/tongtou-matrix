@@ -310,6 +310,9 @@ func writePRVotes(md *strings.Builder, votes []seatVoteRecord, sha string) {
 			md.WriteString("invalid vote\n")
 		default:
 			fmt.Fprintf(md, "%s (blockers=%d)", vote.Verdict, vote.Blockers)
+			if vote.AuthorAdopt {
+				md.WriteString(" [author confirmation]")
+			}
 			if sha == "" || vote.SHA25616 != sha {
 				md.WriteString(" — unverified digest")
 			}

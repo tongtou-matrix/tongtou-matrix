@@ -82,7 +82,7 @@ func TestP01StopConfirmedMidRenegotiationWithNilErrBlocksCommit(t *testing.T) {
 	if convOK {
 		t.Fatal("P01 regression: confirmed stop during renegotiation still converged")
 	}
-	if got := voteCalls.Load(); got != 1 {
+	if got := voteCalls.Load(); int(got) != len(draftSeats) {
 		t.Fatalf("P01 regression: expected exactly 1 vote round before stop, got %d", got)
 	}
 	th := app.studio.getThread(tid)
@@ -131,6 +131,7 @@ func TestP02CloseStepBusyConflictStaleVersionAndIndependentBladePreserved(t *tes
 		{Role: "lead", Label: "Lead", Provider: "google", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
 		{Role: "deputy_a", Label: "Dep A", Provider: "xai", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
 	}
+	bindTestVotes(app.studio.getThread(tid).Turns[0], votes)
 	freezeEmptyMatrix(t, app.studio.stateDir, runID, wholeFileDigest(synth), voteBallotSHA16(votes), reviewBaseFor(app.studio.getThread(tid).Turns[0]))
 
 	// 1. Auto-converge of lead+deputy_a must NOT delete busy blade's CLI session.

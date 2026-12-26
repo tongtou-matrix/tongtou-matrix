@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
 func TestSlice3R5AutoCloseResign(t *testing.T) {
-	for _, mode := range []string{"caliber", "legacy", "old-ballot", "manual-clear"} {
+	for _, mode := range []string{"caliber", "prefix-only", "legacy", "old-ballot", "manual-clear"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := testStateDir(t)
 			app := parityApp(t, dir)
@@ -38,7 +40,27 @@ func TestSlice3R5AutoCloseResign(t *testing.T) {
 			if _, drafts := collectReviewDrafts(th, turn.RunID, dir); len(drafts) != 0 {
 				t.Fatal("ordinary current ballot reopened")
 			}
-			if mode == "caliber" {
+			if mode == "prefix-only" {
+				old := th.Turns[0]
+				old.SynthesisRevision = 0
+				old.Votes = append([]seatVoteRecord(nil), old.Votes...)
+				for i := range old.Votes {
+					old.Votes[i].Ticket = seal.ConsensusTicket{}
+				}
+				if err := saveFrozenMatrix(dir, turn.RunID, old.WholeFileSHA256, voteBallotSHA16(old.Votes), reviewBaseFor(old)); err != nil {
+					t.Fatal(err)
+				}
+				app.studio.mu.Lock()
+				err = app.studio.updateTurnAndSaveLocked(parityID, turn.RunID, func(v *threadTurn) bool {
+					*v = old
+					return true
+				})
+				app.studio.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				app.studio = newStudioState("", dir)
+			} else if mode == "caliber" {
 				app.studio.mu.Lock()
 				err = app.studio.updateTurnAndSaveLocked(parityID, turn.RunID, func(v *threadTurn) bool {
 					v.Votes = append([]seatVoteRecord(nil), v.Votes...)

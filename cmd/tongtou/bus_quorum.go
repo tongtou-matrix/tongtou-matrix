@@ -36,6 +36,12 @@ var (
 )
 
 type busRecord struct {
+	Ticket                 *seal.ConsensusTicket `json:"ticket,omitempty"`
+	AuthorAdopt            bool                  `json:"author_adopt,omitempty"`
+	IndependentAcceptCount int                   `json:"independent_accept_count,omitempty"`
+	AuthorConfirmation     string                `json:"author_confirmation,omitempty"`
+	SafetyReviewer         string                `json:"safety_reviewer,omitempty"`
+
 	payload           busPayloadMeta
 	PeerCiphertext    []byte            `json:"peer_ciphertext,omitempty"`
 	Seq               int               `json:"seq"`
@@ -51,15 +57,6 @@ type busRecord struct {
 	VoteSeqs          map[string]int    `json:"vote_seqs,omitempty"`
 }
 
-type busVoteSummary struct {
-	Seat     string `json:"seat"`
-	Seq      int    `json:"seq"`
-	Verdict  string `json:"verdict"`
-	Blockers int    `json:"blockers"`
-	SHA16    string `json:"sha256_16,omitempty"`
-	Provider string `json:"provider,omitempty"`
-}
-
 type busStatusSummary struct {
 	Messages     int                       `json:"messages"`
 	LatestSeq    int                       `json:"latest_seq"`
@@ -67,18 +64,6 @@ type busStatusSummary struct {
 	LatestSHA16  string                    `json:"latest_sha256_16,omitempty"`
 	LatestVotes  map[string]busVoteSummary `json:"latest_votes"`
 	SortedVoters []string                  `json:"-"`
-}
-
-type busQuorumEval struct {
-	VotesChecked        bool           `json:"votes_checked"`
-	ConsensusVerified   bool           `json:"consensus_verified"`
-	CrossVendorVerified bool           `json:"cross_vendor_verified"`
-	MissingVoters       []string       `json:"missing_voters"`
-	ContestingVoters    []string       `json:"contesting_voters"`
-	StaleVoters         []string       `json:"stale_voters,omitempty"`
-	Voters              []string       `json:"voters,omitempty"`
-	VoteSeqs            map[string]int `json:"vote_seqs,omitempty"`
-	Providers           []string       `json:"providers,omitempty"`
 }
 
 func normalizeBusRecipient(to string) string {
@@ -228,7 +213,7 @@ func extractStructuredVote(rec busRecord) (verdict string, blockers int, hasBloc
 	return verdict, blockers, hasBlockers, sha16, conflict
 }
 
-func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoters []string, requireCrossVendor bool, stateDir, session string) (busQuorumEval, error) {
+func (policy busSealPolicy) evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoters []string, requireCrossVendor bool, stateDir, session string) (busQuorumEval, error) {
 	eval := busQuorumEval{
 		VotesChecked: len(requiredVoters) > 0, MissingVoters: []string{}, ContestingVoters: []string{},
 		StaleVoters: []string{}, Voters: []string{}, VoteSeqs: map[string]int{}, Providers: []string{},
@@ -243,6 +228,9 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 	if tid == "" {
 		return eval, errors.New("ERR_TASK_ID_REQUIRED: --require-votes requires explicit --task-id to scope quorum to a single round")
 	}
+	if policy.ticket == nil && taskHasBusTicket(recs, tid) {
+		return eval, evidenceGapErr("ticketed task requires --version")
+	}
 	latestBySeat := taskVotes(recs, tid)
 	providerSet, verifiedProviderSet, voterProviders := map[string]bool{}, map[string]bool{}, map[string]string{}
 	var unknownProviders, conflictProviders, unverifiedVoters []string
@@ -253,7 +241,7 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 			continue
 		}
 		verdict, blockers, hasBlockers, voteSHA, conflict := extractStructuredVote(rec)
-		if voteSHA != sha16 {
+		if voteSHA != sha16 || !policy.matches(rec, session) {
 			eval.StaleVoters, eval.MissingVoters = append(eval.StaleVoters, seat), append(eval.MissingVoters, seat)
 			continue
 		}
@@ -309,6 +297,9 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 			return eval, familyErr
 		}
 	}
+	if err := policy.checkIdentities(&eval, stateDir, session, recs, tid, requireCrossVendor); err != nil {
+		return eval, err
+	}
 	eval.CrossVendorVerified = len(unverifiedVoters) == 0 && len(conflictProviders) == 0 && len(verifiedProviders) >= 2 && familyErr == nil
 	eval.ConsensusVerified = true
 	return eval, nil
@@ -337,7 +328,10 @@ func summarizeBusStatus(recs []busRecord, maxSeq int) busStatusSummary {
 			verdict = "UNPARSED"
 		}
 		if prev, ok := votes[r.Envelope.FromSeat]; !ok || r.Seq >= prev.Seq {
-			votes[r.Envelope.FromSeat] = busVoteSummary{Seat: r.Envelope.FromSeat, Seq: r.Seq, Verdict: verdict, Blockers: blockers, SHA16: sha16, Provider: r.Provider}
+			votes[r.Envelope.FromSeat] = busVoteSummary{
+				Seat: r.Envelope.FromSeat, Seq: r.Seq, Verdict: verdict, Blockers: blockers,
+				SHA16: sha16, Provider: r.Provider, AuthorAdopt: r.AuthorAdopt, Ticket: r.Ticket,
+			}
 		}
 	}
 	sortedVoters := make([]string, 0, len(votes))
@@ -356,6 +350,7 @@ func runBusSeal(rest []string) error {
 	broadcast, requireVotes := fs.Bool("broadcast", false, ""), fs.String("require-votes", "", "")
 	requireCrossVendor, asJSON := fs.Bool("require-cross-vendor", false, ""), fs.Bool("json", false, "")
 	requireD09 := fs.Bool("require-d09", false, "")
+	policy := registerBusSealPolicy(fs)
 	if fs.Parse(rest) != nil || fs.NArg() != 0 || *file == "" {
 		return errors.New(busUsage)
 	}
@@ -391,6 +386,9 @@ func runBusSeal(rest []string) error {
 	emitJSON := func() error {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"digest_sha256_16": sha16, "sha256_16": sha16, "declared_path": "/tongtou/verdict/bus-verdict.md",
+			"eof_sha256": wholeFileDigest(raw), "byte_length": len(raw), "version": policy.version, "task_id": *taskID,
+			"independent_accept_count": eval.IndependentAcceptCount, "author_confirmation": eval.AuthorConfirmation,
+			"safety_reviewer": eval.SafetyReviewer, "strict": policy.ticket != nil,
 			"evasions": evasions, "evasions_count": len(evasions), "clean": len(evasions) == 0,
 			"votes_checked": eval.VotesChecked, "consensus_verified": eval.ConsensusVerified,
 			"cross_vendor_verified": eval.CrossVendorVerified,
@@ -408,6 +406,14 @@ func runBusSeal(rest []string) error {
 		return failOut(fmt.Errorf("ERR_EVASION_DETECTED: synthesis contains %d evasion phrase(s): %s", len(evasions), strings.Join(evasions, ", ")))
 	}
 	requiredVoters, tid := parseSeatCSV(*requireVotes), strings.TrimSpace(*taskID)
+	policy.author = strings.TrimSpace(*from)
+	if policy.enabled(fs) {
+		requiredVoters, err = policy.prepare(fs, *taskID, requiredVoters, raw)
+		if err != nil {
+			return failOut(err)
+		}
+		*requireCrossVendor = true
+	}
 	if len(requiredVoters) == 0 && *requireCrossVendor {
 		return failOut(errors.New("ERR_QUORUM_UNMET: --require-cross-vendor requires --require-votes"))
 	}
@@ -430,11 +436,7 @@ func runBusSeal(rest []string) error {
 			return rerr
 		}
 		if len(requiredVoters) > 0 {
-			if eval, err = evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, stateDir, sid); err != nil {
-				return failOut(err)
-			}
-			if err := checkRequiredVoteIdentities(stateDir, sid, strings.TrimSpace(*from), requiredVoters, recs, tid, *requireCrossVendor); err != nil {
-				eval.ConsensusVerified, eval.CrossVendorVerified = false, false
+			if eval, err = policy.evaluateBusSealQuorum(recs, sha16, tid, requiredVoters, *requireCrossVendor, stateDir, sid); err != nil {
 				return failOut(err)
 			}
 		}
@@ -447,6 +449,8 @@ func runBusSeal(rest []string) error {
 			}
 			if _, aerr := appendBusRecordLocked(busPath, maxSeq, busRecord{
 				Envelope: env, TaskID: tid, SHA16: sha16, Provider: inferSeatProvider(stateDir, sid, strings.TrimSpace(*from), ""),
+				Ticket: policy.ticket, IndependentAcceptCount: eval.IndependentAcceptCount,
+				AuthorConfirmation: eval.AuthorConfirmation, SafetyReviewer: eval.SafetyReviewer,
 				VotesChecked: eval.VotesChecked, ConsensusVerified: eval.ConsensusVerified, Voters: eval.Voters, VoteSeqs: eval.VoteSeqs,
 			}); aerr != nil {
 				return fmt.Errorf("failed to broadcast sealed verdict: %w", aerr)
@@ -455,6 +459,10 @@ func runBusSeal(rest []string) error {
 	}
 	if *asJSON {
 		return emitJSON()
+	}
+	if policy.ticket != nil {
+		fmt.Fprintf(os.Stdout, "strict=true independent_accept_count=%d author_confirmation=%s safety_reviewer=%s\n",
+			eval.IndependentAcceptCount, eval.AuthorConfirmation, eval.SafetyReviewer)
 	}
 	fmt.Fprintf(os.Stdout, "digest_sha256_16=%s evasions_count=%d votes_checked=%t consensus_verified=%t missing_voters=%v contesting_voters=%v (declared_path=/tongtou/verdict/bus-verdict.md)\n",
 		sha16, len(evasions), eval.VotesChecked, eval.ConsensusVerified, eval.MissingVoters, eval.ContestingVoters)

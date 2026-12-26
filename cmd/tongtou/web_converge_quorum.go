@@ -107,7 +107,8 @@ func (a *webApp) refreshConvergenceDrafts(threadID, runID string, expected []thr
 // Formal execution is independent of the peer bridge. Include the frozen
 // first-round drafts, then charge one run per actual model invocation.
 func maxConvergenceRunsPerTurn(seats int) int {
-	return 1 + (3+maxRenegotiateRounds)*seats
+	// Drafts + cross-exam, then one synthesis and a personal ballot from every seat per round.
+	return 2*seats + (1+maxRenegotiateRounds)*(1+seats)
 }
 
 type convergenceLedger struct {

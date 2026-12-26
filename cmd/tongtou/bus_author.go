@@ -29,7 +29,7 @@ func rejectAuthorRequiredVoters(author string, voters []string) error {
 			return errors.New("ERR_QUORUM_UNMET: repeated voter identity")
 		}
 		seen[id] = true
-		if id == auth {
+		if seal.RejectWriterVote(auth, id) != nil {
 			return errors.New("ERR_QUORUM_UNMET: author vote is not an independent accept")
 		}
 	}
@@ -107,7 +107,7 @@ func rejectAuthorVendorVotes(stateDir, session, author string, voters []string, 
 		if err != nil {
 			return err
 		}
-		if id == writer {
+		if seal.RejectWriterVote(writer, id) != nil {
 			return errors.New("ERR_QUORUM_UNMET: author vendor is not an independent accept")
 		}
 		if seen[id] {

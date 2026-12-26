@@ -217,7 +217,7 @@ func TestMeshCLIProcess(t *testing.T) {
 		if len(hash) != 2 {
 			t.Fatal("missing seal")
 		}
-		output = "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: signed\nsha256_16: " + hash[1]
+		output = withDeclaredVoteDigest(prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: signed")
 	case strings.Contains(prompt, "Phase 3"):
 		output = "complete synthesis by " + name
 	case strings.Contains(prompt, "Phase 2"):

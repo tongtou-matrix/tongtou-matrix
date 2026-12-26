@@ -4,21 +4,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
 func voteBallotSHA16(votes []seatVoteRecord) string {
 	type row struct {
-		Role        string `json:"role"`
-		Provider    string `json:"provider"`
-		Verdict     string `json:"verdict"`
-		Blockers    int    `json:"blockers"`
-		SHA25616    string `json:"sha"`
-		AuthorAdopt bool   `json:"author_adopt"`
-		Note        string `json:"note"`
+		Ticket      seal.ConsensusTicket `json:"ticket,omitzero"`
+		Role        string               `json:"role"`
+		Provider    string               `json:"provider"`
+		Verdict     string               `json:"verdict"`
+		Blockers    int                  `json:"blockers"`
+		SHA25616    string               `json:"sha"`
+		AuthorAdopt bool                 `json:"author_adopt"`
+		Note        string               `json:"note"`
 	}
 	rows := make([]row, len(votes))
 	for i, vote := range votes {
-		rows[i] = row{vote.Role, vote.Provider, vote.Verdict, vote.Blockers, vote.SHA25616, vote.AuthorAdopt, vote.Note}
+		rows[i] = row{vote.Ticket, vote.Role, vote.Provider, vote.Verdict, vote.Blockers, vote.SHA25616, vote.AuthorAdopt, vote.Note}
 	}
 	raw, err := json.Marshal(rows)
 	if err != nil {

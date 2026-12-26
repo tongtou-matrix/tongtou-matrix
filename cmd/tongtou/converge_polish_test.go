@@ -188,6 +188,10 @@ func TestBoundedMultiRoundConvergenceAndEarlyExit(t *testing.T) {
 			case strings.Contains(spec.Prompt, "第三阶"):
 				emit("Initial Verdict draft.", false)
 			case strings.Contains(spec.Prompt, "第四阶"):
+				if spec.Role == "lead" {
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: adopted"), false)
+					return nil
+				}
 				vc := voteCalls.Add(1)
 				if vc == 1 {
 					emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: missing timeout guard", false)

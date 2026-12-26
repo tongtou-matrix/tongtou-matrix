@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
 const maxRenegotiateRounds = 3
@@ -32,7 +33,7 @@ func truncatePreviewWithMarker(text string, capBytes int) string {
 
 type convergeRoundState struct {
 	synthesis  string
-	sha16      string
+	ticket     seal.ConsensusTicket
 	evasions   []string
 	votes      []seatVoteRecord
 	votesOK    bool
@@ -152,7 +153,7 @@ func renegotiatePromptWithHistory(locale string, round, maxRounds int, prevSynth
 }
 
 // runBoundedRenegotiation iterates up to maxRenegotiateRounds carrying forward prior round blockers
-// until all seats unanimously sign ACCEPT (BLOCKERS: 0) on matching Caliber-A sha256_16 with zero evasions.
+// until all seats unanimously sign ACCEPT (BLOCKERS: 0) on the same whole-file ticket with zero evasions.
 func (a *webApp) runBoundedRenegotiation(
 	ctx context.Context,
 	ledger *convergenceLedger,
@@ -171,7 +172,7 @@ func (a *webApp) runBoundedRenegotiation(
 	}
 	task, critiques, gaps := reviewTask(frozen), frozen.Critiques, frozen.Gaps
 	if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes, gaps); gapErr != nil {
-		st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
+		st.votes = markEvidenceGapVotes(draftSeats, st.ticket.SHA25616, gapErr)
 		st.votesOK = false
 		sse.send("error", map[string]string{"message": gapErr.Error()})
 		return st, false, nil
@@ -189,7 +190,7 @@ func (a *webApp) runBoundedRenegotiation(
 	}
 
 	for round := 1; round <= maxRenegotiateRounds; round++ {
-		if !st.votesOK || ledger.saveErr != nil || (allVotesMatchDigest(st.votes, draftSeats, st.sha16, st.evasions) && st.issues.OpenBlockers() == 0) || ctx.Err() != nil {
+		if !st.votesOK || ledger.saveErr != nil || (allVotesMatchDigest(st.votes, draftSeats, st.ticket, st.evasions) && st.issues.OpenBlockers() == 0) || ctx.Err() != nil {
 			break
 		}
 		execID := fmt.Sprintf("%s:verdict-r%d:%s", instID, round, chair.Role)
@@ -262,7 +263,7 @@ func (a *webApp) runBoundedRenegotiation(
 		stampReviewGaps(&revGaps, "", "", st.synthesis, nil, nil)
 		if revGaps.blocksAccept() {
 			gapErr := evidenceGapErr("review material incomplete")
-			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
+			st.votes = markEvidenceGapVotes(draftSeats, st.ticket.SHA25616, gapErr)
 			st.votesOK = false
 			sse.send("error", map[string]string{"message": gapErr.Error()})
 			return st, false, nil
@@ -273,31 +274,33 @@ func (a *webApp) runBoundedRenegotiation(
 			sse.send("error", map[string]string{"message": "caliber seal failed"})
 			return st, true, evidenceGapErr("caliber seal failed")
 		}
-		st.sha16, st.evasions = wholeFileSHA16(st.synthesis), evs
+		st.evasions = evs
+		sha16 := wholeFileSHA16(st.synthesis)
 		sse.send("seat_done", map[string]any{
 			"role":       chair.Role,
 			"status":     "done",
 			"elapsed_ms": time.Since(rStarted).Milliseconds(),
 			"phase":      "verdict",
 			"round":      round,
-			"sha256_16":  st.sha16,
+			"sha256_16":  sha16,
 			"evasions":   st.evasions,
 			"exec_id":    execID,
 		})
-		if serr := a.studio.setSynthesis(threadID, runID, rawRevision); serr != nil {
+		st.ticket, serr = a.studio.storeSynthesis(threadID, runID, rawRevision)
+		if serr != nil {
 			sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 			return st, true, serr
 		}
-		if vEnv, ok := mintBusEnvelope(runID, fmt.Sprintf("verdict-rev%d", round+1), chair.Role, "*", "verdict", "sha256_16="+st.sha16+" "+st.synthesis); ok {
+		if vEnv, ok := mintBusEnvelope(runID, fmt.Sprintf("verdict-rev%d", round+1), chair.Role, "*", "verdict", "sha256_16="+sha16+" "+st.synthesis); ok {
 			ledger.append(a.studio, threadID, runID, vEnv)
 			sse.send("envelope", vEnv)
 		}
 		if err := a.studio.checkSigningInputs(threadID, runID, task, draftSeats, critiques, st.synthesis, st.reviewBase); err != nil {
 			return st, true, err
 		}
-		st.votes, st.votesOK = a.pollSignOffVotes(b02Phase(ctx, fmt.Sprintf("vote.%d", round)), ledger, sse, threadID, runID, locale, workDir, st.sha16, st.synthesis, draftSeats, byRoute)
+		st.votes, st.votesOK = a.pollSignOffVotes(b02Phase(ctx, fmt.Sprintf("vote.%d", round)), ledger, sse, threadID, runID, locale, workDir, st.ticket, st.synthesis, draftSeats, byRoute)
 		if gapErr := validateConvergenceTurnPayloads(task, draftSeats, critiques, st.synthesis, st.votes, gaps); gapErr != nil {
-			st.votes = markEvidenceGapVotes(draftSeats, st.sha16, gapErr)
+			st.votes = markEvidenceGapVotes(draftSeats, st.ticket.SHA25616, gapErr)
 			st.votesOK = false
 			sse.send("error", map[string]string{"message": gapErr.Error()})
 			return st, false, nil

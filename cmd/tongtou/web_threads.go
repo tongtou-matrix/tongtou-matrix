@@ -60,6 +60,7 @@ type threadTurn struct {
 	ConvergeSeats             []threadSeatTurn    `json:"converge_seats,omitempty"`
 	Critiques                 []threadSeatTurn    `json:"critiques,omitempty"`
 	Synthesis                 string              `json:"synthesis,omitempty"`
+	SynthesisRevision         uint64              `json:"synthesis_revision,omitempty"`
 	SynthesisSHA16            string              `json:"synthesis_sha256_16,omitempty"`
 	CaliberASHA16             string              `json:"caliber_a_sha16,omitempty"`
 	WholeFileSHA256           string              `json:"whole_file_sha256,omitempty"`

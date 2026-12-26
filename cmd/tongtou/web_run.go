@@ -213,29 +213,16 @@ func (a *webApp) serveThreadDelete(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"ok": true, "threads": a.studio.listThreads()})
 }
 
-func votePrompt(locale, sha16, synthesis string) string {
-	if locale == "zh-CN" {
-		return "进入【第四阶·整文件指纹表决签批】（无需调用任何工具，直接审阅下方定盘稿文本作答）。以下综合定盘稿已封算整文件指纹 `sha256_16: " + sha16 + "`。\n" +
-			singlePassReviewRuleZH + "\n" +
-			"请严格核查你此前指出的关键漏洞与分歧是否均已闭合，以及本次修订是否引入新回归（严禁同主题多轮挤牙膏加码）。必须按以下四行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`，并原样回写整文件指纹）：\n" +
-			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\nsha256_16: " + sha16 + "\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
-	}
-	return "Enter [Phase 4 · whole-file sha256_16 Sign-Off Vote]. The synthesis below has whole-file digest `sha256_16: " + sha16 + "`.\n" +
-		singlePassReviewRuleEN + "\n" +
-		"Verify closure of prior blockers and newly introduced regressions only (no same-topic drip-feeding), then reply in exact 4-line format and echo the whole-file digest:\n" +
-		"VERDICT: ACCEPT or CONTEST\nBLOCKERS: 0\nNOTE: one-line sign-off reason\nsha256_16: " + sha16 + "\n\n[Synthesis Draft (sha256_16=" + sha16 + ")]\n" + synthesis
-}
+var embeddedVoteKeyRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:verdict|blockers?|task_id|version|byte_length|eof_sha256|sha256_16|domain|confirmation_kind)[\s` + "`" + `*_~"'()\[\]{}<>-]*[:=：]`)
 
-var embeddedVoteKeyRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:verdict|blockers?)[\s` + "`" + `*_~"'()\[\]{}<>-]*[:=：]`)
-
-func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
-	rec := seatVoteRecord{Role: role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16}
+// Parse the verdict header only. parseSignOff verifies the separate ticket.
+func parseVoteOutput(role, label, provider, _, raw string) seatVoteRecord {
+	rec := seatVoteRecord{Role: role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1}
 	verdictLines := 0
 	verdictAccept := false
 	blockerLines := 0
 	blockerZeroExact := false
 	noteLines := 0
-	shaLines := 0
 	invalidExtraLine := false
 	parsedBlockers := 1
 	for _, ln := range strings.Split(raw, "\n") {
@@ -292,11 +279,6 @@ func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
 				rec.Note = val
 			}
 			if val == "" || embeddedVoteKeyRe.MatchString(val) {
-				invalidExtraLine = true
-			}
-		case "SHA256_16":
-			shaLines++
-			if shaLines != 1 || len(val) != 16 || !strings.EqualFold(val, sha16) {
 				invalidExtraLine = true
 			}
 		default:
@@ -374,26 +356,6 @@ func (s *studioState) acquireMissingSeatRuns(threadID, ownerID string, seats []t
 	return newlyAcquired, true
 }
 
-func allVotesMatchDigest(votes []seatVoteRecord, seats []threadSeatTurn, sha16 string, evasions []string) bool {
-	if sha16 == "" || len(evasions) > 0 || len(seats) < 2 || len(votes) != len(seats) {
-		return false
-	}
-	accepted := make(map[string]bool, len(votes))
-	for _, v := range votes {
-		if accepted[v.Role] || !validSeatRoleSet[v.Role] || v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 != sha16 {
-			return false
-		}
-		accepted[v.Role] = true
-	}
-	for _, st := range seats {
-		if st.Status != "done" || strings.TrimSpace(st.Output) == "" || !accepted[st.Role] {
-			return false
-		}
-		delete(accepted, st.Role)
-	}
-	return true
-}
-
 func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
 	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated || turn.Gaps.blocksAccept() {
 		return false
@@ -425,7 +387,7 @@ func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
 	if !votesMatchFrozenSeats(turn.Votes, participants) {
 		return false
 	}
-	return allVotesMatchDigest(turn.Votes, participants, turn.SynthesisSHA16, evs)
+	return allVotesMatchDigest(turn.Votes, participants, turn.synthesisTicket(), evs)
 }
 
 func isTurnConverged(turn threadTurn, stateDir string) bool {

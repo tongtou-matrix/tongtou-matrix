@@ -170,19 +170,35 @@ export function createAssistantBlock(paneUI, role, label = '', variant = '', tur
   return blkState;
 }
 
+// The server verifies the original bytes. Never promote legacy prefix-only
+// records or mixed tickets to a confirmed sign-off on replay.
+function acceptedTicket(v, reference, sha16) {
+  const ticket = v.ticket;
+  return v.verdict === 'ACCEPT' && v.blockers === 0 && ticket?.blockers === 0 &&
+    ticket.domain === 'whole_file_vote' && reference &&
+    typeof ticket.task_id === 'string' && ticket.task_id.trim() && ticket.task_id === reference.task_id &&
+    typeof ticket.version === 'string' && ticket.version.trim() && ticket.version === reference.version &&
+    Number.isSafeInteger(ticket.byte_length) && ticket.byte_length > 0 && ticket.byte_length === reference.byte_length &&
+    /^[0-9a-f]{64}$/.test(ticket.eof_sha256) && ticket.eof_sha256 === reference.eof_sha256 &&
+    ticket.sha256_16 === ticket.eof_sha256.slice(0, 16) && ticket.sha256_16 === v.sha256_16 &&
+    ticket.sha256_16 === sha16;
+}
+
 /**
  * @param {any[]} votes
- * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[] }} opts
+ * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[], synthesis_sha256_16?: string }} opts
  */
-export function reviewOutcome(votes, { converged, persisted = true, evasions = [] }) {
-  if (converged === true && persisted && !evasions?.length && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0)) {
-    const roles = new Set(votes.map(v => v.role).filter(Boolean));
-    if (roles.size === votes.length && roles.has('lead')) {
-      if (roles.has('deputy_a') && roles.has('deputy_b')) {
-        return { full: true, label: ['全席签批通过', 'All Seats Signed Off'] };
-      }
-      if (roles.size === 2) return { full: false, label: ['1 人复核', '1 reviewer'] };
+export function reviewOutcome(votes, { converged, persisted = true, evasions = [], synthesis_sha256_16: sha16 }) {
+  const roles = new Set(votes.map(v => v.role).filter(role => ['lead', 'deputy_a', 'deputy_b', 'blade'].includes(role)));
+  const reviewers = votes.filter(v => v.author_adopt === false || v.author_adopt === undefined);
+  const authors = votes.filter(v => v.author_adopt === true);
+  if (converged === true && persisted && !evasions?.length && roles.size === votes.length &&
+      authors.length === 1 && reviewers.length + 1 === votes.length &&
+      votes.every(v => acceptedTicket(v, authors[0].ticket, sha16))) {
+    if (reviewers.length >= 2) {
+      return { full: true, label: ['议题一致', 'Topic consensus'], independent: reviewers.length };
     }
+    if (reviewers.length === 1) return { full: false, label: ['1 人复核', '1 reviewer'] };
   }
   return { full: false, label: ['复核未齐', 'Review incomplete'] };
 }
@@ -200,7 +216,7 @@ export function reviewSynthesisLabel({ full, label }) {
  * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[], verdictLabel?: string }} [opts]
  */
 export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
-  const outcome = reviewOutcome(votes, opts);
+  const outcome = reviewOutcome(votes, { ...opts, synthesis_sha256_16: sha16 });
   const existing = paneUI.lead.stream.querySelector('.vote-strip-latest');
   if (existing) existing.remove();
   const evasions = Array.isArray(opts.evasions) ? opts.evasions : [];
@@ -209,8 +225,9 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
   /** @type {string | string[]} */
   let titleText = outcome.label;
   if (isConfirmedPass) {
-    const tally = ` (${votes.length}/${votes.length} ACCEPT · blockers=0)`;
-    titleText = srvLabel ? srvLabel + tally : titleText.map(label => label + tally);
+    const count = `${outcome.independent}/${outcome.independent} ACCEPT · blockers=0`;
+    titleText = [`${srvLabel || titleText[0]} · 主笔确认 · 独立复核 ${count}`,
+      `${srvLabel || titleText[1]} · Author confirmed · Independent review ${count}`];
   } else if (opts.persisted === false) {
     titleText = [`${titleText[0]} · 落盘失败`, `${titleText[1]} · Persistence Failed`];
   } else if (evasions.length > 0) {
@@ -222,8 +239,9 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
       el('div', 'row-sm', icon('shield'), el('strong', '', titleText)),
       sha16 ? el('code', 'badge-pill ' + (isConfirmedPass ? 'good' : 'warn'), `sha256_16: ${sha16}`) : null),
     el('div', 'row wrap', ...votes.map(v =>
-      el('span', 'status-pill ' + (v.verdict === 'ACCEPT' && v.blockers === 0 ? 'is-ready' : 'is-bad'),
+      el('span', 'status-pill ' + (acceptedTicket(v, votes[0]?.ticket, sha16) ? 'is-ready' : 'is-bad'),
         el('span', 'dot'),
+        v.author_adopt ? ['主笔确认 · ', 'Author confirmation · '] : ['复核票 · ', 'Review vote · '],
         `${v.role}: ${v.verdict} (blockers=${v.blockers})`)))) ;
   paneUI.lead.stream.append(strip);
   paneUI.lead.stream.scrollTop = paneUI.lead.stream.scrollHeight;

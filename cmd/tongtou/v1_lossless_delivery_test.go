@@ -120,7 +120,6 @@ func TestV1Case1Realistic41322ByteLosslessRoundTrip(t *testing.T) {
 	// 1B. Web convergence (Round-1 proposal -> Round-2 critique -> Renegotiation -> Phase-4 vote) + Handoff
 	app, seats, byRoute := setupV1ConvergeApp(t, "th-v1-41322", "run-v1-41322", report, report)
 	longBlocker := "blocker-detail-" + strings.Repeat("B", 1200) + "-END-BLOCKER"
-	round := 0
 	app.execSeatHook = func(_ context.Context, spec seatExecSpec, emit deltaFunc) error {
 		switch {
 		case strings.Contains(spec.Prompt, "第二阶"):
@@ -139,8 +138,9 @@ func TestV1Case1Realistic41322ByteLosslessRoundTrip(t *testing.T) {
 			}
 			emit(report, false)
 		case strings.Contains(spec.Prompt, "第四阶"):
-			round++
-			if round == 1 {
+			if spec.Role == "lead" {
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: adopted"), false)
+			} else if strings.Contains(spec.Prompt, "\nversion: v1\n") {
 				emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: "+longBlocker, false)
 			} else {
 				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ISSUE VOTE-deputy_a-R0 code_review closed verified full 41322 bytes and tail sentinel"), false)

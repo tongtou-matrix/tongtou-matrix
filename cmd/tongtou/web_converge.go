@@ -12,7 +12,7 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
-// runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (chair sha256_16 synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
+// runCrossExamAndVerdict executes Phase 2 (all-to-all cross-exam) + Phase 3 (chair synthesis) + Phase 4 (all-seat ACCEPT/blockers=0 vote).
 func (a *webApp) runCrossExamAndVerdict(
 	ctx context.Context,
 	sse *sseWriter,
@@ -201,7 +201,8 @@ func (a *webApp) runCrossExamAndVerdict(
 	}
 	sha16 = wholeFileSHA16(synthesis)
 	sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
-	if serr := a.studio.setSynthesis(threadID, runID, rawSynthesis); serr != nil {
+	ticket, serr := a.studio.storeSynthesis(threadID, runID, rawSynthesis)
+	if serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})
 		return false, serr
 	}
@@ -213,11 +214,11 @@ func (a *webApp) runCrossExamAndVerdict(
 	if err := a.studio.checkSigningInputs(threadID, runID, task, draftSeats, critiques, synthesis, reviewBase); err != nil {
 		return false, err
 	}
-	votes, votesOK := a.pollSignOffVotes(b02Phase(ctx, "vote"), ledger, sse, threadID, runID, locale, workDir, sha16, synthesis, draftSeats, byRoute)
+	votes, votesOK := a.pollSignOffVotes(b02Phase(ctx, "vote"), ledger, sse, threadID, runID, locale, workDir, ticket, synthesis, draftSeats, byRoute)
 	st, aborted, renErr := a.runBoundedRenegotiation(ctx, ledger, sse, threadID, runID, instID, locale, workDir, draftSeats, byRoute, convergeRoundState{
 		reviewBase: reviewBase,
 		synthesis:  synthesis,
-		sha16:      sha16,
+		ticket:     ticket,
 		evasions:   evasions,
 		votes:      votes,
 		votesOK:    votesOK,
@@ -228,8 +229,8 @@ func (a *webApp) runCrossExamAndVerdict(
 	if aborted {
 		return false, renErr
 	}
-	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.sha16, st.evasions, st.votes, st.votesOK
-	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, sha16, evasions) && ctx.Err() == nil
+	synthesis, sha16, evasions, votes, votesOK = st.synthesis, st.ticket.SHA25616, st.evasions, st.votes, st.votesOK
+	execConfirmed := votesOK && allVotesMatchDigest(votes, draftSeats, st.ticket, evasions) && ctx.Err() == nil
 	converged, lc, saveErr := a.studio.commitConvergenceOutcome(threadID, runID, synthesis, sha16, draftSeats, votes, execConfirmed, ctx)
 	verdictLabel := chairVerdictLabel(locale, converged && saveErr == nil, votes)
 	sse.send("votes", map[string]any{

@@ -35,7 +35,8 @@ func prTurn(text string) threadTurn {
 		turn.Seats = append(turn.Seats, threadSeatTurn{Role: role, Provider: provider, Route: "cli:" + provider, Output: "private seat output", Status: "done"})
 		turn.Votes = append(turn.Votes, seatVoteRecord{Role: role, Provider: provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: turn.SynthesisSHA16})
 	}
-	turn.Votes[0].AuthorAdopt = true
+	turn.SynthesisRevision = 1
+	bindTestVotes(turn, turn.Votes)
 	return turn
 }
 
@@ -102,7 +103,7 @@ func TestPRReplyCurrentAndStale(t *testing.T) {
 		t.Fatalf("unexpected review: %+v", d)
 	}
 	for _, want := range []string{turn.SynthesisSHA16, turn.Grade, turn.Synthesis, head, diff,
-		"lead: ACCEPT", "deputy_a: ACCEPT", "deputy_b: ACCEPT", "Verified Local Test PASS", "go_test"} {
+		"lead: ACCEPT (blockers=0) [author confirmation]", "deputy_a: ACCEPT", "deputy_b: ACCEPT", "Verified Local Test PASS", "go_test"} {
 		if !strings.Contains(d.Markdown, want) {
 			t.Fatalf("missing %s", want)
 		}

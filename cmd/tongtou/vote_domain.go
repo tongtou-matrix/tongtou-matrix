@@ -7,17 +7,6 @@ import (
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
-func withDeclaredVoteDigest(prompt, body string) string {
-	if len(anchoredVoteDigest.FindStringSubmatch(body)) >= 2 {
-		return body
-	}
-	m := anchoredVoteDigest.FindStringSubmatch(prompt)
-	if len(m) < 2 || len(m[1]) != 16 {
-		return body
-	}
-	return body + "\nsha256_16: " + strings.ToLower(m[1])
-}
-
 func wholeFileDigest(text string) string { return digestHex([]byte(text)) }
 
 func wholeFileSHA16(text string) string {
@@ -189,16 +178,25 @@ func voteIdentitiesAllow(votes []seatVoteRecord, writers []string) bool {
 	if len(votes) < 2 || len(writers) == 0 {
 		return false
 	}
+	set, err := canonicalWriterSet(writers)
+	if err != nil {
+		return false
+	}
+	authors := 0
 	for _, v := range votes {
-		if _, err := voterIdentity(v); err != nil {
+		id, err := voterIdentity(v)
+		if err != nil || v.AuthorAdopt != set[id] || v.AuthorAdopt != set[v.Role] {
 			return false
 		}
+		if v.AuthorAdopt {
+			authors++
+		}
 	}
-	if !checkVotesHeterogeneity(votes) {
+	if authors != 1 || !checkVotesHeterogeneity(votes) {
 		return false
 	}
 	n, err := countIndependentAccepts(votes, writers)
-	return err == nil && n >= len(votes)-1
+	return err == nil && n == len(votes)-1
 }
 
 func seatWriterRoute(st threadSeatTurn) string {

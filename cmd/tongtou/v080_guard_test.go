@@ -359,6 +359,7 @@ func TestV080ClearSeq(t *testing.T) {
 		{Role: "lead", Label: "Lead", Provider: "google", Verdict: "ACCEPT", SHA25616: sha},
 		{Role: "deputy_a", Label: "Dep A", Provider: "xai", Verdict: "ACCEPT", SHA25616: sha},
 	}
+	bindTestVotes(s.getThread(tid).Turns[0], votes)
 	freezeEmptyMatrix(t, dir, run, wholeFileDigest(synth), voteBallotSHA16(votes), reviewBaseFor(s.getThread(tid).Turns[0]))
 	for i := 0; i < 2; i++ {
 		if ok, _, err := s.commitConvergenceOutcome(tid, run, synth, sha, seats, votes, true); !ok || err != nil {

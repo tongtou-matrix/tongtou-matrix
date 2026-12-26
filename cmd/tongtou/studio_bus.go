@@ -10,23 +10,25 @@ import (
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 type seatVoteRecord struct {
-	Role           string   `json:"role"`
-	Label          string   `json:"label"`
-	Provider       string   `json:"provider"`
-	Route          string   `json:"route,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	VendorFamilies []string `json:"vendor_families,omitempty"`
-	CatalogVersion string   `json:"catalog_version,omitempty"`
-	Verdict        string   `json:"verdict"` // "ACCEPT" | "CONTEST"
-	Blockers       int      `json:"blockers"`
-	SHA25616       string   `json:"sha256_16"`
-	AuthorAdopt    bool     `json:"author_adopt,omitempty"`
-	Note           string   `json:"note,omitempty"`
+	Ticket         seal.ConsensusTicket `json:"ticket,omitzero"`
+	Role           string               `json:"role"`
+	Label          string               `json:"label"`
+	Provider       string               `json:"provider"`
+	Route          string               `json:"route,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	VendorFamilies []string             `json:"vendor_families,omitempty"`
+	CatalogVersion string               `json:"catalog_version,omitempty"`
+	Verdict        string               `json:"verdict"` // "ACCEPT" | "CONTEST"
+	Blockers       int                  `json:"blockers"`
+	SHA25616       string               `json:"sha256_16"`
+	AuthorAdopt    bool                 `json:"author_adopt,omitempty"`
+	Note           string               `json:"note,omitempty"`
 }
 
 func sanitizeEnvelopeSummary(raw string) string {

@@ -30,9 +30,13 @@ func priorBallot(t *threadTurn, dir string) *resignReceipt {
 		if err == nil {
 			var d issueMatrixDisk
 			old.PriorMatrix = digestHex(raw)
-			if json.Unmarshal(raw, &d) == nil && d.Frozen && d.RunID == t.RunID && d.WholeFileSHA == old.PriorWhole &&
-				(d.SynthesisSHA == "" || d.BallotSHA16 == wholeFileSHA16(t.Synthesis) && d.BallotSHA16 != old.PriorVotes) {
-				old.Cause = "legacy issue matrix"
+			if json.Unmarshal(raw, &d) == nil && d.Frozen && d.RunID == t.RunID && d.WholeFileSHA == old.PriorWhole {
+				switch {
+				case d.SynthesisSHA == "", d.BallotSHA16 == wholeFileSHA16(t.Synthesis) && d.BallotSHA16 != old.PriorVotes:
+					old.Cause = "legacy issue matrix"
+				case t.SynthesisRevision == 0 && len(t.Votes) > 0 && d.BallotSHA16 == old.PriorVotes:
+					old.Cause = "legacy prefix-only votes"
+				}
 			}
 		}
 	}

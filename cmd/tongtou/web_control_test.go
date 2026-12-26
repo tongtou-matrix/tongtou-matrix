@@ -288,11 +288,11 @@ func TestWebControlSeatStopCancelsBatchProbe(t *testing.T) {
 		id := list.Processes[0].RunID
 		stop := f.send(f.request(t, "POST", "/api/v1/stream/stop", map[string]string{"run_id": id, "role": "lead"}))
 		cancelled = stop.Code == 202 && r.Context().Err() == context.Canceled
-		ollamaFixture(t, w, r, "a", 32768)
+		ollamaFixture(t, w, r, "qwen3:8b", 32768)
 	}))
 	w := f.send(f.request(t, "POST", "/api/v1/stream", streamRequest{
 		Prompt: "batch", Mode: "trio", Pipeline: "converge",
-		Seats: []streamSeatReq{{Role: "lead", Route: "sim:offline"}, {Role: "deputy_a", Route: "local:ollama", Model: "a"}},
+		Seats: []streamSeatReq{{Role: "lead", Route: "api:deepseek"}, {Role: "deputy_a", Route: "local:ollama", Model: "qwen3:8b"}},
 	}))
 	if !cancelled || calls.Load() != 0 || strings.Contains(w.Body.String(), `"phase":"cross_exam"`) {
 		t.Fatalf("preflight survived stop: cancelled=%v calls=%d status=%d", cancelled, calls.Load(), w.Code)

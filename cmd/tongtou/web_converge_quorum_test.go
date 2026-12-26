@@ -87,9 +87,9 @@ func TestConvergenceQuorumDynamicChairAndBudget(t *testing.T) {
 		turn          threadTurn
 		rounds, limit int
 	}{
-		{"trio", frozenMeshTurn("deputy_b", "lead", "deputy_a", "deputy_b"), 3, 19},
-		{"quad", frozenMeshTurn("lead", "blade", "deputy_a", "deputy_b", "lead"), 0, 25},
-		{"explicit", frozenMeshTurn("deputy_a", "deputy_a", "deputy_b"), 0, 13},
+		{"trio", frozenMeshTurn("deputy_b", "lead", "deputy_a", "deputy_b"), 3, 22},
+		{"quad", frozenMeshTurn("lead", "blade", "deputy_a", "deputy_b", "lead"), 0, 28},
+		{"explicit", frozenMeshTurn("deputy_a", "deputy_a", "deputy_b"), 0, 16},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := len(tc.turn.Seats)
@@ -125,9 +125,7 @@ func TestConvergenceQuorumDynamicChairAndBudget(t *testing.T) {
 					decision := "confirmed decision"
 					if round := verdicts.Load() - 2; round >= 0 {
 						for _, st := range tc.turn.Seats {
-							if st.Role != spec.Role {
-								decision += fmt.Sprintf("\nISSUE VOTE-%s-R%d code_review closed verified revised limits", st.Role, round)
-							}
+							decision += fmt.Sprintf("\nISSUE VOTE-%s-R%d code_review closed verified revised limits", st.Role, round)
 						}
 					}
 					emit(decision, false)
@@ -135,7 +133,7 @@ func TestConvergenceQuorumDynamicChairAndBudget(t *testing.T) {
 				return nil
 			}
 			ok, err, events := runFrozenTurn(t, a, tc.turn)
-			if !ok || err != nil || int(calls.Load()) != (2+tc.rounds)*n {
+			if !ok || err != nil || int(calls.Load()) != (2+tc.rounds)*n+tc.rounds+1 {
 				t.Fatalf("ok=%v err=%v runs=%d events=%s", ok, err, calls.Load(), events)
 			}
 			persisted := newStudioState("", dir).getThread(parityID).Turns[0]
@@ -195,7 +193,7 @@ func TestConvergenceQuorumFailures(t *testing.T) {
 			ok, err, events := runFrozenTurn(t, a, turn)
 			// A mismatched whole-file line is a real CONTEST, so the bounded
 			// renegotiation may poll again. An exec failure stops at one poll.
-			tooManyVotes := votes.Load() > 1 && variant != "wrong digest"
+			tooManyVotes := int(votes.Load()) > len(turn.Seats) && variant != "wrong digest"
 			if ok || (err != nil) != (variant == "disk") || !strings.Contains(events, "quorum_incomplete") ||
 				tooManyVotes || (variant == "frozen busy" && calls.Load() != 0) {
 				t.Fatalf("ok=%v err=%v events=%s", ok, err, events)
@@ -241,7 +239,7 @@ func TestConvergenceQuorumToolbarChair(t *testing.T) {
 			events := parityPost(t, a, "stream", in, 200)
 			got := a.studio.getThread(parityID).Turns[0]
 			if got.Converged || isTurnConverged(got, a.studio.stateDir) || got.Grade != "simulated" || got.Quorum == nil || got.Quorum.ChairRole != tc.chair ||
-				!slices.Equal(got.Quorum.ExpectedRoles, tc.roles) || int(calls.Load()) != 3*len(tc.roles) {
+				!slices.Equal(got.Quorum.ExpectedRoles, tc.roles) || int(calls.Load()) != 3*len(tc.roles)+1 {
 				t.Fatalf("wrong toolbar result: runs=%d events=%s", calls.Load(), events)
 			}
 		})
@@ -250,10 +248,11 @@ func TestConvergenceQuorumToolbarChair(t *testing.T) {
 
 func TestConvergenceQuorumRejectsDuplicateOrMissingVotes(t *testing.T) {
 	turn := frozenMeshTurn("lead", "lead", "deputy_a", "deputy_b")
-	const digest = "1122334455667788"
+	turn.Synthesis, turn.SynthesisRevision = "agreed", 1
+	digest := turn.synthesisTicket()
 	var votes []seatVoteRecord
 	for _, role := range turn.Quorum.ExpectedRoles {
-		votes = append(votes, seatVoteRecord{Role: role, Verdict: "ACCEPT", SHA25616: digest})
+		votes = append(votes, seatVoteRecord{Role: role, Verdict: "ACCEPT", SHA25616: digest.SHA25616, Ticket: digest, AuthorAdopt: role == turn.Quorum.ChairRole})
 	}
 	if !allVotesMatchDigest(votes, turn.Seats, digest, nil) {
 		t.Fatal("valid votes rejected")

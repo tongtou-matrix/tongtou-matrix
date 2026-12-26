@@ -297,6 +297,7 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 	if len(conflictProviders) > 0 {
 		return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: provider mismatch with session manifest for voter(s) %v", conflictProviders)
 	}
+	familyErr := checkBusVoterFamilies(eval.Voters, voterProviders)
 	if requireCrossVendor {
 		if len(unverifiedVoters) > 0 {
 			return eval, fmt.Errorf("ERR_CROSS_VENDOR_UNVERIFIED: voter(s) %v lack session-manifest-verified provider", unverifiedVoters)
@@ -304,11 +305,11 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 		if len(unknownProviders) > 0 || len(verifiedProviders) < 2 {
 			return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: need >=2 distinct manifest-verified voter providers (got=%v unknown=%v)", verifiedProviders, unknownProviders)
 		}
-		if err := checkBusVoterFamilies(eval.Voters, voterProviders); err != nil {
-			return eval, err
+		if familyErr != nil {
+			return eval, familyErr
 		}
 	}
-	eval.CrossVendorVerified = len(unverifiedVoters) == 0 && len(conflictProviders) == 0 && len(verifiedProviders) >= 2
+	eval.CrossVendorVerified = len(unverifiedVoters) == 0 && len(conflictProviders) == 0 && len(verifiedProviders) >= 2 && familyErr == nil
 	eval.ConsensusVerified = true
 	return eval, nil
 }

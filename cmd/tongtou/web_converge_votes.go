@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 )
 
 var anchoredVoteDigest = regexp.MustCompile(`(?m)^sha256_16:[ \t]*([0-9a-fA-F]{16})[ \t]*$`)
@@ -38,13 +40,15 @@ func (a *webApp) pollSignOffVotes(
 	votes := make([]seatVoteRecord, len(draftSeats))
 	if note, allow := gateVoteMaterial(a.studio.stateDir, synthesis); !allow {
 		for i, st := range draftSeats {
-			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: "", Note: note}
+			res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{Role: st.Role, Route: st.Route, Provider: st.Provider, Model: st.Model})
+			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Route: st.Route, Model: st.Model, VendorFamilies: res.Families, CatalogVersion: res.CatalogVersion, Verdict: "CONTEST", Blockers: 1, SHA25616: "", Note: note}
 		}
 		return votes, false
 	}
 	execFailed := make([]bool, len(draftSeats))
 	chairModel := byRoute[chair.Route]
-	votes[0] = seatVoteRecord{Role: chair.Role, Label: firstNonEmpty(chair.Label, chairModel.Label), Provider: firstNonEmpty(chair.Provider, chairModel.Provider), Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, AuthorAdopt: true, Note: "Chair synthesis sealed"}
+	chairRes := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{Role: chair.Role, Route: chair.Route, Provider: firstNonEmpty(chair.Provider, chairModel.Provider), Model: chair.Model})
+	votes[0] = seatVoteRecord{Role: chair.Role, Label: firstNonEmpty(chair.Label, chairModel.Label), Provider: firstNonEmpty(chair.Provider, chairModel.Provider), Route: chair.Route, Model: chair.Model, VendorFamilies: chairRes.Families, CatalogVersion: chairRes.CatalogVersion, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, AuthorAdopt: true, Note: "Chair synthesis sealed"}
 	if lVote, ok := mintBusEnvelope(runID, "vote", chair.Role, chair.Role, "vote", "ACCEPT blockers=0 sha256_16="+sha16); ok {
 		ledger.append(a.studio, threadID, runID, lVote)
 		sse.send("envelope", lVote)
@@ -88,10 +92,13 @@ func (a *webApp) pollSignOffVotes(
 				} else if vErr != nil {
 					note = a.studio.scrubText(vErr.Error())
 				}
-				votes[i] = seatVoteRecord{Role: rev.Role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1, Note: note}
+				res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{Role: rev.Role, Route: rev.Route, Provider: provider, Model: rev.Model})
+				votes[i] = seatVoteRecord{Role: rev.Role, Label: label, Provider: provider, Route: rev.Route, Model: rev.Model, VendorFamilies: res.Families, CatalogVersion: res.CatalogVersion, Verdict: "CONTEST", Blockers: 1, Note: note}
 				return
 			}
 			rec := bindDeclaredVote(parseVoteOutput(rev.Role, label, provider, sha16, raw), raw, sha16)
+			res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{Role: rev.Role, Route: rev.Route, Provider: provider, Model: rev.Model})
+			rec.Route, rec.Model, rec.VendorFamilies, rec.CatalogVersion = rev.Route, rev.Model, res.Families, res.CatalogVersion
 			votes[i] = rec
 			envBody := rec.Verdict
 			if rec.SHA25616 != "" {

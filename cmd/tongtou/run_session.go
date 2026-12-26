@@ -284,6 +284,17 @@ func (s *runSession) commit(ctx context.Context, id string, confirm bool, in run
 	return result, nil
 }
 
+func (s *runSession) peek(id string) ([]byte, bool) {
+	s.mu.Lock()
+	s.expire(time.Now())
+	candidate, ok := s.results[id]
+	s.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	return candidate.data, true
+}
+
 func (s *runSession) seal(id string) (any, error) {
 	s.mu.Lock()
 	s.expire(time.Now())

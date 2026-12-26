@@ -189,25 +189,16 @@ func briefGrade(seats []briefSeatDispatch, sourceProviders ...string) string {
 	if grade := sourceGrade(sources); grade != "" {
 		return grade
 	}
-	for i, first := range eval {
-		author := provenance.AuthorRecordV2{
-			OriginSeat: first.Role, AuthorProviders: []string{first.Provider}, AuthorAccounts: []string{first.Route},
-			NestedStatus: provenance.NestedNone, ProviderTrust: sources[i].trust, TransportKind: "studio",
-			ActualModels: []string{first.Model},
-		}
-		for j := i + 1; j < len(eval); j++ {
-			seat := eval[j]
-			vote := provenance.ReviewVoteV2{
-				SeatRole: seat.Role, ProviderID: seat.Provider, AccountID: seat.Route,
-				NestedStatus: provenance.NestedNone, ProviderTrust: sources[j].trust, TransportKind: "studio",
-				ActualModels: []string{seat.Model},
-			}
-			if provenance.EligibleReviewer(author, vote) {
-				return "cross_vendor_blind"
-			}
+	evalLineup := make([]provenance.LineupSeat, len(eval))
+	for i, s := range eval {
+		evalLineup[i] = provenance.LineupSeat{
+			Role: s.Role, Route: s.Route, Provider: s.Provider, Model: s.Model, ProviderTrust: sources[i].trust,
 		}
 	}
-	return "same_vendor_warning"
+	if rep := provenance.EvaluateLineupHeterogeneity(evalLineup); !rep.Allowed {
+		return "same_vendor_warning"
+	}
+	return "cross_vendor_blind"
 }
 
 func (a *webApp) commitBriefReview(r *http.Request, in briefCommitRequest) ([]byte, int) {

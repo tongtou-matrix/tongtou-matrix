@@ -46,11 +46,11 @@ func (a *webApp) applySeatSwap(w http.ResponseWriter, in seatSwapRequest) {
 		http.Error(w, "invalid seat, model or target route", http.StatusBadRequest)
 		return
 	}
-	if rep, ok := checkSeatSwapHeterogeneity(models, in); !ok {
+	result, err := a.studio.commitSeatSwap(in, from, to)
+	if rep, conflict := isSeatSwapConflict(err); conflict {
 		writeHeterogeneityConflict(w, rep)
 		return
 	}
-	result, err := a.studio.commitSeatSwap(in, from, to)
 	if errors.Is(err, errTargetNotFound) {
 		http.Error(w, "thread not found", http.StatusNotFound)
 		return
@@ -169,6 +169,7 @@ func (s *studioState) pendingSwapContext(threadID, role string, includesLifecycl
 }
 
 func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (swapResult, error) {
+	models := s.models()
 	result := swapResult{kind: "cross_vendor_handoff"}
 	if prov := effectiveSeatProvider(from, in.FromModel); prov != "" && prov == effectiveSeatProvider(to, in.ToModel) {
 		result.kind = "same_vendor_tier"
@@ -181,6 +182,9 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 	for i, orig := range s.threads {
 		if orig.ID != in.ThreadID {
 			continue
+		}
+		if rep, ok := validateSeatSwapHeterogeneityLocked(models, orig, in); !ok {
+			return result, seatSwapConflictError{report: rep}
 		}
 		th := cloneSwapThread(orig)
 		if th.Lifecycle == nil {
@@ -218,6 +222,9 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 	}
 	if in.ThreadID != "" {
 		return result, errTargetNotFound
+	}
+	if rep, ok := validateSeatSwapHeterogeneityLocked(models, nil, in); !ok {
+		return result, seatSwapConflictError{report: rep}
 	}
 	return result, nil
 }

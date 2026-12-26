@@ -143,42 +143,57 @@ const ROUTE_VENDOR_FAMILY = {
   'sub:doubao-coding': 'doubao'
 };
 
-function modelFamilySlug(model = '') {
+function normalizeModelSlug(model = '') {
   const mdl = String(model || '').trim().toLowerCase();
-  if (!mdl) return '';
-  if (mdl.includes('claude') || mdl.includes('sonnet') || mdl.includes('opus') || mdl.includes('haiku')) return 'anthropic';
-  if (mdl.includes('gemini')) return 'google';
-  if (mdl.includes('grok')) return 'xai';
-  if (mdl.includes('gpt') || mdl.includes('codex') || /^o[134]([-.]|$)/.test(mdl)) return 'openai';
-  if (mdl.includes('deepseek')) return 'deepseek';
-  if (mdl.includes('qwen')) return 'qwen';
-  if (mdl.includes('kimi') || mdl.includes('moonshot')) return 'kimi';
-  if (mdl.includes('glm')) return 'glm';
-  if (mdl.includes('minimax')) return 'minimax';
-  if (mdl.includes('doubao')) return 'doubao';
-  return '';
+  return mdl === 'default' ? '' : mdl;
+}
+
+function modelFamilySlug(model = '') {
+  const mdl = normalizeModelSlug(model);
+  if (!mdl) return { family: '', ambiguous: false };
+  if (mdl === 'offline' || mdl === 'simulated') return { family: 'simulated', ambiguous: false };
+  const matched = [];
+  const add = fam => { if (fam && !matched.includes(fam)) matched.push(fam); };
+  if (mdl.includes('claude') || mdl.includes('sonnet') || mdl.includes('opus') || mdl.includes('haiku')) add('anthropic');
+  if (mdl.includes('gemini') || mdl === 'orchestrator') add('google');
+  if (mdl.includes('grok')) add('xai');
+  if (mdl.includes('gpt') || mdl.includes('codex') || /^o[134]([-.]|$)/.test(mdl)) add('openai');
+  if (mdl.includes('deepseek')) add('deepseek');
+  if (mdl.includes('qwen')) add('qwen');
+  if (mdl.includes('kimi') || mdl.includes('moonshot')) add('kimi');
+  if (mdl.includes('glm')) add('glm');
+  if (mdl.includes('minimax')) add('minimax');
+  if (mdl.includes('doubao')) add('doubao');
+  if (matched.length > 1) return { family: '', ambiguous: true };
+  if (matched.length === 1) return { family: matched[0], ambiguous: false };
+  return { family: '', ambiguous: false };
 }
 
 export function resolveClientVendorFamilies(m, selectedModel = '') {
   const route = String(m?.route || '').trim().toLowerCase();
   if (isUnverifiedRelay(m)) return { status: 'unverified_relay', families: [] };
-  if (route === 'sim:offline' || m?.provider === 'simulated') return { status: 'simulated', families: ['simulated'] };
-  const mdl = String(selectedModel || m?.active_model || m?.default_model || '').trim();
-  const mdlFam = modelFamilySlug(mdl);
+  if (route === 'sim:offline' || (!route && m?.provider === 'simulated')) return { status: 'simulated', families: ['simulated'] };
+  const rawSel = normalizeModelSlug(selectedModel);
+  const mdl = rawSel || normalizeModelSlug(m?.active_model) || normalizeModelSlug(m?.default_model);
+  const { family: mdlFam, ambiguous } = modelFamilySlug(mdl);
+  if (ambiguous) return { status: 'ambiguous', families: [] };
   if (route === 'cli:agy') {
     if (!mdl) return { status: 'resolved', families: ['google'] };
     if (mdlFam === 'google' || mdlFam === 'anthropic') return { status: 'resolved', families: [mdlFam] };
     return { status: 'ambiguous', families: [] };
   }
-  if (route === 'local:ollama' || route.startsWith('local:')) {
-    return mdlFam ? { status: 'resolved', families: [mdlFam] } : { status: 'unknown', families: [] };
+  if (route === 'local:ollama') {
+    return (mdlFam && mdlFam !== 'simulated') ? { status: 'resolved', families: [mdlFam] } : { status: 'unknown', families: [] };
   }
   const routeFam = ROUTE_VENDOR_FAMILY[route] || '';
   if (!routeFam) return { status: 'unknown', families: [] };
-  if (route.startsWith('sub:') && mdlFam && mdlFam !== routeFam) {
-    return { status: 'resolved', families: [routeFam, mdlFam].sort() };
+  if (route.startsWith('sub:')) {
+    if (!mdl) return { status: 'resolved', families: [routeFam] };
+    if (!mdlFam || mdlFam === 'simulated') return { status: 'ambiguous', families: [] };
+    if (mdlFam !== routeFam) return { status: 'resolved', families: [routeFam, mdlFam].sort() };
+    return { status: 'resolved', families: [routeFam] };
   }
-  if (mdlFam && mdlFam !== routeFam) return { status: 'ambiguous', families: [] };
+  if (mdl && mdlFam && mdlFam !== routeFam) return { status: 'ambiguous', families: [] };
   return { status: 'resolved', families: [routeFam] };
 }
 

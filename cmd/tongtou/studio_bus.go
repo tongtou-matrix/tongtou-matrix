@@ -15,14 +15,18 @@ import (
 )
 
 type seatVoteRecord struct {
-	Role        string `json:"role"`
-	Label       string `json:"label"`
-	Provider    string `json:"provider"`
-	Verdict     string `json:"verdict"` // "ACCEPT" | "CONTEST"
-	Blockers    int    `json:"blockers"`
-	SHA25616    string `json:"sha256_16"`
-	AuthorAdopt bool   `json:"author_adopt,omitempty"`
-	Note        string `json:"note,omitempty"`
+	Role           string   `json:"role"`
+	Label          string   `json:"label"`
+	Provider       string   `json:"provider"`
+	Route          string   `json:"route,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	VendorFamilies []string `json:"vendor_families,omitempty"`
+	CatalogVersion string   `json:"catalog_version,omitempty"`
+	Verdict        string   `json:"verdict"` // "ACCEPT" | "CONTEST"
+	Blockers       int      `json:"blockers"`
+	SHA25616       string   `json:"sha256_16"`
+	AuthorAdopt    bool     `json:"author_adopt,omitempty"`
+	Note           string   `json:"note,omitempty"`
 }
 
 func sanitizeEnvelopeSummary(raw string) string {
@@ -106,11 +110,13 @@ func effectiveSeatProvider(m studioModel, selectedModel string) string {
 	if seatProviderTrust(m.Route, m.Provider, m.ProviderTrust) != provenance.ProviderTrustOfficial {
 		return m.Provider
 	}
-	res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{
-		Route: m.Route, Provider: m.Provider, Model: selectedModel, ProviderTrust: provenance.ProviderTrustOfficial,
-	})
-	if res.Status == provenance.VendorStatusResolved && len(res.Families) == 1 {
-		return res.Families[0]
+	if m.Provider == "" || m.Route == "cli:agy" || m.Route == "cli:agy-claude" {
+		res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{
+			Route: m.Route, Provider: m.Provider, Model: selectedModel, ProviderTrust: provenance.ProviderTrustOfficial,
+		})
+		if res.Status == provenance.VendorStatusResolved && len(res.Families) == 1 {
+			return res.Families[0]
+		}
 	}
 	mdl := strings.ToLower(strings.TrimSpace(selectedModel))
 	if strings.HasPrefix(mdl, "claude") || mdl == "sonnet" || mdl == "opus" || mdl == "haiku" {
@@ -142,55 +148,11 @@ func evaluateProvenanceGrade(models []studioModel, seats []streamSeatReq) string
 	if len(seats) <= 1 {
 		return "solo"
 	}
-	byRoute := map[string]studioModel{}
-	for _, m := range models {
-		byRoute[m.Route] = m
+	rep := checkStudioHeterogeneity(models, seats)
+	if rep.Grade != "" {
+		return rep.Grade
 	}
-	sources := make([]reviewSource, len(seats))
-	simulated := 0
-	for i, st := range seats {
-		m, ok := byRoute[st.Route]
-		if !ok {
-			m = studioModel{Route: st.Route, Provider: "unknown"}
-		}
-		if m.Provider == "simulated" {
-			simulated++
-		}
-		sources[i] = reviewSource{effectiveSeatProvider(m, st.Model), seatProviderTrust(m.Route, m.Provider, m.ProviderTrust)}
-	}
-	if simulated == len(seats) {
-		return "simulated"
-	}
-	if simulated > 0 {
-		return "mixed_demo"
-	}
-	if grade := sourceGrade(sources); grade != "" {
-		return grade
-	}
-	lead := sources[0]
-	author := provenance.AuthorRecordV2{
-		OriginSeat:      seats[0].Role,
-		AuthorProviders: []string{lead.provider},
-		AuthorAccounts:  []string{seats[0].Route + ":" + lead.provider},
-		NestedStatus:    provenance.NestedNone,
-		ProviderTrust:   lead.trust,
-		TransportKind:   "studio",
-	}
-	for i, rev := range seats[1:] {
-		source := sources[i+1]
-		vote := provenance.ReviewVoteV2{
-			SeatRole:      rev.Role,
-			ProviderID:    source.provider,
-			AccountID:     rev.Route + ":" + source.provider,
-			NestedStatus:  provenance.NestedNone,
-			ProviderTrust: source.trust,
-			TransportKind: "studio",
-		}
-		if !provenance.EligibleReviewer(author, vote) {
-			return "same_vendor_warning"
-		}
-	}
-	return "cross_vendor_independent"
+	return "assisted_review"
 }
 
 // saveEncryptedWebTranscript writes completed turns into #17 internal/transcript (0600 AEAD).
@@ -234,6 +196,9 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	if !readJSON(w, r, &in) || !validSeatRoleSet[in.FromRole] || !validSeatRoleSet[in.ToRole] || in.ToRoute == "" || strings.TrimSpace(in.Content) == "" {
 		http.Error(w, "invalid handoff parameters", 400)
+		return
+	}
+	if !a.enforceHandoffHeterogeneity(w, strings.TrimSpace(in.ThreadID), in.FromRole, in.ToRole, in.ToRoute, in.ToModel) {
 		return
 	}
 	scope := b02Request(r.Context(), "handoff", strings.TrimSpace(in.ThreadID), in.CommandID, in)

@@ -353,9 +353,9 @@ export function createWorkbench(ctx) {
     state.vendorConflict = allActive.length > 1 && !het.allowed ? het : null;
     for (const spec of SEAT_SPECS) {
       const ui = state.paneUI[spec.role];
-      if (!ui?.pane) continue;
+      if (!ui?.el) continue;
       const isConflict = Boolean(state.vendorConflict && het.conflictingRoles.has(spec.role));
-      ui.pane.classList.toggle('is-vendor-conflict', isConflict);
+      ui.el.classList.toggle('is-vendor-conflict', isConflict);
     }
     const g = gradeOverride || computeClientGrade(allActive, ctx.models);
     const info = gradeMeta(g, allActive, ctx.models);

@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
@@ -54,6 +55,7 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 		}
 		byRole[st.Role] = st
 	}
+	lineup := make([]provenance.LineupSeat, 0, len(votes))
 	for _, v := range votes {
 		st, ok := byRole[v.Role]
 		if !ok {
@@ -69,6 +71,18 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 		if err != nil || serr != nil || validSeatRoleSet[seatID] || voteID != seatID {
 			return false
 		}
+		if strings.TrimSpace(v.Route) != "" && strings.TrimSpace(st.Route) != "" && strings.TrimSpace(v.Route) != strings.TrimSpace(st.Route) {
+			return false
+		}
+		if strings.TrimSpace(v.Model) != "" && strings.TrimSpace(st.Model) != "" && strings.TrimSpace(v.Model) != strings.TrimSpace(st.Model) {
+			return false
+		}
+		lineup = append(lineup, provenance.LineupSeat{
+			Role:     st.Role,
+			Route:    firstNonEmpty(st.Route, v.Route),
+			Provider: seatP,
+			Model:    firstNonEmpty(st.Model, v.Model),
+		})
 		if strings.TrimSpace(st.Route) == "" {
 			continue
 		}
@@ -80,5 +94,14 @@ func votesMatchFrozenSeats(votes []seatVoteRecord, seats []threadSeatTurn) bool 
 			return false
 		}
 	}
-	return true
+	rep := provenance.EvaluateLineupHeterogeneity(lineup)
+	if rep.Allowed {
+		return true
+	}
+	for _, c := range rep.Conflicts {
+		if c.Kind != provenance.VendorStatusUnverifiedRelay {
+			return false
+		}
+	}
+	return len(rep.Conflicts) > 0
 }

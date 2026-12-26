@@ -440,12 +440,7 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, draftSeats := collectReviewDrafts(freshTh, preTarget.RunID, a.studio.stateDir)
-	if reason := a.crossExamConflict(target); reason != "" {
-		http.Error(w, reason, http.StatusConflict)
-		return
-	}
-	if target == nil || len(draftSeats) < 2 {
-		http.Error(w, "multi-seat turn invalidated by step closure or clear", http.StatusConflict)
+	if !a.enforceCrossExamDrafts(w, target, draftSeats) {
 		return
 	}
 	extra, extraOK := a.studio.acquireMissingSeatRuns(freshTh.ID, cxOwner, draftSeats)

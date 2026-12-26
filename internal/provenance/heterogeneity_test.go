@@ -10,8 +10,12 @@ func TestResolveSeatVendorFamilies(t *testing.T) {
 		wantFams   []string
 	}{
 		{"agy default gemini", LineupSeat{Role: "lead", Route: "cli:agy"}, VendorStatusResolved, []string{"google"}},
+		{"agy literal default", LineupSeat{Role: "lead", Route: "cli:agy", Model: "default"}, VendorStatusResolved, []string{"google"}},
 		{"agy explicit gemini", LineupSeat{Role: "lead", Route: "cli:agy", Model: "gemini-4-neon"}, VendorStatusResolved, []string{"google"}},
+		{"agy orchestrator alias", LineupSeat{Role: "lead", Route: "cli:agy", Model: "orchestrator"}, VendorStatusResolved, []string{"google"}},
 		{"agy builtin claude", LineupSeat{Role: "lead", Route: "cli:agy", Model: "claude-sonnet-5-5"}, VendorStatusResolved, []string{"anthropic"}},
+		{"agy multi-family ambiguous", LineupSeat{Role: "lead", Route: "cli:agy", Model: "gemini-claude"}, VendorStatusAmbiguous, nil},
+		{"agy raw provider name ambiguous", LineupSeat{Role: "lead", Route: "cli:agy", Model: "anthropic"}, VendorStatusAmbiguous, nil},
 		{"agy unknown model ambiguous", LineupSeat{Role: "lead", Route: "cli:agy", Model: "mystery-model-9"}, VendorStatusAmbiguous, nil},
 		{"agy-claude route", LineupSeat{Role: "blade", Route: "cli:agy-claude", Model: "claude-opus-5-5"}, VendorStatusResolved, []string{"anthropic"}},
 		{"standalone claude", LineupSeat{Role: "deputy_a", Route: "cli:claude", Model: "claude-sonnet-5-5"}, VendorStatusResolved, []string{"anthropic"}},
@@ -19,7 +23,10 @@ func TestResolveSeatVendorFamilies(t *testing.T) {
 		{"codex cli", LineupSeat{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra"}, VendorStatusResolved, []string{"openai"}},
 		{"grok cli", LineupSeat{Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7"}, VendorStatusResolved, []string{"xai"}},
 		{"sub doubao running deepseek", LineupSeat{Role: "deputy_a", Route: "sub:doubao-coding", Model: "deepseek-v3"}, VendorStatusResolved, []string{"deepseek", "doubao"}},
+		{"sub doubao unknown model ambiguous", LineupSeat{Role: "deputy_a", Route: "sub:doubao-coding", Model: "mystery"}, VendorStatusAmbiguous, nil},
+		{"real route offline ambiguous", LineupSeat{Role: "deputy_a", Route: "cli:grok", Model: "offline"}, VendorStatusAmbiguous, nil},
 		{"custom relay blocked", LineupSeat{Role: "deputy_b", Route: "custom:gw-1", Provider: "custom:gw-1", ProviderTrust: ProviderTrustUnverifiedRelay}, VendorStatusUnverifiedRelay, nil},
+		{"unlisted local route blocked", LineupSeat{Role: "deputy_b", Route: "local:unlisted", Model: "deepseek-v3"}, VendorStatusUnknown, nil},
 		{"unknown route blocked", LineupSeat{Role: "deputy_b", Route: "api:unknown-x"}, VendorStatusUnknown, nil},
 		{"ollama unknown model", LineupSeat{Role: "deputy_b", Route: "local:ollama", Model: "my-custom-lora"}, VendorStatusUnknown, nil},
 		{"ollama deepseek model", LineupSeat{Role: "deputy_b", Route: "local:ollama", Model: "deepseek-r1:32b"}, VendorStatusResolved, []string{"deepseek"}},
@@ -79,14 +86,14 @@ func TestEvaluateLineupHeterogeneity(t *testing.T) {
 		}
 	})
 
-	t.Run("agy running claude model vs standalone claude blocked", func(t *testing.T) {
+	t.Run("agy multi-family gemini-claude blocked", func(t *testing.T) {
 		rep := EvaluateLineupHeterogeneity([]LineupSeat{
-			{Role: "lead", Route: "cli:agy", Model: "claude-sonnet-5-5"},
-			{Role: "deputy_a", Route: "cli:claude", Model: "claude-sonnet-5-5"},
-			{Role: "deputy_b", Route: "cli:grok", Model: "grok-4.7"},
+			{Role: "lead", Route: "cli:agy", Model: "gemini-claude"},
+			{Role: "deputy_a", Route: "cli:grok", Model: "grok-4.7"},
+			{Role: "deputy_b", Route: "cli:codex", Model: "gpt-6.3-astra"},
 		})
-		if rep.Allowed || rep.ReasonCode != "SAME_VENDOR_FAMILY_COLLISION" || rep.Conflicts[0].Family != "anthropic" {
-			t.Fatalf("expected agy+claude model anthropic block, got %+v", rep)
+		if rep.Allowed || rep.ReasonCode != "UNVERIFIED_OR_AMBIGUOUS_VENDOR" {
+			t.Fatalf("expected ambiguous gemini-claude block, got %+v", rep)
 		}
 	})
 

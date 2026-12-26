@@ -19,7 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -50,7 +49,7 @@ func (a *webApp) registerWorkbench(mux webRoutes) {
 				http.Error(w, "invalid request", 400)
 				return
 			}
-			postWorkbench(w, name, bytes.TrimSpace(body))
+			a.postWorkbench(w, name, bytes.TrimSpace(body))
 		})
 	}
 }
@@ -73,7 +72,7 @@ func decodePayload(body []byte, dst any) bool {
 	return d.Decode(dst) == nil && d.Decode(new(any)) == io.EOF
 }
 
-func postWorkbench(w http.ResponseWriter, name string, body []byte) {
+func (a *webApp) postWorkbench(w http.ResponseWriter, name string, body []byte) {
 	switch name {
 	case "demo/run":
 		if len(body) == 0 || decodePayload(body, &struct{}{}) {
@@ -99,11 +98,7 @@ func postWorkbench(w http.ResponseWriter, name string, body []byte) {
 	case "provenance/check":
 		var lineupReq lineupProvenanceRequest
 		if decodePayload(body, &lineupReq) && len(lineupReq.Seats) > 0 {
-			seats := make([]provenance.LineupSeat, len(lineupReq.Seats))
-			for i, st := range lineupReq.Seats {
-				seats[i] = provenance.LineupSeat{Role: st.Role, Route: st.Route, Model: st.Model}
-			}
-			jsonReply(w, provenance.EvaluateLineupHeterogeneity(seats))
+			jsonReply(w, checkStudioHeterogeneity(a.studio.models(), lineupReq.Seats))
 			return
 		}
 		var in provenanceRequest

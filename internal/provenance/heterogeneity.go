@@ -59,7 +59,7 @@ type HeterogeneityReport struct {
 	Conflicts      []VendorConflict   `json:"conflicts,omitempty"`
 }
 
-// CanonicalVendorFamily maps raw provider or model-family tokens to a single canonical vendor family.
+// CanonicalVendorFamily maps raw provider or route tokens to a single canonical vendor family.
 func CanonicalVendorFamily(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimPrefix(s, "cli:")
@@ -93,41 +93,83 @@ func CanonicalVendorFamily(raw string) string {
 	}
 }
 
-func modelVendorFamily(model string) string {
+func normalizeModelSlug(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "default" {
+		return ""
+	}
+	return m
+}
+
+// modelVendorFamily inspects all vendor keyword buckets. If more than one family
+// matches (e.g., "gemini-claude"), it returns ambiguous=true so callers fail closed.
+func modelVendorFamily(model string) (string, bool) {
+	m := normalizeModelSlug(model)
 	if m == "" {
-		return ""
+		return "", false
 	}
-	if fam := CanonicalVendorFamily(m); fam != "" {
-		return fam
+	if m == "offline" || m == "simulated" {
+		return "simulated", false
 	}
-	if p := ModelProvider(m); p != "" {
-		return CanonicalVendorFamily(p)
+	var matched []string
+	add := func(fam string) {
+		if fam != "" && !slices.Contains(matched, fam) {
+			matched = append(matched, fam)
+		}
 	}
-	switch {
-	case strings.Contains(m, "claude") || strings.Contains(m, "sonnet") || strings.Contains(m, "opus") || strings.Contains(m, "haiku"):
-		return "anthropic"
-	case strings.Contains(m, "gemini"):
-		return "google"
-	case strings.Contains(m, "grok"):
-		return "xai"
-	case strings.Contains(m, "gpt") || strings.Contains(m, "codex") || strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4"):
-		return "openai"
-	case strings.Contains(m, "deepseek"):
-		return "deepseek"
-	case strings.Contains(m, "qwen"):
-		return "qwen"
-	case strings.Contains(m, "kimi") || strings.Contains(m, "moonshot"):
-		return "kimi"
-	case strings.Contains(m, "glm"):
-		return "glm"
-	case strings.Contains(m, "minimax"):
-		return "minimax"
-	case strings.Contains(m, "doubao"):
-		return "doubao"
-	default:
-		return ""
+	if strings.Contains(m, "claude") || strings.Contains(m, "sonnet") || strings.Contains(m, "opus") || strings.Contains(m, "haiku") {
+		add("anthropic")
 	}
+	if strings.Contains(m, "gemini") || m == "orchestrator" {
+		add("google")
+	}
+	if strings.Contains(m, "grok") {
+		add("xai")
+	}
+	if strings.Contains(m, "gpt") || strings.Contains(m, "codex") || hasOpenAIReasoningPrefix(m) {
+		add("openai")
+	}
+	if strings.Contains(m, "deepseek") {
+		add("deepseek")
+	}
+	if strings.Contains(m, "qwen") {
+		add("qwen")
+	}
+	if strings.Contains(m, "kimi") || strings.Contains(m, "moonshot") {
+		add("kimi")
+	}
+	if strings.Contains(m, "glm") {
+		add("glm")
+	}
+	if strings.Contains(m, "minimax") {
+		add("minimax")
+	}
+	if strings.Contains(m, "doubao") {
+		add("doubao")
+	}
+	if len(matched) == 0 {
+		if p := ModelProvider(m); p != "" && p != "unknown" {
+			if fam := CanonicalVendorFamily(p); fam != "" {
+				add(fam)
+			}
+		}
+	}
+	if len(matched) > 1 {
+		return "", true
+	}
+	if len(matched) == 1 {
+		return matched[0], false
+	}
+	return "", false
+}
+
+func hasOpenAIReasoningPrefix(m string) bool {
+	for _, pfx := range []string{"o1", "o3", "o4"} {
+		if m == pfx || strings.HasPrefix(m, pfx+"-") || strings.HasPrefix(m, pfx+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveSeatVendorFamilies resolves one seat's underlying model vendor family set from the versioned catalog.
@@ -145,14 +187,19 @@ func ResolveSeatVendorFamilies(seat LineupSeat) VendorResolution {
 		res.Status = VendorStatusUnverifiedRelay
 		return res
 	}
-	if route == "sim:offline" || prov == "simulated" {
+	if route == "sim:offline" || (route == "" && prov == "simulated") {
 		res.Status = VendorStatusSimulated
 		res.Families = []string{"simulated"}
 		return res
 	}
-	mdlFam := modelVendorFamily(res.Model)
+	normModel := normalizeModelSlug(res.Model)
+	mdlFam, mdlAmbig := modelVendorFamily(normModel)
+	if mdlAmbig {
+		res.Status = VendorStatusAmbiguous
+		return res
+	}
 	if route == "cli:agy" {
-		if res.Model == "" {
+		if normModel == "" {
 			res.Status = VendorStatusResolved
 			res.Families = []string{"google"}
 			return res
@@ -165,8 +212,8 @@ func ResolveSeatVendorFamilies(seat LineupSeat) VendorResolution {
 		res.Status = VendorStatusAmbiguous
 		return res
 	}
-	if route == "local:ollama" || strings.HasPrefix(route, "local:") {
-		if mdlFam != "" {
+	if route == "local:ollama" {
+		if mdlFam != "" && mdlFam != "simulated" {
 			res.Status = VendorStatusResolved
 			res.Families = []string{mdlFam}
 			return res
@@ -174,20 +221,33 @@ func ResolveSeatVendorFamilies(seat LineupSeat) VendorResolution {
 		res.Status = VendorStatusUnknown
 		return res
 	}
-	routeFam := routeCatalogFamily(route, prov)
+	routeFam := routeCatalogFamily(route, prov, trust)
 	if routeFam == "" {
 		res.Status = VendorStatusUnknown
 		return res
 	}
-	// Multi-model domestic coding plans (e.g. sub:doubao-coding running deepseek) carry both billing host and model family.
-	if strings.HasPrefix(route, "sub:") && mdlFam != "" && mdlFam != routeFam {
-		fams := []string{routeFam, mdlFam}
-		slices.Sort(fams)
+	if strings.HasPrefix(route, "sub:") {
+		if normModel == "" {
+			res.Status = VendorStatusResolved
+			res.Families = []string{routeFam}
+			return res
+		}
+		if mdlFam == "" || mdlFam == "simulated" {
+			res.Status = VendorStatusAmbiguous
+			return res
+		}
+		if mdlFam != routeFam {
+			fams := []string{routeFam, mdlFam}
+			slices.Sort(fams)
+			res.Status = VendorStatusResolved
+			res.Families = fams
+			return res
+		}
 		res.Status = VendorStatusResolved
-		res.Families = fams
+		res.Families = []string{routeFam}
 		return res
 	}
-	if mdlFam != "" && mdlFam != routeFam {
+	if normModel != "" && mdlFam != "" && mdlFam != routeFam {
 		res.Status = VendorStatusAmbiguous
 		return res
 	}
@@ -196,15 +256,15 @@ func ResolveSeatVendorFamilies(seat LineupSeat) VendorResolution {
 	return res
 }
 
-func routeCatalogFamily(route, prov string) string {
+func routeCatalogFamily(route, prov, trust string) string {
 	switch route {
 	case "cli:agy-claude", "cli:claude", "api:anthropic", "sub:claude":
 		return "anthropic"
-	case "cli:gemini", "api:gemini":
+	case "cli:gemini", "api:gemini", "cli:google":
 		return "google"
-	case "cli:codex", "api:openai":
+	case "cli:codex", "api:openai", "cli:openai":
 		return "openai"
-	case "cli:grok", "api:grok":
+	case "cli:grok", "api:grok", "cli:xai":
 		return "xai"
 	case "api:deepseek":
 		return "deepseek"
@@ -220,6 +280,9 @@ func routeCatalogFamily(route, prov string) string {
 		return "doubao"
 	}
 	if route == "" && prov != "" {
+		return CanonicalVendorFamily(prov)
+	}
+	if trust == ProviderTrustOfficial && prov != "" && !strings.HasPrefix(route, "local:") && !strings.HasPrefix(route, "custom:") {
 		return CanonicalVendorFamily(prov)
 	}
 	return ""
@@ -291,30 +354,37 @@ func EvaluateLineupHeterogeneity(seats []LineupSeat) HeterogeneityReport {
 					Kind:   "same_vendor_family",
 					Reason: fmt.Sprintf("%s (%s) and %s (%s) share vendor family %s", a.Role, a.Route, b.Role, b.Route, shared),
 				})
+				continue
+			}
+			pa := strings.ToLower(strings.TrimSpace(seats[i].Provider))
+			pb := strings.ToLower(strings.TrimSpace(seats[j].Provider))
+			if pa != "" && pa == pb {
+				rep.Conflicts = append(rep.Conflicts, VendorConflict{
+					SeatA:  a.Role,
+					SeatB:  b.Role,
+					RouteA: a.Route,
+					RouteB: b.Route,
+					Family: pa,
+					Kind:   "same_vendor_family",
+					Reason: fmt.Sprintf("%s (%s) and %s (%s) share relay/provider host %s", a.Role, a.Route, b.Role, b.Route, pa),
+				})
 			}
 		}
 	}
 	if len(rep.Conflicts) > 0 {
 		rep.Allowed = false
-		hasSame := false
-		for _, c := range rep.Conflicts {
-			if c.Kind == "same_vendor_family" {
-				hasSame = true
+		var same *VendorConflict
+		for i := range rep.Conflicts {
+			if rep.Conflicts[i].Kind == "same_vendor_family" {
+				same = &rep.Conflicts[i]
 				break
 			}
 		}
-		if hasSame {
+		if same != nil {
 			rep.Grade = "same_vendor_warning"
 			rep.ReasonCode = "SAME_VENDOR_FAMILY_COLLISION"
-			c := rep.Conflicts[0]
-			for _, item := range rep.Conflicts {
-				if item.Kind == "same_vendor_family" {
-					c = item
-					break
-				}
-			}
-			rep.ReasonZH = fmt.Sprintf("检测到同源厂商冲突（%s 与 %s 同属 %s），多席审查须分属不同底层厂商", c.SeatA, c.SeatB, c.Family)
-			rep.ReasonEN = fmt.Sprintf("Same underlying vendor family (%s) across %s and %s; select distinct vendors", c.Family, c.SeatA, c.SeatB)
+			rep.ReasonZH = fmt.Sprintf("检测到同源厂商冲突（%s 与 %s 同属 %s），多席审查须分属不同底层厂商", same.SeatA, same.SeatB, same.Family)
+			rep.ReasonEN = fmt.Sprintf("Same underlying vendor family (%s) across %s and %s; select distinct vendors", same.Family, same.SeatA, same.SeatB)
 		} else {
 			rep.Grade = "assisted_review"
 			rep.ReasonCode = "UNVERIFIED_OR_AMBIGUOUS_VENDOR"

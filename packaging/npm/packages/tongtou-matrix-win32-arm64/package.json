@@ -1,6 +1,6 @@
 {
   "name": "tongtou-matrix-win32-arm64",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tongtou Matrix native CLI for Windows ARM64",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://tongtoumatrix.com",

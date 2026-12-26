@@ -377,6 +377,11 @@ export function buildSeatPane(spec, deps) {
       clearPaneInput();
       return;
     }
+    if (state.vendorConflict) {
+      if (queued) uiState.pendingQueue.shift();
+      notify([state.vendorConflict.reasonZH, state.vendorConflict.reasonEN], true);
+      return;
+    }
     const seatCfg = state.seatConfig[spec.role];
     const m = ctx.models.find(x => x.route === seatCfg.route);
     if (m && !canSubmitModel(m)) {

@@ -8,6 +8,7 @@ import {
   computeClientGrade,
   createFilePickerController,
   defaultVariantFor,
+  evaluateClientHeterogeneity,
   gradeMeta,
   loadCmdHistory,
   loadPaneFonts,
@@ -322,9 +323,14 @@ export function createWorkbench(ctx) {
       ui.effortSel.disabled = lockPane;
       if (ui.modelPill) ui.modelPill.disabled = lockPane;
       if (lockPane && ui.modelPop) ui.modelPop.hidden = true;
-      ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
+      ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing || state.vendorConflict);
+      if (state.vendorConflict) {
+        localize(ui.paneSendBtn, 'title', [state.vendorConflict.reasonZH, state.vendorConflict.reasonEN]);
+      } else {
+        localize(ui.paneSendBtn, 'title', [`发送给 ${spec.short[0]} (Enter)`, `Send to ${spec.short[1]} (Enter)`]);
+      }
     }
-    lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
+    lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing || state.vendorConflict);
     syncProjectTitle();
   }
 
@@ -343,11 +349,20 @@ export function createWorkbench(ctx) {
   function updateLamp(gradeOverride = '') {
     syncPermBtn();
     const allActive = activeRoles().map(role => ({ role, route: state.seatConfig[role].route, model: state.seatConfig[role].model }));
+    const het = evaluateClientHeterogeneity(allActive, ctx.models);
+    state.vendorConflict = allActive.length > 1 && !het.allowed ? het : null;
+    for (const spec of SEAT_SPECS) {
+      const ui = state.paneUI[spec.role];
+      if (!ui?.pane) continue;
+      const isConflict = Boolean(state.vendorConflict && het.conflictingRoles.has(spec.role));
+      ui.pane.classList.toggle('is-vendor-conflict', isConflict);
+    }
     const g = gradeOverride || computeClientGrade(allActive, ctx.models);
     const info = gradeMeta(g, allActive, ctx.models);
     lampPill.className = 'lamp-pill ' + info.cls;
     lampText.replaceChildren(el('span', '', info.text));
     if (info.tip) localize(lampPill, 'title', info.tip);
+    syncSeatLockStates();
   }
 
   // --- Full-Height Stage & Draggable Splitter ---

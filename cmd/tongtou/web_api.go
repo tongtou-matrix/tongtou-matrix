@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -96,6 +97,15 @@ func postWorkbench(w http.ResponseWriter, name string, body []byte) {
 			return
 		}
 	case "provenance/check":
+		var lineupReq lineupProvenanceRequest
+		if decodePayload(body, &lineupReq) && len(lineupReq.Seats) > 0 {
+			seats := make([]provenance.LineupSeat, len(lineupReq.Seats))
+			for i, st := range lineupReq.Seats {
+				seats[i] = provenance.LineupSeat{Role: st.Role, Route: st.Route, Model: st.Model}
+			}
+			jsonReply(w, provenance.EvaluateLineupHeterogeneity(seats))
+			return
+		}
 		var in provenanceRequest
 		if decodePayload(body, &in) {
 			if verdict, err := checkProvenance(in); err == nil {

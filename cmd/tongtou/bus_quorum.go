@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
@@ -243,7 +244,7 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 		return eval, errors.New("ERR_TASK_ID_REQUIRED: --require-votes requires explicit --task-id to scope quorum to a single round")
 	}
 	latestBySeat := taskVotes(recs, tid)
-	providerSet, verifiedProviderSet := map[string]bool{}, map[string]bool{}
+	providerSet, verifiedProviderSet, voterProviders := map[string]bool{}, map[string]bool{}, map[string]string{}
 	var unknownProviders, conflictProviders, unverifiedVoters []string
 	for _, seat := range requiredVoters {
 		rec, ok := latestBySeat[seat]
@@ -264,8 +265,14 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 		if prov, pConflict, fromManifest := resolveVerifiedSeatProvider(stateDir, session, seat, rec.Provider, tid); pConflict {
 			conflictProviders = append(conflictProviders, seat)
 		} else if fromManifest {
-			verifiedProviderSet[prov] = true
-			providerSet[prov] = true
+			voterProviders[seat] = prov
+			if fam := provenance.CanonicalVendorFamily(prov); fam != "" {
+				verifiedProviderSet[fam] = true
+				providerSet[fam] = true
+			} else {
+				verifiedProviderSet[prov] = true
+				providerSet[prov] = true
+			}
 		} else {
 			unverifiedVoters = append(unverifiedVoters, seat)
 			if prov != "" {
@@ -296,6 +303,9 @@ func evaluateBusSealQuorum(recs []busRecord, sha16, taskID string, requiredVoter
 		}
 		if len(unknownProviders) > 0 || len(verifiedProviders) < 2 {
 			return eval, fmt.Errorf("ERR_CROSS_VENDOR_REQUIRED: need >=2 distinct manifest-verified voter providers (got=%v unknown=%v)", verifiedProviders, unknownProviders)
+		}
+		if err := checkBusVoterFamilies(eval.Voters, voterProviders); err != nil {
+			return eval, err
 		}
 	}
 	eval.CrossVendorVerified = len(unverifiedVoters) == 0 && len(conflictProviders) == 0 && len(verifiedProviders) >= 2

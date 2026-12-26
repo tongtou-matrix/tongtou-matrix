@@ -49,20 +49,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "prompt required", 400)
 		return
 	}
-	if len(in.Seats) == 0 || len(in.Seats) > 4 || len(in.PeerSeats) > 4 {
-		http.Error(w, "1 to 4 seats required", 400)
-		return
-	}
-	if err := in.validateRoster(); err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	if err := validateSeatReqs(in.Seats, true); err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	if err := validateSeatReqs(in.PeerSeats, true); err != nil {
-		http.Error(w, err.Error(), 400)
+	if !a.validateStreamInput(w, in) {
 		return
 	}
 	flush, ok := w.(http.Flusher)

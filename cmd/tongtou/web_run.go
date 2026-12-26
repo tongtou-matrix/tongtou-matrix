@@ -74,6 +74,10 @@ func (a *webApp) serveRunSeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "run_id required", 400)
 		return
 	}
+	if err := checkRunSealHeterogeneity(a.studio, in.ID); err != nil {
+		runError(w, err)
+		return
+	}
 	result, err := a.runs.seal(in.ID)
 	if err != nil {
 		if errors.Is(err, errRunConflict) {

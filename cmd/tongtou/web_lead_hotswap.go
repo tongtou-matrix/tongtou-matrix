@@ -46,6 +46,10 @@ func (a *webApp) applySeatSwap(w http.ResponseWriter, in seatSwapRequest) {
 		http.Error(w, "invalid seat, model or target route", http.StatusBadRequest)
 		return
 	}
+	if rep, ok := checkSeatSwapHeterogeneity(models, in); !ok {
+		writeHeterogeneityConflict(w, rep)
+		return
+	}
 	result, err := a.studio.commitSeatSwap(in, from, to)
 	if errors.Is(err, errTargetNotFound) {
 		http.Error(w, "thread not found", http.StatusNotFound)

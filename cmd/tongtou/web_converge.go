@@ -403,12 +403,7 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 		preSlices = th.Lifecycle.SlicesClosed
 	}
 	preTarget, preDrafts := collectReviewDrafts(th, in.RunID, a.studio.stateDir)
-	if reason := a.crossExamConflict(preTarget); reason != "" {
-		http.Error(w, reason, http.StatusConflict)
-		return
-	}
-	if preTarget == nil || len(preDrafts) < 2 {
-		http.Error(w, "multi-seat turn required for cross-examination", 400)
+	if !a.enforceCrossExamDrafts(w, preTarget, preDrafts) {
 		return
 	}
 	cxOwner := "cx-" + rand.Text()[:12]

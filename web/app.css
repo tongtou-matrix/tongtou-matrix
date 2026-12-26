@@ -445,6 +445,9 @@ html, body {
 .lamp-pill.is-good .lamp-dot { background: var(--good); box-shadow: 0 0 8px var(--good); }
 .lamp-pill.is-warn { border-color: rgba(245, 158, 11, 0.32); background: var(--warn-bg); color: var(--warn); }
 .lamp-pill.is-warn .lamp-dot { background: var(--warn); }
+.lamp-pill.is-error { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.14); color: var(--danger, #ef4444); font-weight: 600; }
+.lamp-pill.is-error .lamp-dot { background: var(--danger, #ef4444); box-shadow: 0 0 8px rgba(239, 68, 68, 0.65); }
+.pane.is-vendor-conflict { border-color: rgba(239, 68, 68, 0.65); box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.35); }
 .lamp-pill.is-solo { border-color: rgba(99, 102, 241, 0.32); background: var(--bg-active); color: var(--accent-bright); }
 .lamp-pill.is-solo .lamp-dot { background: var(--accent-bright); }
 

@@ -32,6 +32,8 @@ type studioModel struct {
 	Provider            string               `json:"provider"`
 	ProviderTrust       string               `json:"provider_trust,omitempty"`
 	Vendor              string               `json:"vendor"`
+	VendorFamily        string               `json:"vendor_family,omitempty"`
+	CatalogVersion      string               `json:"catalog_version,omitempty"`
 	SubscriptionChannel string               `json:"subscription_channel,omitempty"`
 	BillingMode         string               `json:"billing_mode,omitempty"`
 	DefaultModel        string               `json:"default_model"`
@@ -484,6 +486,7 @@ func (s *studioState) models() []studioModel {
 	for i := range out {
 		probe.annotate(&out[i])
 		annotateModelCapabilities(&out[i])
+		annotateModelVendor(&out[i])
 	}
 	return out
 }

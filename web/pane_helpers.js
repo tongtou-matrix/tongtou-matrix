@@ -115,8 +115,138 @@ function isUnverifiedRelay(m) {
   return m?.provider_trust === 'unverified_relay' || m?.route?.startsWith('custom:') || m?.provider?.startsWith('custom:');
 }
 
+export const VENDOR_CATALOG_VERSION = '2026.12.v1';
+
+const ROUTE_VENDOR_FAMILY = {
+  'cli:agy-claude': 'anthropic',
+  'cli:claude': 'anthropic',
+  'api:anthropic': 'anthropic',
+  'sub:claude': 'anthropic',
+  'cli:gemini': 'google',
+  'api:gemini': 'google',
+  'cli:codex': 'openai',
+  'api:openai': 'openai',
+  'cli:grok': 'xai',
+  'api:grok': 'xai',
+  'api:deepseek': 'deepseek',
+  'cli:qwen': 'qwen',
+  'api:qwen': 'qwen',
+  'sub:qwen-coding': 'qwen',
+  'cli:kimi': 'kimi',
+  'api:kimi': 'kimi',
+  'sub:kimi-coding': 'kimi',
+  'api:glm': 'glm',
+  'sub:glm-coding': 'glm',
+  'api:minimax': 'minimax',
+  'sub:minimax-coding': 'minimax',
+  'api:doubao': 'doubao',
+  'sub:doubao-coding': 'doubao'
+};
+
+function modelFamilySlug(model = '') {
+  const mdl = String(model || '').trim().toLowerCase();
+  if (!mdl) return '';
+  if (mdl.includes('claude') || mdl.includes('sonnet') || mdl.includes('opus') || mdl.includes('haiku')) return 'anthropic';
+  if (mdl.includes('gemini')) return 'google';
+  if (mdl.includes('grok')) return 'xai';
+  if (mdl.includes('gpt') || mdl.includes('codex') || /^o[134]([-.]|$)/.test(mdl)) return 'openai';
+  if (mdl.includes('deepseek')) return 'deepseek';
+  if (mdl.includes('qwen')) return 'qwen';
+  if (mdl.includes('kimi') || mdl.includes('moonshot')) return 'kimi';
+  if (mdl.includes('glm')) return 'glm';
+  if (mdl.includes('minimax')) return 'minimax';
+  if (mdl.includes('doubao')) return 'doubao';
+  return '';
+}
+
+export function resolveClientVendorFamilies(m, selectedModel = '') {
+  const route = String(m?.route || '').trim().toLowerCase();
+  if (isUnverifiedRelay(m)) return { status: 'unverified_relay', families: [] };
+  if (route === 'sim:offline' || m?.provider === 'simulated') return { status: 'simulated', families: ['simulated'] };
+  const mdl = String(selectedModel || m?.active_model || m?.default_model || '').trim();
+  const mdlFam = modelFamilySlug(mdl);
+  if (route === 'cli:agy') {
+    if (!mdl) return { status: 'resolved', families: ['google'] };
+    if (mdlFam === 'google' || mdlFam === 'anthropic') return { status: 'resolved', families: [mdlFam] };
+    return { status: 'ambiguous', families: [] };
+  }
+  if (route === 'local:ollama' || route.startsWith('local:')) {
+    return mdlFam ? { status: 'resolved', families: [mdlFam] } : { status: 'unknown', families: [] };
+  }
+  const routeFam = ROUTE_VENDOR_FAMILY[route] || '';
+  if (!routeFam) return { status: 'unknown', families: [] };
+  if (route.startsWith('sub:') && mdlFam && mdlFam !== routeFam) {
+    return { status: 'resolved', families: [routeFam, mdlFam].sort() };
+  }
+  if (mdlFam && mdlFam !== routeFam) return { status: 'ambiguous', families: [] };
+  return { status: 'resolved', families: [routeFam] };
+}
+
+export function evaluateClientHeterogeneity(activeSeats, models) {
+  const byRoute = Object.fromEntries((models || []).map(m => [m.route, m]));
+  if (!activeSeats || activeSeats.length <= 1) {
+    return { allowed: true, grade: 'solo', conflicts: [], conflictingRoles: new Set(), reasonZH: '', reasonEN: '' };
+  }
+  const resolved = activeSeats.map(s => {
+    const m = byRoute[s.route] || { route: s.route, provider: s.provider || '' };
+    const r = resolveClientVendorFamilies(m, s.model || '');
+    return { role: s.role, route: s.route, model: s.model || '', ...r };
+  });
+  const simCount = resolved.filter(r => r.status === 'simulated').length;
+  if (simCount === resolved.length) {
+    return { allowed: true, grade: 'simulated', conflicts: [], conflictingRoles: new Set(), reasonZH: '', reasonEN: '' };
+  }
+  if (simCount > 0) {
+    const conflictingRoles = new Set(resolved.map(r => r.role));
+    return {
+      allowed: false, grade: 'mixed_demo', conflicts: [{ kind: 'mixed_simulated' }], conflictingRoles,
+      reasonZH: '离线演示席位与真实席位混编，禁止确认',
+      reasonEN: 'Cannot mix offline demo seats with live provider seats'
+    };
+  }
+  const conflicts = [];
+  const conflictingRoles = new Set();
+  for (const r of resolved) {
+    if (r.status !== 'resolved' || !r.families.length) {
+      conflicts.push({ seatA: r.role, routeA: r.route, kind: r.status });
+      conflictingRoles.add(r.role);
+    }
+  }
+  for (let i = 0; i < resolved.length; i++) {
+    for (let j = i + 1; j < resolved.length; j++) {
+      const a = resolved[i];
+      const b = resolved[j];
+      const shared = a.families.find(f => b.families.includes(f));
+      if (shared) {
+        conflicts.push({ seatA: a.role, seatB: b.role, routeA: a.route, routeB: b.route, family: shared, kind: 'same_vendor_family' });
+        conflictingRoles.add(a.role);
+        conflictingRoles.add(b.role);
+      }
+    }
+  }
+  if (conflicts.length) {
+    const same = conflicts.find(c => c.kind === 'same_vendor_family');
+    if (same) {
+      return {
+        allowed: false, grade: 'same_vendor_warning', conflicts, conflictingRoles,
+        reasonZH: `同源厂商冲突（${same.seatA} 与 ${same.seatB} 同属 ${same.family}），请更换不同厂商后再确认`,
+        reasonEN: `Same vendor family (${same.family}) across ${same.seatA} & ${same.seatB}; switch to distinct vendors`
+      };
+    }
+    const first = conflicts[0];
+    return {
+      allowed: false, grade: 'assisted_review', conflicts, conflictingRoles,
+      reasonZH: `席位 ${first.seatA}（${first.routeA}）厂商未知、存在歧义或为未核验中转，禁止确认`,
+      reasonEN: `Seat ${first.seatA} (${first.routeA}) has unknown, ambiguous, or unverified vendor provenance`
+    };
+  }
+  return { allowed: true, grade: 'cross_vendor_independent', conflicts: [], conflictingRoles, reasonZH: '', reasonEN: '' };
+}
+
 export function effectiveClientProvider(m, selectedModel = '') {
   if (isUnverifiedRelay(m)) return m.provider || 'unknown';
+  const res = resolveClientVendorFamilies(m, selectedModel);
+  if (res.status === 'resolved' && res.families.length) return res.families[0];
   const r = (m?.route || '').toLowerCase();
   if (r === 'cli:agy-claude' || r === 'cli:claude' || r === 'api:anthropic' || r === 'sub:claude') {
     return 'anthropic';
@@ -140,11 +270,21 @@ export function effectiveClientVendor(m, selectedModel = '') {
 }
 
 export function gradeMeta(grade, activeSeats, models) {
+  const het = evaluateClientHeterogeneity(activeSeats, models);
   const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
+  if (activeSeats.length > 1 && !het.allowed) {
+    return {
+      cls: 'is-error',
+      text: het.grade === 'same_vendor_warning'
+        ? ['同源冲突 · 禁确认', 'Same Vendor · Blocked']
+        : ['厂商未证 · 禁确认', 'Unverified · Blocked'],
+      tip: [het.reasonZH, het.reasonEN]
+    };
+  }
   // Always reflect the active multi-seat lineup rather than clamping a 3-pane
   // view to "Solo Focus" after a single-pane side message or relay downgrade.
   if (activeSeats.length > 1 && (!grade || grade === 'solo' || grade === 'cross_vendor_independent')) {
-    grade = lineupGrade(activeSeats, byRoute);
+    grade = het.grade;
   }
   const vendors = [...new Set(activeSeats.map(s => effectiveClientVendor(byRoute[s.route], s.model)).filter(Boolean))];
   if (grade === 'solo' || activeSeats.length <= 1) {
@@ -173,7 +313,7 @@ export function gradeMeta(grade, activeSeats, models) {
 }
 
 export function computeClientGrade(activeSeats, models) {
-  return lineupGrade(activeSeats, Object.fromEntries(models.map(m => [m.route, m])));
+  return evaluateClientHeterogeneity(activeSeats, models).grade;
 }
 
 function lineupGrade(activeSeats, byRoute) {

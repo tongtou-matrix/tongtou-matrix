@@ -2,7 +2,7 @@ import { api, apiStream, el, localize, notify, receipt, t } from './api.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
 import { reviewSynthesisLabel } from './pane_metrics.js';
-import { applyThreadPanes, canSubmitModel, downloadMarkdownReport, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
+import { applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
 export function createStreamRunner(deps) {
@@ -232,6 +232,15 @@ export function createStreamRunner(deps) {
     }
 
     const seats = seatsOverride || seatPayloadForRoles(['lead']);
+    const checkSeats = seats.length > 1 ? seats : activeRoles().map(role => ({ role, route: state.seatConfig[role].route, model: state.seatConfig[role].model }));
+    if (checkSeats.length > 1) {
+      const het = evaluateClientHeterogeneity(checkSeats, ctx.models);
+      if (!het.allowed) {
+        opts.restoreOnEarlyFail?.();
+        notify([het.reasonZH, het.reasonEN], true);
+        return;
+      }
+    }
     if ((!fromPane && state.activeMasterRun) || (state.activeMasterRun && seats.some(s => state.activeMasterRun.roles?.includes(s.role)))) {
       opts.restoreOnEarlyFail?.();
       notify(['当前多席/五步流程仍在运行中，请等本轮完成后再发送（草稿已保留）', 'A multi-seat turn is already active; wait until finished (draft preserved)'], true);

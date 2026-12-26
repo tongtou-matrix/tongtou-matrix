@@ -194,6 +194,9 @@ func voteIdentitiesAllow(votes []seatVoteRecord, writers []string) bool {
 			return false
 		}
 	}
+	if !checkVotesHeterogeneity(votes) {
+		return false
+	}
 	n, err := countIndependentAccepts(votes, writers)
 	return err == nil && n >= len(votes)-1
 }

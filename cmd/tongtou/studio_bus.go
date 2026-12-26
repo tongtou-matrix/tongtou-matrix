@@ -106,6 +106,12 @@ func effectiveSeatProvider(m studioModel, selectedModel string) string {
 	if seatProviderTrust(m.Route, m.Provider, m.ProviderTrust) != provenance.ProviderTrustOfficial {
 		return m.Provider
 	}
+	res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{
+		Route: m.Route, Provider: m.Provider, Model: selectedModel, ProviderTrust: provenance.ProviderTrustOfficial,
+	})
+	if res.Status == provenance.VendorStatusResolved && len(res.Families) == 1 {
+		return res.Families[0]
+	}
 	mdl := strings.ToLower(strings.TrimSpace(selectedModel))
 	if strings.HasPrefix(mdl, "claude") || mdl == "sonnet" || mdl == "opus" || mdl == "haiku" {
 		return "anthropic"

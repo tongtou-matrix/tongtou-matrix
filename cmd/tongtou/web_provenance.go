@@ -21,6 +21,10 @@ type provenanceRequest struct {
 	FourthBlade *provenanceSeat  `json:"fourth_blade"`
 }
 
+type lineupProvenanceRequest struct {
+	Seats []streamSeatReq `json:"seats"`
+}
+
 type provenancePreview struct {
 	Grade    string `json:"grade"`
 	ReasonEN string `json:"reason_en"`
@@ -93,8 +97,12 @@ func checkProvenance(in provenanceRequest) (any, error) {
 
 func previewReview(author provenanceSeat, reviewers []provenanceSeat, primaryCount int) provenancePreview {
 	// Model distinct hypothetical accounts and no nested calls. Never issue a vote or stamp.
+	authorFam := provenance.CanonicalVendorFamily(author.Provider)
+	if authorFam == "" {
+		authorFam = author.Provider
+	}
 	record := provenance.AuthorRecordV2{
-		OriginSeat: author.Name, AuthorProviders: []string{author.Provider},
+		OriginSeat: author.Name, AuthorProviders: []string{authorFam},
 		AuthorAccounts: []string{"preview-author"}, NestedStatus: provenance.NestedNone,
 		ProviderTrust: provenance.ProviderTrustOfficial, TransportKind: author.RouteType,
 	}
@@ -107,8 +115,12 @@ func previewReview(author provenanceSeat, reviewers []provenanceSeat, primaryCou
 			unverified = true
 			continue
 		}
+		seatFam := provenance.CanonicalVendorFamily(seat.Provider)
+		if seatFam == "" {
+			seatFam = seat.Provider
+		}
 		vote := provenance.ReviewVoteV2{
-			SeatRole: seat.Name, ProviderID: seat.Provider, AccountID: "preview-review-" + seat.Provider,
+			SeatRole: seat.Name, ProviderID: seatFam, AccountID: "preview-review-" + seatFam,
 			NestedStatus: provenance.NestedNone, ProviderTrust: provenance.ProviderTrustOfficial,
 			TransportKind: seat.RouteType,
 		}
@@ -116,8 +128,8 @@ func previewReview(author provenanceSeat, reviewers []provenanceSeat, primaryCou
 			return previewGrade("self_review_blocked",
 				"A reviewer shares the author's seat or provider.", "审席与作者席位或厂商相同，已阻止自审。")
 		}
-		duplicate = duplicate || seen[seat.Provider]
-		seen[seat.Provider] = true
+		duplicate = duplicate || seen[seatFam]
+		seen[seatFam] = true
 	}
 	switch {
 	case unverified:

@@ -1,4 +1,5 @@
 import { api, el, icon, localize, notify, t } from './api.js';
+import { evaluateClientHeterogeneity } from './pane_helpers.js';
 
 export function isFlagshipLineup(seatConfig) {
   return seatConfig?.lead?.route === 'cli:agy' &&
@@ -99,12 +100,16 @@ export function createLineupController(ctx, hooks) {
     closeBtn.onclick = () => { backdrop.hidden = true; };
 
     const presetCards = presets.map(p => {
-      const applyBtn = el('button', 'btn-sm ' + (p.default ? 'btn-primary' : 'btn-ghost'),
-        locked ? ['运行中已锁定', 'Locked'] : ['一键套用阵容', 'Apply Lineup']);
+      const presetSeats = (p.seats || []).filter(s => activeRoleSet.has(s.role));
+      const pHet = evaluateClientHeterogeneity(presetSeats, ctx.models);
+      const conflictLocked = presetSeats.length > 1 && !pHet.allowed;
+      const applyBtn = el('button', 'btn-sm ' + (conflictLocked ? 'btn-ghost' : (p.default ? 'btn-primary' : 'btn-ghost')),
+        locked ? ['运行中已锁定', 'Locked'] : (conflictLocked ? ['同源冲突禁套用', 'Vendor Conflict'] : ['一键套用阵容', 'Apply Lineup']));
       applyBtn.type = 'button';
-      applyBtn.disabled = locked;
+      applyBtn.disabled = locked || conflictLocked;
+      if (conflictLocked) localize(applyBtn, 'title', [pHet.reasonZH, pHet.reasonEN]);
       applyBtn.onclick = async () => {
-        if (locked) return;
+        if (locked || conflictLocked) return;
         const messages = [];
         if (!await hooks.applyPreset(p.seats, (msg, warn) => messages.push({ msg, warn }))) return;
         backdrop.hidden = true;

@@ -49,6 +49,7 @@ type studioModel struct {
 	Ready               bool                 `json:"ready"`
 	HealthState         string               `json:"health_state,omitempty"`
 	HealthHint          string               `json:"health_hint,omitempty"`
+	HealthGeneration    uint64               `json:"health_generation,omitempty"`
 	HasLocalTools       bool                 `json:"has_local_tools"`
 	RecommendedRoles    []string             `json:"recommended_roles,omitempty"`
 	RoleTagZH           string               `json:"role_tag_zh,omitempty"`

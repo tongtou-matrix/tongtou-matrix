@@ -2,7 +2,7 @@ import { api, apiStream, el, localize, notify, receipt, t } from './api.js';
 import { renderMarkdown, renderReasonTrace } from './markdown.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
 import { reviewSynthesisLabel } from './pane_metrics.js';
-import { applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
+import { applyLiveReply, applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
 export function createStreamRunner(deps) {
@@ -22,6 +22,20 @@ export function createStreamRunner(deps) {
   let snapshotSeq = 0;
   const clearingSeats = new Map();
   const activeStreams = new Map();
+  // Pane inputs are cleared on submission, before the server can accept the
+  // turn. Retain those prompts until meta so a 401 cannot discard them.
+  const awaitingMeta = new Map();
+  ctx.collectPaneDrafts = () => {
+    const drafts = {};
+    for (const { role } of SEAT_SPECS) {
+      const ui = state.paneUI[role];
+      const pending = awaitingMeta.get(role);
+      const texts = [pending?.generation === state.threadGeneration && pending.text,
+        ...ui.pendingQueue.map(item => item.txt), ui.paneInput.value].filter(Boolean);
+      if (texts.length) drafts[role] = texts.join('\n\n');
+    }
+    return drafts;
+  };
   let pendingEvictionResync = null;
   const streamKey = (tid, gen) => `${gen}:${tid || ''}`;
   const bumpStream = (key, delta) => {
@@ -350,6 +364,12 @@ export function createStreamRunner(deps) {
 
     const effectivePerm = (state.permission === 'workspace' && !ctx.workspace?.path_id) ? 'read_only' : state.permission;
     bumpStream(activeStreamKey, 1);
+    const pendingRole = fromPane && seats[0]?.role;
+    const pending = { generation: gen, text: promptText };
+    if (pendingRole) awaitingMeta.set(pendingRole, pending);
+    const clearPending = () => {
+      if (awaitingMeta.get(pendingRole) === pending) awaitingMeta.delete(pendingRole);
+    };
 
     try {
       const ollamaPage = seats.length === 1 && seats[0].route === 'local:ollama' && pipeline === 'blind'
@@ -361,6 +381,7 @@ export function createStreamRunner(deps) {
         files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats, configured_roles: configuredRoles
       }, {
         meta: info => {
+          clearPending();
           for (const seat of info.seats || []) {
             const entry = activeExecByRole[seat.role];
             if (!entry || !seat.exec_id) continue;
@@ -483,6 +504,7 @@ export function createStreamRunner(deps) {
             blk.mdBody.append(el('div', 'pane-error', ev.error || t('调用失败', 'Request failed')));
             ui.stream.scrollTop = ui.stream.scrollHeight;
           } else if (ev.status === 'done') {
+            applyLiveReply(ctx, ev, blk.raw);
             blk.workedFoot.textContent = ev.vote_status ? `Worked for ${sec} · ${ev.vote_status}` : `Worked for ${sec}`;
             blk.workedFoot.hidden = false;
           }
@@ -552,6 +574,7 @@ export function createStreamRunner(deps) {
         notify(err.translations || err.message, true);
       }
     } finally {
+      clearPending();
       cleanupTimers();
       for (const entry of [...Object.values(activeExecByRole), ...execEntries.values()]) {
         state.paneUI[entry.role]?.releaseBusy(entry.tok);

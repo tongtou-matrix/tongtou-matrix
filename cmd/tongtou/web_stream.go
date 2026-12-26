@@ -370,7 +370,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					sse.send("envelope", pEnv)
 				}
 			}
-			sse.send("seat_done", map[string]any{"requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
+			sse.seatDone(seatCtx, map[string]any{"requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 				"role":       seat.Role,
 				"status":     status,
 				"elapsed_ms": elapsed,

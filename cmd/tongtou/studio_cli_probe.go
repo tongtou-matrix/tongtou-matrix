@@ -26,32 +26,29 @@ func (p studioCLIProbe) annotate(m *studioModel) {
 	m.KeySource = ""
 	m.KeyConfigured = false
 	m.Ready = false
+	status, generation := cliDisplayHealth(m.Name)
+	m.HealthGeneration = generation
 	if !m.Installed {
 		m.HealthState, m.HealthHint = "missing", "missing"
 		return
 	}
-	switch m.Name {
-	case "claude":
-		status := standaloneStatus("")
+	if m.Name == "claude" {
+		if block := claudeLocalBlock(""); block != "" {
+			status = block
+		}
 		if status == "unapproved_relay" {
 			m.ProviderTrust = provenance.ProviderTrustUnverifiedRelay
 		}
-		if status == "verified" {
-			p.markCLIReady(m)
-			return
-		}
-	case "agy", "agy-claude":
-		if cliSnapshotAllows(m.Name) {
-			p.markCLIReady(m)
-			return
-		}
-	default:
-		if p.hasAPIEnv(m.Name) {
-			m.KeyConfigured = true
-			m.KeySource = "env"
-			m.HealthState, m.HealthHint = "api_env_present", "api_env_present"
-			return
-		}
+	}
+	if status == "ready" {
+		p.markCLIReady(m)
+		return
+	}
+	if p.hasAPIEnv(m.Name) {
+		m.KeyConfigured = true
+		m.KeySource = "env"
+		m.HealthState, m.HealthHint = "api_env_present", "api_env_present"
+		return
 	}
 	m.HealthState, m.HealthHint = "needs_auth", "auth_unverified"
 }

@@ -37,7 +37,8 @@ export function buildSeatPane(spec, deps) {
   localize(routeSel, 'aria-label', ['模型来源', 'Model provider']);
   localize(modelSel, 'aria-label', ['模型版本', 'Model variant']);
   localize(effortSel, 'aria-label', ['推理强度', 'Reasoning effort']);
-  const setupBtn = el('button', 'btn-setup-key', icon('key'), el('span', '', ['配置指引', 'Setup']));
+  const setupLabel = el('span');
+  const setupBtn = el('button', 'btn-setup-key', icon('key'), setupLabel);
   setupBtn.type = 'button';
   setupBtn.hidden = true;
 
@@ -178,6 +179,8 @@ export function buildSeatPane(spec, deps) {
     paneStatusDot.className = 'pane-status-dot is-' + health.state;
     localize(paneHealthText, '', health.text);
     setupBtn.hidden = !m || health.state === 'ready';
+    localize(setupLabel, '', m?.group === 'cli' && m.installed
+      ? ['登录命令', 'Sign-in command'] : ['配置指引', 'Setup']);
     setupBtn.onclick = () => ctx.drawer.open('models', m?.route || '');
     updatePaneModeTag();
     renderPaneQuotaForRole({ role: spec.role, state });

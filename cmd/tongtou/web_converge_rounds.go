@@ -276,7 +276,7 @@ func (a *webApp) runBoundedRenegotiation(
 		}
 		st.evasions = evs
 		sha16 := wholeFileSHA16(st.synthesis)
-		sse.send("seat_done", map[string]any{
+		sse.seatDone(rCtx, map[string]any{
 			"role":       chair.Role,
 			"status":     "done",
 			"elapsed_ms": time.Since(rStarted).Milliseconds(),

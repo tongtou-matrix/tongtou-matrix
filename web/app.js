@@ -1,8 +1,9 @@
-import { ensurePaired } from './auth.js';
+import { draftsRestored, ensurePaired, resumeDrafts } from './auth.js';
 import { api, el, icon, isExplicitNewTab, localize, notify, setLanguage, t } from './api.js';
 import { createDrawerController } from './drawers.js';
 import { createCommandPalette } from './palette.js';
-import { modelBadge, modelHealth } from './pane_helpers.js';
+import { mergeModelHealth, modelBadge, modelHealth } from './pane_helpers.js';
+import { syncCLIHealth } from './connect.js';
 import { initProcessBar } from './process_bar.js';
 import { createWorkbench } from './workbench.js';
 import { heroSrcForTheme } from './welcome.js';
@@ -62,6 +63,34 @@ function renderThreadList(threads, activeId, onSelect, onDelete) {
     item.onclick = () => onSelect(th.id);
     return item;
   }));
+}
+
+const briefFields = () => document.querySelectorAll('textarea.brief-text:not([readonly])');
+
+function collectTabDrafts(ctx) {
+  const panes = ctx.collectPaneDrafts();
+  const briefs = Array.from(briefFields(), field => /** @type {HTMLTextAreaElement} */ (field).value);
+  if (!Object.keys(panes).length && !briefs.some(Boolean)) return;
+  const mode = document.querySelector('.stage')?.getAttribute('data-mode');
+  return { panes, briefs, thread: ctx.getActiveThreadId(), mode };
+}
+
+function restoreTabDrafts(ctx, wb, drafts) {
+  if (['solo', 'dual', 'trio', 'quad'].includes(drafts.mode)) wb.applyMode(drafts.mode);
+  const fill = (input, value) => {
+    if (input && typeof value === 'string' && value) {
+      input.value = input.value ? value + '\n\n' + input.value : value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
+  document.querySelectorAll('.pane[data-role]').forEach(pane => {
+    fill(pane.querySelector('.pane-direct-input'), drafts.panes?.[pane.getAttribute('data-role')]);
+  });
+  if (Array.isArray(drafts.briefs) && drafts.briefs.some(Boolean)) {
+    ctx.drawer.open('briefs');
+    briefFields().forEach((input, i) => fill(input, drafts.briefs[i]));
+  }
+  notify(['已恢复本标签页的草稿，请核对后发送。', 'Drafts restored. Review before sending.']);
 }
 
 async function start() {
@@ -161,7 +190,8 @@ async function start() {
       } catch {}
     },
     updateModels: next => {
-      ctx.models = next;
+      ctx.models = mergeModelHealth(ctx.models, next);
+      syncCLIHealth(ctx.models);
       updateRailBadges();
       wb?.refreshModels();
     },
@@ -314,12 +344,14 @@ async function start() {
   wb.refreshModels();
   initProcessBar(ctx);
 
+  const drafts = resumeDrafts(() => collectTabDrafts(ctx));
   if (!isExplicitNewTab && initialThreads.length > 0) {
     let savedId = null;
     try {
       const tabId = sessionStorage.getItem(TAB_THREAD_KEY);
       savedId = tabId !== null ? tabId : localStorage.getItem(LAST_THREAD_KEY);
     } catch {}
+    savedId = drafts?.thread ?? savedId;
     const targetId = savedId === null
       ? initialThreads[0].id
       : (savedId && initialThreads.some(x => x.id === savedId) ? savedId : '');
@@ -327,10 +359,15 @@ async function start() {
       await openThread(targetId);
     }
   }
+  if (drafts && document.getElementById('shell')) {
+    restoreTabDrafts(ctx, wb, drafts);
+    draftsRestored();
+  }
 }
 
 start().catch(error => {
   const box = find('error');
+  if (!box) return;
   box.replaceChildren(el('span', '', error.translations || error.message));
   box.hidden = false;
 });

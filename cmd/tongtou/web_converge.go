@@ -129,7 +129,7 @@ func (a *webApp) runCrossExamAndVerdict(
 					sse.send("envelope", env)
 				}
 			}
-			sse.send("seat_done", map[string]any{"role": seat.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "cross_exam", "exec_id": cxExecID})
+			sse.seatDone(cxCtx, map[string]any{"role": seat.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "cross_exam", "exec_id": cxExecID})
 		}()
 	}
 	wg.Wait()
@@ -200,7 +200,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		return false, err
 	}
 	sha16 = wholeFileSHA16(synthesis)
-	sse.send("seat_done", map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
+	sse.seatDone(vCtx, map[string]any{"role": chair.Role, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "verdict", "sha256_16": sha16, "evasions": evasions, "exec_id": vExecID})
 	ticket, serr := a.studio.storeSynthesis(threadID, runID, rawSynthesis)
 	if serr != nil {
 		sse.send("error", map[string]string{"message": "session persistence failed: " + redact.RedactCrashText(serr.Error())})

@@ -296,9 +296,16 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		return readOnlyCLIRefusal(cli)
 	}
 	if spec.peerRound != nil {
-		return a.execPeerSeat(ctx, spec, emit)
+		err = a.execPeerSeat(ctx, spec, emit)
+	} else {
+		err = a.execSeatTransport(ctx, spec, emit)
 	}
-	return a.execSeatTransport(ctx, spec, emit)
+	// Both persistent and one-shot CLI transports pass through b02Stream,
+	// which rejects empty, reasoning-only and acknowledgement-only output.
+	if e := currentExecution(ctx); e != nil && err == nil && e.proc.Kind == "cli" {
+		e.replyRoute = spec.Route
+	}
+	return err
 }
 
 func (a *webApp) execSeatTransport(ctx context.Context, spec seatExecSpec, emit deltaFunc) (err error) {

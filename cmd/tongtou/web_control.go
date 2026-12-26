@@ -38,6 +38,8 @@ type execution struct {
 	cancel                 context.CancelFunc
 	done, failed, stopping bool
 	holdsWriteLock         bool
+	replyRoute             string
+	healthGeneration       uint64
 }
 
 type executionKey struct{}
@@ -213,7 +215,11 @@ func (a *webApp) endSeat(ctx context.Context, err error) bool {
 	p.EndedAt = time.Now().UTC()
 	e.finishLocked()
 	h.mu.Unlock()
-	return a.studio.clearSeatCancel(p.ExecID, p.Role) && !stopped
+	finished := a.studio.clearSeatCancel(p.ExecID, p.Role) && !stopped
+	if finished && p.State == "done" && e.replyRoute != "" {
+		e.healthGeneration = recordCLIReply(e.replyRoute)
+	}
+	return finished
 }
 
 func (e *execution) finishLocked() {

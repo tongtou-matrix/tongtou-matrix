@@ -129,7 +129,19 @@ func approvedClaudeAuthMethod(method string) bool {
 	}
 }
 
+// Leave the default profile unset so the CLI uses its native vault identity.
+func defaultClaudeConfig(dir string) bool {
+	if dir == "" || dir == "~/.claude" {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	return err == nil && home != "" && filepath.Clean(dir) == filepath.Join(home, ".claude")
+}
+
 func claudeLocalBlock(worktree string) string {
+	if !defaultClaudeConfig(os.Getenv("CLAUDE_CONFIG_DIR")) {
+		return "unverified"
+	}
 	for _, k := range claudeOverrides {
 		if unsafeClaudeOverride(k, os.Getenv(k)) {
 			return "unapproved_relay"
@@ -142,14 +154,12 @@ func claudeLocalBlock(worktree string) string {
 // Override environment and a non-firstParty provider stay blocked.
 // Only claudeai, oauth, and claude.ai count as an official subscription login.
 func probeStandaloneClaudeSubscription() string {
-	return probeClaudeStatus(context.Background(), "")
+	return refreshClaudeStatus(context.Background(), "")
 }
 
 func probeClaudeStatus(ctx context.Context, workdir string) string {
-	for _, k := range claudeOverrides {
-		if unsafeClaudeOverride(k, os.Getenv(k)) {
-			return "unapproved_relay"
-		}
+	if blocked := claudeLocalBlock(workdir); blocked != "" {
+		return blocked
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -191,27 +201,58 @@ func agyLegalModels(raw string) map[string]bool {
 }
 
 func probeAGYSubscription() string {
-	return probeAGYStatus(context.Background(), "", "")
+	return sharedAGYStatus(context.Background(), "", "")
 }
 
-// probeAGYStatus checks the normalized target model. An empty target checks
-// the product default Sonnet and Opus families. External commands run unlocked.
+type agyObservation struct {
+	op       uint64
+	signedIn bool
+	listed   map[string]bool
+}
+
+func observeAGY(ctx context.Context, dir string) agyObservation {
+	obs := agyObservation{op: beginCLISubOp()}
+	_, code, err := bladeExecStatus(ctx, dir, "agy", "login", "--status")
+	if err != nil || code != 0 {
+		return obs
+	}
+	obs.signedIn = true
+	raw, code, err := bladeExecStatus(ctx, dir, "agy", "models")
+	if err == nil && code == 0 {
+		obs.listed = agyLegalModels(raw)
+	}
+	return obs
+}
+
+// Independent checks start a new generation. Concurrent dispatch and rescan
+// requests carry a group for their shared credential domain.
 func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	targetModel = strings.ToLower(strings.TrimSpace(targetModel))
-	op := beginCLISubOp()
 	if ctx.Err() != nil {
 		return "unverified"
 	}
-	_, code, err := bladeExecStatus(ctx, workdir, "agy", "login", "--status")
-	if err != nil || code != 0 {
+	read := func() agyObservation { return observeAGY(ctx, workdir) }
+	var obs agyObservation
+	if group, ok := ctx.Value(agyProbeDomain{}).(*cliProbeGroup[agyObservation]); ok {
+		obs = group.do(ctx, cliProbeKey{name: "agy", dir: workdir}, agyObservation{}, read)
+	} else {
+		obs = read()
+	}
+	if obs.op == 0 || ctx.Err() != nil {
+		return "unverified"
+	}
+	return applyAGYObservation(obs, strings.ToLower(strings.TrimSpace(targetModel)))
+}
+
+func applyAGYObservation(obs agyObservation, targetModel string) string {
+	op, listed := obs.op, obs.listed
+	if !obs.signedIn {
 		commitAGYLoginFailure(op)
 		return "unverified"
 	}
-	raw, code, err := bladeExecStatus(ctx, workdir, "agy", "models")
-	if err != nil || code != 0 {
+	if listed == nil {
 		if targetModel == "" {
 			commitAGYFullRescan(op, nil, false)
 			return "agy_signed_in"
@@ -219,7 +260,6 @@ func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 		commitAGYTarget(op, targetModel, nil, false)
 		return "unverified"
 	}
-	listed := agyLegalModels(raw)
 	own := agyProbeVerdict(targetModel, listed)
 	if targetModel == "" {
 		if own == "agy_builtin" && !commitAGYFullRescan(op, listed, true) {

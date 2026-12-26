@@ -199,7 +199,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if slug := resolveAGYModelSlug(spec.Model, spec.Effort); isClaudeModelSlug(slug) {
 			model = slug
 		}
-		verified := refreshAGYStatus(ctx, spec.WorkDir, model)
+		verified := sharedAGYStatus(ctx, spec.WorkDir, model)
 		if err := requireSubscription(name, verified); err != nil {
 			return err
 		}

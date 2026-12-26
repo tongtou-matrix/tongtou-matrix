@@ -210,7 +210,7 @@ func runBlade(args []string) error {
 	}
 	if *dryRun && installed && subStatus != "unapproved_relay" {
 		if cliName == "agy" {
-			subStatus = refreshAGYStatus(context.Background(), root, resolveAGYModelSlug(modelSlug, eff))
+			subStatus = sharedAGYStatus(context.Background(), root, resolveAGYModelSlug(modelSlug, eff))
 		} else if cliName == "claude" {
 			subStatus = refreshClaudeStatus(context.Background(), root)
 		}

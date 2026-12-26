@@ -388,7 +388,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	a.recordStreamAuditAndSeal(runID, handoffTitle, "assisted_review", complete, seatRes)
 	a.saveEncryptedWebTranscript(runID, handoffTitle, seatRes, complete)
 
-	sse.send("seat_done", map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff", "exec_id": execID})
+	sse.seatDone(hCtx, map[string]any{"role": in.ToRole, "status": status, "elapsed_ms": elapsed, "error": errMsg, "phase": "handoff", "exec_id": execID})
 	sse.send("lifecycle", lc)
 	sse.send("done", map[string]any{"ok": complete, "complete": complete, "persisted": allPersisted, "thread_id": th.ID, "run_id": runID, "lifecycle": lc})
 }

@@ -343,7 +343,7 @@ func (a *webApp) registerStudio(mux webRoutes) {
 }
 
 func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("rescan") == "1" && strings.TrimSpace(r.Header.Get("X-Tongtou-User-Initiated")) == "1" {
+	if scan := r.URL.Query()["rescan"]; r.Method == http.MethodGet && len(scan) == 1 && scan[0] == "1" && onlyHeader(r, "X-Tongtou-User-Initiated") == "1" {
 		refreshOfficialCLISnapshots(r.Context(), "")
 	}
 	snippets, _ := a.mcpSnippets()

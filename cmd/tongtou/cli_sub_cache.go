@@ -11,8 +11,9 @@ import (
 const cliSubTTL = 120 * time.Second
 
 type cliSubSnap struct {
-	status string
-	at     time.Time
+	status     string
+	generation uint64
+	at         time.Time
 }
 
 var (
@@ -31,17 +32,22 @@ var agyEffortSuffixes = []string{"xhigh", "medium", "high", "low", "max"}
 func readCLISubSnapshot(name string) (string, bool) {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
-	snap, ok := cliSubCache[name]
-	if !ok || snap.at.IsZero() || cliSubNow().Sub(snap.at) >= cliSubTTL || snap.status == "" {
+	snap := cliSubCache[name]
+	if !snap.fresh() {
 		return "", false
 	}
 	return snap.status, true
 }
 
+func (s cliSubSnap) fresh() bool {
+	return s.status != "" && !s.at.IsZero() && cliSubNow().Sub(s.at) < cliSubTTL
+}
+
 func writeCLISubSnapshot(name, status string) {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
-	cliSubCache[name] = cliSubSnap{status: status, at: cliSubNow()}
+	cliSubSeq++
+	cliSubCache[name] = cliSubSnap{status: status, at: cliSubNow(), generation: cliSubSeq}
 }
 
 func resetCLISubSnapshots() {
@@ -80,7 +86,7 @@ func commitClaudeStatus(op uint64, key, status string) bool {
 		return false
 	}
 	claudeCommittedSeq[key] = op
-	cliSubCache[key] = cliSubSnap{status: status, at: cliSubNow()}
+	cliSubCache[key] = cliSubSnap{status: status, at: cliSubNow(), generation: op}
 	return true
 }
 
@@ -104,7 +110,7 @@ func agySetModelLocked(op uint64, id string, valid bool) bool {
 func agyNoteSignedInLocked(op uint64) {
 	if op >= agyCommittedSeq["agy"] && op >= agyLoginFailSeq {
 		agyCommittedSeq["agy"] = op
-		cliSubCache["agy"] = cliSubSnap{status: "agy_signed_in", at: cliSubNow()}
+		cliSubCache["agy"] = cliSubSnap{status: "agy_signed_in", at: cliSubNow(), generation: op}
 	}
 }
 
@@ -185,12 +191,12 @@ func agyTargetPresent(listed map[string]bool, target string) bool {
 	return agyFamilyPresent(listed, target)
 }
 
-func setAGYTierLocked(name string, ok bool) {
+func setAGYTierLocked(op uint64, name string, ok bool) {
 	state := "unverified"
 	if ok {
 		state = "agy_builtin"
 	}
-	cliSubCache[name] = cliSubSnap{status: state, at: cliSubNow()}
+	cliSubCache[name] = cliSubSnap{status: state, at: cliSubNow(), generation: op}
 }
 
 func agyModelVerified(id string) bool {
@@ -216,9 +222,9 @@ func agyWriteTierLocked(op uint64, tkey string, ok bool) bool {
 		return false
 	}
 	agyCommittedSeq[tkey] = op
-	setAGYTierLocked(tkey, ok)
+	setAGYTierLocked(op, tkey, ok)
 	if tkey == "agy-claude:sonnet" {
-		setAGYTierLocked("agy-claude", ok)
+		setAGYTierLocked(op, "agy-claude", ok)
 	}
 	return true
 }
@@ -249,16 +255,16 @@ func applyAGYLoginFailure(op uint64) {
 	}
 	if op >= agyCommittedSeq["agy"] {
 		agyCommittedSeq["agy"] = op
-		cliSubCache["agy"] = cliSubSnap{status: "unverified", at: cliSubNow()}
+		cliSubCache["agy"] = cliSubSnap{status: "unverified", at: cliSubNow(), generation: op}
 	}
 	for _, key := range []string{"agy-claude:sonnet", "agy-claude:opus"} {
 		if op < agyCommittedSeq[key] {
 			continue
 		}
 		agyCommittedSeq[key] = op
-		setAGYTierLocked(key, false)
+		setAGYTierLocked(op, key, false)
 		if key == "agy-claude:sonnet" {
-			setAGYTierLocked("agy-claude", false)
+			setAGYTierLocked(op, "agy-claude", false)
 		}
 	}
 	ids := map[string]struct{}{}
@@ -281,15 +287,15 @@ func applyAGYFullRescan(op uint64, listed map[string]bool, modelsOK bool) bool {
 	if op >= agyLoginFailSeq && op >= agyCommittedSeq["agy-claude:sonnet"] {
 		agyCommittedSeq["agy-claude:sonnet"] = op
 		sonnetOK := modelsOK && agyFamilyPresent(listed, agyDefaultSonnetModel)
-		setAGYTierLocked("agy-claude:sonnet", sonnetOK)
-		setAGYTierLocked("agy-claude", sonnetOK)
+		setAGYTierLocked(op, "agy-claude:sonnet", sonnetOK)
+		setAGYTierLocked(op, "agy-claude", sonnetOK)
 		agyWriteFamilyLocked(op, agyDefaultSonnetModel, listed, sonnetOK)
 		wroteSonnet = true
 	}
 	if op >= agyLoginFailSeq && op >= agyCommittedSeq["agy-claude:opus"] {
 		agyCommittedSeq["agy-claude:opus"] = op
 		opusOK := modelsOK && agyFamilyPresent(listed, agyDefaultOpusModel)
-		setAGYTierLocked("agy-claude:opus", opusOK)
+		setAGYTierLocked(op, "agy-claude:opus", opusOK)
 		agyWriteFamilyLocked(op, agyDefaultOpusModel, listed, opusOK)
 	}
 	return wroteSonnet
@@ -391,7 +397,7 @@ func agyProbeVerdict(target string, listed map[string]bool) string {
 	return "unverified"
 }
 
-func refreshClaudeStatus(ctx context.Context, worktree string) string {
+func probeClaudeSnapshot(ctx context.Context, worktree string) string {
 	op := beginCLISubOp()
 	key := claudeCacheKey(worktree)
 	status := "unverified"
@@ -405,6 +411,9 @@ func refreshClaudeStatus(ctx context.Context, worktree string) string {
 			status = "unverified"
 		}
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return "unverified"
+	}
 	if !commitClaudeStatus(op, key, status) && status == "verified" {
 		return "unverified"
 	}
@@ -417,9 +426,4 @@ func refreshAGYStatus(ctx context.Context, workdir, targetModel string) string {
 		return storeAGYProbeStatus(status)
 	}
 	return status
-}
-
-func refreshOfficialCLISnapshots(ctx context.Context, targetModel string) {
-	refreshClaudeStatus(ctx, "")
-	refreshAGYStatus(ctx, "", targetModel)
 }

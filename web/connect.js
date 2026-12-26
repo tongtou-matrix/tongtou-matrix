@@ -239,6 +239,50 @@ function gatewayCard(ctx, container, focusProvider) {
   return card;
 }
 
+// Static commands only. The user starts the official CLI in their own terminal.
+const loginCommands = new Map([
+  ['cli:claude', 'claude auth login'], ['cli:codex', 'codex login'],
+  ['cli:agy', 'agy login'], ['cli:agy-claude', 'agy login'], ['cli:grok', 'grok login'],
+  ['cli:gemini', 'gemini'], ['cli:qwen', 'qwen'], ['cli:kimi', 'kimi']
+]);
+
+function terminalLogin(route, focused) {
+  const command = loginCommands.get(route);
+  if (!command) return null;
+  const details = el('details', 'tech-details',
+    el('summary', '', ['显示终端登录命令', 'Show terminal sign-in command']),
+    el('p', 'muted xs', [
+      '在本机终端运行，按官方 CLI 提示登录。完成后可直接试发。',
+      'Run this in your terminal and follow the official CLI sign-in prompts. Then try sending a message.'
+    ]),
+    el('div', 'install-row', el('code', 'mono-xs', command), copy(command, ['复制命令', 'Copy command'])));
+  details.open = focused;
+  return details;
+}
+
+function cliBadge(model) {
+  const { state, mark, text } = modelBadge(model);
+  return el('span', 'status-pill is-' + state, mark + ' ', text);
+}
+
+function cliCount(clis) {
+  return `${clis.filter(c => modelHealth(c) === 'ready').length}/${clis.length} `;
+}
+
+// Keep an open drawer in sync without rebuilding any partially filled key forms.
+export function syncCLIHealth(models) {
+  const count = document.querySelector('[data-cli-count]');
+  if (!count) return;
+  const clis = models.filter(m => m.group === 'cli');
+  count.textContent = cliCount(clis);
+  for (const card of document.querySelectorAll('[data-cli-route]')) {
+    const model = clis.find(m => m.route === card.getAttribute('data-cli-route'));
+    if (!model) continue;
+    card.querySelector('.status-pill')?.replaceWith(cliBadge(model));
+    card.querySelector('.cli-auth-hint')?.toggleAttribute('hidden', modelHealth(model) === 'ready');
+  }
+}
+
 function renderReadOnlyGuidance(lines) {
   const list = Array.isArray(lines) ? lines.filter(line => typeof line === 'string' && line) : [];
   if (!list.length) return null;
@@ -265,32 +309,31 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }, 'btn-ghost btn-sm', 'refresh');
 
   // 1. Official Local CLIs (Global + Domestic)
+  const count = el('span', '', cliCount(clis));
+  count.dataset.cliCount = '';
   const cliSection = el('div', 'drawer-section',
     el('div', 'row spread',
       el('h3', '', ['① 本机官方 CLI', '① Official Local CLIs']),
       el('div', 'row-sm',
-        el('span', 'badge-pill', `${clis.filter(c => modelHealth(c) === 'ready').length}/${clis.length} `, ['就绪', 'ready']),
+        el('span', 'badge-pill', count, ['就绪', 'ready']),
         rescanBtn)),
     el('p', 'muted small no-margin', [
-      '只区分已安装、API 环境变量和官方登录核实。登录未核实不是要求重新登录。',
-      'This list separates install state, API environment, and verified official login. Unverified login is not a request to sign in again.'
+      '官方登录核实或实际回复成功后显示就绪。登录未核实时，若已在终端登录，可直接试发。',
+      'Verified sign-in or a successful reply marks a CLI ready. If already signed in via terminal, try sending a message.'
     ]));
 
   const cliGrid = el('div', 'stack-sm');
   for (const m of clis) {
-    const { state, mark, text } = modelBadge(m);
-    const label = state === 'needs_auth' ? ['已安装 · 登录未核实', 'Installed · Login unverified']
-      : state === 'api_env_present' ? ['已安装 · 有 API 环境变量（登录未核）', 'Installed · API env present, CLI login unverified']
-      : state === 'ready' ? ['已就绪', 'Ready'] : text;
-    const badge = el('span', 'status-pill is-' + state, mark + ' ', label);
+    const state = modelHealth(m);
     const chanLabel = m.name === 'agy-claude'
       ? 'Anthropic · AGY'
       : (m.name === 'claude' ? 'Anthropic · CLI' : m.vendor);
     const card = el('div', 'model-card' + (focusProvider === m.route ? ' is-focused' : ''),
       el('div', 'row spread',
         el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', chanLabel)),
-        badge),
+        cliBadge(m)),
       el('span', 'mono-xs muted', `${m.route} · provider=${m.provider} · model=${m.active_model || m.default_model || 'default'} · ${m.subscription_channel || 'official_cli_subscription'}`));
+    card.dataset.cliRoute = m.route;
     if (m.name === 'agy-claude') {
       card.append(el('p', 'muted xs no-margin', [
         '渠道：Anthropic · AGY（cli:agy-claude）— 直接复用 AGY 内置订阅额度（Sonnet 5.5 / Opus 5.5），防自审同厂校验仍归属 anthropic。',
@@ -303,10 +346,14 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
       ]));
     }
     if (state === 'needs_auth' || state === 'api_env_present') {
-      card.append(el('p', 'muted xs no-margin', [
+      card.append(el('p', 'muted xs no-margin cli-auth-hint', [
         '已安装 · 登录未核实（非需重登，若已在终端登录可直接试发）。',
         'Installed, login not verified. This does not require signing in again. If the terminal session is already signed in, try sending.'
       ]));
+    }
+    if (state !== 'missing') {
+      const login = terminalLogin(m.route, focusProvider === m.route);
+      if (login) card.append(login);
     }
     if (state === 'missing' && m.install_command) {
       const link = (m.install_url && m.install_url.startsWith('https://'))

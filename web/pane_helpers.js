@@ -61,6 +61,31 @@ export function modelHealth(m) {
   return !m || (m.group === 'cli' && !m.installed) ? 'missing' : 'needs_auth';
 }
 
+// A rescan or key update can return a snapshot taken before a live reply.
+// Keep newer CLI evidence without rolling back unrelated catalog fields.
+export function mergeModelHealth(current, incoming) {
+  const byRoute = new Map(current.map(m => [m.route, m]));
+  return incoming.map(m => {
+    const old = byRoute.get(m.route);
+    if (m.group !== 'cli' || old?.group !== 'cli' ||
+        !(old.health_generation > (m.health_generation ?? 0))) return m;
+    const { health_generation, health_state, health_hint, ready, installed, key_configured, key_source } = old;
+    return { ...m, health_generation, health_state, health_hint, ready, installed, key_configured, key_source };
+  });
+}
+
+// Only the server's successful live CLI completion carries this generation.
+// Never derive readiness from a delta, reasoning trace or replayed history.
+export function applyLiveReply(ctx, ev, answer) {
+  const gen = ev.health_generation;
+  if (ev.status !== 'done' || !answer?.trim() || !Number.isSafeInteger(gen) || gen <= 0) return;
+  const seat = ctx.models.find(m => m.route === ev.route && m.group === 'cli');
+  if (!seat || gen <= (seat.health_generation ?? 0)) return;
+  const ready = { ...seat, installed: true, ready: true, key_configured: true, key_source: 'cli',
+    health_state: 'ready', health_hint: 'ready', health_generation: gen };
+  ctx.updateModels(ctx.models.map(m => m === seat ? ready : m));
+}
+
 export function canSubmitModel(m) {
   if (m.group !== 'cli' && m.route !== 'local:ollama') return Boolean(m.ready);
   return modelHealth(m) !== 'missing' && Boolean(m.installed || m.ready);
@@ -728,7 +753,9 @@ export async function restoreThreadWorkspace(thread, gen, state, ctx, { syncSeat
   state.workspaceSwitching = true;
   syncSeatLockStates();
   try {
-    const ws = await api('/workspace', { path_id: thread.worktree, tab_only: true, thread_id: thread.id });
+    // Rebinding a restored thread can happen automatically at page startup.
+    const ws = await api('/workspace', { path_id: thread.worktree, tab_only: true, thread_id: thread.id },
+      { headers: { 'X-Tongtou-User-Initiated': '0' } });
     if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return false;
     ctx.updateWorkspace(ws, { explicitRebind: true });
     return true;

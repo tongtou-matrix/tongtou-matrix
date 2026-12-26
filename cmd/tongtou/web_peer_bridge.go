@@ -434,7 +434,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			if voteLabel != "" {
 				donePayload["vote_status"] = voteLabel
 			}
-			sess.sse.send("seat_done", donePayload)
+			sess.sse.seatDone(peerCtx, donePayload)
 			sess.emitCallerTrace(formatPeerResultLine(sess.locale, seat.Role, status, errMsg, timedOut || reqDropped, elapsed))
 		}()
 	}

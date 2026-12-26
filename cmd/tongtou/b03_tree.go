@@ -17,13 +17,19 @@ import (
 var processTrees ipc.TreeRegistry
 
 func treeScope(dir, seat string) ipc.TreeScope {
+	scope := ipc.TreeScope{Seat: strings.ToLower(strings.TrimSpace(seat))}
+	// A helper can inherit the current directory without owning its workspace.
+	if strings.TrimSpace(dir) == "" {
+		return scope
+	}
 	if path, err := filepath.Abs(dir); err == nil {
 		dir = path
 	}
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
-	return ipc.TreeScope{Workspace: normalizeWorktreeLockKey(dir), Seat: strings.ToLower(strings.TrimSpace(seat))}
+	scope.Workspace = normalizeWorktreeLockKey(dir)
+	return scope
 }
 
 // LaunchManagedTree reserves the workspace and seat before opening a process.

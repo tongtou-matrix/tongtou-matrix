@@ -5,6 +5,7 @@ package main
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -50,9 +51,21 @@ func (s *stdioSet) closeAll() {
 	s.inW, s.outR, s.errR = nil, nil, nil
 }
 
+// An explicit child environment must not silently inherit the parent PATH.
+func jobSearchPath(name string, env []string) string {
+	if filepath.IsAbs(name) {
+		return ""
+	}
+	if env == nil {
+		return os.Getenv("PATH")
+	}
+	return envValue(adapter.MergeCLIEnv(env), "PATH")
+}
+
 func createProcess(name string, args []string, opt TreeOptions) (*winTree, error) {
-	if name == "" || strings.ContainsRune(name, 0) {
-		return nil, errString("empty command")
+	name, err := resolveJobExecutable(name, jobSearchPath(name, opt.Env))
+	if err != nil {
+		return nil, err
 	}
 	stdio, err := setupStdio(opt)
 	if err != nil {

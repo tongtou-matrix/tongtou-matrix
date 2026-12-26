@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -303,6 +304,39 @@ func TestWinB03CombinedOutput(t *testing.T) {
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	if err := runOwned(ctx, cmd, ""); err != nil || buf.String() != "out1errout2" {
 		t.Fatalf("combined output=%q err=%v", buf.String(), err)
+	}
+}
+
+func TestWinB03BareJobExecutable(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "Git tools")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git.exe"), image, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("PATH", cwd)
+	t.Setenv("PATHEXT", ".CMD")
+	if jobSearchPath("git", nil) != cwd || jobSearchPath("git", []string{}) != "" {
+		t.Fatal("explicitly empty environment inherited PATH or nil environment lost PATH")
+	}
+	if err := os.WriteFile("git.exe", []byte("CWD decoy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "pAtH=;.;"+cwd+";"+bin, "TONGTOU_PROC_HELPER=combined")
+	out, diag, app, _, err := RunManagedCommand("git", []string{"-test.run=^TestProcJobHelper$"}, TreeOptions{Env: env})
+	if err != nil || out != "out1errout2" || diag != "" || app.Mode != modeJob || !app.ZeroOrphansInScope {
+		t.Fatalf("bare launch: stdout=%q stderr=%q report=%+v err=%v", out, diag, app, err)
 	}
 }
 

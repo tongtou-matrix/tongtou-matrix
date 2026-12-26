@@ -1,4 +1,4 @@
-// Package ipc implements Tongtou Matrix's one-way read-only stdio JSON-RPC 2.0 MCP server.
+// Package ipc implements Tongtou Matrix's local transports and stdio MCP servers.
 package ipc
 
 import (
@@ -63,10 +63,10 @@ type initParams struct {
 	ProtocolVersion string `json:"protocolVersion"`
 }
 
-// Server handles read-only MCP JSON-RPC 2.0 frames over stdio.
-// It keeps no mutable session state and is safe for concurrent HandleLine calls.
+// Server serves either the default read-only tools or one bound peer transport.
 type Server struct {
 	providers ToolProviders
+	peer      PeerProvider
 	version   string
 }
 
@@ -100,7 +100,7 @@ func (s *Server) HandleLine(ctx context.Context, line []byte) ([]byte, bool) {
 	}
 
 	var req rpcRequest
-	if err := json.Unmarshal(trimmed, &req); err != nil {
+	if err := s.decodeRequest(trimmed, &req); err != nil {
 		return s.finalizeError(nullRawID, rpcErrInvalidRequest, "invalid request object"), true
 	}
 	id, hasID, validID := normalizeID(req.ID)
@@ -113,6 +113,9 @@ func (s *Server) HandleLine(ctx context.Context, line []byte) ([]byte, bool) {
 	if req.Method == "notifications/initialized" || (strings.HasPrefix(req.Method, "notifications/") && !hasID) {
 		return nil, false
 	}
+	if s.peer != nil && s.checkPeerRequest(ctx, id) != nil {
+		return s.finalizeError(nullRawID, rpcErrInvalidRequest, "invalid peer request or binding"), true
+	}
 
 	var result any
 	var rpcErr *rpcError
@@ -122,9 +125,13 @@ func (s *Server) HandleLine(ctx context.Context, line []byte) ([]byte, bool) {
 	case "ping":
 		result = map[string]any{}
 	case "tools/list":
-		result = map[string]any{"tools": readOnlyToolDescriptors()}
+		result = map[string]any{"tools": s.toolDescriptors()}
 	case "tools/call":
-		result, rpcErr = dispatchToolCall(ctx, s.providers, req.Params)
+		if s.peer != nil {
+			result, rpcErr = s.dispatchPeer(ctx, req.Params)
+		} else {
+			result, rpcErr = dispatchToolCall(ctx, s.providers, req.Params)
+		}
 	default:
 		rpcErr = &rpcError{Code: rpcErrMethodNotFound, Message: "method not found"}
 	}

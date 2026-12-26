@@ -303,7 +303,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		threadID: threadID, workDir: workDir, normWorkDir: normWorkDir, permission: reqPerm, mode: mode, locale: locale,
 		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute, bridge: peerBridge,
 	})
-	batchErr := a.checkStreamBatch(runCtx, specs)
+	batchErr := a.preparePeerDrafts(runCtx, specs, runID, startClearSeq)
 	callerDraftEnvs := make([]*protocol.Envelope, len(in.Seats))
 	var wg sync.WaitGroup
 	for i, seat := range in.Seats {
@@ -318,6 +318,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			defer seatCancels[i]()
 			started := time.Now()
 			execSpec := specs[i]
+			var continuations int
+			execSpec.peerContinuations = &continuations
 			effPerm := execSpec.Permission
 			strength := streamEffort(seat.Route, mdl, eff)
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
@@ -368,7 +370,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			finalReason, finalOut := reasonBuf.String(), outBuf.String()
 			bufMu.Unlock()
 			results[i] = threadSeatTurn{effortReceipt: strength,
-				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
+				PeerContinuations: continuations,
+				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
 				Status: status, Reasoning: finalReason, Output: finalOut, Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[seat.Role],
 			}
@@ -438,7 +441,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	turn.Gaps.Diff = diffCut
 	stampReviewGaps(&turn.Gaps, cleanPrompt, "", "", results, nil)
 	turn.Truncated = turn.Gaps.blocksAccept()
-	freezeStreamQuorum(peerBridge, in, &turn)
+	freezeStreamQuorum(peerBridge, in, &turn, specs[0].peerRound)
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)
 	allPersisted := saveErr == nil
 	lc := *newDefaultLifecycle()

@@ -51,6 +51,10 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
+	peerRound              *peerRound
+	peer                   *peerBinding
+	peerContinuations      *int
+	peerBudget             *convergenceLedger
 	stateDir               string
 	losslessRoot           *os.Root // borrowed for the duration of a handoff
 	confirmOllama          adapter.OllamaConfirm
@@ -280,6 +284,13 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	if cli, ok := strings.CutPrefix(spec.Route, "cli:"); ok && spec.Permission != "workspace" && noReadOnlyCLI(cli) {
 		return readOnlyCLIRefusal(cli)
 	}
+	if spec.peerRound != nil {
+		return a.execPeerSeat(ctx, spec, emit)
+	}
+	return a.execSeatTransport(ctx, spec, emit)
+}
+
+func (a *webApp) execSeatTransport(ctx context.Context, spec seatExecSpec, emit deltaFunc) (err error) {
 	if a.execSeatHook != nil {
 		return b02Stream(ctx, b02StreamEffect(ctx, spec, "seat"), emit, func(out deltaFunc) error {
 			return a.execSeatHook(ctx, spec, out)

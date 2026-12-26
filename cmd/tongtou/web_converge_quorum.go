@@ -130,6 +130,7 @@ func (l *convergenceLedger) exec(ctx context.Context, a *webApp, spec seatExecSp
 		return errors.New("convergence budget exhausted")
 	}
 	spec.PeerChild = true
+	spec.peerBudget = l
 	return a.execSeatStream(ctx, spec, emit)
 }
 

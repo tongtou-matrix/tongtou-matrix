@@ -36,6 +36,7 @@ var (
 
 type busRecord struct {
 	payload           busPayloadMeta
+	PeerCiphertext    []byte            `json:"peer_ciphertext,omitempty"`
 	Seq               int               `json:"seq"`
 	Envelope          protocol.Envelope `json:"envelope"`
 	TaskID            string            `json:"task_id,omitempty"`

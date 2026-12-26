@@ -110,8 +110,8 @@ func (a *webApp) streamSpecs(in streamRequest, x streamInputs) []seatExecSpec {
 	return specs
 }
 
-// A multi-seat stream never has a peer tool on the initial draft. Preflight
-// these drafts before any sibling is started. Each actual POST checks again.
+// Preflight the complete draft including structured response instructions.
+// Each actual POST (including continuations) checks again.
 func (a *webApp) checkStreamBatch(ctx context.Context, specs []seatExecSpec) error {
 	if len(specs) < 2 {
 		return nil

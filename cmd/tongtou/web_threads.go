@@ -17,6 +17,8 @@ import (
 
 type threadSeatTurn struct {
 	effortReceipt
+	PeerContinuations int `json:"peer_continuations,omitempty"`
+
 	Phase           string `json:"phase,omitempty"`
 	ConvergeBatchID string `json:"converge_batch_id,omitempty"`
 	TopicSHA16      string `json:"topic_sha16,omitempty"`

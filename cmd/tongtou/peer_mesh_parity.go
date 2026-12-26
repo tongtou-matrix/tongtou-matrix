@@ -119,7 +119,7 @@ func stampMeshSeat(st *threadSeatTurn, q *convergenceQuorum, formal bool) {
 
 // Called after the bridge has drained. Preserve all records for display,
 // but the formal pipeline accepts only the frozen batch.
-func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn) {
+func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn, peers *peerRound) {
 	if turn.Gaps.blocksAccept() {
 		turn.Truncated = true
 	}
@@ -142,6 +142,9 @@ func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn
 		}
 	}
 	turn.Quorum = newMeshQuorum(chair, turn.Prompt, roles)
+	if peers != nil {
+		turn.Quorum.ConvergeBatchID = peers.batch
+	}
 	stampReviewGaps(&turn.Gaps, "", turn.Quorum.Topic, "", nil, nil)
 	turn.Truncated = turn.Truncated || turn.Gaps.blocksAccept()
 	for i := range turn.Seats {
@@ -211,6 +214,9 @@ func (b *peerBridgeSession) admitBatch(target, topic string, targets []streamSea
 	defer b.mu.Unlock()
 	if b.closing || b.callerCtx == nil || b.callerCtx.Err() != nil {
 		return nil, 401, errors.New("peer bridge session closed")
+	}
+	if b.quorum != nil && !formal {
+		return nil, 409, errors.New("blind review in progress")
 	}
 	if delegate {
 		if code, err := b.checkWriteLease(targets, formal); err != nil {

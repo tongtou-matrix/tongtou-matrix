@@ -253,6 +253,10 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 		reqCtx = baseCtx
 	}
 	a := sess.app
+	var peers *peerRound
+	if converge {
+		peers = a.newPeerRound(sess.threadID, sess.runID, batch.ConvergeBatchID, batch.ExpectedRoles)
+	}
 	fromRole := sess.callerRole
 	if fromRole == "" {
 		fromRole = "lead"
@@ -340,8 +344,11 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			})
 			var outBuf, reasonBuf strings.Builder
 			reportedTokens, reportedCached, reportedHasCached := 0, 0, false
+			var continuations int
 			err := a.execMeshStream(peerCtx, seatExecSpec{
-				ThreadID: sess.threadID, PeerChild: true, writeLease: lease,
+				peerContinuations: &continuations,
+				peerRound:         peers,
+				ThreadID:          sess.threadID, PeerChild: true, writeLease: lease,
 				Role:   seat.Role,
 				Route:  seat.Route,
 				Model:  mdl,
@@ -384,7 +391,8 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				status, errMsg = "error", redact.RedactCrashText(sess.scrubMeshText(err.Error()))
 			}
 			turnRec := threadSeatTurn{effortReceipt: strength,
-				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
+				PeerContinuations: continuations,
+				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
 				Provider: m.Provider, Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
 				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: curClearSeq,
@@ -439,6 +447,16 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 	sess.batches[batch.index] = batchTurns
 	sess.envelopes = append(sess.envelopes, localEnvs...)
 	sess.mu.Unlock()
+	if converge {
+		// The initiating seat is also a blind author. Only the host keeps
+		// the draft and raw diagnostics until the formal batch is claimed.
+		for i := range replies {
+			replies[i].Output = "Blind draft withheld until cross-exam."
+			if replies[i].Error != "" {
+				replies[i].Error = "Blind draft unavailable."
+			}
+		}
+	}
 	return replies, http.StatusOK, nil
 }
 

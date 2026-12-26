@@ -97,6 +97,21 @@ type diffPageArgs struct {
 	Limit      *int   `json:"limit,omitempty"`
 }
 
+func (s *Server) toolDescriptors() []toolDescriptor {
+	if s.peer == nil {
+		return readOnlyToolDescriptors()
+	}
+	var tools []toolDescriptor
+	for _, tool := range PeerTools() {
+		readOnly := tool.Name != "peer_send"
+		tools = append(tools, toolDescriptor{
+			Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema,
+			Annotations: toolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: readOnly},
+		})
+	}
+	return tools
+}
+
 func readOnlyToolDescriptors() []toolDescriptor {
 	ro := toolAnnotations{ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: false}
 	emptySchema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}

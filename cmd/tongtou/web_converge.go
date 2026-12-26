@@ -58,7 +58,14 @@ func (a *webApp) runCrossExamAndVerdict(
 		return false, err
 	}
 	ctx = a.studio.b02FormalContext(ctx, threadID, runID)
+	peers := a.crossExamPeers(ctx, threadID, runID, draftSeats)
 	ledger := newConvergenceLedger(len(draftSeats))
+	for _, draft := range draftSeats {
+		if draft.PeerContinuations < 0 || draft.PeerContinuations > maxPeerCallsPerTurn {
+			return false, errPeerBinding
+		}
+		ledger.remaining.Add(-int32(draft.PeerContinuations))
+	}
 	instID := runID + ":" + rand.Text()[:6]
 
 	// Phase 2: ALL active seats (Lead + Deputy A + Deputy B + optional Blade) cross-examine peers in parallel!
@@ -81,6 +88,7 @@ func (a *webApp) runCrossExamAndVerdict(
 			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam", "exec_id": cxExecID})
 			var outBuf, reasonBuf strings.Builder
 			err := ledger.exec(b02Phase(cxCtx, "cross"), a, seatExecSpec{
+				peerRound:  peers,
 				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,

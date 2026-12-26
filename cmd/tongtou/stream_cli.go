@@ -64,7 +64,7 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, promptFile, resumeID
 			args = append(args, "--no-subagents")
 		}
 		if writable {
-			args = append(args, "--always-approve")
+			args = append(args, "--permission-mode", "acceptEdits")
 		} else {
 			args = append(args,
 				"--permission-mode", "dontAsk",
@@ -229,6 +229,27 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	}
 	defer func() { result = input.settle(result) }()
 	args, jsonMode := buildCLIInvocationArgs(name, spec, input.file, resumeID, model, validEffort(spec.Effort))
+	if spec.peer != nil && spec.nativePeer() {
+		args, err = adapter.PeerCLIArgs(name, selfBinaryPath(), args)
+		if err != nil {
+			return err
+		}
+		binding, closePeer, err := spec.peer.startStdio(ctx)
+		if err != nil {
+			return err
+		}
+		defer closePeer()
+		execEnv = append(execEnv, adapter.PeerBindingEnv+"="+binding)
+		secret, _, _ := strings.Cut(binding, "@")
+		var flush func()
+		emit, flush = gatewayDeltas(secret, emit)
+		defer flush()
+		defer func() {
+			if result != nil && strings.Contains(result.Error(), secret) {
+				result = errPeerBinding
+			}
+		}()
+	}
 	cmd := input.command(ctx, cli, args, execEnv, spec.WorkDir)
 
 	effect := b02StreamEffect(ctx, spec, name)

@@ -9,7 +9,7 @@
 | v0.9.0 | Shipped | Peer messaging, single-target write delegation, lead model hot-swap, SSRF-protected custom gateways, Windows CLI preview & native Brief Bridge `LockFileEx`, and local PR review reply drafts |
 | v1.0.0 | Shipped | Managed worktree guards, Ollama context checks, one-time Web pairing, five-state progress with cancellation, and native Windows 13-package CI preview |
 | v1.0.x | Maintenance | Occasional compatible fixes under SemVer 2.0.0 |
-| v1.1.0 | Planned | Next feature milestone |
+| v1.1.0 | Current source | [Release notes](CHANGELOG.md) cover three-provider review, dispatch recovery, follow-up queues and desktop packaging |
 
 Native Windows targets CLI, run, bus, Web pairing and chat, Ollama context checks and progress reporting. Native CI results are required for release. Use WSL2 for managed worktrees, process-group cleanup and trio.
 

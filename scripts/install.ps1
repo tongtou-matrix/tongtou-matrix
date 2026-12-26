@@ -44,7 +44,7 @@ Remove-Item -Recurse -Force $TmpDir
 Write-Host "Installed Tongtou Matrix to $InstallDir\tongtou.exe"
 # Escape expandable characters for commands pasted into another PowerShell session.
 $CommandDir = $InstallDir.Replace('`', '``').Replace('$', '`$')
-Write-Host '1. 验证安装 (v1.0.0)'
+Write-Host '1. 验证安装 (v1.1.0)'
 Write-Host ('Set-Location -LiteralPath "{0}"; .\tongtou.exe --version; .\tongtou.exe --help' -f $CommandDir)
 Write-Host '2. 请先切换到自己的代码项目目录。不要在安装目录或用户主目录根下运行 .\tongtou.exe web。'
 Write-Host ('& "{0}\tongtou.exe" web --locale zh-CN' -f $CommandDir)

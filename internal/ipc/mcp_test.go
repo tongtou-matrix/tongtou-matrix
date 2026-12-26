@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -95,7 +96,7 @@ func TestMCPInitializeNotificationPingAndToolsList(t *testing.T) {
 		if err := json.Unmarshal(env.Result, &initRes); err != nil {
 			t.Fatal(err)
 		}
-		if initRes.ProtocolVersion != tc.wantVer || initRes.ServerInfo.Name != "tongtou-mcp" || initRes.ServerInfo.Version != "1.0.0" || initRes.Capabilities.Tools.ListChanged {
+		if initRes.ProtocolVersion != tc.wantVer || initRes.ServerInfo.Name != "tongtou-mcp" || initRes.ServerInfo.Version != brand.DefaultEngineVersion || initRes.Capabilities.Tools.ListChanged {
 			t.Fatalf("initialize(%q) mismatch: %+v", tc.reqVer, initRes)
 		}
 	}

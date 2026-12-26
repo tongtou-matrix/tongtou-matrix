@@ -6,8 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-EXPECTED_VERSION="v1.0.0"
-EXPECTED_SEMVER="1.0.0"
+EXPECTED_VERSION="v1.1.0"
+EXPECTED_SEMVER="1.1.0"
 
 if [ "$#" -gt 1 ]; then
   echo "usage: $0 [site-dir]" >&2
@@ -54,7 +54,7 @@ fi
 node --check "$SITE_DIR/app.js"
 node --check "$SITE_DIR/metal.js"
 
-# 1. Version sync & active asset tags (v1.0.0 product markers required, stale v0.x forbidden;
+# 1. Version sync & active asset tags (v1.1.0 product markers required, stale v0.x forbidden;
 #    static asset ?v= cache-busting tokens are decoupled from product semver).
 node - "$SITE_DIR/index.html" "$EXPECTED_VERSION" <<'NODE'
 const fs = require('fs');

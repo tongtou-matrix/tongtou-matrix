@@ -157,7 +157,7 @@ jobs:
       - name: CLI version
         run: |
           $version = .\tongtou.exe --version
-          if ($LASTEXITCODE -ne 0 -or $version -cne 'tongtou 1.0.0') { throw 'Version mismatch' }
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'tongtou 1.1.0') { throw 'Version mismatch' }
           Write-Output $version
       - name: Offline demo
         id: demo

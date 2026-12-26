@@ -3,20 +3,25 @@
 </p>
 <h1 align="center">通透矩陣 Tongtou Matrix</h1>
 
-![版本 v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue)
+![版本 v1.1.0](https://img.shields.io/badge/version-v1.1.0-blue)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文
 
 通透矩陣（Tongtou Matrix）是一款本機三欄多模型 AI 程式開發工作台，命令列與 Web 介面隨同一個純 Go 執行檔發行（Web 服務僅監聽本機回環位址，預設 `127.0.0.1`，工作台零遙測；所選雲端請求直接發往對應服務商）。你可以按需邀請不同供應商的模型獨立交叉核驗關鍵結論與方案；經你授權後，具寫入權限的本機 CLI 可直接在既有專案中按受影響模組增量修改原生原始碼，省去手工拼接碎片程式碼的步驟。無本機寫入工具的純對話席位（雲端 HTTP API、自訂閘道、本機 HTTP Ollama 與網頁簡報橋）可參與規劃與審查，不直接修改本機檔案。Web 工作台可在你確認後執行支援的白名單本機測試預設並記錄對應的 Git `HEAD` 與差異摘要；請依實際建置與測試結果驗收。
 
-## v1.0.0 新功能
+## v1.1.0 新功能
+
+- **核對每一票。** 正式三席審查會跨 CLI 與 API 核對供應商，要求來自三家不同的供應商。每一席都要確認同一份完整檔案，重新啟動後仍可查閱待處理事項。
+- **中斷後追查進度。** 工作台會先記錄指令再送出請求。結果不明時會保留紀錄，等候核對，避免自動重送。
+- **排入追問。** 席位忙碌時可先將追問加入佇列。閱讀時可切換 Markdown 原文與預覽，按 **Cmd/Ctrl+Shift+T** 可重新開啟上次關閉的對話。
+- **選擇協作方式。** 純淨協作模式可要求中性語氣，無須修改 CLI 設定。僅加入提示詞前綴的連線仍可能受到原有設定影響。Codex 與 Claude 可分別啟用[持久連線](internal/adapter/README.md#persistent-cli-seats)。
+
+## 工作台的執行限制
 
 - **受管 Worktree** 在 Git 變更前，`gitOneShot` 以 `O_NOFOLLOW` 重新開啟並核對目錄身分。介面用 `path_id` 隱藏路徑。清理前檢查 PR，強制移除會回傳 `409 force_disabled`。啟動前若偵測到目錄遭替換，工作台會攔截操作。檢查通過後到 Git 開啟路徑前，同 UID 程序仍有極短的替換時間。`git worktree remove` 會連同工作樹內的 `.gitignore` 檔案一起刪除。Git 也可能刪除被忽略的檔案，因此工作台發現這類檔案時會阻止清理。工作台信任同一 UID 下儲存庫的本機 Git 篩選器設定。
 - **本機 Ollama** 以 `/api/ps` 取得已載入模型的 `context_length`。視窗未知或不足時，自動任務停止。模型回應缺少 digest 時也會停止自動派發。輸出預留 `OllamaOutputReserve = 1024 tokens`。輸入預算以 UTF-8 位元組保守估算，與 tokenizer 精確計數可能有差異。
 - **一次性本機配對** 使用 `HttpOnly; SameSite=Strict` 工作階段 Cookie，依連接埠命名為 `tongtou_session_<port>`。重新整理後再次配對即可查看及停止執行中的瀏覽器任務，同一執行個體的已驗證工作階段共用此權限。停止仍在執行的串流席位會取消整輪，包括同輪其他席位及後續複核。席位結束後，若要停止整輪，請僅傳入輪次 ID。CSRF 憑證僅存於記憶體。新分頁透過 `MessageChannel` 配對，網址不含 `#token=`。
 - **五種程序狀態** 區分有進展、僅心跳、等待訊號、取消中與已取消。macOS、Linux 會等候本機程序群組回收後再確認取消。`reap_confirmed` 僅涵蓋原程序群組（PGID），不含透過 `setsid` 或 `setpgid` 離開該群組的子孫程序。若測試程序清理尚未確認，工作台會保留工作區寫入鎖並持續顯示未確認的原因（API 狀態為 `cleanup_unconfirmed`），直到執行個體重新啟動。
-
-版本遵循 SemVer 2.0.0。`v1.0.0` 後以低頻 `v1.0.x` 發布修正，下一個功能里程碑為 `v1.1.0`。
 
 ### 協作工具
 
@@ -27,18 +32,23 @@
 
 ## 快速開始
 
-請擇一安裝。原始碼也可在 [Gitee 鏡像站](https://gitee.com/tongtou-matrix/tongtou-matrix)查閱。
+頁首版本對應本分支的原始碼。請在專案目錄中擇一安裝，並用 `tongtou --version` 確認公開管道實際提供的版本。原始碼也可在 [Gitee 鏡像站](https://gitee.com/tongtou-matrix/tongtou-matrix)查閱。
 
 **macOS / Linux**（Linux 提供完整 Web + `tmux` 三窗格工作台，已於 `x64` 與 `ARM64` 架構驗證）
 
 ```bash
 curl -fsSL https://tongtoumatrix.com/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 **Windows PowerShell**
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
+$bin = Join-Path $InstallDir 'tongtou.exe'
+& $bin --version
+& $bin demo --json
+& $bin web
 ```
 
 **npm**
@@ -59,16 +69,9 @@ npm i -g tongtou-matrix --registry=https://registry.npmmirror.com
 tongtou --version && tongtou demo && tongtou web --open
 ```
 
-在 90 秒內輸入終端顯示的一次性配對碼。在執行中的終端輸入 `pair` 可重新簽發。重新整理頁面需要重新配對。從工作台開啟新分頁可共用目前的 30 分鐘工作階段，登出時會撤銷所有已配對分頁的工作階段。非互動啟動時以 `--pair-fd N` 指定私有匿名管道寫入端（描述符 ≥3），由父程序讀取一行配對碼。
+在 90 秒內輸入終端顯示的一次性配對碼。在執行中的終端輸入 `pair` 可重新簽發。重新整理頁面需要重新配對。從工作台開啟新分頁可共用目前的工作階段。有效操作成功後會重新計算 30 分鐘的閒置時間，工作階段最長 12 小時。輪詢與心跳不會延長期限。登出時會撤銷所有已配對分頁的工作階段。非互動啟動時以 `--pair-fd N` 指定私有匿名管道寫入端（描述符 ≥3），由父程序讀取一行配對碼。
 
-**Windows PowerShell · 驗證並啟動**
-
-```powershell
-cd "$HOME\.tongtou\bin"
-.\tongtou.exe --version
-.\tongtou.exe demo --json
-.\tongtou.exe web
-```
+**桌面版。** 未簽署的 Electron 版本僅供受管理的裝置使用，未提供公開下載。Windows SmartScreen 仍可能顯示警告。
 
 > macOS 和 Linux 支援完整工作台。Windows 原生 CLI 包含 `run` 與 `bus`。Web 配對與對話、本機狀態、Ollama 視窗檢查與五態程序列處於 **Windows Preview** 階段。GitHub Actions（`windows-latest`）在原生 Windows 上驗證 Win32 狀態目錄 ACL、證據封印、跨平台核心函式庫、Ollama 視窗與記憶體偵測（`GlobalMemoryStatusEx`）、Web/Git 允許清單及繼承管道控制代碼 `--pair-fd` 配對，並配合 `GOOS=windows` 下的 `go vet`、`go build`、`go test -c` 檢查。完整的 `-race`、tmux 與受管 Worktree 隔離套件在 macOS 與 Linux 上執行（Windows 建議使用 WSL2）。開啟終端機印出的網址，在 90 秒內輸入配對碼。Windows 的 `--pair-fd` 接收繼承的管道寫入端 HANDLE，只檢查管道類型，父程序須提供私有匿名管道。Windows 證據回復隔離介面會傳回 `ErrUnsupportedPlatformIsolation`。位元組與證據線封印在 Windows 上正常運作。檔案級逐步防重解析點封印校驗在 Windows 上會傳回 `ErrUnsupportedWindowsStepwiseSeal`。受管 Worktree 隔離、強制回收子孫程序群組與 `trio` 多窗格建議使用 **WSL2**。
 
@@ -145,7 +148,7 @@ Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 
 - **單一席位回答**。將小問題或單項修改交給主筆。
 - **快速徵詢**。用 `tongtou peer` 徵詢其他席位一輪意見，結果會標示為**未表決**。
-- **正式審查與封存**。用 `tongtou peer --converge` 發起獨立審查、交叉提問與表決。網頁版在首次表決後最多進行三輪修訂與複審。通過票會繫結稿件的 16 字元 SHA-256 摘要。完整審查須由主筆採納，且兩位審查者均表決通過。缺票時會顯示審查未齊。
+- **正式審查與封存**。用 `tongtou peer --converge` 發起獨立審查、交叉提問與表決。網頁版在首次表決後最多進行三輪修訂與複審。主筆須明確採納稿件，兩位審查者各自表決。三席須核對任務、版本、位元組數、整份檔案直到 EOF 的 SHA-256、前 16 碼及摘要用途，並確認阻斷項為零。缺票或仍有待處理事項時，審查會保持開放。
 
 </details>
 
@@ -161,12 +164,12 @@ Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 <summary><strong>開發背景與公開路線圖</strong></summary>
 
 - **開發背景**：以我們實戰打磨數月的多模型跨廠協作方法論親手打造——首個可用版本僅一週成形，並在兩週內歷經多輪跨廠獨立盲審與三平台 CI 實測驗證迭代至 `v1.0.0` 正式上線。採用純 Go 單一執行檔與零建置原生 HTML/CSS/JS 內嵌架構，無須 Node、Python 或其他外部執行環境，本機每一行程式碼皆透明可稽核。
-- **公開路線圖**：持續同步維護於 [ROADMAP.md](ROADMAP.md)（遵循 SemVer 2.0.0：低頻 `v1.0.x` 修補版本，下一個功能里程碑 `v1.1.0`）。
+- **公開路線圖**。版本遵循 SemVer 2.0.0。請參閱[路線圖](ROADMAP.md)與 [1.1.0 變更紀錄](CHANGELOG.md)。
 
 </details>
 
 ## 授權條款
 
-`FSL-1.1-Apache-2.0` 條款請見 [LICENSE](LICENSE)。
+`FSL-1.1-Apache-2.0` 條款請見 [LICENSE](LICENSE)。品牌使用規範請見[商標政策](TRADEMARK.md)。
 
 <sub>說明：通透矩陣（Tongtou Matrix）為純本機軟體研發協同與跨廠程式碼複核工作台，與廣告投放或數位行銷領域的「通投矩陣」系統無關。</sub>

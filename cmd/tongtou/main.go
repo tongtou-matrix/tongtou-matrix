@@ -83,7 +83,7 @@ Exit codes: 0 = command succeeded or public verification rules passed;
 Models: AGY, Grok and Codex by default. See tongtou seats for nine API presets and local Ollama.
 Bus: same-UID writers can change unsigned payload_expires_at_unix. Expired summaries remain visible.
      Missing legacy attachments without a recorded expiry fail closed after GC.
-SemVer 2.0.0 releases start at v1.0.0, occasional v1.0.x fixes, then the v1.1.0 milestone.
+Releases follow SemVer 2.0.0. Run tongtou --version to check the installed version.
 
 Get started: tongtou demo
              tongtou web --open --locale zh-CN

@@ -183,6 +183,7 @@ func (a *webApp) saveEncryptedWebTranscript(runID, cleanPrompt string, seats []t
 // serveHandoff streams a point-to-point message from one seat directly to another seat (FromSeat -> ToSeat).
 func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		PureCollab bool   `json:"pure_collab,omitempty"`
 		ThreadID   string `json:"thread_id"`
 		RunID      string `json:"run_id"`
 		CommandID  string `json:"command_id,omitempty"`
@@ -251,7 +252,7 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse := &sseWriter{w: w, flush: flush}
+	sse := &sseWriter{w: w, flush: flush, pureCollab: in.PureCollab, request: r}
 	var envs []protocol.Envelope
 	env, minted := mintBusEnvelope(runID, "handoff", in.FromRole, in.ToRole, "handoff", body)
 	if minted {
@@ -305,17 +306,18 @@ func (a *webApp) serveHandoff(w http.ResponseWriter, r *http.Request) {
 		cancelHandoff()
 		a.studio.clearSeatCancel(execID, in.ToRole)
 	}()
-	sse.send("seat_start", map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID, "delivered": false})
+	process := sse.startSeat(a.studio, false, map[string]any{"role": in.ToRole, "route": in.ToRoute, "model": in.ToModel, "phase": "handoff", "from_role": in.FromRole, "permission": perm, "exec_id": execID, "delivered": false})
 	started := time.Now()
 	var outBuf, reasonBuf strings.Builder
 	reportedTokens, reportedCached, reportedHasCached := 0, 0, false
 	err := a.execSeatStream(hCtx, seatExecSpec{
 		losslessRoot: admitted.root,
-		ThreadID:     threadID,
-		Role:         in.ToRole,
-		Route:        in.ToRoute,
-		Model:        in.ToModel,
-		Effort:       in.ToEffort,
+		PureCollab:   in.PureCollab, Process: process,
+		ThreadID: threadID,
+		Role:     in.ToRole,
+		Route:    in.ToRoute,
+		Model:    in.ToModel,
+		Effort:   in.ToEffort,
 		OnUsage: func(u seatUsage) {
 			applySeatUsage(&reportedTokens, &reportedCached, &reportedHasCached, u)
 		},

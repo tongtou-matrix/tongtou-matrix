@@ -228,11 +228,12 @@ func (s *studioState) commitConvergenceOutcome(
 
 func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID string `json:"thread_id"`
-		RunID    string `json:"run_id"`
-		Route    string `json:"route"`
-		Model    string `json:"model,omitempty"`
-		Locale   string `json:"locale,omitempty"`
+		PureCollab bool   `json:"pure_collab,omitempty"`
+		ThreadID   string `json:"thread_id"`
+		RunID      string `json:"run_id"`
+		Route      string `json:"route"`
+		Model      string `json:"model,omitempty"`
+		Locale     string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -324,10 +325,11 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse := &sseWriter{w: w, flush: flush}
+	sse := &sseWriter{w: w, flush: flush, pureCollab: in.PureCollab, request: r}
 	var synth strings.Builder
 	ctx := b02Context(executionContext(r.Context()), "synthesize", th.ID, target.RunID)
-	err := a.execSeatStream(ctx, seatExecSpec{
+	spec := seatExecSpec{
+		PureCollab: in.PureCollab,
 		Role:       "lead",
 		Route:      route,
 		Model:      in.Model,
@@ -336,12 +338,32 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		Permission: "read_only",
 		WorkDir:    a.studio.resolveSafeWorktree(th.Worktree),
 		Locale:     locale,
-	}, func(chunk string, reasoning bool) {
+	}
+	if strings.HasPrefix(route, "cli:") {
+		var cancel context.CancelFunc
+		ctx, cancel = a.directSeat(ctx, spec)
+		defer cancel()
+		if e := currentExecution(ctx); e != nil {
+			spec.Process = sse.startSeat(a.studio, false, map[string]any{
+				"role": "lead", "route": route, "phase": "synthesis", "exec_id": e.proc.ExecID,
+			})
+		}
+	}
+	err := a.execSeatStream(ctx, spec, func(chunk string, reasoning bool) {
 		if !reasoning {
 			synth.WriteString(chunk)
 		}
 		sse.send("delta", map[string]any{"chunk": chunk, "reasoning": reasoning})
 	})
+	if spec.Process != nil {
+		status := "done"
+		if !a.endSeat(ctx, err) {
+			err, status = context.Canceled, "stopped"
+		} else if err != nil {
+			status = "error"
+		}
+		sse.seatDone(ctx, map[string]any{"role": "lead", "phase": "synthesis", "exec_id": currentExecution(ctx).proc.ExecID, "status": status})
+	}
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(synth.String()) == "" {
 		if err != nil && ctx.Err() == nil {
 			sse.send("error", map[string]string{"message": redact.RedactCrashText(err.Error())})

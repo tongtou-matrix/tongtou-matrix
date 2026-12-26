@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -21,6 +22,13 @@ type PersistentProtocol struct {
 	seq                      int
 	failed                   bool
 	acp                      ACPHook
+	process                  func(string, []byte)
+}
+
+// SetProcessObserver installs a synchronous, local observer for validated
+// tool events. The single owner clears it before returning the seat to idle.
+func (p *PersistentProtocol) SetProcessObserver(observe func(string, []byte)) {
+	p.process = observe
 }
 
 // The CLI owns these IDs. A delayed result must not attest a later command,
@@ -125,9 +133,11 @@ type claudeFrame struct {
 	ParentTool                  *string `json:"parent_tool_use_id"`
 	Event                       struct {
 		Type  string
+		Block json.RawMessage `json:"content_block"`
 		Delta struct{ Type, Text, Thinking string }
 	}
-	Usage struct {
+	Message struct{ Content json.RawMessage }
+	Usage   struct {
 		Input   int64 `json:"input_tokens"`
 		Output  int64 `json:"output_tokens"`
 		Read    int64 `json:"cache_read_input_tokens"`
@@ -166,7 +176,14 @@ func (p *PersistentProtocol) claudeTurn(prompt string, io TurnIO) error {
 		}
 		switch f.Type {
 		case "stream_event":
+			if p.process != nil && f.Event.Type == "content_block_start" {
+				p.process("content_block_start", f.Event.Block)
+			}
 			f.delta(io, &text)
+		case "assistant", "user":
+			if p.process != nil {
+				p.process(f.Type, f.Message.Content)
+			}
 		case "result":
 			return p.claudeResult(f, io, text.String())
 		}

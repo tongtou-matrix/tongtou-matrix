@@ -337,7 +337,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 
 			started := time.Now()
 			strength := streamEffort(seat.Route, mdl, eff)
-			sess.sse.send("seat_start", map[string]any{
+			process := sess.sse.startSeat(a.studio, peers != nil, map[string]any{
 				"role": seat.Role, "route": seat.Route, "label": m.Label,
 				"model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "phase": "peer",
 				"permission": perm, "prompt": displayBubble, "exec_id": execID,
@@ -347,8 +347,9 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			var continuations int
 			err := a.execMeshStream(peerCtx, seatExecSpec{
 				peerContinuations: &continuations,
-				peerRound:         peers,
-				ThreadID:          sess.threadID, PeerChild: true, writeLease: lease,
+				PureCollab:        sess.sse.pureCollab, Process: process,
+				peerRound: peers,
+				ThreadID:  sess.threadID, PeerChild: true, writeLease: lease,
 				Role:   seat.Role,
 				Route:  seat.Route,
 				Model:  mdl,

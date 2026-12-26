@@ -85,10 +85,11 @@ func (a *webApp) runCrossExamAndVerdict(
 				a.studio.clearSeatCancel(cxExecID, seat.Role)
 			}()
 			started := time.Now()
-			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam", "exec_id": cxExecID})
+			process := sse.startSeat(a.studio, true, map[string]any{"role": seat.Role, "route": seat.Route, "model": seat.Model, "phase": "cross_exam", "exec_id": cxExecID})
 			var outBuf, reasonBuf strings.Builder
 			err := ledger.exec(b02Phase(cxCtx, "cross"), a, seatExecSpec{
 				peerRound:  peers,
+				PureCollab: sse.pureCollab, Process: process,
 				ThreadID:   threadID,
 				Role:       seat.Role,
 				Route:      seat.Route,
@@ -154,10 +155,11 @@ func (a *webApp) runCrossExamAndVerdict(
 	vExecID := instID + ":verdict:" + chair.Role
 	vCtx, cancelV := a.beginSeat(ctx, runID, vExecID, chair.Role, chair.Route)
 	sse.send("phase", map[string]any{"phase": "verdict", "step": 3})
-	sse.send("seat_start", map[string]any{"role": chair.Role, "route": chair.Route, "model": chair.Model, "phase": "verdict", "exec_id": vExecID})
+	process := sse.startSeat(a.studio, false, map[string]any{"role": chair.Role, "route": chair.Route, "model": chair.Model, "phase": "verdict", "exec_id": vExecID})
 	started := time.Now()
 	var synthBuf strings.Builder
 	err := ledger.exec(b02Phase(vCtx, "verdict"), a, seatExecSpec{
+		PureCollab: sse.pureCollab, Process: process,
 		ThreadID:   threadID,
 		Role:       chair.Role,
 		Route:      chair.Route,
@@ -387,9 +389,10 @@ func (a *webApp) crossExamConflict(turn *threadTurn) string {
 
 func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID string `json:"thread_id"`
-		RunID    string `json:"run_id"`
-		Locale   string `json:"locale,omitempty"`
+		PureCollab bool   `json:"pure_collab,omitempty"`
+		ThreadID   string `json:"thread_id"`
+		RunID      string `json:"run_id"`
+		Locale     string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -480,7 +483,7 @@ func (a *webApp) serveCrossExam(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse := &sseWriter{w: w, flush: flush}
+	sse := &sseWriter{w: w, flush: flush, pureCollab: in.PureCollab, request: r}
 	convOK, convSaveErr := a.runCrossExamAndVerdict(runCtx, sse, th.ID, target.RunID, locale, a.studio.resolveSafeWorktree(th.Worktree), draftSeats, byRoute, cxOwner)
 	if !convOK && target.Grade == "cross_vendor_independent" {
 		a.studio.setTurnGrade(th.ID, target.RunID, "assisted_review")

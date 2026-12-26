@@ -409,13 +409,14 @@ func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 
 func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID string `json:"thread_id,omitempty"`
-		Prompt   string `json:"prompt"`
-		Route    string `json:"route"`
-		Model    string `json:"model,omitempty"`
-		Effort   string `json:"effort,omitempty"`
-		Worktree string `json:"worktree,omitempty"`
-		Locale   string `json:"locale,omitempty"`
+		PureCollab bool   `json:"pure_collab,omitempty"`
+		ThreadID   string `json:"thread_id,omitempty"`
+		Prompt     string `json:"prompt"`
+		Route      string `json:"route"`
+		Model      string `json:"model,omitempty"`
+		Effort     string `json:"effort,omitempty"`
+		Worktree   string `json:"worktree,omitempty"`
+		Locale     string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) || strings.TrimSpace(in.Prompt) == "" {
 		http.Error(w, "prompt required", 400)
@@ -441,7 +442,7 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 		ctx = b02Request(ctx, "decompose", in.ThreadID, r.Header.Get("Idempotency-Key"), in)
 		dispatchErr := a.execSeatStream(ctx, seatExecSpec{
-			Role: "lead", Route: route, Model: in.Model, Effort: "low",
+			Role: "lead", Route: route, Model: in.Model, Effort: "low", PureCollab: in.PureCollab,
 			System: sys, Prompt: ask, Permission: "read_only",
 			WorkDir: workDir, Locale: in.Locale,
 		}, func(chunk string, reasoning bool) {
@@ -465,5 +466,9 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to persist decomposed steps: "+redact.RedactCrashText(saveErr.Error()), http.StatusInternalServerError)
 		return
 	}
-	jsonReply(w, map[string]any{"ok": true, "thread_id": th.ID, "thread_title": th.Title, "steps": steps, "lifecycle": lc})
+	reply := map[string]any{"ok": true, "thread_id": th.ID, "thread_title": th.Title, "steps": steps, "lifecycle": lc}
+	if mode := collabMode(route, in.PureCollab, false); mode != "" {
+		reply["pure_collab_mode"] = mode
+	}
+	jsonReply(w, reply)
 }

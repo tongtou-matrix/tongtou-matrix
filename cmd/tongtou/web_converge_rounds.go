@@ -202,7 +202,7 @@ func (a *webApp) runBoundedRenegotiation(
 			"round":       round,
 			"max_rounds":  maxRenegotiateRounds,
 		})
-		sse.send("seat_start", map[string]any{
+		process := sse.startSeat(a.studio, false, map[string]any{
 			"role":    chair.Role,
 			"route":   chair.Route,
 			"model":   chair.Model,
@@ -213,6 +213,7 @@ func (a *webApp) runBoundedRenegotiation(
 		rStarted := time.Now()
 		var revBuf strings.Builder
 		rErr := ledger.exec(b02Phase(rCtx, fmt.Sprintf("revise.%d", round)), a, seatExecSpec{
+			PureCollab: sse.pureCollab, Process: process,
 			ThreadID:   threadID,
 			Role:       chair.Role,
 			Route:      chair.Route,

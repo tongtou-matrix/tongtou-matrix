@@ -22,6 +22,7 @@ type streamSeatReq struct {
 }
 
 type streamRequest struct {
+	PureCollab      bool            `json:"pure_collab,omitempty"`
 	CommandID       string          `json:"command_id,omitempty"`
 	OllamaPage      string          `json:"ollama_page,omitempty"`
 	ConfiguredRoles []string        `json:"configured_roles,omitempty"`
@@ -243,7 +244,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse := &sseWriter{w: w, flush: flush}
+	sse := &sseWriter{w: w, flush: flush, pureCollab: in.PureCollab, request: r}
 
 	var initEnvelopes []protocol.Envelope
 	if briefEnv, ok := mintBusEnvelope(runID, "brief", "user", "*", "brief", cleanPrompt); ok {
@@ -262,8 +263,12 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		metaSeats[i] = map[string]string{
 			"exec_id": seatExecIDs[i], "role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 		}
+		if mode := collabMode(st.Route, in.PureCollab, len(in.Seats) > 1); mode != "" {
+			metaSeats[i]["pure_collab_mode"] = mode
+		}
 	}
 	sse.send("meta", map[string]any{
+		"pure_collab":           in.PureCollab,
 		"thread_id":             threadID,
 		"run_id":                runID,
 		"mode":                  mode,
@@ -310,7 +315,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			execSpec.peerContinuations = &continuations
 			effPerm := execSpec.Permission
 			strength := streamEffort(seat.Route, mdl, eff)
-			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
+			execSpec.Process = sse.startSeat(a.studio, execSpec.peerRound != nil, map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
 			var bufMu sync.Mutex
 			const maxSeatBytes = 2 << 20

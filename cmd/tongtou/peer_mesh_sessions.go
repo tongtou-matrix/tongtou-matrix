@@ -13,7 +13,7 @@ func pendingRoleSession(key, tid, role string) bool {
 }
 
 func (s *studioState) bindMeshSession(spec *seatExecSpec) sessionGeneration {
-	tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission
+	tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.sessionRoute(), spec.Permission
 	s.mu.RLock()
 	gen := s.sessionGenerationLocked(tid, role)
 	s.mu.RUnlock()

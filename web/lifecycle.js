@@ -9,6 +9,7 @@ export function createLifecycleController({
   isStreaming,
   getInputText,
   getLeadSeat,
+  getPureCollab,
   onRunStep,
   onRefreshThreads,
   onLifecycleChange,
@@ -172,6 +173,7 @@ export function createLifecycleController({
       const lead = getLeadSeat();
       const res = await api('/decompose', {
         thread_id: getThreadId(),
+        pure_collab: getPureCollab(),
         worktree: getWorktree ? getWorktree() : '',
         prompt,
         route: lead.route,

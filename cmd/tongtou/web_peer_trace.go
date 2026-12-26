@@ -270,9 +270,11 @@ func (a *webApp) servePeerDispatch(w http.ResponseWriter, r *http.Request) {
 }
 
 type sseWriter struct {
-	mu    sync.Mutex
-	w     http.ResponseWriter
-	flush http.Flusher
+	pureCollab bool
+	request    *http.Request
+	mu         sync.Mutex
+	w          http.ResponseWriter
+	flush      http.Flusher
 }
 
 func (s *sseWriter) send(event string, payload any) {

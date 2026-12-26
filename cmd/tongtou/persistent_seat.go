@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,9 @@ func persistentCommand(cli adapter.CLIExecutable, s seatExecSpec, model, effort 
 		env = adapter.MergeCLIEnv(env, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
 	} else if s.Permission == "workspace" {
 		args = append(args, "-c", "sandbox_workspace_write.network_access=true")
+	}
+	if cli.Name == "codex" {
+		args = append(args, adapter.PureCollabArgs(cli.Name, s.PureCollab)...)
 	}
 	cmd := cli.CommandContext(context.Background(), args...)
 	cmd.Dir, cmd.Env = s.WorkDir, adapter.MergeCLIEnv(env)
@@ -275,7 +279,7 @@ func (s *persistentSeat) open(ctx context.Context, p *persistentSeats, cmd *exec
 	}
 	// Fingerprint only. Never retain plaintext credentials in the registry.
 	config := digestHex([]byte(strings.Join([]string{cmd.Path, spec.Route, model, effort, cmd.Dir, spec.Permission,
-		spec.System, strings.Join(cmd.Env, "\x00")}, "\x00")))
+		spec.System, strconv.FormatBool(spec.PureCollab), strings.Join(cmd.Env, "\x00")}, "\x00")))
 	if s.conn != nil && (s.generation != spec.generation || s.config != config ||
 		!os.SameFile(root, s.root) || !p.clock().Before(s.expires)) {
 		if err := s.stop(false); err != nil {

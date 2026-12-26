@@ -51,6 +51,8 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
+	PureCollab             bool
+	Process                *processSummary
 	persistent             *persistentSeats
 	generation             sessionGeneration
 	peerRound              *peerRound
@@ -191,6 +193,10 @@ func roleSystemPrompt(role, mode, locale string) string {
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {
+	return adapter.PureCollabPrompt(spec.collabCLI(spec.Route), spec.PureCollab, cliTurnPrompt(spec))
+}
+
+func cliTurnPrompt(spec seatExecSpec) string {
 	if spec.SessionID != "" {
 		return resumeCLIFullPrompt(spec)
 	}
@@ -246,7 +252,7 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		}
 		id := spec.SessionID
 		if id == "" {
-			id = a.studio.getCLISessionForWorkDir(spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission)
+			id = a.studio.getCLISessionForWorkDir(spec.ThreadID, spec.WorkDir, spec.Role, spec.sessionRoute(), spec.Permission)
 		}
 		a.studio.noteCollabRulesDelivered(spec.ThreadID, spec.Role, id, rulesGen)
 	}
@@ -265,6 +271,9 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if spec.Process != nil {
+		defer spec.Process.finish()
 	}
 	spec.stateDir = a.b02Dir()
 	ctx = b02SeatContext(ctx, spec)

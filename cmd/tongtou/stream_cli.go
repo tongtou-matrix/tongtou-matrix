@@ -124,6 +124,7 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, promptFile, resumeID
 		if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
 			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
 		}
+		args = append(args, adapter.PureCollabArgs(spec.collabCLI(name), spec.PureCollab)...)
 		if resumeID != "" {
 			args = append(args, "--", resumeID, "-")
 		} else {
@@ -137,6 +138,9 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, promptFile, resumeID
 		if model != "" {
 			args = append(args, "-m", model)
 		}
+	}
+	if name != "codex" {
+		args = append(args, adapter.PureCollabArgs(spec.collabCLI(name), spec.PureCollab)...)
 	}
 	return args, jsonMode
 }
@@ -228,6 +232,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		return err
 	}
 	defer func() { result = input.settle(result) }()
+	spec.Process.begin(spec)
 	if spec.persistent != nil {
 		return spec.persistent.dispatch(ctx, cli, spec, model, execEnv, string(input.stdin), emit)
 	}
@@ -296,7 +301,10 @@ func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit de
 					return
 				}
 				progress.toolFrame(line)
-				if failure := parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit); failure != "" {
+				if runCtx.Err() == nil {
+					spec.Process.frame(name, line)
+				}
+				if failure := parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit, spec.Process); failure != "" {
 					diagnostics.frame = failure
 				}
 			}, func() {

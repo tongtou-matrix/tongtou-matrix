@@ -698,14 +698,15 @@ export function replayThreadTurns(thread, state, hooks) {
     }
     if (turn.synthesis) {
       const synthTitle = reviewSynthesisLabel(reviewOutcome(turn.votes || [], turn));
-      const sb = createAssistantBlock(state.paneUI, 'lead', synthTitle, 'is-synthesis', turnNum);
+      const chair = SEAT_SPECS.find(s => s.role === turn.quorum?.chair_role)?.role || 'lead';
+      const sb = createAssistantBlock(state.paneUI, chair, synthTitle, 'is-synthesis', turnNum);
       sb.mdBody.classList.remove('is-streaming');
       renderMarkdown(sb.mdBody, turn.synthesis);
       if (turn.truncated) {
         appendTruncatedNotice(sb.mdBody);
         renderedTruncatedNotice = true;
       }
-      state.paneUI.lead.lastText = turn.synthesis;
+      state.paneUI[chair].lastText = turn.synthesis;
     }
     if (turn.truncated && !renderedTruncatedNotice && state.paneUI.lead?.stream) {
       appendTruncatedNotice(state.paneUI.lead.stream);

@@ -60,7 +60,8 @@ func (a *webApp) pollSignOffVotes(
 		rev.Provider = firstNonEmpty(rev.Provider, m.Provider)
 		voteWG.Go(func() {
 			spec := seatExecSpec{
-				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
+				PureCollab: sse.pureCollab,
+				ThreadID:   threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
 				Effort: "low", System: "Cast an explicit sign-off vote on the sealed whole-file synthesis.\n" + singlePassReviewRule(locale),
 				Prompt: votePrompt(locale, synthesis, ticket, rev.Role, i == 0), Permission: "read_only",
 				WorkDir: workDir, Locale: locale,

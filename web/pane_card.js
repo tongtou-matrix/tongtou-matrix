@@ -372,7 +372,10 @@ export function buildSeatPane(spec, deps) {
       state.paneAttachments[spec.role] = [];
       filePicker.renderPaneAttachChips(spec.role);
       clearPaneInput();
-      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path_id || '', threadId: state.currentThreadId });
+      uiState.pendingQueue.push({
+        txt, files: qFiles, pureCollab: state.pureCollab,
+        originWs: ctx.workspace?.path_id || '', threadId: state.currentThreadId
+      });
       notify([`已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`, `Queued (${uiState.pendingQueue.length}); will send automatically when ready`], false);
       return;
     }
@@ -404,6 +407,7 @@ export function buildSeatPane(spec, deps) {
     }
     runner.startStream(txt, seatPayloadForRoles([spec.role]), 'blind', {
       fromPane: true,
+      pureCollab: queued?.pureCollab ?? state.pureCollab,
       files: filesForTurn,
       restoreOnEarlyFail: () => {
         if (!paneInput.value) {

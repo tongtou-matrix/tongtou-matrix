@@ -203,6 +203,14 @@ func (c *persistentConn) turn(ctx context.Context, spec seatExecSpec, prompt str
 			spec.OnUsage(seatUsage{InputTokens: int(in), OutputTokens: int(out), IsAggregate: strings.EqualFold(spec.Route, "cli:claude")})
 		}
 	}
+	if spec.Process != nil {
+		c.proto.SetProcessObserver(func(kind string, data []byte) {
+			if run.Err() == nil {
+				spec.Process.persistentFrame(kind, data)
+			}
+		})
+		defer c.proto.SetProcessObserver(nil)
+	}
 	err := c.proto.Turn(prompt, send, recv, progressEmit(run, emit), session, usage, pending)
 	if timedOut() {
 		return context.DeadlineExceeded

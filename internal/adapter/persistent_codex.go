@@ -148,7 +148,7 @@ func (p *PersistentProtocol) readTurn(io TurnIO) error {
 		switch f.Method {
 		case "":
 			return errPersistentFrame
-		case "item/agentMessage/delta", "item/completed", "turn/completed", "thread/tokenUsage/updated":
+		case "item/started", "item/agentMessage/delta", "item/completed", "turn/completed", "thread/tokenUsage/updated":
 		default:
 			continue
 		}
@@ -165,6 +165,9 @@ func (p *PersistentProtocol) readTurn(io TurnIO) error {
 		}
 		if event.TurnID != p.lastTurn {
 			return errPersistentFrame
+		}
+		if p.process != nil && (f.Method == "item/started" || f.Method == "item/completed") && event.Item.Type != "agentMessage" {
+			p.process(f.Method, f.Params)
 		}
 		switch f.Method {
 		case "thread/tokenUsage/updated":

@@ -4,11 +4,28 @@ import { appendContextResetDivider, appendUserBubble, createAssistantBlock, rend
 import { reviewSynthesisLabel } from './pane_metrics.js';
 import { applyLiveReply, applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
+import { createProcessSummary } from './process_bar.js';
+
+function showPureMode(entry, mode) {
+  if (!entry || entry.modeLabel?.dataset.mode === mode) return;
+  const fallback = mode === 'prompt_preamble_only';
+  if (!fallback && mode !== 'native_session') return;
+  const label = el('span', 'pure-mode', fallback
+    ? ['纯净协作 · 仅添加中性提示', 'Pure Collab · Neutral prompt only']
+    : ['纯净协作 · 会话级限制', 'Pure Collab · Session controls']);
+  localize(label, 'title', fallback
+    ? ['本地人设仍可能生效', 'Local personas may still apply']
+    : ['本次运行使用 CLI 原生选项限制人设来源', 'This run uses native CLI options to limit persona sources']);
+  label.dataset.mode = mode;
+  if (entry.modeLabel) entry.modeLabel.replaceWith(label);
+  else entry.blk.reasonWrap.before(label);
+  entry.modeLabel = label;
+}
 
 export function createStreamRunner(deps) {
   const {
     ctx, state, lifecycle, filePicker, btnSeal, btnExport,
-    activeRoles, seatPayloadForRoles, ensureThreadId, applyMode, renderPaneEmpty,
+    activeRoles, seatPayloadForRoles, ensureThreadId, setPureCollab, applyMode, renderPaneEmpty,
     syncProjectTitle, syncPermBtn, syncSeatLockStates, syncBusToCtx, updateLamp, refreshQuotas
   } = deps;
 
@@ -132,6 +149,7 @@ export function createStreamRunner(deps) {
     abortAllStreams();
     syncSeatLockStates();
     state.currentThreadId = '';
+    setPureCollab();
     state.currentThreadObj = null;
     state.knownTurnCount = 0;
     state.currentEnvelopes = [];
@@ -376,6 +394,7 @@ export function createStreamRunner(deps) {
         ? crypto.randomUUID() : undefined;
       await apiStream('/stream', {
         ollama_page: ollamaPage,
+        pure_collab: opts.pureCollab ?? state.pureCollab,
         thread_id: tid, worktree: ctx.workspace?.path_id || '', prompt: promptText,
         mode: state.mode, pipeline, permission: effectivePerm, redact: true, attach_diff: false,
         files: filesToSend, locale: document.documentElement.lang, seats, peer_seats: peerSeats, configured_roles: configuredRoles
@@ -386,6 +405,7 @@ export function createStreamRunner(deps) {
             const entry = activeExecByRole[seat.role];
             if (!entry || !seat.exec_id) continue;
             entry.execId = seat.exec_id;
+            showPureMode(entry, seat.pure_collab_mode);
             execEntries.set(seat.exec_id, entry);
             const ui = state.paneUI[seat.role];
             ui?.setRunId(entry.tok, info.run_id);
@@ -446,7 +466,7 @@ export function createStreamRunner(deps) {
             const vLabel = ev.round > 0
               ? t(`第三阶 · 续商修订 (${ev.round})`, `Phase 3 · Re-Negotiation (R${ev.round})`)
               : t('第三阶 · 综合草案（待签批）', 'Phase 3 · Synthesis Draft (Pending Sign-Off)');
-            startSeatBlock('lead', vLabel, 'is-synthesis', false, ev.exec_id || '');
+            startSeatBlock(ev.role, vLabel, 'is-synthesis', false, ev.exec_id || '');
           } else if (ev.phase === 'peer' && state.paneUI[ev.role]) {
             const cur = activeExecByRole[ev.role];
             if (state.paneUI[ev.role].busy && state.paneUI[ev.role].ownerToken !== cur?.tok) return;
@@ -458,6 +478,15 @@ export function createStreamRunner(deps) {
             execEntries.set(ev.exec_id, entry);
             state.paneUI[ev.role]?.setExecId(entry.tok, ev.exec_id);
           }
+          showPureMode(execEntries.get(ev.exec_id), ev.pure_collab_mode);
+        },
+        process_step: ev => {
+          if (gen !== state.threadGeneration || !ev?.exec_id || !ev.id) return;
+          const entry = execEntries.get(ev.exec_id);
+          const ui = state.paneUI[ev.role];
+          if (!entry || entry.role !== ev.role || ui?.ownerToken !== entry.tok || ui.stopping) return;
+          entry.steps ??= createProcessSummary(entry.blk.reasonWrap);
+          entry.steps.update(ev);
         },
         delta: ev => {
           if (gen !== state.threadGeneration) return;
@@ -473,13 +502,14 @@ export function createStreamRunner(deps) {
             renderReasonTrace(blk, { hasAnswer: true, isLive: true });
             renderMarkdown(blk.mdBody, blk.raw);
           }
-          state.paneUI[ev.role].stream.scrollTop = state.paneUI[ev.role].stream.scrollHeight;
+          if (!entry.steps?.expanded()) owner.stream.scrollTop = owner.stream.scrollHeight;
         },
         seat_done: ev => {
           if (gen !== state.threadGeneration) return;
           const entry = resolveEntry(ev);
           if (!entry) return;
           clearInterval(entry.timer);
+          entry.steps?.finish();
           const ui = state.paneUI[ev.role];
           const blk = entry.blk;
           const tok = entry.tok;
@@ -577,6 +607,7 @@ export function createStreamRunner(deps) {
       clearPending();
       cleanupTimers();
       for (const entry of [...Object.values(activeExecByRole), ...execEntries.values()]) {
+        entry.steps?.finish();
         state.paneUI[entry.role]?.releaseBusy(entry.tok);
         entry.blk.mdBody.classList.remove('is-streaming');
       }
@@ -644,6 +675,7 @@ export function createStreamRunner(deps) {
     pendingEvictionResync = null;
     abortAllStreams();
     state.currentThreadId = thread.id;
+    setPureCollab();
     state.currentThreadObj = thread;
     state.knownTurnCount = thread.turns?.length || 0;
     state.currentEnvelopes = [];

@@ -29,6 +29,7 @@ export function createWorkbench(ctx) {
     lastInputRole: 'lead',
     splitRatio: 52,
     permission: ctx.workspace?.path_id ? 'workspace' : 'read_only',
+    pureCollab: false,
     currentThreadId: '',
     currentThreadObj: null,
     currentEnvelopes: [],
@@ -66,6 +67,7 @@ export function createWorkbench(ctx) {
     if (!state.currentThreadId) {
       const rnd = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 8);
       state.currentThreadId = 'th-' + rnd + Date.now().toString(36).slice(-5);
+      setPureCollab(state.pureCollab);
     }
     return state.currentThreadId;
   }
@@ -208,6 +210,26 @@ export function createWorkbench(ctx) {
   };
   syncPermBtn();
 
+  // Keep the opt-in scoped to this page and thread, including its first draft.
+  const pureThreads = new Set();
+  const pureBtn = el('button', 'tool-btn', icon('sparkles'), el('span', '', ['纯净协作', 'Pure Collab']));
+  pureBtn.id = 'pure-collab';
+  pureBtn.type = 'button';
+  localize(pureBtn, 'aria-label', ['纯净协作模式', 'Pure Collaboration Mode']);
+  localize(pureBtn, 'title', [
+    '仅对本会话接下来发送的 CLI 请求生效。支持时限制本地人设来源，否则仅添加中性提示。不会修改本地配置。',
+    'Applies to new CLI requests in this thread. Limits local persona sources where supported, otherwise adds a neutral prompt only. Local settings stay unchanged.'
+  ]);
+  function setPureCollab(enabled = pureThreads.has(state.currentThreadId)) {
+    state.pureCollab = enabled;
+    if (enabled && state.currentThreadId) pureThreads.add(state.currentThreadId);
+    else pureThreads.delete(state.currentThreadId);
+    pureBtn.setAttribute('aria-pressed', String(enabled));
+    pureBtn.classList.toggle('is-accent', enabled);
+  }
+  pureBtn.onclick = () => setPureCollab(!state.pureCollab);
+  setPureCollab();
+
   const btnSeal = el('button', 'tool-btn', icon('shield'), el('span', '', ['封存证明', 'Seal Proof']));
   btnSeal.type = 'button';
   btnSeal.hidden = true;
@@ -230,7 +252,7 @@ export function createWorkbench(ctx) {
 
   lifecycle = createLifecycleController({
     getThreadId: () => state.currentThreadId,
-    setThreadId: id => { state.currentThreadId = id; },
+    setThreadId: id => { state.currentThreadId = id; setPureCollab(state.pureCollab); },
     getGeneration: () => state.threadGeneration,
     getWorktree: () => ctx.workspace?.path_id || '',
     isStreaming: () => anySeatBusy() || Boolean(state.workspaceSwitching || state.worktreeRestoreFailed),
@@ -239,6 +261,7 @@ export function createWorkbench(ctx) {
       return state.paneUI[target]?.paneInput?.value || state.paneUI.lead?.paneInput?.value || '';
     },
     getLeadSeat: () => state.seatConfig.lead,
+    getPureCollab: () => state.pureCollab,
     onRunStep: stepPrompt => streamRunner.startStream(stepPrompt, seatPayloadForRoles(['lead']), 'blind', { fromPane: true }),
     onRefreshThreads: id => ctx.refreshThreads(id),
     onLifecycleChange: lc => {
@@ -343,7 +366,7 @@ export function createWorkbench(ctx) {
       btnNewWin,
       lineup.button,
       lampPill),
-    el('div', 'toolbar-right', permBtn, btnSeal, btnExport, btnCmdK, btnHelp)
+    el('div', 'toolbar-right', pureBtn, permBtn, btnSeal, btnExport, btnCmdK, btnHelp)
   );
 
   function updateLamp(gradeOverride = '') {
@@ -570,6 +593,7 @@ export function createWorkbench(ctx) {
     activeRoles,
     seatPayloadForRoles,
     ensureThreadId,
+    setPureCollab,
     applyMode,
     renderPaneEmpty,
     syncProjectTitle,

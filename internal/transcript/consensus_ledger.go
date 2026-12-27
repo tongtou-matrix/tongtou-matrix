@@ -40,6 +40,7 @@ type ConsensusItem struct {
 	Status     string                `json:"status"`
 	Reported   bool                  `json:"reported,omitempty"`
 	ClosedBy   *seal.ConsensusTicket `json:"closed_by,omitempty"`
+	QuadProof  string                `json:"quad_proof_sha256,omitempty"`
 }
 
 type SeatReport struct {
@@ -51,6 +52,7 @@ type SeatReport struct {
 // ConsensusLedger is published with its owning thread in one atomic rename.
 // Mutate only a private clone, then authenticate that snapshot before saving.
 type ConsensusLedger struct {
+	Quad         bool              `json:"quad_v2,omitempty"`
 	Revision     uint64            `json:"revision"`
 	Status       string            `json:"status"`
 	PriorVerdict bool              `json:"prior_verdict,omitempty"`
@@ -165,7 +167,7 @@ func (l *ConsensusLedger) Report(seat string, items []ItemSpec) error {
 
 func (l *ConsensusLedger) Seats() []SeatReport {
 	roles := trio
-	if _, ok := l.Reports["blade"]; ok {
+	if _, ok := l.Reports["blade"]; ok || l.Quad {
 		roles = append(slices.Clone(trio), "blade")
 	}
 	out := make([]SeatReport, 0, len(roles))
@@ -225,6 +227,10 @@ func (l *ConsensusLedger) Close() error {
 // Manifest is part of the voted EOF bytes. Each line identifies the business
 // target and resolution independently of the synthesis version in the ticket.
 func (l *ConsensusLedger) Manifest(threadID string) string {
+	return l.manifest(threadID, "")
+}
+
+func (l *ConsensusLedger) manifest(threadID, roster string) string {
 	var lines []string
 	for _, it := range l.Items {
 		if it.Status == Closed {
@@ -234,7 +240,8 @@ func (l *ConsensusLedger) Manifest(threadID string) string {
 			Thread   string        `json:"thread_id"`
 			Revision uint64        `json:"ledger_revision"`
 			Item     ConsensusItem `json:"item"`
-		}{threadID, l.Revision, it})
+			Roster   string        `json:"quad_v2_sha256,omitempty"`
+		}{threadID, l.Revision, it, roster})
 		lines = append(lines, "LEDGER-CLOSE "+string(raw))
 	}
 	return strings.Join(lines, "\n")
@@ -243,23 +250,30 @@ func (l *ConsensusLedger) Manifest(threadID string) string {
 // Ballots are supplied only by the server's verified sign-off pipeline.
 // The chair must have returned an explicit author adoption just like S2.08.
 type LedgerBallot struct {
-	Seat   string
-	Adopt  bool
-	Ticket seal.ConsensusTicket
+	Seat        string
+	Adopt       bool
+	Ticket      seal.ConsensusTicket
+	ReplySHA256 string
 }
 
 func (l *ConsensusLedger) Resolve(threadID, chair string, expected seal.ConsensusTicket, whole string, ballots []LedgerBallot) error {
-	if len(ballots) != 3 || !slices.Contains(trio, chair) || expected != seal.NewConsensusTicket(expected.TaskID, expected.Version, []byte(whole)) {
-		return errors.New("invalid trio or whole-file binding")
+	if l.Quad {
+		return errors.New("quad confirmation required")
+	}
+	return l.resolve(chair, expected, whole, ballots, trio, l.Manifest(threadID), "")
+}
+
+func (l *ConsensusLedger) resolve(chair string, expected seal.ConsensusTicket, whole string, ballots []LedgerBallot, roles []string, manifest, proof string) error {
+	if len(ballots) != len(roles) || !slices.Contains(roles, chair) || expected != seal.NewConsensusTicket(expected.TaskID, expected.Version, []byte(whole)) {
+		return errors.New("invalid roster or whole-file binding")
 	}
 	seen := map[string]bool{}
 	for _, b := range ballots {
-		if !slices.Contains(trio, b.Seat) || seen[b.Seat] || b.Adopt != (b.Seat == chair) || seal.VerifyConsensusTicket(b.Ticket, expected) != nil {
+		if !slices.Contains(roles, b.Seat) || seen[b.Seat] || b.Adopt != (b.Seat == chair) || seal.VerifyConsensusTicket(b.Ticket, expected) != nil {
 			return errors.New("missing or mismatched personal confirmation")
 		}
 		seen[b.Seat] = true
 	}
-	manifest := l.Manifest(threadID)
 	if manifest == "" || !strings.HasSuffix(strings.TrimSpace(whole), "\n"+manifest) ||
 		strings.Count("\n"+whole, "\nLEDGER-CLOSE ") != l.PendingCount() {
 		return errors.New("stale or incomplete pending item coverage")
@@ -268,6 +282,7 @@ func (l *ConsensusLedger) Resolve(threadID, chair string, expected seal.Consensu
 		if l.Items[i].Status != Closed {
 			l.Items[i].Status = Closed
 			l.Items[i].ClosedBy = &expected
+			l.Items[i].QuadProof = proof
 		}
 	}
 	l.Revision++
@@ -279,7 +294,11 @@ func (l ConsensusLedger) digest(threadID string, key []byte) string {
 	l.MAC = ""
 	raw, _ := json.Marshal(l)
 	mac := hmac.New(sha256.New, key)
-	fmt.Fprintf(mac, "tongtou.consensus.v1\x00%d:%s\x00", len(threadID), threadID)
+	domain := "tongtou.consensus.v1"
+	if l.Quad {
+		domain = "tongtou.consensus.quad.v2"
+	}
+	fmt.Fprintf(mac, "%s\x00%d:%s\x00", domain, len(threadID), threadID)
 	mac.Write(raw)
 	return hex.EncodeToString(mac.Sum(nil))
 }

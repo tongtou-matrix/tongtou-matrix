@@ -269,6 +269,7 @@ func (p *persistentSeats) dispatch(ctx context.Context, cli adapter.CLIExecutabl
 }
 
 func (s *persistentSeat) open(ctx context.Context, p *persistentSeats, cmd *exec.Cmd, spec seatExecSpec, name, model, effort string) error {
+	ctx = withTreeSeat(ctx, spec)
 	dir := cmd.Dir
 	if dir == "" {
 		dir = "."
@@ -289,7 +290,8 @@ func (s *persistentSeat) open(ctx context.Context, p *persistentSeats, cmd *exec
 	s.disarm()
 	s.publish(observe.Lifecycle(true, false, false, false))
 	if s.conn != nil {
-		if !s.conn.alive() || processTrees.Quarantined(treeScope(cmd.Dir, name)) {
+		tree := s.conn.tree
+		if !s.conn.alive() || !tree.matches() || !tree.lease.CanReuse(managedScope(ctx, cmd.Dir, name)) {
 			return errPersistentBroken
 		}
 		return ctx.Err()

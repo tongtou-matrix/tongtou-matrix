@@ -9,6 +9,7 @@ import (
 
 type cliProbeKey struct {
 	name, dir, target string
+	seat              [32]byte
 }
 
 type cliProbeFlight[T any] struct {
@@ -30,6 +31,9 @@ func (g *cliProbeGroup[T]) do(ctx context.Context, key cliProbeKey, fallback T, 
 	if ctx.Err() != nil {
 		return fallback
 	}
+	// A status launch can be quarantined for just one logical seat.
+	// Never share its outcome with a different seat or a global rescan.
+	key.seat, _ = ctx.Value(logicalSeatKey{}).([32]byte)
 	if key.dir != "" {
 		dir, err := filepath.Abs(key.dir)
 		if err != nil {

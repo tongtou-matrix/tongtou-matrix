@@ -435,8 +435,8 @@ func (s *studioState) resolveRequestedPath(requested, threadID string, requireVa
 	}
 	if tid := strings.TrimSpace(threadID); tid != "" {
 		if th := s.getThread(tid); th != nil && strings.TrimSpace(th.Worktree) != "" {
-			resolvedTh, err := s.validateWorkspacePath(th.Worktree)
-			if err != nil || resolvedTh == "" || !canonicalSelection(th.Worktree, resolvedTh) {
+			resolvedTh, valid := s.boundWorkspace(th.Worktree)
+			if !valid {
 				return "", http.StatusConflict, errors.New("thread bound workspace directory is unavailable; rebind workspace first")
 			}
 			if resolvedReq != "" && normalizeWorktreeLockKey(resolvedReq) != normalizeWorktreeLockKey(resolvedTh) {
@@ -448,9 +448,14 @@ func (s *studioState) resolveRequestedPath(requested, threadID string, requireVa
 	if resolvedReq != "" {
 		return resolvedReq, 0, nil
 	}
-	def := s.resolveSafeWorktree("")
-	if requireValid && strings.TrimSpace(def) == "" {
-		return "", http.StatusBadRequest, errors.New("workspace write mode requires a bound project directory")
+	def := s.getWorkspace()
+	if def != "" {
+		if _, valid := s.boundWorkspace(def); !valid {
+			return "", http.StatusConflict, errors.New("workspace unavailable, select a project folder again")
+		}
+	}
+	if requireValid && def == "" {
+		return "", http.StatusBadRequest, errors.New("workspace write mode requires a bound project directory, select a project folder first")
 	}
 	return def, 0, nil
 }

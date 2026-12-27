@@ -68,12 +68,15 @@ func TestProcTreeDrainThenQuarantine(t *testing.T) {
 	if err := <-ready; !errors.Is(err, ErrTreeQuarantined) {
 		t.Fatal("missed quarantine", err)
 	}
-	for _, s := range []TreeScope{{scope.Workspace, "other"}, {dir, "other"}, {filepath.Join(scope.Workspace, "..cache"), ""}, {t.TempDir(), scope.Seat}} {
+	for _, s := range []TreeScope{
+		{Workspace: scope.Workspace, Seat: "other"}, {Workspace: dir, Seat: "other"},
+		{Workspace: filepath.Join(scope.Workspace, "..cache")}, {Workspace: t.TempDir(), Seat: scope.Seat},
+	} {
 		if _, err := r.Reserve(t.Context(), s); !errors.Is(err, ErrTreeQuarantined) {
 			t.Fatalf("admitted %+v: %v", s, err)
 		}
 	}
-	next, err := r.Reserve(t.Context(), TreeScope{scope.Workspace + "-two", "other"})
+	next, err := r.Reserve(t.Context(), TreeScope{Workspace: scope.Workspace + "-two", Seat: "other"})
 	if err != nil {
 		t.Fatal("blocked adjacent scope", err)
 	}

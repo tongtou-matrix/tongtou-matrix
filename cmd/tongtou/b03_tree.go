@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"os/exec"
@@ -15,6 +17,35 @@ import (
 )
 
 var processTrees ipc.TreeRegistry
+
+type logicalSeatKey struct{}
+
+// The browser session owns all tabs. In CLI mode the local B-02 session
+// owns the seat. Provider IDs, commands and process generations rotate and
+// must never partition quarantine. Only the digest reaches the registry.
+func withTreeSeat(ctx context.Context, spec seatExecSpec) context.Context {
+	owner := webIdentityFrom(ctx).session
+	var session string
+	if owner == [32]byte{} {
+		session = strings.TrimSpace(b02ScopeOf(ctx).session)
+	}
+	thread := strings.TrimSpace(spec.ThreadID)
+	role := strings.ToLower(strings.TrimSpace(spec.Role))
+	var key [32]byte
+	if (owner != [32]byte{} || session != "") && thread != "" && role != "" {
+		raw, _ := json.Marshal([]any{owner, session, thread, role})
+		key = sha256.Sum256(raw)
+	}
+	return context.WithValue(ctx, logicalSeatKey{}, key)
+}
+
+func managedScope(ctx context.Context, dir, seat string) ipc.TreeScope {
+	scope := treeScope(dir, seat)
+	if scope.Seat != "" {
+		scope.LogicalSeat, _ = ctx.Value(logicalSeatKey{}).([32]byte)
+	}
+	return scope
+}
 
 func treeScope(dir, seat string) ipc.TreeScope {
 	scope := ipc.TreeScope{Seat: strings.ToLower(strings.TrimSpace(seat))}
@@ -39,13 +70,13 @@ func LaunchManagedTree(name string, args []string, opt TreeOptions) (*ManagedPro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	scope := treeScope(opt.Dir, opt.Seat)
+	scope := managedScope(ctx, opt.Dir, opt.Seat)
 	lease, err := processTrees.Reserve(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
 	// A preceding generation may have held this launch in the queue.
-	if scope != treeScope(opt.Dir, opt.Seat) {
+	if scope != managedScope(ctx, opt.Dir, opt.Seat) {
 		lease.Finish(true)
 		return nil, errWTChanged
 	}

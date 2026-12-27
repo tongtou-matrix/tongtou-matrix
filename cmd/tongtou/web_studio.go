@@ -51,20 +51,9 @@ func newStudioState(worktree, stateDir string) *studioState {
 			stateDir = realState
 		}
 	}
-	ws := storedWorktree(worktree)
-	if ws == "" {
-		if cwd, err := os.Getwd(); err == nil {
-			if realCwd, err2 := filepath.EvalSymlinks(cwd); err2 == nil {
-				cwd = realCwd
-			}
-			if isSafeDefaultWorkspace(cwd, stateDir) {
-				ws = cwd
-			}
-		}
-	}
 	st := &studioState{
 		stateDir:         stateDir,
-		workspace:        ws,
+		workspace:        storedWorktree(worktree),
 		creds:            make(map[string]sessionCred),
 		usage:            make(map[string]providerRuntimeUsage),
 		pendingSessions:  make(map[string]string),
@@ -77,6 +66,13 @@ func newStudioState(worktree, stateDir string) *studioState {
 		busySeats:        make(map[string]string),
 		busyWorktrees:    make(map[string]string),
 	}
+	if worktree == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			if real, err := filepath.EvalSymlinks(cwd); err == nil {
+				st.workspace, _ = st.boundWorkspace(real)
+			}
+		}
+	}
 	st.loadThreadsFromDisk()
 	for _, th := range st.threads {
 		recheckStoredBallots(th, st.stateDir)
@@ -84,14 +80,13 @@ func newStudioState(worktree, stateDir string) *studioState {
 	return st
 }
 
-func isSafeDefaultWorkspace(dir, stateDir string) bool {
-	if dir == "" || dir == "/" {
-		return false
+// Defaults and saved bindings must still identify the same project.
+func (s *studioState) boundWorkspace(raw string) (string, bool) {
+	dir, err := s.validateWorkspacePath(raw)
+	if err != nil || dir == "" || raw != strings.TrimSpace(raw) || !canonicalSelection(raw, dir) {
+		return "", false
 	}
-	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Clean(home) {
-		return false
-	}
-	return !withinDir(dir, stateDir)
+	return dir, true
 }
 
 func withinDir(target, base string) bool {
@@ -131,8 +126,8 @@ func (s *studioState) studioBoundWorktreeLocked(r *http.Request) (string, int, e
 			return "", http.StatusConflict, errors.New("thread is no longer available; refresh the workspace")
 		}
 	}
-	resolved, err := s.validateWorkspacePath(bound)
-	if err != nil || resolved == "" || !canonicalSelection(bound, resolved) {
+	resolved, ok := s.boundWorkspace(bound)
+	if !ok {
 		return "", http.StatusConflict, errors.New("bound workspace is unavailable; rebind the workspace")
 	}
 	if displayed, ok := s.worktreeRef(query.Get("worktree")); !ok || displayed != "" && displayed != resolved {
@@ -199,6 +194,9 @@ func (s *studioState) validateWorkspacePath(raw string) (string, error) {
 	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
 		return "", errors.New("workspace must be a directory")
+	}
+	if resolved == filepath.Dir(resolved) {
+		return "", errors.New("select a project folder below the filesystem root")
 	}
 	if isHomeRootDir(resolved) {
 		return "", errors.New("refusing to bind user home root directory directly; select a specific project subfolder")

@@ -166,7 +166,7 @@ func (a *webApp) runCrossExamAndVerdict(
 		Model:      chair.Model,
 		Effort:     chair.Effort,
 		System:     "You are the chair producing the zero-conflict Consensus Verdict.\n" + singlePassReviewRule(locale),
-		Prompt:     verdictPrompt(locale, task, draftSeats, critiques) + a.studio.ledgerInstructions(threadID),
+		Prompt:     verdictPrompt(locale, task, draftSeats, critiques) + a.studio.ledgerInstructions(threadID, runID, draftSeats),
 		Permission: "read_only",
 		WorkDir:    workDir,
 		Locale:     locale,

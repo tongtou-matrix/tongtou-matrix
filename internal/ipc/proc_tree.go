@@ -16,10 +16,14 @@ var ErrTreeQuarantined = errors.New("process tree quarantined: exit unconfirmed"
 type TreeScope struct {
 	Workspace string
 	Seat      string
+	// LogicalSeat binds an owner, thread and role. Legacy launches lack
+	// this identity and conservatively overlap every seat of the same CLI.
+	LogicalSeat [32]byte
 }
 
 func (s TreeScope) overlaps(other TreeScope) bool {
-	if s.Seat != "" && s.Seat == other.Seat {
+	if s.Seat != "" && s.Seat == other.Seat && (s.LogicalSeat == other.LogicalSeat ||
+		s.LogicalSeat == [32]byte{} || other.LogicalSeat == [32]byte{}) {
 		return true
 	}
 	a, b := s.Workspace, other.Workspace
@@ -129,6 +133,16 @@ func (l *TreeLease) Matches(id TreeIdentity) bool {
 	defer r.mu.Unlock()
 	return r.active[l.generation] == l && id == l.id && id.Generation == l.generation &&
 		id.PID > 1 && id.Birth != 0 && id.Handle != nil
+}
+
+// CanReuse admits a warm turn only for its original scope, without waiting
+// on a draining lease while the caller holds its connection lock.
+func (l *TreeLease) CanReuse(scope TreeScope) bool {
+	r := l.registry
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active[l.generation] == l && l.scope == scope && l.draining == nil &&
+		!r.blocked(scope) && r.draining(scope) == nil
 }
 
 // BeginDrain blocks overlapping launches before any signal. The caller passes the same

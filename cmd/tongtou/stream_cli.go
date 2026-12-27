@@ -187,7 +187,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
 		}
-		verified := refreshClaudeStatus(ctx, spec.WorkDir)
+		verified := refreshClaudeStatus(withTreeSeat(ctx, spec), spec.WorkDir)
 		if err := requireSubscription(name, verified); err != nil {
 			return err
 		}
@@ -203,7 +203,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if slug := resolveAGYModelSlug(spec.Model, spec.Effort); isClaudeModelSlug(slug) {
 			model = slug
 		}
-		verified := sharedAGYStatus(ctx, spec.WorkDir, model)
+		verified := sharedAGYStatus(withTreeSeat(ctx, spec), spec.WorkDir, model)
 		if err := requireSubscription(name, verified); err != nil {
 			return err
 		}
@@ -293,7 +293,8 @@ func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit de
 		}
 		emit(chunk, reasoning)
 	}
-	stderrText, readErr, waitErr := drainSeat(runCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
+	seatCtx := withTreeSeat(runCtx, spec)
+	stderrText, readErr, waitErr := drainSeat(seatCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
 		if jsonMode {
 			return readBoundedNDJSONLines(stdout, func(line string) {
 				if line[0] != '{' {

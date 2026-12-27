@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,25 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 )
 
 func runStreamCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
-	if spec.SessionID != "" {
-		emittedAny := false
-		wrappedEmit := func(chunk string, reasoning bool) {
-			if chunk != "" {
-				emittedAny = true
-			}
-			emit(chunk, reasoning)
-		}
-		err := runStreamCLIOnce(ctx, name, spec, wrappedEmit)
-		if err == nil || ctx.Err() != nil || emittedAny || !looksLikeStaleSessionErr(err) {
-			return err
-		}
-		// Self-heal only when zero bytes/tools were emitted and the CLI rejected an expired session ID
-		spec.SessionID = ""
-	}
+	// A diagnostic or empty stdout after launch cannot prove non-dispatch.
+	// A fresh session requires a new explicit command from the caller.
 	return runStreamCLIOnce(ctx, name, spec, emit)
 }
 
@@ -46,13 +32,13 @@ func hasPeerBridgeEnv(extra []string) bool {
 	return false
 }
 
-func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID, model, effort string) ([]string, bool) {
+func buildCLIInvocationArgs(name string, spec seatExecSpec, promptFile, resumeID, model, effort string) ([]string, bool) {
 	var args []string
 	jsonMode := true
 	writable := spec.Permission == "workspace"
 	switch name {
 	case "agy":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
+		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", agySettingsJSON(writable)}
 		if writable {
 			args = append(args, "--mode", "accept-edits")
 		} else {
@@ -69,12 +55,16 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "--effort", effort)
 		}
 	case "grok":
-		args = []string{"-p", fullPrompt, "--output-format", "streaming-json"}
+		args = []string{"-p"}
+		if promptFile != "" {
+			args = []string{"--prompt-file", promptFile}
+		}
+		args = append(args, "--output-format", "streaming-json")
 		if spec.Role != "lead" {
 			args = append(args, "--no-subagents")
 		}
 		if writable {
-			args = append(args, "--always-approve")
+			args = append(args, "--permission-mode", "acceptEdits")
 		} else {
 			args = append(args,
 				"--permission-mode", "dontAsk",
@@ -95,7 +85,7 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 			args = append(args, "--cwd", spec.WorkDir)
 		}
 	case "claude":
-		args = []string{"-p", fullPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto"}
+		args = []string{"-p", "--input-format", "text", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--disable-slash-commands", "--autocompact", "auto"}
 		if writable {
 			args = append(args, "--permission-mode", "acceptEdits")
 		} else {
@@ -134,23 +124,23 @@ func buildCLIInvocationArgs(name string, spec seatExecSpec, fullPrompt, resumeID
 		if effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh" {
 			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
 		}
+		args = append(args, adapter.PureCollabArgs(spec.collabCLI(name), spec.PureCollab)...)
 		if resumeID != "" {
-			args = append(args, "--", resumeID, fullPrompt)
+			args = append(args, "--", resumeID, "-")
 		} else {
-			args = append(args, "--", fullPrompt)
+			args = append(args, "--", "-")
 		}
 	case "gemini", "qwen":
 		jsonMode = false
-		args = []string{"-p", fullPrompt}
+		if name == "qwen" {
+			args = []string{"--input-format", "text"}
+		}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
-	case "kimi":
-		jsonMode = false
-		args = []string{"--prompt", fullPrompt}
-		if model != "" {
-			args = append(args, "-m", model)
-		}
+	}
+	if name != "codex" {
+		args = append(args, adapter.PureCollabArgs(spec.collabCLI(name), spec.PureCollab)...)
 	}
 	return args, jsonMode
 }
@@ -181,7 +171,7 @@ func validateClaudeExecEnv(label, workDir string, execEnv, extraEnv []string) er
 	return nil
 }
 
-func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) error {
+func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc) (result error) {
 	allowed := map[string]bool{"agy": true, "grok": true, "codex": true, "claude": true, "gemini": true, "qwen": true, "kimi": true}
 	if !allowed[name] {
 		return errors.New("unsupported CLI seat")
@@ -192,33 +182,44 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.Permission != "workspace" && noReadOnlyCLI(name) {
 		return readOnlyCLIRefusal(name)
 	}
-	execEnv := append(filteredCLIEnv(name), spec.ExtraEnv...)
+	execEnv := filteredCLIEnv(name, spec.ExtraEnv...)
 	if name == "claude" {
 		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
 		}
-		if err := requireSubscription(name, standaloneStatus(spec.WorkDir)); err != nil {
+		verified := refreshClaudeStatus(withTreeSeat(ctx, spec), spec.WorkDir)
+		if err := requireSubscription(name, verified); err != nil {
 			return err
+		}
+		if spec.OnSubscriptionVerified != nil {
+			spec.OnSubscriptionVerified(verified)
 		}
 	}
 	if name == "agy" && (spec.Route == "cli:agy-claude" || isClaudeModelSlug(spec.Model) || isClaudeModelSlug(resolveAGYModelSlug(spec.Model, spec.Effort))) {
 		if err := validateClaudeExecEnv("agy-claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
 			return err
 		}
-		if err := requireSubscription(name, agyStatus()); err != nil {
+		model := spec.Model
+		if slug := resolveAGYModelSlug(spec.Model, spec.Effort); isClaudeModelSlug(slug) {
+			model = slug
+		}
+		verified := sharedAGYStatus(withTreeSeat(ctx, spec), spec.WorkDir, model)
+		if err := requireSubscription(name, verified); err != nil {
 			return err
 		}
+		if spec.OnSubscriptionVerified != nil {
+			spec.OnSubscriptionVerified(verified)
+		}
 	}
-	binPath, err := exec.LookPath(name)
+	cli, err := adapter.ResolveCLI(name)
 	if err != nil {
-		return fmt.Errorf("%s CLI not installed on this machine", name)
+		return fmt.Errorf("%s CLI not installed or untrusted", name)
 	}
 	resumeID := strings.TrimSpace(spec.SessionID)
 	if !cliSessionIDRe.MatchString(resumeID) {
 		resumeID = ""
 		spec.SessionID = ""
 	}
-	fullPrompt := buildCLIFullPrompt(spec)
 	model := strings.TrimSpace(spec.Model)
 	if model == "default" {
 		model = ""
@@ -226,9 +227,46 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if model != "" && !modelName.MatchString(model) {
 		return errors.New("invalid model name")
 	}
-	effort := validEffort(spec.Effort)
-	args, jsonMode := buildCLIInvocationArgs(name, spec, fullPrompt, resumeID, model, effort)
+	input, err := prepareCLIInput(cli, spec)
+	if err != nil {
+		return err
+	}
+	defer func() { result = input.settle(result) }()
+	spec.Process.begin(spec)
+	if spec.persistent != nil {
+		return spec.persistent.dispatch(ctx, cli, spec, model, execEnv, string(input.stdin), emit)
+	}
+	args, jsonMode := buildCLIInvocationArgs(name, spec, input.file, resumeID, model, validEffort(spec.Effort))
+	if spec.peer != nil && spec.nativePeer() {
+		args, err = adapter.PeerCLIArgs(name, selfBinaryPath(), args)
+		if err != nil {
+			return err
+		}
+		binding, closePeer, err := spec.peer.startStdio(ctx)
+		if err != nil {
+			return err
+		}
+		defer closePeer()
+		execEnv = append(execEnv, adapter.PeerBindingEnv+"="+binding)
+		secret, _, _ := strings.Cut(binding, "@")
+		var flush func()
+		emit, flush = gatewayDeltas(secret, emit)
+		defer flush()
+		defer func() {
+			if result != nil && strings.Contains(result.Error(), secret) {
+				result = errPeerBinding
+			}
+		}()
+	}
+	cmd := input.command(ctx, cli, args, execEnv, spec.WorkDir)
 
+	effect := b02StreamEffect(ctx, spec, name)
+	return b02Stream(ctx, effect, emit, func(out deltaFunc) error {
+		return input.settle(runPreparedCLI(ctx, name, spec, out, cmd, jsonMode))
+	})
+}
+
+func runPreparedCLI(ctx context.Context, name string, spec seatExecSpec, emit deltaFunc, cmd *exec.Cmd, jsonMode bool) error {
 	idleDur := cliIdleTimeout
 	if spec.Role == "lead" {
 		idleDur = cliLeadIdleTimeout
@@ -236,15 +274,11 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	runCtx, touchActivity, idleTimedOut, cancel := newActivityIdleContext(ctx, idleDur)
 	defer cancel()
 	startUnix := time.Now().Unix() - 2
-	cmd := exec.Command(binPath, args...)
-	if spec.WorkDir != "" {
-		cmd.Dir = spec.WorkDir
-	}
-	cmd.Env = execEnv
 	progress := tracker(runCtx)
 	emittedText := false
 	emittedAny := false
 	emittedThought := false
+	var diagnostics cliDiagnostics
 	wrapEmit := func(chunk string, reasoning bool) {
 		if chunk == "" || runCtx.Err() != nil {
 			return
@@ -259,14 +293,21 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		}
 		emit(chunk, reasoning)
 	}
-	stderrText, readErr, waitErr := drainOwned(runCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
+	seatCtx := withTreeSeat(runCtx, spec)
+	stderrText, readErr, waitErr := drainSeat(seatCtx, cmd, spec.rootBridge, func() { touchActivity(); progress.touch(time.Now()) }, func(stdout io.Reader) error {
 		if jsonMode {
 			return readBoundedNDJSONLines(stdout, func(line string) {
 				if line[0] != '{' {
+					diagnostics.notePlain(line)
 					return
 				}
 				progress.toolFrame(line)
-				parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit)
+				if runCtx.Err() == nil {
+					spec.Process.frame(name, line)
+				}
+				if failure := parseCLIJSONLine(name, spec.WorkDir, line, &emittedText, &emittedThought, spec.OnSession, spec.OnUsage, wrapEmit, spec.Process); failure != "" {
+					diagnostics.frame = failure
+				}
 			}, func() {
 				wrapEmit("○ [Skipped oversized CLI JSON frame >4 MiB]\n", true)
 			})
@@ -287,7 +328,7 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 				return nil
 			}
 		}
-	})
+	}, name, 8192)
 	if errors.Is(waitErr, errGroupUnconfirmed) {
 		if e := currentExecution(ctx); e != nil {
 			e.hub.mu.Lock()
@@ -308,20 +349,21 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if idleTimedOut() || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("%s idle timed out after %s with no output: %w", name, idleDur, context.DeadlineExceeded)
 		}
-		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
+		msg := diagnostics.detail(stderrText)
 		if msg == "" && waitErr != nil {
-			msg = waitErr.Error()
+			msg = cliDiagnosticText(waitErr.Error(), maxCLIDetail)
 		}
 		if msg == "" && readErr != nil {
-			msg = readErr.Error()
+			msg = cliDiagnosticText(readErr.Error(), maxCLIDetail)
 		}
-		msg = truncateUTF8(msg, 320)
 		return fmt.Errorf("%s exited with error: %s", name, msg)
 	}
+	if diagnostics.frame != "" && emittedText {
+		return fmt.Errorf("%s reported a failed result", name)
+	}
 	if !emittedText {
-		msg := strings.TrimSpace(redact.RedactCrashText(stripANSI(stderrText)))
-		if msg != "" {
-			return fmt.Errorf("%s produced no final answer text: %s", name, truncateUTF8(msg, 320))
+		if msg := diagnostics.detail(stderrText); msg != "" {
+			return fmt.Errorf("%s produced no final answer text: %s", name, msg)
 		}
 		if !emittedAny {
 			return fmt.Errorf("%s returned empty output", name)
@@ -341,58 +383,6 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		}
 	}
 	return nil
-}
-
-// drainBoundedPipe reads all bytes from r to EOF (preventing pipe-buffer deadlocks)
-// while retaining only up to max bytes in memory.
-func drainBoundedPipe(r io.Reader, max int) (string, error) {
-	var buf bytes.Buffer
-	lw := &limitedWriter{buf: &buf, max: max}
-	_, err := io.Copy(lw, r)
-	return buf.String(), err
-}
-
-// drainCommandPipesConcurrently attaches both stdout and stderr pipes, starts cmd,
-// drains both pipes concurrently from process start to avoid 64KB OS pipe deadlocks,
-// and waits for both drain goroutines before calling cmd.Wait().
-func drainCommandPipesConcurrently(cmd *exec.Cmd, onStdout func(io.Reader) error, stderrMax int) (stderrText string, readErr error, waitErr error) {
-	return drainCommandPipesConcurrentlyWithTouch(cmd, nil, onStdout, stderrMax)
-}
-
-func drainCommandPipesConcurrentlyWithTouch(cmd *exec.Cmd, touch func(), onStdout func(io.Reader) error, stderrMax int, root ...*peerBridgeSession) (stderrText string, readErr error, waitErr error) {
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err, nil
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err, nil
-	}
-	if err := cmd.Start(); err != nil {
-		return "", nil, fmt.Errorf("failed to start %s: %w", cmd.Path, err)
-	}
-	if len(root) > 0 && root[0] != nil {
-		root[0].setRootPID(cmd.Process.Pid)
-	}
-	var outReader io.Reader = stdout
-	var errReader io.Reader = stderrPipe
-	if touch != nil {
-		outReader = &activityReader{r: stdout, touch: touch}
-		errReader = &activityReader{r: stderrPipe, touch: touch}
-	}
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		stderrText, _ = drainBoundedPipe(errReader, stderrMax)
-	}()
-	if onStdout != nil {
-		readErr = onStdout(outReader)
-	}
-	_, _ = io.Copy(io.Discard, outReader)
-	wg.Wait()
-	waitErr = cmd.Wait()
-	return stderrText, readErr, waitErr
 }
 
 var (

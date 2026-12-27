@@ -187,7 +187,7 @@ func TestBriefReviewGatesAndGrades(t *testing.T) {
 		{"none", "blocked", "no_eligible_seats", "", nil, nil, 2, 0},
 		{"zero_cli_only", "blocked", "no_eligible_seats", "", []streamSeatReq{{Role: "lead", Route: "cli:agy", Model: "gemini-4-neon"}}, nil, 1, 0},
 		{"single", "done", "single_reviewer", "", pair[:1], nil, 0, 1},
-		{"same vendor", "done", "same_vendor_warning", "", same, nil, 2, 2},
+		{"same vendor", "blocked", "same_vendor_warning", "SAME_VENDOR_FAMILY_COLLISION", same, nil, 2, 0},
 		{"unauthorized second seat", "blocked", "", "unauthorized_destination", pair, []string{"deepseek"}, 2, 0},
 		{"default cap", "blocked", "", "budget_exceeded", pair, nil, 0, 1},
 		{"fractional cap", "blocked", "", "budget_exceeded", pair, nil, 0.5, 0},
@@ -458,16 +458,14 @@ func TestBriefReviewBudgetSeparationAntiEchoAndTruncation(t *testing.T) {
 	}
 	commitIn := briefCommitRequest{PreviewID: prev["preview_id"].(string), Action: "review", RequestID: "n1-m2", ReadonlySeats: sameVendorMixed}
 	got := reviewResult(t, reviewCommit(app, commitIn))
-	eA, eB := got.DispatchLedger[got.ID+":blind_review:deputy_a"], got.DispatchLedger[got.ID+":blind_review:deputy_b"]
-	if calls != 2 || got.ModelCalls != 2 || got.ReviewGrade != "same_vendor_warning" || got.SourceProvenance != "undeclared" ||
-		len(eA.Summary) != 12000 || eA.SummaryTruncated || len(eB.Summary) != 32768 || !eB.SummaryTruncated || !got.SummaryTruncated {
-		t.Fatalf("unexpected N=1/M=2 or truncation receipt: %+v", got)
+	if calls != 0 || got.ModelCalls != 0 || got.State != "blocked" || got.ReviewGrade != "same_vendor_warning" || got.StopReason != "SAME_VENDOR_FAMILY_COLLISION" {
+		t.Fatalf("expected same-vendor mixed batch blocked with 0 calls, got: %+v", got)
 	}
-	if replay := reviewResult(t, reviewCommit(app, commitIn)); replay.ID != got.ID || calls != 2 {
-		t.Fatal("duplicate commit double-billed")
+	if replay := reviewResult(t, reviewCommit(app, commitIn)); replay.ID != got.ID || calls != 0 {
+		t.Fatal("duplicate commit invoked runner")
 	}
 	commitIn.RequestID = "n1-m2-second"
-	if briefStatus(t, reviewCommit(app, commitIn), 404); calls != 2 {
+	if briefStatus(t, reviewCommit(app, commitIn), 404); calls != 0 {
 		t.Fatal("consumed preview invoked runner")
 	}
 	mixedCross := []streamSeatReq{

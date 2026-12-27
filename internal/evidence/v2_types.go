@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
 const (
@@ -46,6 +47,7 @@ type ConfigProjectionV1 struct {
 	FrozenSeatBindings       map[string]provenance.SeatBinding `json:"frozen_seat_bindings"`
 	AuthorizedVoterRoles     []string                          `json:"authorized_voter_roles"`
 	QuorumRule               string                            `json:"quorum_rule"`
+	ConsensusTicket          *seal.ConsensusTicket             `json:"consensus_ticket,omitempty"`
 	RiskTier                 string                            `json:"risk_tier"`
 	SensitivePathRulesDigest string                            `json:"sensitive_path_rules_digest"`
 	BudgetCapMicroUSD        int64                             `json:"budget_cap_micro_usd"`
@@ -164,6 +166,11 @@ func ComputeEffectiveConfigDigest(cfg ConfigProjectionV1) string {
 		"sandbox_profile_digest":      strings.ToLower(strings.TrimSpace(cfg.SandboxProfileDigest)),
 		"sensitive_path_rules_digest": strings.ToLower(strings.TrimSpace(cfg.SensitivePathRulesDigest)),
 	}
+	// ReviewVoteV2 signs TargetEffectiveConfigDigest. Preserve the original
+	// projection bytes for packs that predate whole-file tickets.
+	if cfg.ConsensusTicket != nil {
+		canonical["consensus_ticket"] = cfg.ConsensusTicket
+	}
 	raw, _ := json.Marshal(canonical)
 	return hashBytes(raw)
 }
@@ -211,7 +218,7 @@ func validatePolicyMatchesProjection(m EvidenceManifestV2) error {
 	if ComputeEffectiveConfigDigest(c) != m.Fingerprint.EffectiveConfigDigest {
 		return ErrInvalidManifest
 	}
-	return nil
+	return validateConsensusProjection(m, c)
 }
 
 func validateAuthorBinding(m EvidenceManifestV2) error {

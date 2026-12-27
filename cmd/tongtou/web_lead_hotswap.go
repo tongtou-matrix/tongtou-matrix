@@ -47,6 +47,10 @@ func (a *webApp) applySeatSwap(w http.ResponseWriter, in seatSwapRequest) {
 		return
 	}
 	result, err := a.studio.commitSeatSwap(in, from, to)
+	if rep, conflict := isSeatSwapConflict(err); conflict {
+		writeHeterogeneityConflict(w, rep)
+		return
+	}
 	if errors.Is(err, errTargetNotFound) {
 		http.Error(w, "thread not found", http.StatusNotFound)
 		return
@@ -111,6 +115,7 @@ func cloneSwapThread(src *studioThread) *studioThread {
 	if th != nil {
 		th.PendingSwapBriefs = maps.Clone(src.PendingSwapBriefs)
 		th.PendingSwapSHA16 = maps.Clone(src.PendingSwapSHA16)
+		th.PendingSeats = maps.Clone(src.PendingSeats)
 		if src.PendingLead != nil {
 			lead := *src.PendingLead
 			th.PendingLead = &lead
@@ -133,6 +138,12 @@ func acknowledgeSwaps(th *studioThread, turn threadTurn) {
 		}
 		if seat.Role == "lead" && seat.Route != "" {
 			th.PendingLead = nil
+		}
+		if seat.Route != "" && len(th.PendingSeats) > 0 {
+			if _, ok := th.PendingSeats[seat.Role]; ok {
+				th.PendingSeats = maps.Clone(th.PendingSeats)
+				delete(th.PendingSeats, seat.Role)
+			}
 		}
 		if seat.Status == "done" && strings.TrimSpace(seat.Output) != "" && th.PendingSwapBriefs[seat.Role] != "" {
 			dropPendingSwap(th, seat.Role)
@@ -165,6 +176,7 @@ func (s *studioState) pendingSwapContext(threadID, role string, includesLifecycl
 }
 
 func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (swapResult, error) {
+	models := s.models()
 	result := swapResult{kind: "cross_vendor_handoff"}
 	if prov := effectiveSeatProvider(from, in.FromModel); prov != "" && prov == effectiveSeatProvider(to, in.ToModel) {
 		result.kind = "same_vendor_tier"
@@ -178,20 +190,29 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 		if orig.ID != in.ThreadID {
 			continue
 		}
+		if rep, ok := validateSeatSwapHeterogeneityLocked(models, orig, in); !ok {
+			return result, seatSwapConflictError{report: rep}
+		}
 		th := cloneSwapThread(orig)
 		if th.Lifecycle == nil {
 			th.Lifecycle = newDefaultLifecycle()
 		}
 		result.lifecycle = th.Lifecycle
+		if th.PendingSeats == nil {
+			th.PendingSeats = map[string]streamSeatReq{}
+		}
+		th.PendingSeats[in.Role] = streamSeatReq{Role: in.Role, Route: to.Route, Model: in.ToModel, Effort: validEffort(in.ToEffort)}
 		if in.Role == "lead" {
 			th.PendingLead = &streamSeatReq{Role: "lead", Route: to.Route, Model: in.ToModel, Effort: validEffort(in.ToEffort)}
-		} else if result.kind == "same_vendor_tier" {
+		} else if result.kind == "same_vendor_tier" && from.Route == to.Route && in.FromModel == in.ToModel {
 			s.invalidateSessionCallbacks(th.ID, in.Role)
 			return result, nil
 		}
 		if result.kind == "cross_vendor_handoff" {
 			s.syncThreadClearSeqLocked(th)
-			result.stage(th, in, from, to)
+			if err := result.stage(th, in, from, to); err != nil {
+				return result, err
+			}
 			clearRoleSessionsLocked(th, in.Role)
 		}
 		th.UpdatedAt = time.Now().UTC()
@@ -213,13 +234,19 @@ func (s *studioState) commitSeatSwap(in seatSwapRequest, from, to studioModel) (
 	if in.ThreadID != "" {
 		return result, errTargetNotFound
 	}
+	if rep, ok := validateSeatSwapHeterogeneityLocked(models, nil, in); !ok {
+		return result, seatSwapConflictError{report: rep}
+	}
 	return result, nil
 }
 
-func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studioModel) {
+func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studioModel) error {
 	role := in.Role
 	var brief string
 	if role == "lead" {
+		if th.ClearSeq[role] == ^uint64(0) {
+			return errStaleClearEpoch
+		}
 		brief = leadCheckpoint(th)
 	} else if len(th.Turns) > 0 {
 		brief = reviewerSwapBrief(th, role, from.Label, to.Label)
@@ -227,7 +254,11 @@ func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studio
 	// Stored CLI output is already credential-scrubbed, but may include local
 	// paths that must not be forwarded to a different vendor.
 	brief = redact.RedactCrashText(brief)
-	r.digest, _ = sealCaliberASynthesis("swap-"+th.ID, brief)
+	digest, _, serr := sealCaliberASynthesis("swap-"+th.ID, brief)
+	if serr != nil || digest == "" {
+		return evidenceGapErr("caliber seal failed")
+	}
+	r.digest = digest
 	if th.PendingSwapBriefs == nil {
 		th.PendingSwapBriefs = make(map[string]string)
 	}
@@ -247,6 +278,7 @@ func (r *swapResult) stage(th *studioThread, in seatSwapRequest, from, to studio
 			r.envelope = &env
 		}
 	}
+	return nil
 }
 
 func resetSwappedLead(th *studioThread, in seatSwapRequest, brief, sha string) {

@@ -1,4 +1,5 @@
 import { action, api, copy, el, field, icon, localize, notify } from './api.js';
+import { modelBadge, modelHealth } from './pane_helpers.js';
 
 function renderSecurityAuditCard(ctx, container, focusProvider) {
   const auditOut = el('div', 'stack-xs');
@@ -64,7 +65,7 @@ function renderSecurityAuditCard(ctx, container, focusProvider) {
 
 function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false) {
   const isOllama = m.group === 'local';
-  const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''));
+  const card = el('div', 'model-card' + (focusProvider === m.route ? ' is-focused' : ''));
   const statusText = isOllama
     ? ['本地零 Key', 'Local · No Key']
     : (m.ready
@@ -158,7 +159,7 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
       card.append(kcRow);
     }
     card.append(el('span', 'muted xs', `直连锁定: https://${m.host || ''} · Env: ${m.api_key_env}`));
-    if (focusProvider === m.name) {
+    if (focusProvider === m.route) {
       setTimeout(() => keyInput.focus(), 40);
     }
   }
@@ -238,6 +239,59 @@ function gatewayCard(ctx, container, focusProvider) {
   return card;
 }
 
+// Static commands only. The user starts the official CLI in their own terminal.
+const loginCommands = new Map([
+  ['cli:claude', 'claude auth login'], ['cli:codex', 'codex login'],
+  ['cli:agy', 'agy login'], ['cli:agy-claude', 'agy login'], ['cli:grok', 'grok login'],
+  ['cli:gemini', 'gemini'], ['cli:qwen', 'qwen'], ['cli:kimi', 'kimi']
+]);
+
+function terminalLogin(route, focused) {
+  const command = loginCommands.get(route);
+  if (!command) return null;
+  const details = el('details', 'tech-details',
+    el('summary', '', ['显示终端登录命令', 'Show terminal sign-in command']),
+    el('p', 'muted xs', [
+      '在本机终端运行，按官方 CLI 提示登录。完成后可直接试发。',
+      'Run this in your terminal and follow the official CLI sign-in prompts. Then try sending a message.'
+    ]),
+    el('div', 'install-row', el('code', 'mono-xs', command), copy(command, ['复制命令', 'Copy command'])));
+  details.open = focused;
+  return details;
+}
+
+function cliBadge(model) {
+  const { state, mark, text } = modelBadge(model);
+  return el('span', 'status-pill is-' + state, mark + ' ', text);
+}
+
+function cliCount(clis) {
+  return `${clis.filter(c => modelHealth(c) === 'ready').length}/${clis.length} `;
+}
+
+// Keep an open drawer in sync without rebuilding any partially filled key forms.
+export function syncCLIHealth(models) {
+  const count = document.querySelector('[data-cli-count]');
+  if (!count) return;
+  const clis = models.filter(m => m.group === 'cli');
+  count.textContent = cliCount(clis);
+  for (const card of document.querySelectorAll('[data-cli-route]')) {
+    const model = clis.find(m => m.route === card.getAttribute('data-cli-route'));
+    if (!model) continue;
+    card.querySelector('.status-pill')?.replaceWith(cliBadge(model));
+    card.querySelector('.cli-auth-hint')?.toggleAttribute('hidden', modelHealth(model) === 'ready');
+  }
+}
+
+function renderReadOnlyGuidance(lines) {
+  const list = Array.isArray(lines) ? lines.filter(line => typeof line === 'string' && line) : [];
+  if (!list.length) return null;
+  const box = el('details', 'drawer-section');
+  box.append(el('summary', '', ['只读排查指引', 'Read-only guidance']));
+  for (const line of list) box.append(el('p', 'muted small no-margin', line));
+  return box;
+}
+
 export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const models = ctx.models || [];
   const clis = models.filter(m => m.group === 'cli');
@@ -247,33 +301,39 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const securityCard = renderSecurityAuditCard(ctx, container, focusProvider);
 
   const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
-    const res = await api('/models');
+    const res = await api('/models?rescan=1', undefined, { headers: { 'X-Tongtou-User-Initiated': '1' } });
     ctx.updateModels(res.models || []);
-    notify(['已刷新本机模型安装状态', 'Refreshed local CLI detection']);
+    if (Array.isArray(res.guidance)) ctx.guidance = res.guidance;
+    notify(['已刷新本机 CLI 状态', 'Refreshed local CLI status']);
     renderModelsDrawer(container, ctx, focusProvider);
   }, 'btn-ghost btn-sm', 'refresh');
 
   // 1. Official Local CLIs (Global + Domestic)
+  const count = el('span', '', cliCount(clis));
+  count.dataset.cliCount = '';
   const cliSection = el('div', 'drawer-section',
     el('div', 'row spread',
-      el('h3', '', ['① 本机官方 CLI（国内外直连 · 直接复用登录订阅，压根不碰 Key）', '① Official Local CLIs (Zero Key Contact)']),
+      el('h3', '', ['① 本机官方 CLI', '① Official Local CLIs']),
       el('div', 'row-sm',
-        el('span', 'badge-pill good', `${clis.filter(c => c.installed).length}/${clis.length}`),
-        rescanBtn)));
+        el('span', 'badge-pill', count, ['就绪', 'ready']),
+        rescanBtn)),
+    el('p', 'muted small no-margin', [
+      '官方登录核实或实际回复成功后显示就绪。登录未核实时，若已在终端登录，可直接试发。',
+      'Verified sign-in or a successful reply marks a CLI ready. If already signed in via terminal, try sending a message.'
+    ]));
 
   const cliGrid = el('div', 'stack-sm');
   for (const m of clis) {
-    const badge = m.installed
-      ? el('span', 'status-pill is-ready', el('span', 'dot'), ['已安装 · 直接可用', 'Installed · Ready'])
-      : el('span', 'status-pill', el('span', 'dot'), ['未安装 · 可一键装', 'Not installed']);
+    const state = modelHealth(m);
     const chanLabel = m.name === 'agy-claude'
       ? 'Anthropic · AGY'
       : (m.name === 'claude' ? 'Anthropic · CLI' : m.vendor);
-    const card = el('div', 'model-card' + (focusProvider === m.name ? ' is-focused' : ''),
+    const card = el('div', 'model-card' + (focusProvider === m.route ? ' is-focused' : ''),
       el('div', 'row spread',
         el('div', 'row-sm', el('strong', '', m.label), el('span', 'vendor-tag', chanLabel)),
-        badge),
+        cliBadge(m)),
       el('span', 'mono-xs muted', `${m.route} · provider=${m.provider} · model=${m.active_model || m.default_model || 'default'} · ${m.subscription_channel || 'official_cli_subscription'}`));
+    card.dataset.cliRoute = m.route;
     if (m.name === 'agy-claude') {
       card.append(el('p', 'muted xs no-margin', [
         '渠道：Anthropic · AGY（cli:agy-claude）— 直接复用 AGY 内置订阅额度（Sonnet 5.5 / Opus 5.5），防自审同厂校验仍归属 anthropic。',
@@ -285,7 +345,17 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         'Channel: Anthropic · CLI (cli:claude) — uses your standalone Anthropic Claude Code CLI subscription (billed separately from AGY; provider=anthropic).'
       ]));
     }
-    if (!m.installed && m.install_command) {
+    if (state === 'needs_auth' || state === 'api_env_present') {
+      card.append(el('p', 'muted xs no-margin cli-auth-hint', [
+        '已安装 · 登录未核实（非需重登，若已在终端登录可直接试发）。',
+        'Installed, login not verified. This does not require signing in again. If the terminal session is already signed in, try sending.'
+      ]));
+    }
+    if (state !== 'missing') {
+      const login = terminalLogin(m.route, focusProvider === m.route);
+      if (login) card.append(login);
+    }
+    if (state === 'missing' && m.install_command) {
       const link = (m.install_url && m.install_url.startsWith('https://'))
         ? Object.assign(el('a', 'btn-ghost btn-sm ext-link', icon('external'), ['官方文档', 'Docs']), {
             href: m.install_url, target: '_blank', rel: 'noopener noreferrer'
@@ -293,7 +363,7 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         : null;
       card.append(
         el('p', 'muted xs no-margin', [
-          '在终端运行下方官方安装命令并完成登录，回来点右上角“重新检测本机 CLI”即可点亮：',
+          '在终端运行下方官方安装命令并完成登录，再点“重新检测本机 CLI”。',
           'Run the official install command in your terminal, sign in, then click Re-scan above:'
         ]),
         el('div', 'install-row',
@@ -338,5 +408,6 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   }
   apiSection.append(apiGrid);
 
-  container.replaceChildren(securityCard, gatewayCard(ctx, container, focusProvider), cliSection, subSection, apiSection);
+  container.replaceChildren(...[renderReadOnlyGuidance(ctx.guidance), securityCard, gatewayCard(ctx, container, focusProvider), cliSection, subSection, apiSection].filter(Boolean));
+  if (focusProvider) container.querySelector('.model-card.is-focused')?.scrollIntoView({ block: 'nearest' });
 }

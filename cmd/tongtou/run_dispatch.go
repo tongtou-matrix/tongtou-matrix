@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -56,6 +55,7 @@ func makeRunAdapter(p runPlan) (adapter.SeatAdapter, error) {
 }
 
 type runBatch struct {
+	stateDir   string
 	store      *adapter.MemoryDispatchStore
 	dispatcher *adapter.Dispatcher
 	caps       []adapter.CapManifest
@@ -113,7 +113,7 @@ func (b *runBatch) bind(ctx context.Context, seat adapter.SeatAdapter, task stri
 func (s *runSession) prepareBatch(ctx context.Context, cancel context.CancelFunc, id string, card runPreview) (*runBatch, error) {
 	store := adapter.NewMemoryDispatchStore()
 	d := adapter.NewDispatcher(store)
-	b := &runBatch{store: store, dispatcher: d, bounds: make(map[string]int64)}
+	b := &runBatch{stateDir: s.state.dir, store: store, dispatcher: d, bounds: make(map[string]int64)}
 	var total int64
 	for _, p := range card.Plans {
 		total += p.Budget
@@ -142,17 +142,18 @@ func (s *runSession) prepareBatch(ctx context.Context, cancel context.CancelFunc
 	return b, nil
 }
 
-func (b *runBatch) dispatch(ctx context.Context, i int, model string) runSeatResult {
+func (b *runBatch) dispatch(ctx context.Context, i int, p runPlan) runSeatResult {
 	req := b.requests[i]
-	seat := runSeatResult{Role: req.Envelope.ToSeat, Route: req.RouteKey, Model: model, Phase: "rejected"}
-	out, err := b.dispatcher.Dispatch(ctx, req)
+	seat := runSeatResult{Role: req.Envelope.ToSeat, Route: req.RouteKey, Model: p.Model, Phase: "rejected"}
+	out, err := b.guardedRunDispatch(ctx, req, p)
 	if err != nil {
 		if gate, ok := errors.AsType[*adapter.OllamaError](err); ok {
 			seat.Window, seat.ErrorCode, seat.Guidance = &gate.Budget, gate.Budget.Code, gate.Error()
 		}
-		if action, e := b.store.GetExternalAction(req.ExternalActionID); e == nil {
-			seat.Phase = action.Phase
+		if errors.Is(err, errB02Duplicate) || errors.Is(err, transcript.ErrCommandConflict) {
+			seat.ErrorCode = "already_recorded"
 		}
+		seat.Phase = b.runFailurePhase(req.ExternalActionID, err)
 		return seat
 	}
 	seat.CostKnown, seat.Spent = out.Receipt.CostKnown, out.Receipt.ActualMicroUSD
@@ -201,7 +202,12 @@ func (b *runBatch) grade(complete bool) string {
 func (s *runSession) execute(ctx context.Context, card runPreview) (runResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	result := runResult{ID: "run-" + rand.Text(), Seats: make([]runSeatResult, len(card.Plans)), Complete: true}
+	if card.ID == "" {
+		return runResult{}, errRunConflict
+	}
+	// Preserve room for the role suffix within the transcript ID bound.
+	id := "run-" + digestHex([]byte(card.ID))[:32]
+	result := runResult{ID: id, Seats: make([]runSeatResult, len(card.Plans)), Complete: true}
 	b, err := s.prepareBatch(ctx, cancel, result.ID, card)
 	if err != nil {
 		return runResult{}, err
@@ -210,7 +216,7 @@ func (s *runSession) execute(ctx context.Context, card runPreview) (runResult, e
 		var wg sync.WaitGroup
 		for i, p := range card.Plans {
 			wg.Go(func() {
-				seat := b.dispatch(ctx, i, p.Model)
+				seat := b.dispatch(ctx, i, p)
 				if seat.Window == nil {
 					seat.Window = result.Seats[i].Window
 				}
@@ -218,6 +224,9 @@ func (s *runSession) execute(ctx context.Context, card runPreview) (runResult, e
 			})
 		}
 		wg.Wait()
+	}
+	if allRunSeatsRecorded(result.Seats) {
+		return runResult{}, errRunConflict
 	}
 	for _, seat := range result.Seats {
 		if seat.Guidance != "" {

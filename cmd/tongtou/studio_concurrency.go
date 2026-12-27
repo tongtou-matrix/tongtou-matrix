@@ -140,21 +140,14 @@ func (s *studioState) releaseSeatRun(threadID, role, ownerID string) {
 	s.runMu.Unlock()
 }
 
-func (s *studioState) isSeatBusy(threadID, role string) bool {
-	if threadID == "" || role == "" {
-		return false
-	}
-	s.runMu.RLock()
-	busy := s.busySeats[threadID+"|"+role] != ""
-	s.runMu.RUnlock()
-	return busy
-}
-
 func (s *studioState) tryAcquireWorktreeWrite(workDir, ownerID string) bool {
 	if strings.TrimSpace(workDir) == "" || ownerID == "" {
 		return false
 	}
 	norm := normalizeWorktreeLockKey(workDir)
+	if processTrees.Quarantined(treeScope(workDir, "")) {
+		return false
+	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	for activeDir, curOwner := range s.busyWorktrees {
@@ -290,20 +283,9 @@ func (s *studioState) tryInitThreadSteps(threadID, workDir, prompt string, steps
 }
 
 func (s *studioState) seatClearSeq(threadID, role string) uint64 {
-	if threadID == "" || role == "" {
-		return 0
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if m := s.threadClearSeq[threadID]; m != nil && m[role] > 0 {
-		return m[role]
-	}
-	for _, th := range s.threads {
-		if th.ID == threadID && th.ClearSeq != nil {
-			return th.ClearSeq[role]
-		}
-	}
-	return 0
+	return s.currentClearSeqLocked(threadID, role)
 }
 
 func (s *studioState) snapshotClearSeqs(threadID string) map[string]uint64 {
@@ -388,7 +370,7 @@ func (s *studioState) setTurnPackID(runID, packID string) {
 	defer s.mu.Unlock()
 	for _, th := range s.threads {
 		for i := range th.Turns {
-			if th.Turns[i].RunID == runID {
+			if th.Turns[i].RunID == runID && ledgerCloseError(th) == nil {
 				th.Turns[i].PackID = packID
 				th.Turns[i].Sealed = true
 				s.saveThreadsLocked()

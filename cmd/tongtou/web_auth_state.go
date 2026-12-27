@@ -18,10 +18,13 @@ const (
 	sessionName    = "tongtou_session"
 	pairTTL        = 90 * time.Second
 	webTTL         = 30 * time.Minute
+	webHardTTL     = 12 * time.Hour
 	tabTTL         = 15 * time.Second
 	maxWebSessions = 16
 	maxWebPages    = 16
-	maxWebNonces   = 16384
+	// One process poll per second already consumes 43,200 nonces in 12h.
+	// Keep the full replay history; never evict a live page's old nonces.
+	maxWebNonces = 65536
 )
 
 type webAuth struct {
@@ -39,14 +42,16 @@ type webAuth struct {
 }
 
 type webSession struct {
-	deadline time.Time
-	pages    map[[32]byte]*webPage
-	tickets  map[[32]byte]time.Time
+	createdAt, idleDeadline, hardDeadline time.Time
+	expiry                                *time.Timer
+	pages                                 map[[32]byte]*webPage
+	tickets                               map[[32]byte]time.Time
 }
 
 type webGrant struct {
 	CSRFToken  string    `json:"csrf_token"`
 	InstanceID string    `json:"instance_id"`
+	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
@@ -150,7 +155,7 @@ func (g *webAuth) exchange(code string) (*http.Cookie, webGrant, int) {
 		return nil, webGrant{}, status
 	}
 	for fp, s := range g.sessions {
-		if !now.Before(s.deadline) {
+		if !now.Before(s.idleDeadline) {
 			g.drop(fp)
 		}
 	}
@@ -161,12 +166,25 @@ func (g *webAuth) exchange(code string) (*http.Cookie, webGrant, int) {
 	if err != nil {
 		return nil, webGrant{}, 503
 	}
-	s := &webSession{deadline: now.Add(webTTL), pages: make(map[[32]byte]*webPage), tickets: make(map[[32]byte]time.Time)}
+	s := &webSession{
+		createdAt: now, idleDeadline: now.Add(webTTL), hardDeadline: now.Add(webHardTTL),
+		pages: make(map[[32]byte]*webPage), tickets: make(map[[32]byte]time.Time),
+	}
 	grant, status := g.addPage(s)
 	if status != 200 {
 		return nil, webGrant{}, status
 	}
-	g.sessions[webFP("sid", sid)] = s
+	fp := webFP("sid", sid)
+	g.sessions[fp] = s
+	// One resettable clock per session. Recheck under the same lock as
+	// renewal so a callback already in flight cannot revoke a newer lease.
+	s.expiry = time.AfterFunc(s.idleDeadline.Sub(g.now()), func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.sessions[fp] == s {
+			g.active(fp, g.now())
+		}
+	})
 	return g.cookie(sid), grant, 200
 }
 
@@ -182,6 +200,7 @@ func (g *webAuth) cookie(value string) *http.Cookie {
 func (g *webAuth) drop(fp [32]byte) {
 	if s := g.sessions[fp]; s != nil {
 		delete(g.sessions, fp)
+		s.expiry.Stop()
 		for _, p := range s.pages {
 			p.cancel()
 		}

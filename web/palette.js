@@ -29,7 +29,7 @@ export function renderGuideDrawer(container, ctx = null) {
       'Tongtou Matrix ships the 1-Window 3-Pane browser workbench (127.0.0.1:17788), native iTerm2/tmux CLI (`tongtou trio`), and on-demand Left-Bottom Extension seat (`tongtou blade`). Flagship default: Left AGY (Lead/Frontend) + Right-Top Grok 4.7 · medium (Arch Critic; grok-4.6 fallback) + Right-Bottom Codex (Backend/Security); any 3 distinct vendors auto-adapt.'
     ]),
     el('div', 'drawer-section stack-xs',
-      el('h3', '', ['v1.0.0 使用提示', 'Using v1.0.0']),
+      el('h3', '', ['v1.1.0 使用提示', 'Using v1.1.0']),
       btnRow(['本机配对', 'Local pairing'], [
         '90 秒内输入终端配对码，输入 pair 可补发。会话使用 HttpOnly、SameSite=Strict Cookie，CSRF 仅存内存。新标签通过 MessageChannel 配对，网址无 #token=。',
         'Enter the terminal code within 90 seconds or type pair for another. The session uses an HttpOnly, SameSite=Strict cookie and in-memory CSRF. New tabs pair via MessageChannel without #token= URLs.']),

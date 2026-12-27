@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -50,27 +51,41 @@ func applySeatUsage(tokens, cached *int, hasCached *bool, u seatUsage) {
 }
 
 type seatExecSpec struct {
-	confirmOllama adapter.OllamaConfirm
-	MeshLine      string
-	PeerChild     bool
-	rootBridge    *peerBridgeSession
-	writeLease    *peerBridgeSession
-	ThreadID      string
-	Role          string
-	Route         string
-	Model         string
-	Effort        string
-	SessionID     string
-	OnSession     func(string)
-	OnUsage       func(seatUsage)
-	System        string
-	Prompt        string
-	History       []chatMessage
-	Permission    string // "read_only" | "workspace"
-	WorkDir       string
-	Locale        string
-	ExtraEnv      []string
-	PeerTool      func(ctx context.Context, to, task string, converge bool) (string, error)
+	PureCollab             bool
+	Process                *processSummary
+	persistent             *persistentSeats
+	generation             sessionGeneration
+	peerRound              *peerRound
+	peer                   *peerBinding
+	peerContinuations      *int
+	peerBudget             *convergenceLedger
+	stateDir               string
+	losslessRoot           *os.Root // borrowed for the duration of a handoff
+	confirmOllama          adapter.OllamaConfirm
+	MeshLine               string
+	PeerChild              bool
+	DirectChat             bool
+	replayRules            bool
+	leadAlone              bool
+	rootBridge             *peerBridgeSession
+	writeLease             *peerBridgeSession
+	ThreadID               string
+	Role                   string
+	Route                  string
+	Model                  string
+	Effort                 string
+	SessionID              string
+	OnSession              func(string)
+	OnUsage                func(seatUsage)
+	OnSubscriptionVerified func(string)
+	System                 string
+	Prompt                 string
+	History                []chatMessage
+	Permission             string // "read_only" | "workspace"
+	WorkDir                string
+	Locale                 string
+	ExtraEnv               []string
+	PeerTool               func(ctx context.Context, to, task string, converge bool) (string, error)
 }
 
 type effortReceipt struct {
@@ -137,8 +152,8 @@ func stripANSI(s string) string {
 }
 
 const (
-	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平，并坚持「表中一项出错，必查整张表」原则，举一反三同查全席与终端/Web 双端同类路径不留漏网；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。"
-	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass—when one row in a table/list fails, audit the entire table—and generalizes across all seats and Terminal/Web paths so no sibling bug survives; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic."
+	singlePassReviewRuleZH = "一次性全要素复审纪律：首轮复审必须在当前基线上一次性列出全部已知阻断项与同类边界攻击面；主写席集中从根因修平，并坚持「表中一项出错，必查整张表」原则，举一反三同查全席与终端/Web 双端同类路径不留漏网；二轮起仅做旧项闭合核验与新引入回归检查，严禁同主题多轮挤牙膏加码。一次性核对冻结对象、时间、实测、依赖、门禁、回滚与同类排查。议题质询与代码复核分开计数。问题行文法：ISSUE <id> <question|code_review> <open|closed> [reason=<reason>] <evidence>。以 ISSUE 开头的残缺或非法行是格式错误，禁止静默丢弃。草案、质询与投票异议都要纳入；未闭合异议没有闭合证据时，不得冻结空表冒充零阻断。"
+	singlePassReviewRuleEN = "Single-Pass Review Discipline: Reviewers must enumerate all known blockers and same-class edge cases in Round 1 on the frozen baseline; the lead fixes root causes in one consolidated pass—when one row in a table/list fails, audit the entire table—and generalizes across all seats and Terminal/Web paths so no sibling bug survives; Round 2+ verifies closure and newly introduced regressions only—no multi-round drip-feeding on the same topic. Check the frozen object, time, measurements, dependencies, gates, rollback, and sibling paths in one pass. Count issue questions and code review separately. Issue line grammar: ISSUE <id> <question|code_review> <open|closed> [reason=<reason>] <evidence>. A line that starts with ISSUE and is illegal or incomplete is a format error and must not be dropped. Include drafts, critiques, and vote objections. An unclosed objection without close evidence must not freeze an empty matrix as zero blockers."
 )
 
 func singlePassReviewRule(locale string) string {
@@ -178,15 +193,12 @@ func roleSystemPrompt(role, mode, locale string) string {
 }
 
 func buildCLIFullPrompt(spec seatExecSpec) string {
+	return adapter.PureCollabPrompt(spec.collabCLI(spec.Route), spec.PureCollab, cliTurnPrompt(spec))
+}
+
+func cliTurnPrompt(spec seatExecSpec) string {
 	if spec.SessionID != "" {
-		marker := "[Read-Only Turn]"
-		if spec.Permission == "workspace" {
-			marker = "[Workspace Writable]"
-		}
-		if spec.MeshLine != "" {
-			return marker + "\n" + spec.MeshLine + "\n" + spec.Prompt
-		}
-		return marker + " " + spec.Prompt
+		return resumeCLIFullPrompt(spec)
 	}
 	var b strings.Builder
 	if spec.System != "" {
@@ -219,7 +231,11 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 	if spec.MeshLine != "" {
 		b.WriteString("[Peer Mesh]\n" + spec.MeshLine + "\n")
 	}
-	b.WriteString("[Task]\n")
+	if spec.DirectChat {
+		b.WriteString("[User Message]\n")
+	} else {
+		b.WriteString("[Task]\n")
+	}
 	b.WriteString(spec.Prompt)
 	return b.String()
 }
@@ -227,6 +243,18 @@ func buildCLIFullPrompt(spec seatExecSpec) string {
 func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit deltaFunc) (err error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	var rulesGen sessionGeneration
+	trackRules := false
+	noteRules := func() {
+		if !trackRules || err != nil {
+			return
+		}
+		id := spec.SessionID
+		if id == "" {
+			id = a.studio.getCLISessionForWorkDir(spec.ThreadID, spec.WorkDir, spec.Role, spec.sessionRoute(), spec.Permission)
+		}
+		a.studio.noteCollabRulesDelivered(spec.ThreadID, spec.Role, id, rulesGen)
 	}
 	if currentExecution(ctx) == nil {
 		var stop context.CancelFunc
@@ -236,11 +264,19 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 			if !a.endSeat(ctx, err) {
 				err = context.Canceled
 			}
+			noteRules()
 		}()
+	} else {
+		defer noteRules()
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if spec.Process != nil {
+		defer spec.Process.finish()
+	}
+	spec.stateDir = a.b02Dir()
+	ctx = b02SeatContext(ctx, spec)
 	if a.execSeatHook != nil || !strings.HasPrefix(spec.Route, "cli:") {
 		emit = progressEmit(ctx, emit)
 	}
@@ -253,10 +289,39 @@ func (a *webApp) execSeatStream(ctx context.Context, spec seatExecSpec, emit del
 		}
 	}
 	if spec.ThreadID != "" && strings.HasPrefix(spec.Route, "cli:") {
-		a.studio.bindMeshSession(&spec)
+		if persistentEnabled(spec) {
+			// Never promote an ephemeral thread ID into the legacy resume store.
+			spec.SessionID = ""
+			spec.persistent = &a.controls.persistent
+			a.studio.mu.RLock()
+			spec.generation = a.studio.sessionGenerationLocked(spec.ThreadID, spec.Role)
+			a.studio.mu.RUnlock()
+		} else {
+			rulesGen = a.studio.bindMeshSession(&spec)
+			trackRules = !spec.DirectChat && !spec.PeerChild
+		}
 	}
+	if cli, ok := strings.CutPrefix(spec.Route, "cli:"); ok && spec.Permission != "workspace" && noReadOnlyCLI(cli) {
+		return readOnlyCLIRefusal(cli)
+	}
+	if spec.peerRound != nil {
+		err = a.execPeerSeat(ctx, spec, emit)
+	} else {
+		err = a.execSeatTransport(ctx, spec, emit)
+	}
+	// Both persistent and one-shot CLI transports pass through b02Stream,
+	// which rejects empty, reasoning-only and acknowledgement-only output.
+	if e := currentExecution(ctx); e != nil && err == nil && e.proc.Kind == "cli" {
+		e.replyRoute = spec.Route
+	}
+	return err
+}
+
+func (a *webApp) execSeatTransport(ctx context.Context, spec seatExecSpec, emit deltaFunc) (err error) {
 	if a.execSeatHook != nil {
-		return a.execSeatHook(ctx, spec, emit)
+		return b02Stream(ctx, b02StreamEffect(ctx, spec, "seat"), emit, func(out deltaFunc) error {
+			return a.execSeatHook(ctx, spec, out)
+		})
 	}
 	switch {
 	case spec.Route == "sim:offline":
@@ -327,7 +392,7 @@ func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error 
 	var text string
 	switch {
 	case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
-		emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 已逐项核对综合定盘稿口径 A 指纹，全部争议已消解归零，同意签批封存。", false)
+		emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 离线模拟整文件回票，不计入正式合议。"), false)
 		return nil
 	case strings.Contains(spec.Prompt, "点对点席间质询") || strings.Contains(spec.Prompt, "Direct Seat-to-Seat Handoff"):
 		if zh {

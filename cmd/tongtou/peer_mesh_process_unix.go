@@ -46,13 +46,15 @@ func (b *peerBridgeSession) resumeRoot() {
 // A successful signal queues the stop. Observe the stopped group before
 // starting any delegated command (including parallel shell descendants).
 func meshGroupStopped(ctx context.Context, pid int) bool {
-	raw, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,pgid=,stat=").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,pgid=,stat=")
+	var raw lockedBuffer
+	cmd.Stdout = &raw
+	if err := runOwned(ctx, cmd, ""); err != nil {
 		return false
 	}
 	id := strconv.Itoa(pid)
 	found := false
-	for _, ln := range strings.Split(string(raw), "\n") {
+	for _, ln := range strings.Split(raw.String(), "\n") {
 		f := strings.Fields(ln)
 		if len(f) != 3 || f[1] != id {
 			continue

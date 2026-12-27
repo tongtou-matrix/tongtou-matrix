@@ -26,6 +26,8 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 
 	t.Setenv("TONGTOU_PEER_URL", "")
 	t.Setenv("TONGTOU_PEER_CAP", "")
+	t.Setenv("TONGTOU_PEER_STATE_DIR", dir)
+	t.Setenv("TONGTOU_PEER_SESSION", "th-natconv01")
 
 	var sawCrossExam, sawVerdict, sawVote atomic.Bool
 	app.execSeatHook = func(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {
@@ -50,7 +52,7 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 			emit("## 三席一致综合定盘\n1. 严格维持 12 模块公开边界与单写手锁。\n2. 全部跨席通道走本地回环校验与零泄露脱敏。", false)
 		case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
 			sawVote.Store(true)
-			emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 口径 A 哈希一致，无阻塞项。", false)
+			emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: 口径 A 哈希一致，无阻塞项。"), false)
 		default:
 			emit("独立盲审草案（"+spec.Role+"）：边界清晰，建议补齐竞态验证。", false)
 		}
@@ -68,8 +70,8 @@ func TestNaturalLeadConvergeEscalationViaPeerCLI(t *testing.T) {
 		"locale":"zh-CN",
 		"seats":[{"role":"lead","route":"cli:agy","model":"gemini-4-neon"}],
 		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
-			{"role":"deputy_a","route":"sim:offline","model":"offline"},
-			{"role":"deputy_b","route":"sim:offline","model":"offline"}
+			{"role":"deputy_a","route":"cli:grok","model":"grok-4.7"},
+			{"role":"deputy_b","route":"cli:codex","model":"gpt-6.3-astra"}
 		]
 	}`
 	rec := httptest.NewRecorder()
@@ -134,7 +136,7 @@ func TestNaturalLeadConvergeEscalationViaNativeToolEN(t *testing.T) {
 		case strings.Contains(spec.Prompt, "Phase 3"):
 			emit("## Consensus Plan\n1. Enforce strict loopback boundaries.\n2. Keep 12-module isolation green.", false)
 		case strings.Contains(spec.Prompt, "Phase 4"):
-			emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: Verified matching sha256_16.", false)
+			emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: Verified matching sha256_16."), false)
 		default:
 			emit("Independent draft from "+spec.Role, false)
 		}
@@ -150,8 +152,8 @@ func TestNaturalLeadConvergeEscalationViaNativeToolEN(t *testing.T) {
 		"locale":"en",
 		"seats":[{"role":"lead","route":"api:deepseek"}],
 		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
-			{"role":"deputy_a","route":"sim:offline","model":"offline"},
-			{"role":"deputy_b","route":"sim:offline","model":"offline"}
+			{"role":"deputy_a","route":"api:glm","model":"glm-5"},
+			{"role":"deputy_b","route":"api:minimax","model":"MiniMax-M4"}
 		]
 	}`
 	rec := httptest.NewRecorder()
@@ -199,8 +201,8 @@ func TestNaturalPeerConsultationWithoutConvergeStaysSingleRound(t *testing.T) {
 		"locale":"en",
 		"seats":[{"role":"lead","route":"api:deepseek"}],
 		"configured_roles":["lead","deputy_a","deputy_b"],"peer_seats":[
-			{"role":"deputy_a","route":"sim:offline","model":"offline"},
-			{"role":"deputy_b","route":"sim:offline","model":"offline"}
+			{"role":"deputy_a","route":"api:glm","model":"glm-5"},
+			{"role":"deputy_b","route":"api:minimax","model":"MiniMax-M4"}
 		]
 	}`
 	rec := httptest.NewRecorder()

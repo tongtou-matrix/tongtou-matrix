@@ -12,23 +12,33 @@ Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding work
 
 ![Tongtou Matrix three-pane browser workbench](https://tongtoumatrix.com/assets/workbench-en.png)
 
-## v1.0.0 新功能 / What's new
+## v1.1.0 新功能 / What's new
+
+- **三席复核。** 三家不同厂商的席位逐一确认同一份完整文件。重启后仍可查看未结事项。
+- **中断恢复。** 工作台在调用前记录命令，结果不明时等待核对，避免自动重发。
+- **追问队列。** 席位忙时可将追问加入队列。Web 会话空闲 30 分钟后过期，最长持续 12 小时。
+
+- **Three-provider review.** Each seat confirms the same complete file. Open items survive a restart.
+- **Recovery.** The workbench records commands before dispatch and holds uncertain outcomes for review to avoid automatic retries.
+- **Follow-up queues.** Queue messages while a seat is busy. Web sessions expire after 30 minutes of inactivity or 12 hours total.
+
+## 运行边界 / Operating limits
 
 - **受管 Worktree** 在 Git 变更前，`gitOneShot` 以 `O_NOFOLLOW` 重新打开并核对目录身份。界面用 `path_id` 隐去路径。清理前检查 PR，强删返回 `409 force_disabled`。入口校验会拦截启动前发现的目录替换。校验通过到 Git 打开路径之间，同 UID 进程仍有极短的替换时间窗。`git worktree remove` 会连同工作树内的 `.gitignore` 文件一起删除。Git 也可能删除被忽略的文件，因此工作台发现此类文件时会阻止清理。工作台按同 UID 可信模型处理仓库本地 Git 过滤器配置。
 - **本地 Ollama** 通过 `/api/ps` 读取已加载模型的 `context_length`。窗口未知或不足时，自动任务停止。模型响应缺少 digest 时也会停止自动派发。输出预留 `OllamaOutputReserve = 1024 tokens`。输入预算按 UTF-8 字节保守估算，与 tokenizer 精确计数可能有差异。
 - **一次性本机配对** 使用 `HttpOnly; SameSite=Strict` 会话 Cookie，按端口命名为 `tongtou_session_<port>`。刷新后重新配对即可查看和停止运行中的浏览器任务，同一实例的已认证会话共享此权限。停止仍在运行的流式席位会取消整轮，包括同轮其他席位和后续复核。席位结束后，若要停止整轮，请仅传轮次 ID。CSRF 凭据只存内存。新标签通过 `MessageChannel` 配对，网址不含 `#token=`。
 - **五态进程条** 区分有进展、仅心跳、等待信号、取消中和已取消。macOS、Linux 会等待本机进程组回收后再确认取消。`reap_confirmed` 仅覆盖原进程组（PGID），不含通过 `setsid` 或 `setpgid` 脱离该组的子孙进程。若测试进程清理未确认，工作台会保留工作区写锁并持续显示“取消未确认”（API 状态为 `cleanup_unconfirmed`），直至实例重启。
 
-版本遵循 SemVer 2.0.0。`v1.0.0` 后以低频 `v1.0.x` 发布修复，下一个功能里程碑为 `v1.1.0`。
-
 - **Managed worktrees.** Before a Git change, `gitOneShot` reopens pinned directories with `O_NOFOLLOW` and checks their identities. The UI uses `path_id` to hide paths. Cleanup checks for outstanding PRs. Forced removal returns `409 force_disabled`. The pre-launch check blocks directory swaps detected before Git starts. A same-UID process can still change a path in the brief interval before Git opens it. `git worktree remove` deletes the checkout, including its `.gitignore` files. Git can also remove ignored files, so the workbench blocks cleanup if it finds any. The workbench trusts repository-local Git filters under the same UID.
 - **Local Ollama.** The budget check uses the loaded model’s `context_length` from `/api/ps`. Unknown or insufficient context stops automated work. A missing model digest also stops automated work. Ollama reserves `OllamaOutputReserve = 1024 tokens` for output. The input budget uses a conservative UTF-8 byte estimate. Exact tokenizer counts may differ.
 - **Local pairing.** A one-time code establishes an `HttpOnly; SameSite=Strict` session cookie named `tongtou_session_<port>`. After a refresh, pair again to view or stop running browser jobs. All paired sessions on this instance share those controls. Stopping an active streaming seat cancels its run, including siblings and later review stages. Once a seat finishes, use the run ID alone to stop the entire run. CSRF credentials stay in memory. New tabs use `MessageChannel`, with no `#token=` in the URL.
 - **Five process states.** Progress, heartbeat only, no signal, cancelling and cancelled distinguish meaningful output from background activity. On macOS and Linux, cancellation waits for local process-group cleanup. For local processes, `reap_confirmed` covers the original process group (PGID) only. Descendants that leave via `setsid` or `setpgid` fall outside that group. If test cleanup is unconfirmed, the workspace write lock stays in place and the process bar shows **Stop unconfirmed** (API state `cleanup_unconfirmed`) until the instance restarts.
 
-We follow SemVer 2.0.0. After `v1.0.0`, expect occasional `v1.0.x` fixes and the next feature milestone at `v1.1.0`.
-
 ## 安装 / Install
+
+以下命令安装所选仓库当前提供的版本。用 `tongtou --version` 查看实际安装版本。
+
+These commands install the version available from your chosen registry. Check it with `tongtou --version`.
 
 **Global (npm)**
 

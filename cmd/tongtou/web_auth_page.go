@@ -12,6 +12,7 @@ import (
 type webIdentity struct {
 	session, page [32]byte
 	life          context.Context
+	desktop       bool
 }
 
 type webIdentityKey struct{}
@@ -47,14 +48,16 @@ func (g *webAuth) addPage(s *webSession) (webGrant, int) {
 	if err != nil {
 		return webGrant{}, 503
 	}
-	life, cancel := context.WithTimeout(context.Background(), s.deadline.Sub(g.now()))
+	// Keep page identity and outstanding requests alive across renewals.
+	// The shared session timer cancels every page on expiry via drop.
+	life, cancel := context.WithCancel(context.Background())
 	s.pages[webFP("page", csrf)] = &webPage{life: life, cancel: cancel, seen: make(map[[16]byte]struct{})}
-	return webGrant{csrf, g.instance, s.deadline}, 200
+	return webGrant{CSRFToken: csrf, InstanceID: g.instance, CreatedAt: s.createdAt, ExpiresAt: s.idleDeadline}, 200
 }
 
 func (g *webAuth) active(fp [32]byte, now time.Time) *webSession {
 	s := g.sessions[fp]
-	if s != nil && !now.Before(s.deadline) {
+	if s != nil && !now.Before(s.idleDeadline) {
 		g.drop(fp)
 		return nil
 	}

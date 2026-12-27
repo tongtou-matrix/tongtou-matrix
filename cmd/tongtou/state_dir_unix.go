@@ -38,32 +38,49 @@ func privateDirectory(root string) error {
 
 // Never recreate a directory that disappears during a read.
 func checkPrivateDirectory(root string, create bool) error {
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
-		return errState
-	}
-	fd, err := unix.Open("/", directoryFlags, 0)
+	f, err := openPrivateDirectory(root, create)
 	if err != nil {
 		return err
 	}
-	defer func() { unix.Close(fd) }()
+	return f.Close()
+}
+
+func openPrivateDirectory(root string, create bool) (*os.File, error) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return nil, errState
+	}
+	fd, err := unix.Open("/", directoryFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if fd >= 0 {
+			unix.Close(fd)
+		}
+	}()
 	for _, part := range strings.Split(strings.TrimPrefix(root, "/"), "/") {
 		if err = checkedDirectory(fd, false); err != nil {
-			return err
+			return nil, err
 		}
 		next, e := unix.Openat(fd, part, directoryFlags, 0)
 		if create && errors.Is(e, unix.ENOENT) {
 			if e = unix.Mkdirat(fd, part, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
-				return e
+				return nil, e
 			}
 			next, e = unix.Openat(fd, part, directoryFlags, 0)
 		}
 		if e != nil {
-			return e
+			return nil, e
 		}
 		unix.Close(fd)
 		fd = next
 	}
-	return checkedDirectory(fd, true)
+	if err := checkedDirectory(fd, true); err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), root)
+	fd = -1 // f owns the checked descriptor
+	return f, nil
 }
 
 func writePrivateFile(dir, name string, data []byte) error {

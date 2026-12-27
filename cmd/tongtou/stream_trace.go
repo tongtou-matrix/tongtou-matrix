@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
@@ -18,6 +19,11 @@ var (
 	pluginPathRe = regexp.MustCompile(`[^\s"']*/plugins/([A-Za-z0-9_.-]+/[^\s"']+)`)
 	shellWrapRe  = regexp.MustCompile(`^(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-l?c\s+(.+)$`)
 	peerCmdRe    = regexp.MustCompile(`(?:^|[/"'\s])tongtou(?:\.exe)?["']?\s+peer(?:\s|$)`)
+)
+
+const (
+	agyDefaultSonnetModel = "claude-sonnet-5-5"
+	agyDefaultOpusModel   = "claude-opus-5-5"
 )
 
 func agySlugHasEffort(slug string) bool {
@@ -51,11 +57,11 @@ func resolveAGYModelSlug(model, effort string) string {
 		}
 	}
 	bases := map[string]string{
-		"gemini-4-neon":     "high",
-		"gemini-4-carbon":   "high",
-		"gemini-4-hydrogen": "high",
-		"claude-sonnet-5-5": "medium",
-		"claude-opus-5-5":   "medium",
+		"gemini-4-neon":       "high",
+		"gemini-4-carbon":     "high",
+		"gemini-4-hydrogen":   "high",
+		agyDefaultSonnetModel: "medium",
+		agyDefaultOpusModel:   "medium",
 	}
 	if defEff, ok := bases[base]; ok {
 		eff := effort
@@ -299,7 +305,7 @@ func looksLikeStaleSessionErr(err error) bool {
 	return false
 }
 
-func filteredCLIEnv(cliName string) []string {
+func filteredCLIEnv(cliName string, extra ...string) []string {
 	allowedKey := map[string]string{
 		"claude": "ANTHROPIC_API_KEY",
 		"codex":  "OPENAI_API_KEY",
@@ -310,18 +316,28 @@ func filteredCLIEnv(cliName string) []string {
 		"kimi":   "MOONSHOT_API_KEY",
 	}[cliName]
 	blocked := map[string]bool{"AGY_CLI_AUTO_COMPACT_OVERRIDE": true}
+	// A verified Windows Node entry must not preload arbitrary modules.
+	if runtime.GOOS == "windows" {
+		blocked["NODE_OPTIONS"], blocked["NODE_PATH"] = true, true
+	}
 	for _, p := range allStudioHTTPPresets() {
 		if p.APIKeyEnv != "" && !strings.EqualFold(p.APIKeyEnv, allowedKey) {
 			blocked[strings.ToUpper(p.APIKeyEnv)] = true
 		}
 	}
 	rawEnv := os.Environ()
-	out := make([]string, 0, len(rawEnv)+4)
-	for _, kv := range rawEnv {
+	out := make([]string, 0, len(rawEnv)+len(extra)+4)
+	// Apply the same filtering to per-seat additions, except for the
+	// explicitly generated peer bridge. Never inherit the parent's bridge.
+	for i, kv := range append(rawEnv, extra...) {
 		eq := strings.IndexByte(kv, '=')
 		if eq > 0 {
 			k := strings.ToUpper(kv[:eq])
-			if blocked[k] || isHostTerminalSessionEnv(k) {
+			if k == "CLAUDE_CONFIG_DIR" && defaultClaudeConfig(kv[eq+1:]) {
+				continue
+			}
+			peer := i >= len(rawEnv) && (k == "TONGTOU_PEER_CAP" || k == "TONGTOU_PEER_URL" || k == "TONGTOU_PEER_STATE_DIR" || k == "TONGTOU_PEER_SESSION" || k == "TONGTOU_PEER_TURN")
+			if blocked[k] || (!peer && isHostTerminalSessionEnv(k)) || (cliName != "grok" && grokCredentialEnv(k)) {
 				continue
 			}
 		}
@@ -337,14 +353,27 @@ func filteredCLIEnv(cliName string) []string {
 	return out
 }
 
+func grokCredentialEnv(key string) bool {
+	if key == "XAI_API_KEY" || key == "GROK_API_KEY" {
+		return true
+	}
+	return strings.HasPrefix(key, "GROK_") && (strings.HasSuffix(key, "_TOKEN") ||
+		strings.HasSuffix(key, "_KEY") || strings.HasSuffix(key, "_SECRET") || strings.HasSuffix(key, "_PASSWORD"))
+}
+
 func isHostTerminalSessionEnv(upperKey string) bool {
 	switch upperKey {
 	case "TONGTOU_BUS_SESSION", "TONGTOU_SEAT", "TERM_SESSION_ID", "TMUX", "TMUX_PANE":
 		return true
+	case "GROK_WINDOW_TASK", "GROK_LAYOUT_INNER":
+		return true
 	}
 	return strings.HasPrefix(upperKey, "ITERM_") ||
 		strings.HasPrefix(upperKey, "ITERM2_") ||
-		strings.HasPrefix(upperKey, "GROK_") ||
+		strings.HasPrefix(upperKey, "GROK_TRIO_") ||
+		strings.HasPrefix(upperKey, "GROK_TMUX_") ||
+		strings.HasPrefix(upperKey, "GROK_PANE_") ||
+		strings.HasPrefix(upperKey, "GROK_SESSION_") ||
 		strings.HasPrefix(upperKey, "TRIO_") ||
 		strings.HasPrefix(upperKey, "TT_TRIO_") ||
 		strings.HasPrefix(upperKey, "TONGTOU_PEER_")

@@ -1,16 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
+	"regexp"
 	"strings"
-	"time"
 )
+
+var agyClaudeModelRE = regexp.MustCompile(`^claude-(sonnet|opus)-[0-9]+(?:-[0-9]+)*(?:-(?:low|medium|high|xhigh|max))?$`)
 
 func isApprovedAnthropicBaseURL(raw string) bool {
 	if raw == "" {
@@ -118,102 +120,170 @@ func claudeSettingsStatus(root string) string {
 	return ""
 }
 
-func authExpiry(value any) (time.Time, bool) {
-	var n int64
-	switch x := value.(type) {
-	case float64:
-		n = int64(x)
-		if float64(n) != x {
-			return time.Time{}, false
-		}
-	case string:
-		if t, err := time.Parse(time.RFC3339, x); err == nil {
-			return t, true
-		}
-		var err error
-		n, err = strconv.ParseInt(x, 10, 64)
-		if err != nil {
-			return time.Time{}, false
-		}
+func approvedClaudeAuthMethod(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "claudeai", "oauth", "claude.ai":
+		return true
 	default:
-		return time.Time{}, false
+		return false
 	}
-	if n >= 1e12 {
-		return time.UnixMilli(n), true
-	}
-	return time.Unix(n, 0), true
 }
 
-func oauthStatus(oauth map[string]any, tokenKey string) string {
-	token, _ := oauth[tokenKey].(string)
-	if strings.TrimSpace(token) == "" {
+// Leave the default profile unset so the CLI uses its native vault identity.
+func defaultClaudeConfig(dir string) bool {
+	if dir == "" || dir == "~/.claude" {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	return err == nil && home != "" && filepath.Clean(dir) == filepath.Join(home, ".claude")
+}
+
+func claudeLocalBlock(worktree string) string {
+	if !defaultClaudeConfig(os.Getenv("CLAUDE_CONFIG_DIR")) {
 		return "unverified"
 	}
-	status := "unverified"
-	for _, key := range []string{"expiresAt", "expires_at", "expiry_date", "expiry", "expiresAtMs"} {
-		value, present := oauth[key]
-		if !present {
-			continue
-		}
-		expires, ok := authExpiry(value)
-		if !ok {
-			return "unverified"
-		}
-		if !expires.After(time.Now()) {
-			return "expired"
-		}
-		status = "verified"
-	}
-	return status
-}
-
-// Account labels and an installed CLI alone cannot establish a live login.
-// A keychain-only account without readable expiry evidence stays unverified.
-func probeStandaloneClaudeSubscription() string {
 	for _, k := range claudeOverrides {
 		if unsafeClaudeOverride(k, os.Getenv(k)) {
 			return "unapproved_relay"
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
-		return "unverified"
-	}
-	home = filepath.Clean(home)
-	if status := claudeSettingsStatus(home); status != "" {
-		return status
-	}
-	obj, err := subscriptionJSON(home, ".claude/.credentials.json", 512<<10)
-	if err != nil {
-		return "unverified"
-	}
-	oauth, _ := obj["claudeAiOauth"].(map[string]any)
-	return oauthStatus(oauth, "accessToken")
+	return claudeSettingsStatus(worktree)
 }
 
-func probeAGYSubscription() string {
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
+// probeStandaloneClaudeSubscription uses the official status command.
+// Override environment and a non-firstParty provider stay blocked.
+// Only claudeai, oauth, and claude.ai count as an official subscription login.
+func probeStandaloneClaudeSubscription() string {
+	return refreshClaudeStatus(context.Background(), "")
+}
+
+func probeClaudeStatus(ctx context.Context, workdir string) string {
+	if blocked := claudeLocalBlock(workdir); blocked != "" {
+		return blocked
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, code, err := bladeExecStatus(ctx, workdir, "claude", "auth", "status", "--json")
+	if err != nil || code != 0 {
 		return "unverified"
 	}
-	for _, path := range []string{".gemini/antigravity-cli/oauth_creds.json", ".gemini/oauth_creds.json"} {
-		obj, err := subscriptionJSON(filepath.Clean(home), path, 512<<10)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "unverified"
-		}
-		return oauthStatus(obj, "access_token")
+	var st struct {
+		LoggedIn    bool   `json:"loggedIn"`
+		AuthMethod  string `json:"authMethod"`
+		APIProvider string `json:"apiProvider"`
+	}
+	if json.Unmarshal([]byte(raw), &st) != nil {
+		return "unverified"
+	}
+	if st.APIProvider != "" && st.APIProvider != "firstParty" {
+		return "unapproved_relay"
+	}
+	if st.LoggedIn && approvedClaudeAuthMethod(st.AuthMethod) && st.APIProvider == "firstParty" {
+		return "verified"
 	}
 	return "unverified"
 }
 
-func standaloneStatus(worktree string) string {
-	if status := claudeSettingsStatus(worktree); status != "" {
-		return status
+func agyLegalModels(raw string) map[string]bool {
+	out := map[string]bool{}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		id := strings.ToLower(fields[0])
+		if agyClaudeModelRE.MatchString(id) {
+			out[id] = true
+		}
 	}
-	return bladeClaudeSubProbe()
+	return out
+}
+
+func probeAGYSubscription() string {
+	return sharedAGYStatus(context.Background(), "", "")
+}
+
+type agyObservation struct {
+	op       uint64
+	signedIn bool
+	listed   map[string]bool
+}
+
+func observeAGY(ctx context.Context, dir string) agyObservation {
+	obs := agyObservation{op: beginCLISubOp()}
+	_, code, err := bladeExecStatus(ctx, dir, "agy", "login", "--status")
+	if err != nil || code != 0 {
+		return obs
+	}
+	obs.signedIn = true
+	raw, code, err := bladeExecStatus(ctx, dir, "agy", "models")
+	if err == nil && code == 0 {
+		obs.listed = agyLegalModels(raw)
+	}
+	return obs
+}
+
+// Independent checks start a new generation. Concurrent dispatch and rescan
+// requests carry a group for their shared credential domain.
+func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return "unverified"
+	}
+	read := func() agyObservation { return observeAGY(ctx, workdir) }
+	var obs agyObservation
+	if group, ok := ctx.Value(agyProbeDomain{}).(*cliProbeGroup[agyObservation]); ok {
+		obs = group.do(ctx, cliProbeKey{name: "agy", dir: workdir}, agyObservation{}, read)
+	} else {
+		obs = read()
+	}
+	if obs.op == 0 || ctx.Err() != nil {
+		return "unverified"
+	}
+	return applyAGYObservation(obs, strings.ToLower(strings.TrimSpace(targetModel)))
+}
+
+func applyAGYObservation(obs agyObservation, targetModel string) string {
+	op, listed := obs.op, obs.listed
+	if !obs.signedIn {
+		commitAGYLoginFailure(op)
+		return "unverified"
+	}
+	if listed == nil {
+		if targetModel == "" {
+			commitAGYFullRescan(op, nil, false)
+			return "agy_signed_in"
+		}
+		commitAGYTarget(op, targetModel, nil, false)
+		return "unverified"
+	}
+	own := agyProbeVerdict(targetModel, listed)
+	if targetModel == "" {
+		if own == "agy_builtin" && !commitAGYFullRescan(op, listed, true) {
+			return "unverified"
+		}
+		if own != "agy_builtin" {
+			commitAGYFullRescan(op, listed, true)
+		}
+		return own
+	}
+	if !commitAGYTarget(op, targetModel, listed, own == "agy_builtin") && own == "agy_builtin" {
+		return "unverified"
+	}
+	return own
+}
+
+func standaloneStatus(worktree string) string {
+	if blocked := claudeLocalBlock(worktree); blocked != "" {
+		return blocked
+	}
+	if st, ok := readCLISubSnapshot("claude"); ok {
+		return st
+	}
+	return "unverified"
 }
 
 func requireSubscription(name, status string) error {
@@ -227,9 +297,11 @@ func requireSubscription(name, status string) error {
 }
 
 func agyStatus() string {
-	status := bladeAGYSubProbe()
-	if status == "verified" {
+	if st, ok := readCLISubSnapshot("agy-claude"); ok && st == "agy_builtin" {
 		return "agy_builtin"
 	}
-	return status
+	if st, ok := readCLISubSnapshot("agy"); ok {
+		return st
+	}
+	return "unverified"
 }

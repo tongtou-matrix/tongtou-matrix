@@ -12,8 +12,8 @@ func pendingRoleSession(key, tid, role string) bool {
 	return strings.HasPrefix(key, prefix+"|") || strings.HasPrefix(key, prefix+"#peer|")
 }
 
-func (s *studioState) bindMeshSession(spec *seatExecSpec) {
-	tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.Route, spec.Permission
+func (s *studioState) bindMeshSession(spec *seatExecSpec) sessionGeneration {
+	tid, wd, role, route, perm := spec.ThreadID, spec.WorkDir, spec.Role, spec.sessionRoute(), spec.Permission
 	s.mu.RLock()
 	gen := s.sessionGenerationLocked(tid, role)
 	s.mu.RUnlock()
@@ -27,10 +27,56 @@ func (s *studioState) bindMeshSession(spec *seatExecSpec) {
 			spec.SessionID = s.getCLISessionForWorkDir(tid, wd, role, route, "read_only")
 		}
 	}
+	// A missing mark means the role rules were not delivered. Replay them on
+	// this collaboration resume. Completion of the current generation records
+	// the mark; binding and a late callback do not.
+	if spec.SessionID != "" && !spec.DirectChat && !spec.PeerChild && !s.rulesAlreadyDelivered(tid, spec.SessionID) {
+		spec.replayRules = true
+	}
 	if spec.OnSession == nil {
 		spec.OnSession = func(id string) { s.setCLISessionForWorkDir(tid, wd, role, route, perm, id, gen) }
 	}
+	return gen
 }
+
+func sessionDialogueKey(threadID, sessionID string) string {
+	return threadID + "|" + sessionID
+}
+
+func (s *studioState) rulesAlreadyDelivered(threadID, sessionID string) bool {
+	if threadID == "" || sessionID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.collabRulesDelivered[sessionDialogueKey(threadID, sessionID)]
+}
+
+func (s *studioState) noteCollabRulesDelivered(threadID, role, sessionID string, gen sessionGeneration) {
+	if threadID == "" || sessionID == "" {
+		return
+	}
+	key := sessionDialogueKey(threadID, sessionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gen != s.sessionGenerationLocked(threadID, strings.TrimSuffix(role, "#peer")) {
+		return
+	}
+	if s.collabRulesDelivered[key] {
+		return
+	}
+	if s.collabRulesDelivered == nil {
+		s.collabRulesDelivered = make(map[string]bool)
+	}
+	if len(s.collabRulesDelivered) >= 256 {
+		for old := range s.collabRulesDelivered {
+			delete(s.collabRulesDelivered, old)
+			break
+		}
+	}
+	s.collabRulesDelivered[key] = true
+}
+
 func (s *studioState) sanitizeSeatTurn(st threadSeatTurn) threadSeatTurn {
 	st.Prompt = s.scrubLocalText(st.Prompt)
 	st.Output = s.scrubLocalText(st.Output)

@@ -1,0 +1,3 @@
+# FPM uses sanitizedProductName for /opt, independently of deb.packageName.
+extends: ./electron-builder.yml
+productName: tongtou-matrix

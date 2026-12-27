@@ -1,9 +1,36 @@
 import { api, el, icon, localize, notify, t } from './api.js';
+import { evaluateClientHeterogeneity } from './pane_helpers.js';
 
 export function isFlagshipLineup(seatConfig) {
   return seatConfig?.lead?.route === 'cli:agy' &&
     seatConfig?.deputy_a?.route === 'cli:grok' &&
     seatConfig?.deputy_b?.route === 'cli:codex';
+}
+
+function lineupModalTitles(roles) {
+  const n = Array.isArray(roles) ? roles.length : 0;
+  if (n === 2) {
+    return {
+      main: ['双席模式 · 席位分工与推荐阵容', 'Dual Mode · Division of Labor & Lineups'],
+      section: ['二、当前双席岗位分工契约（单审边界）', '2. Active 2-Seat Division of Labor (Single Reviewer)'],
+    };
+  }
+  if (n === 1) {
+    return {
+      main: ['单席模式 · 席位分工与推荐阵容', 'Solo Mode · Division of Labor & Lineups'],
+      section: ['二、当前单席岗位分工契约', '2. Active 1-Seat Division of Labor'],
+    };
+  }
+  if (n === 4) {
+    return {
+      main: ['四席深度模式 · 席位分工总表与推荐阵容', '4-Seat Deep Mode · Division of Labor & Lineups'],
+      section: ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor'],
+    };
+  }
+  return {
+    main: ['一窗三屏 · 席位分工总表与推荐阵容', '1-Window 3-Pane · Division of Labor & Lineups'],
+    section: ['二、当前三席岗位分工契约', '2. Active 3-Seat Division of Labor'],
+  };
 }
 
 export function roleFitBadge(model, role) {
@@ -31,7 +58,12 @@ export function createLineupController(ctx, hooks) {
 
   function syncButtonLabel() {
     const sc = hooks.getSeatConfig();
-    if (isFlagshipLineup(sc)) {
+    const roles = hooks.getActiveRoles ? hooks.getActiveRoles() : ['lead', 'deputy_a', 'deputy_b'];
+    const isDual = roles.length === 2 && !roles.includes('deputy_b');
+    if (isDual) {
+      btnText.replaceChildren(el('span', '', ['⚙️ 双席阵容·分工', '⚙️ Dual Lineup · Duties']));
+      button.classList.remove('is-flagship');
+    } else if (isFlagshipLineup(sc)) {
       btnText.replaceChildren(el('span', '', ['🏆 默认三席·分工', '🏆 Default Trio · Duties']));
       button.classList.add('is-flagship');
     } else {
@@ -59,19 +91,25 @@ export function createLineupController(ctx, hooks) {
     const workflow = catalog.workflow || [];
     const presets = catalog.presets || [];
     const sc = hooks.getSeatConfig();
-    const flagship = isFlagshipLineup(sc);
+    const roles = hooks.getActiveRoles ? hooks.getActiveRoles() : ['lead', 'deputy_a', 'deputy_b'];
+    const activeRoleSet = new Set(roles);
+    const flagship = activeRoleSet.has('deputy_b') && isFlagshipLineup(sc);
 
     const closeBtn = el('button', 'icon-btn', icon('x'));
     closeBtn.type = 'button';
     closeBtn.onclick = () => { backdrop.hidden = true; };
 
     const presetCards = presets.map(p => {
-      const applyBtn = el('button', 'btn-sm ' + (p.default ? 'btn-primary' : 'btn-ghost'),
-        locked ? ['运行中已锁定', 'Locked'] : ['一键套用阵容', 'Apply Lineup']);
+      const presetSeats = (p.seats || []).filter(s => activeRoleSet.has(s.role));
+      const pHet = evaluateClientHeterogeneity(presetSeats, ctx.models);
+      const conflictLocked = presetSeats.length > 1 && !pHet.allowed;
+      const applyBtn = el('button', 'btn-sm ' + (conflictLocked ? 'btn-ghost' : (p.default ? 'btn-primary' : 'btn-ghost')),
+        locked ? ['运行中已锁定', 'Locked'] : (conflictLocked ? ['同源冲突禁套用', 'Vendor Conflict'] : ['一键套用阵容', 'Apply Lineup']));
       applyBtn.type = 'button';
-      applyBtn.disabled = locked;
+      applyBtn.disabled = locked || conflictLocked;
+      if (conflictLocked) localize(applyBtn, 'title', [pHet.reasonZH, pHet.reasonEN]);
       applyBtn.onclick = async () => {
-        if (locked) return;
+        if (locked || conflictLocked) return;
         const messages = [];
         if (!await hooks.applyPreset(p.seats, (msg, warn) => messages.push({ msg, warn }))) return;
         backdrop.hidden = true;
@@ -86,7 +124,7 @@ export function createLineupController(ctx, hooks) {
       );
     });
 
-    const charterRows = charters.map(ch => {
+    const charterRows = charters.filter(ch => activeRoleSet.has(ch.role)).map(ch => {
       const cur = sc[ch.role] || {};
       const m = ctx.models.find(x => x.route === cur.route);
       const toolTag = m?.has_local_tools
@@ -124,13 +162,14 @@ export function createLineupController(ctx, hooks) {
       ])
     );
 
+    const titles = lineupModalTitles(roles);
     const card = el('div', 'lineup-modal-card',
       el('div', 'lineup-modal-header',
-        el('h3', '', ['一窗三屏 · 席位分工总表与推荐阵容', '1-Window 3-Pane · Division of Labor & Lineups']),
+        el('h3', '', titles.main),
         closeBtn),
       el('div', 'lineup-section-title', ['一、一键推荐阵容预设', '1. Recommended Lineup Presets']),
       el('div', 'lineup-preset-list', ...presetCards),
-      el('div', 'lineup-section-title', ['二、当前四席岗位分工契约', '2. Active 4-Seat Division of Labor']),
+      el('div', 'lineup-section-title', titles.section),
       el('div', 'lineup-charter-list', ...charterRows),
       el('div', 'lineup-section-title', ['三、多向盲审闭环与切换门禁', '3. Multi-Seat Blind Review & Switching Gate']),
       el('div', 'lineup-wf-list', ...wfItems),
@@ -181,6 +220,7 @@ export function createLineupController(ctx, hooks) {
       if (res.envelope) onEnvelope?.(res.envelope);
       if ((res.swap_state || res.swap_kind) === 'cross_vendor_handoff') ctx.refreshHistory?.();
     }
+    hooks.onSeatChanged(role);
     if (role === 'lead') {
       const notice = hooks.onLeadSwap(res);
       const label = ctx.models.find(x => x.route === nextCfg.route)?.label || nextCfg.route;

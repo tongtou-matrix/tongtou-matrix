@@ -1,34 +1,80 @@
 // Read only non-secret launch intent. Discard old links before any API call.
 const intent = new URLSearchParams(location.search);
 const mode = intent.get('mode');
-export const initialLaunchMode = ['solo', 'trio', 'quad'].includes(mode) ? mode : '';
+export const initialLaunchMode = ['solo', 'dual', 'trio', 'quad'].includes(mode) ? mode : '';
 export const isExplicitNewTab = intent.get('new') === '1';
-history.replaceState(null, '', location.pathname);
+const draftKey = 'tongtou.tab_drafts';
+const fallbackDraft = history.state?.[draftKey];
+history.replaceState(fallbackDraft ? { [draftKey]: fallbackDraft } : null, '', location.pathname);
 try { sessionStorage.removeItem('tongtou.capability'); } catch {}
 
 let grant;
 let expiry;
+let deadline = 0;
+let channel;
+let collectDrafts;
+/** @type {Promise<void> | undefined} */
 let pairing;
 const lifetime = new AbortController();
 const tabs = new Set();
 const byID = id => document.getElementById(id);
+/** @type {RequestInit} */
 const options = {
   credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store'
 };
 
+// Keep only the tab's unsent text. Neither grants nor credential fields are
+// serialised. If session storage is full, reuse the current history entry.
+export function resumeDrafts(collect) {
+  if (!grant) return;
+  collectDrafts = collect;
+  let saved = fallbackDraft;
+  try { saved ??= JSON.parse(sessionStorage.getItem(draftKey)); } catch {}
+  if (!isExplicitNewTab) return saved;
+}
+
+// Loading the thread can itself encounter expiry. Consume the backup only
+// after the fields have been restored on a still-paired page.
+export function draftsRestored() {
+  if (!grant) return;
+  try { sessionStorage.removeItem(draftKey); } catch {}
+  if (fallbackDraft) history.replaceState(null, '', location.pathname);
+}
+
+function saveDrafts() {
+  const drafts = collectDrafts?.();
+  if (!drafts) return;
+  try {
+    sessionStorage.setItem(draftKey, JSON.stringify(drafts));
+  } catch {
+    history.replaceState({ [draftKey]: drafts }, '', location.pathname);
+  }
+}
+
+function announce(data) {
+  channel?.postMessage(data);
+  for (const port of tabs) port.postMessage(data);
+}
+
 function lock() {
   if (lifetime.signal.aborted) return;
+  try { saveDrafts(); } catch {}
   grant = null;
   clearTimeout(expiry);
   lifetime.abort();
-  for (const port of tabs) port.postMessage('logout');
+  announce('logout');
+  channel?.close();
   document.body.replaceChildren();
-  location.replace('/');
+  location.reload();
 }
 
 window.addEventListener('pagehide', () => {
+  if (grant) {
+    try { saveDrafts(); } catch {}
+  }
   grant = null;
   clearTimeout(expiry);
+  channel?.close();
   lifetime.abort();
   byID('shell')?.setAttribute('hidden', '');
   for (const port of tabs) {
@@ -41,10 +87,25 @@ window.addEventListener('pageshow', event => {
   if (event.persisted) location.replace('/');
 });
 
+// Accept only a later server deadline. A delayed response must never roll
+// back a newer grant or revive a page whose lifetime was already cancelled.
+function scheduleExpiry(next) {
+  if (!grant || !Number.isFinite(next) || next <= deadline || next > Date.parse(grant.created_at) + 12 * 3600000) return;
+  deadline = next;
+  clearTimeout(expiry);
+  expiry = setTimeout(lock, Math.max(0, deadline - Date.now()));
+  announce({ expires: deadline });
+}
+
+function syncSession(data) {
+  if (data === 'logout') lock();
+  else if (data?.expires) scheduleExpiry(data.expires);
+}
+
 function connectTab(port) {
   tabs.add(port);
   port.onmessage = ({ data }) => {
-    if (data === 'logout') lock();
+    syncSession(data);
     if (data === 'closed') {
       tabs.delete(port);
       port.close();
@@ -66,6 +127,12 @@ export async function authFetch(path, init = {}) {
   const signal = init.signal ? AbortSignal.any([lifetime.signal, init.signal]) : lifetime.signal;
   const response = await fetch(path, { ...init, ...options, signal, headers });
   if (response.status === 401) lock();
+  // Both JSON and streaming actions pass here once, before consuming the
+  // body. Neither reads nor SSE frames can restart the idle clock.
+  if (response.ok && (init.method === 'POST' || init.method === 'DELETE')) {
+    const expires = response.headers.get('X-Tongtou-Session-Expires');
+    if (expires) scheduleExpiry(Date.parse(expires));
+  }
   return response;
 }
 
@@ -74,7 +141,7 @@ function post(path) {
 }
 
 async function logout() {
-  const button = byID('logout');
+  const button = /** @type {HTMLButtonElement} */ (byID('logout'));
   button.disabled = true;
   try {
     const reply = await post('/api/v1/auth/logout');
@@ -94,14 +161,22 @@ async function exchange(path, body, instance) {
   });
   if (!response.ok) throw Error();
   const data = await response.json();
-  if (!data.csrf_token || !data.instance_id || !Number.isFinite(Date.parse(data.expires_at))) throw Error();
+  const created = Date.parse(data.created_at);
+  const expires = Date.parse(data.expires_at);
+  if (!data.csrf_token || !data.instance_id || !(expires > Date.now() && expires <= created + 12 * 3600000)) throw Error();
+  // Sibling tabs still share logout and renewal when their opener closes.
+  // Only public timing data crosses the channel, never a page credential.
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel('tongtou.session.' + data.created_at);
+    channel.onmessage = ({ data }) => syncSession(data);
+  }
   grant = data;
-  expiry = setTimeout(lock, Math.max(0, Date.parse(data.expires_at) - Date.now()));
+  scheduleExpiry(expires);
 }
 
 export function ensurePaired() {
   pairing ??= new Promise(resolve => {
-    const input = byID('pair-code');
+    const input = /** @type {HTMLInputElement} */ (byID('pair-code'));
     const form = byID('pair-form');
     const error = byID('pair-error');
     let busy = false;
@@ -116,7 +191,7 @@ export function ensurePaired() {
       stopWaiting();
       error.hidden = true;
       input.value = '';
-      byID('pair-submit').disabled = true;
+      /** @type {HTMLButtonElement} */ (byID('pair-submit')).disabled = true;
       try {
         await exchange(path, payload, instance);
         if (port) connectTab(port);
@@ -128,7 +203,7 @@ export function ensurePaired() {
       } catch {
         port?.close();
         error.hidden = false;
-        byID('pair-submit').disabled = false;
+        /** @type {HTMLButtonElement} */ (byID('pair-submit')).disabled = false;
         busy = false;
         input.focus();
       }
@@ -165,8 +240,9 @@ export async function openPairedTab(mode, pathID) {
   if (!tab) throw Error('请允许打开新标签页。 / Allow pop-ups for this workbench.');
   try {
     tab.opener = null;
-    const selected = ['solo', 'quad'].includes(mode) ? mode : 'trio';
+    const selected = ['solo', 'dual', 'quad'].includes(mode) ? mode : 'trio';
     const storage = tab.sessionStorage;
+    storage.removeItem(draftKey);
     storage.setItem('tongtou.tab_thread', '');
     storage.removeItem('tongtou.tab_title');
     if (pathID) storage.setItem('tongtou.tab_worktree_id', pathID);

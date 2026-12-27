@@ -153,19 +153,13 @@ func (a *webApp) runAnthropic(ctx context.Context, g customGateway, key string, 
 	if key != "" {
 		req.Header.Set("x-api-key", key)
 	}
-	if !a.studio.gatewayStillActive(g.preset(), key) {
-		return errGatewayChanged
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	observeResponse(ctx, resp)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Anthropic gateway HTTP %d", resp.StatusCode)
-	}
-	return parseAnthropicSSEStream(resp.Body, emit, spec.OnUsage)
+	effect := a.b02HTTP(ctx, endpoint, payload, 0)
+	return a.b02ProviderPost(effect, client, req, g.preset(), key, func(resp *http.Response) error {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("Anthropic gateway HTTP %d", resp.StatusCode)
+		}
+		return parseAnthropicSSEStream(resp.Body, emit, spec.OnUsage)
+	})
 }
 
 type anthropicBlock struct {

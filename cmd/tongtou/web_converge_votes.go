@@ -5,113 +5,133 @@ import (
 	"crypto/rand"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/evidence"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
-var declaredVoteDigest = regexp.MustCompile("(?i)sha256_16[ \t]*[:=：][ \t]*[`'\"]?([a-z0-9_-]+)")
-
-func mismatchedVoteDigest(raw, expected string) bool {
-	for _, m := range declaredVoteDigest.FindAllStringSubmatch(raw, -1) {
-		if !strings.EqualFold(m[1], expected) {
-			return true
-		}
-	}
-	return false
-}
+var anchoredVoteDigest = regexp.MustCompile(`(?m)^sha256_16:[ \t]*([0-9a-fA-F]{16})[ \t]*$`)
 
 func chairVerdictLabel(locale string, converged bool, votes []seatVoteRecord) string {
-	if !converged || len(votes) < 2 {
+	if !converged || len(votes) < 2 || !votes[0].AuthorAdopt {
 		return formatConvergenceVerdictLabel(locale, false, false, false)
 	}
-	if votes[0].Role == "lead" && len(votes) == 3 && (votes[1].Role == "deputy_a" || votes[2].Role == "deputy_a") && (votes[1].Role == "deputy_b" || votes[2].Role == "deputy_b") {
-		return convergenceVerdictLabelFromVotes(locale, true, votes)
+	if len(votes) == 2 {
+		if locale == "zh-CN" {
+			return "主笔确认，1 人复核"
+		}
+		return "Author confirmed, 1 reviewer"
 	}
 	if locale == "zh-CN" {
-		return fmt.Sprintf("%s 主持，%d 席全票通过", votes[0].Role, len(votes))
+		return fmt.Sprintf("%s 主持，议题一致", votes[0].Role)
 	}
-	return fmt.Sprintf("%s chaired, %d unanimous votes", votes[0].Role, len(votes))
+	return fmt.Sprintf("%s chaired, topic consensus", votes[0].Role)
 }
 
 func (a *webApp) pollSignOffVotes(
 	ctx context.Context,
 	ledger *convergenceLedger,
 	sse *sseWriter,
-	threadID, runID, locale, workDir, sha16, synthesis string,
+	threadID, runID, locale, workDir string, ticket seal.ConsensusTicket, synthesis string,
 	draftSeats []threadSeatTurn,
 	byRoute map[string]studioModel,
 ) ([]seatVoteRecord, bool) {
-	const maxSignOffSynthesisBytes = 64 << 10
+	if len(draftSeats) < 2 || evidence.VerifyConsensusTicket(ticket, runID, ticket.Version, []byte(synthesis)) != nil {
+		return nil, false
+	}
 	chair := draftSeats[0]
-	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": sha16})
+	sse.send("phase", map[string]any{"phase": "vote", "step": 4, "sha256_16": ticket.SHA25616, "ticket": ticket})
 	votes := make([]seatVoteRecord, len(draftSeats))
-	if len(synthesis) > maxSignOffSynthesisBytes {
+	if note, allow := gateVoteMaterial(a.studio.stateDir, synthesis); !allow {
 		for i, st := range draftSeats {
-			votes[i] = seatVoteRecord{Role: st.Role, Label: st.Label, Provider: st.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: "synthesis exceeds full-text sign-off review limit (64 KiB)"}
+			votes[i] = signOffFailure(st, i == 0, note)
 		}
 		return votes, false
 	}
 	execFailed := make([]bool, len(draftSeats))
-	votes[0] = seatVoteRecord{Role: chair.Role, Label: chair.Label, Provider: chair.Provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16, Note: "Chair synthesis sealed"}
-	if lVote, ok := mintBusEnvelope(runID, "vote", chair.Role, chair.Role, "vote", "ACCEPT blockers=0 sha256_16="+sha16); ok {
-		ledger.append(a.studio, threadID, runID, lVote)
-		sse.send("envelope", lVote)
-	}
 	var voteWG sync.WaitGroup
-	for i := 1; i < len(draftSeats); i++ {
-		i, rev := i, draftSeats[i]
+	for i, rev := range draftSeats {
 		m := byRoute[rev.Route]
-		voteWG.Add(1)
-		go func() {
-			defer voteWG.Done()
-			const maxVoteReplyBytes = 16384
-			var vBuf strings.Builder
-			voteOverflow := false
-			execID := runID + ":vote:" + rand.Text()[:8]
-			vCtx, cancel := a.beginSeat(ctx, runID, execID, rev.Role, rev.Route)
-			vErr := ledger.exec(vCtx, a, seatExecSpec{
-				ThreadID: threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
-				Effort: "low", System: "Cast an explicit sign-off vote on the full Caliber-A sealed synthesis.\n" + singlePassReviewRule(locale),
-				Prompt: votePrompt(locale, sha16, synthesis), Permission: "read_only",
+		rev.Label = firstNonEmpty(rev.Label, m.Label)
+		rev.Provider = firstNonEmpty(rev.Provider, m.Provider)
+		voteWG.Go(func() {
+			spec := seatExecSpec{
+				PureCollab: sse.pureCollab,
+				ThreadID:   threadID, Role: rev.Role, Route: rev.Route, Model: rev.Model,
+				Effort: "low", System: "Cast an explicit sign-off vote on the sealed whole-file synthesis.\n" + singlePassReviewRule(locale),
+				Prompt: votePrompt(locale, synthesis, ticket, rev.Role, i == 0), Permission: "read_only",
 				WorkDir: workDir, Locale: locale,
-			}, func(chunk string, reasoning bool) {
-				if !reasoning {
-					if vBuf.Len()+len(chunk) > maxVoteReplyBytes {
-						voteOverflow = true
-					} else {
-						vBuf.WriteString(chunk)
-					}
-				}
-			})
-			stopped := !a.endSeat(vCtx, vErr) || vCtx.Err() != nil
-			cancel()
-			raw := a.studio.scrubText(vBuf.String())
-			if vErr != nil || stopped || voteOverflow || strings.TrimSpace(raw) == "" || mismatchedVoteDigest(raw, sha16) {
+			}
+			raw, failure := a.requestSignOff(ctx, ledger, runID, spec)
+			if failure != "" {
 				execFailed[i] = true
-				note := "missing, oversized or wrong-digest vote"
-				if stopped {
-					note = "vote canceled"
-				} else if vErr != nil {
-					note = a.studio.scrubText(vErr.Error())
-				}
-				votes[i] = seatVoteRecord{Role: rev.Role, Label: m.Label, Provider: m.Provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16, Note: note}
+				votes[i] = signOffFailure(rev, i == 0, failure)
 				return
 			}
-			rec := parseVoteOutput(rev.Role, m.Label, m.Provider, sha16, raw)
-			votes[i] = rec
-			if voteEnv, ok := mintBusEnvelope(runID, "vote", rev.Role, chair.Role, "vote", rec.Verdict+" sha256_16="+sha16+" "+rec.Note); ok {
-				ledger.append(a.studio, threadID, runID, voteEnv)
-				sse.send("envelope", voteEnv)
+			rec := parseSignOff(rev, i == 0, ticket, raw)
+			votes[i] = withVoteProvenance(rec, rev)
+			// Keep the actual response as evidence, including the chair's explicit adoption.
+			to := chair.Role
+			if rec.AuthorAdopt {
+				to = "*"
 			}
-		}()
+			if env, ok := mintBusEnvelope(runID, "vote", rev.Role, to, "vote", raw); ok {
+				votes[i].ReplySHA256 = env.ArtifactSHA256
+				ledger.append(a.studio, threadID, runID, env)
+				sse.send("envelope", env)
+			} else {
+				execFailed[i] = true
+			}
+		})
 	}
 	voteWG.Wait()
-	allExecOK := true
-	for _, f := range execFailed {
-		if f {
-			allExecOK = false
-			break
+	return votes, !slices.Contains(execFailed, true)
+}
+
+func withVoteProvenance(v seatVoteRecord, st threadSeatTurn) seatVoteRecord {
+	res := provenance.ResolveSeatVendorFamilies(provenance.LineupSeat{
+		Role: st.Role, Route: st.Route, Provider: st.Provider, Model: st.Model,
+	})
+	v.Route, v.Model, v.VendorFamilies, v.CatalogVersion = st.Route, st.Model, res.Families, res.CatalogVersion
+	return v
+}
+
+func signOffFailure(st threadSeatTurn, author bool, note string) seatVoteRecord {
+	return withVoteProvenance(seatVoteRecord{
+		Role: st.Role, Label: st.Label, Provider: st.Provider, AuthorAdopt: author,
+		Verdict: "CONTEST", Blockers: 1, Note: note,
+	}, st)
+}
+
+func (a *webApp) requestSignOff(ctx context.Context, ledger *convergenceLedger, runID string, spec seatExecSpec) (string, string) {
+	const maxVoteReplyBytes = 16384
+	var buf strings.Builder
+	overflow := false
+	execID := runID + ":vote:" + rand.Text()[:8]
+	vCtx, cancel := a.beginSeat(ctx, runID, execID, spec.Role, spec.Route)
+	defer cancel()
+	err := ledger.exec(vCtx, a, spec, func(chunk string, reasoning bool) {
+		if reasoning || overflow {
+			return
 		}
+		if buf.Len()+len(chunk) > maxVoteReplyBytes {
+			overflow = true
+			return
+		}
+		buf.WriteString(chunk)
+	})
+	if !a.endSeat(vCtx, err) || vCtx.Err() != nil {
+		return "", "vote canceled"
 	}
-	return votes, allExecOK
+	if err != nil {
+		return "", "vote failed: " + a.studio.scrubText(err.Error())
+	}
+	if overflow || strings.TrimSpace(buf.String()) == "" {
+		return "", "missing or oversized vote"
+	}
+	return a.studio.scrubText(buf.String()), ""
 }

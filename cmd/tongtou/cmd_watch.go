@@ -32,15 +32,17 @@ type watchAuditEntry struct {
 }
 
 type watchSeatSnapshot struct {
-	Role   string `json:"role"`
-	CLI    string `json:"cli"`
-	PaneID string `json:"pane_id,omitempty"`
-	Probe  string `json:"probe_status"`
-	State  string `json:"state"`
-	Detail string `json:"detail,omitempty"`
+	newPrompt bool
+	Role      string `json:"role"`
+	CLI       string `json:"cli"`
+	PaneID    string `json:"pane_id,omitempty"`
+	Probe     string `json:"probe_status"`
+	State     string `json:"state"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 type watchTickResult struct {
+	Wake         []string            `json:"wake,omitempty"`
 	Session      string              `json:"session"`
 	Timestamp    time.Time           `json:"timestamp"`
 	Autonomous   bool                `json:"autonomous"`
@@ -229,6 +231,7 @@ func (w *trioWatchdog) emitBus(kind, stage, toRole, summary string) error {
 const watchUsage = `usage: tongtou watch [--session SID] [--interval 10s] [--stall-timeout 8m] [--compact-timeout 15m] [--autonomous | --no-autonomous] [--once] [--state-dir DIR] [--json]
 Zero-token pure-Go per-session watchdog for a 'tongtou trio' workspace:
   - Polls pane watermarks, foreground CLI processes, copy-mode (pane_in_mode), compacting context, and stall hashes
+  - Continuous mode reports only new session receipts (blade file or bus) and new approval prompts. --once prints a snapshot.
   - Emits deduplicated bus events (SEAT_NEEDS_USER, COMPACT_TIMEOUT_ALERT, STALL_ALERT, SEAT_EXITED); never auto-Esc
   - Screen text never authorizes a command or approval key. Confirm prompts manually.
   - With --autonomous or saved opt-in, restart an owned bare shell at most twice per seat.`
@@ -290,6 +293,9 @@ func runWatch(args []string) error {
 	wd.ForceNoAutonomous = *noAutonomous
 
 	printTick := func(res watchTickResult) error {
+		if !*once && len(res.Wake) == 0 {
+			return nil
+		}
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(res)
 		}
@@ -301,9 +307,12 @@ func runWatch(args []string) error {
 			}
 			parts = append(parts, entry)
 		}
-		fmt.Fprintf(os.Stdout, "WATCH session=%s alive=%t autonomous=%t %s\n",
+		if len(res.Wake) > 0 {
+			parts = append(parts, "wake="+strings.Join(res.Wake, ","))
+		}
+		_, err := fmt.Fprintf(os.Stdout, "WATCH session=%s alive=%t autonomous=%t %s\n",
 			res.Session, res.SessionAlive, res.Autonomous, strings.Join(parts, " "))
-		return nil
+		return err
 	}
 
 	res, err := wd.Tick()

@@ -1,0 +1,34 @@
+#!/bin/sh
+# Load the packaged AppArmor profile after the deb lands in /opt/tongtou-matrix.
+set -eu
+PREFIX=/opt/tongtou-matrix
+SRC="$PREFIX/resources/apparmor/tongtou-matrix-deb"
+DST=/etc/apparmor.d/tongtou-matrix
+LINK=/usr/bin/tongtou-matrix
+if [ -e "$LINK" ] || [ -L "$LINK" ]; then
+  if [ "$(readlink "$LINK")" != "$PREFIX/tongtou-matrix" ]; then
+    echo "tongtou: refusing to replace an unrelated launcher" >&2
+    exit 1
+  fi
+fi
+if [ ! -x "$PREFIX/tongtou-matrix" ] || [ ! -x "$PREFIX/tongtou-matrix.real" ] ||
+   [ ! -x "$PREFIX/resources/tongtou" ] || ! cmp -s "$SRC" "$PREFIX/resources/apparmor-profile"; then
+  echo "tongtou: incomplete installation or mismatched AppArmor profiles" >&2
+  exit 1
+fi
+if ! command -v apparmor_parser >/dev/null 2>&1; then
+  echo "tongtou: apparmor_parser missing" >&2
+  exit 1
+fi
+if [ -L "$DST" ] || { [ -e "$DST" ] && { [ ! -f "$DST" ] || ! grep -Fxq '# Managed by tongtou-matrix.deb' "$DST"; }; }; then
+  echo "tongtou: refusing to replace an unmanaged profile" >&2
+  exit 1
+fi
+tmp=$(mktemp /etc/apparmor.d/.tongtou-matrix.XXXXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+install -m 0644 "$SRC" "$tmp"
+apparmor_parser -r "$tmp"
+mv -f "$tmp" "$DST"
+if [ ! -L "$LINK" ]; then
+  ln -s "$PREFIX/tongtou-matrix" "$LINK"
+fi

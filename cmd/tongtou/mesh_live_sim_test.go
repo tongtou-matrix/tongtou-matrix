@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,11 +151,20 @@ func TestMeshCLIProcess(t *testing.T) {
 		http.DefaultTransport = briefTransport(meshWire)
 		os.Exit(run(args))
 	}
-	prompt := ""
-	if name == "codex" {
-		prompt = args[len(args)-1]
-	} else if len(args) > 1 {
-		prompt = args[1]
+	raw, err := io.ReadAll(os.Stdin)
+	if i := slices.Index(args, "--prompt-file"); i >= 0 {
+		raw, err = os.ReadFile(args[i+1])
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := string(raw)
+	if name == "agy" {
+		var frame struct{ Message struct{ Content string } }
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		prompt = frame.Message.Content
 	}
 	if os.Getenv("TONGTOU_SEAT") != "" || os.Getenv("TONGTOU_BUS_SESSION") != "" {
 		t.Fatal("terminal env leaked")
@@ -203,11 +213,11 @@ func TestMeshCLIProcess(t *testing.T) {
 		}
 		meshProof(t, "blocked", "yes")
 	case strings.Contains(prompt, "Phase 4"):
-		hash := regexp.MustCompile("sha256_16=([0-9a-f]{16})").FindStringSubmatch(prompt)
+		hash := regexp.MustCompile(`sha256_16[:=][ \t]*([0-9a-f]{16})`).FindStringSubmatch(prompt)
 		if len(hash) != 2 {
 			t.Fatal("missing seal")
 		}
-		output = "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: sha256_16=" + hash[1]
+		output = withDeclaredVoteDigest(prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: signed")
 	case strings.Contains(prompt, "Phase 3"):
 		output = "complete synthesis by " + name
 	case strings.Contains(prompt, "Phase 2"):

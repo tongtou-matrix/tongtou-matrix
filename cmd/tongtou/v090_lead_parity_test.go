@@ -140,6 +140,9 @@ func TestV090LeadRestartAndDelivery(t *testing.T) {
 	}
 	in := streamRequest{ThreadID: parityID, Prompt: "continue", Seats: []streamSeatReq{{Role: "lead", Route: from}}}
 	for _, fail := range []bool{true, false} {
+		if !fail {
+			in.CommandID = "explicit-new-turn"
+		}
 		a.execSeatHook = func(_ context.Context, spec seatExecSpec, emit deltaFunc) error {
 			if len(spec.History) != 0 || strings.Contains(spec.Prompt, "old-transcript") || strings.Count(spec.Prompt, brief) != 1 || !strings.HasSuffix(spec.Prompt, "continue") {
 				t.Errorf("unexpected retry prompt/history %q %v", spec.Prompt, spec.History)
@@ -212,7 +215,7 @@ func TestV090Converge(t *testing.T) {
 				}
 				switch {
 				case strings.Contains(spec.System, "Cast an explicit"):
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified"), false)
 				case strings.Contains(spec.System, "Consensus Verdict"):
 					emit("approved by "+route, false)
 				case strings.Contains(spec.System, "cross-examination"):
@@ -232,7 +235,7 @@ func TestV090Converge(t *testing.T) {
 			}
 			th := a.studio.getThread(parityID)
 			turn := th.Turns[0]
-			if len(turn.Critiques) != 3 || turn.Synthesis != "approved by "+route || len(turn.Votes) != 3 || !turn.Converged || !verifyTurnVotesAndSynthesis(turn) || th.Lifecycle.SlicesClosed != 1 {
+			if len(turn.Critiques) != 3 || turn.Synthesis != "approved by "+route || len(turn.Votes) != 3 || !turn.Converged || !verifyTurnVotesAndSynthesis(turn, a.studio.stateDir) || th.Lifecycle.SlicesClosed != 1 {
 				t.Fatal(body)
 			}
 		})

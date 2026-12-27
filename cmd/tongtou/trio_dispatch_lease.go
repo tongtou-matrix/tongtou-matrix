@@ -22,8 +22,8 @@ const (
 	leaseProbeInterval = 425 * time.Millisecond
 )
 
-func runTrioLauncherInitialSend(dir, sid, to, msg string) error {
-	return sendTrioDispatch(dir, sid, to, msg, false, trioSendDeps{}, callerLauncher, nil)
+func runTrioLauncherInitialSend(dir, sid, to, msg, brief string) error {
+	return sendTrioDispatch(dir, sid, to, msg, false, trioSendDeps{brief: brief}, callerLauncher, nil)
 }
 
 func validTrioRole(role string) bool {
@@ -145,12 +145,12 @@ func (s *trioSeatState) activate(dir string, watch bool) error {
 		return fmt.Errorf("ERR_SENT_AUDIT_FAILED: pending reconciliation (dispatch_id=%s): %w", l.DispatchID, err)
 	}
 	if watch {
-		cmd := exec.CommandContext(context.Background(), selfBinaryPath(), "trio", "--watch-lease", l.DispatchID, "--session", s.Session, "--to", s.Role, "--state-dir", dir)
-		configureSubprocessGroup(cmd)
-		if err := cmd.Start(); err != nil {
+		ctx := context.Background()
+		cmd := exec.CommandContext(ctx, selfBinaryPath(), "trio", "--watch-lease", l.DispatchID, "--session", s.Session, "--to", s.Role, "--state-dir", dir)
+		if g, err := startOwned(ctx, cmd); err != nil {
 			fmt.Fprintf(os.Stderr, "lease watcher unavailable, will recheck before dispatch: %v\n", err)
 		} else {
-			go func() { _ = cmd.Wait() }()
+			go func() { _, _ = g.wait(ctx, cmd) }()
 		}
 	}
 	return nil
@@ -286,6 +286,7 @@ func watchTrioLease(dir, sid, role, id string) error {
 }
 
 type trioReplyCursor struct {
+	effect                              *b02Effect
 	consumed                            bool
 	wait                                bool
 	after                               int
@@ -319,8 +320,17 @@ func (c *trioReplyCursor) await(timeout time.Duration) (string, error) {
 		for _, r := range recs {
 			e := r.Envelope
 			if e.TaskID == c.session && e.FromSeat == c.to && e.ToSeat == c.from && busReplyTo(r) == c.dispatchID && strings.TrimSpace(e.Summary) != "" {
+				if c.effect != nil && !b02ValidReply(r) {
+					continue
+				}
 				c.consumed = true
-				return busRecordBody(r), nil
+				reply := busRecordBody(r)
+				if c.effect != nil {
+					if err := b02Late(*c.effect, reply); err != nil {
+						return "", fmt.Errorf("record peer reply: %w", err)
+					}
+				}
+				return reply, nil
 			}
 		}
 		c.after = tail
@@ -332,8 +342,8 @@ func (c *trioReplyCursor) await(timeout time.Duration) (string, error) {
 	}
 }
 
-func runExternalTrioSend(dir, sid, to, msg string, reset bool) error {
-	return sendTrioDispatch(dir, sid, to, msg, reset, trioSendDeps{}, callerPeerSeat, &trioReplyCursor{})
+func runExternalTrioSend(dir, sid, to, msg string, reset bool, id string) error {
+	return sendTrioDispatch(dir, sid, to, msg, reset, trioSendDeps{commandID: id}, callerPeerSeat, &trioReplyCursor{})
 }
 
 func runTerminalPeer(args []string) error {
@@ -345,13 +355,14 @@ func runTerminalPeer(args []string) error {
 	to := fs.String("to", "", "")
 	dir := fs.String("state-dir", "", "")
 	sid := fs.String("session", "", "")
+	commandID := fs.String("command-id", "", "stable ID for an explicit dispatch round")
 	wait := fs.Bool("wait-reply", false, "")
 	timeout := fs.Duration("timeout", 2*time.Minute, "")
-	if err := fs.Parse(args); err != nil || *timeout <= 0 || fs.NArg() != 1 || !validTrioRole(*to) {
-		return errors.New("usage: tongtou peer --to <role> [--wait-reply] [--timeout <duration>] [--state-dir <dir>] <message>")
+	if err := fs.Parse(args); err != nil || *timeout <= 0 || fs.NArg() != 1 || !validTrioRole(*to) || (*commandID != "" && !validB02TrioID(*commandID)) {
+		return errors.New("usage: tongtou peer --to <role> [--command-id ID] [--wait-reply] [--timeout <duration>] [--state-dir <dir>] <message>")
 	}
 	cursor := &trioReplyCursor{wait: *wait}
-	if err := sendTrioDispatch(*dir, *sid, *to, fs.Arg(0), false, trioSendDeps{}, callerPeerSeat, cursor); err != nil {
+	if err := sendTrioDispatch(*dir, *sid, *to, fs.Arg(0), false, trioSendDeps{commandID: *commandID}, callerPeerSeat, cursor); err != nil {
 		return err
 	}
 	if !*wait {

@@ -175,7 +175,7 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 			if !ok || !m.Ready || m.ProviderTrust == "unverified_relay" || usedProv[m.Provider] {
 				continue
 			}
-			if r == "cli:claude" && bladeClaudeSubProbe() != "verified" && byRoute["cli:agy-claude"].Ready {
+			if r == "cli:claude" && !cliSnapshotAllows("claude") && byRoute["cli:agy-claude"].Ready {
 				continue
 			}
 			usedProv[m.Provider] = true

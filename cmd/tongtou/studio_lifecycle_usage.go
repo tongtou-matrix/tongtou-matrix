@@ -167,8 +167,8 @@ func buildGrokNeutralQuotaInfo(lc *threadLifecycle) routeQuotaInfo {
 	if grokToks <= 0 || grokSrc == usageSourceUnknown {
 		return routeQuotaInfo{
 			Route:       "cli:grok",
-			BadgeZH:     "会话用量未知 · 就绪",
-			BadgeEN:     "Session usage unknown · Ready",
+			BadgeZH:     "会话用量未知",
+			BadgeEN:     "Session usage unknown",
 			DetailZH:    "Grok CLI 本会话尚未采集到上下文用量（分步收口或手动 /clear 单席软清屏重置本席上下文）",
 			DetailEN:    "Grok CLI session context usage not yet observed (resets on slice close or manual single-seat /clear)",
 			UsedPctMax:  0,

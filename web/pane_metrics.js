@@ -1,4 +1,37 @@
 import { el, icon, t } from './api.js';
+import { followLatest } from './seat_scroll.js';
+import { SEAT_SPECS } from './welcome.js';
+
+function seatReport({ seat, status, open_count: count }) {
+  const name = el('span', '', SEAT_SPECS.find(s => s.role === seat)?.short || seat);
+  if (status === 'reported_zero' && count === 0) {
+    return el('span', 'status-pill is-ready', name, ['0 项', 'Clear']);
+  }
+  if (status === 'reported_open') {
+    // A co-signed item still needs an explicit zero report from its seat.
+    const text = count === 0 ? ['待回报零项', 'Zero report due'] : [`${count} 项未闭合`, `${count} open`];
+    return el('span', 'status-pill is-bad', name, text);
+  }
+  return el('span', 'status-pill', name, ['未回报', 'Unreported']);
+}
+
+export function ledgerSummary(ledger) {
+  const row = el('div', 'row wrap small');
+  if (!Array.isArray(ledger?.seats) || !ledger.seats.length) {
+    row.append(el('span', 'bad', ['未能读取合议状态', 'Consensus status unavailable']));
+    return row;
+  }
+  const pending = ledger.pending_count;
+  let label = [`待合议 ${pending} 项`, `Pending consensus · ${pending}`];
+  if (ledger.status === 'closed') label = ['已收口', 'Closed'];
+  if (ledger.status === 'ready') label = ['已清零，待收口', 'Ready to close'];
+  if (ledger.status === 'invalidated_by_late_item') {
+    row.append(el('strong', 'bad', ['有新增项，原结论已失效', 'New items invalidated the prior decision']));
+  }
+  row.append(el('span', 'step-decomp-label', label), ...ledger.seats.map(seatReport));
+  if (ledger.blocking_reason) row.title = ledger.blocking_reason;
+  return row;
+}
 
 export function isClaudeSeatConfig(cfg) {
   if (!cfg) return false;
@@ -73,7 +106,9 @@ export function renderPaneQuotaForRole({ role, state }) {
     '主写席当前会话上下文用量（于分步收口时压缩，或由宿主客户端自动压缩）',
     'Lead session context usage (compacts on slice close, or via host client auto-compact)'
   );
-  if (!q) {
+  // Older Grok meters labelled unknown usage as Ready. Only the model
+  // health indicator may claim readiness, including after a quota refresh.
+  if (!q || q.usage_source === 'unknown') {
     if (role === 'lead' && leadKnown) {
       const srcHint = leadSrc === 'measured' ? t('实测', 'measured') : t('估算', 'est.');
       ui.paneQuota.className = 'pane-quota-pill' + (state.leadCtxPct >= 55 ? ' is-warn' : '');
@@ -82,7 +117,7 @@ export function renderPaneQuotaForRole({ role, state }) {
       return;
     }
     ui.paneQuota.className = 'pane-quota-pill';
-    ui.paneQuota.textContent = t('│ 用量未知 │ 席位就绪', '│ Usage unknown │ Ready');
+    ui.paneQuota.textContent = t('│ 用量未知', '│ Usage unknown');
     ui.paneQuota.title = t(
       '尚未采集到实测用量；Web /clear 为单席软清屏（保留滚屏），Web /new 为新建整条会话',
       'Usage not yet observed; Web /clear soft-clears this seat (scrollback kept), Web /new resets the full thread'
@@ -128,7 +163,7 @@ export function appendContextResetDivider(paneUI, role, afterTurnIdx = 0, opts =
   }
   if (box.lastElementChild?.classList.contains('context-reset-divider')) return;
   box.append(divider);
-  box.scrollTop = box.scrollHeight;
+  followLatest(box);
 }
 
 export function appendUserBubble(paneUI, role, text, files = [], turnIdx = 0) {
@@ -144,7 +179,7 @@ export function appendUserBubble(paneUI, role, text, files = [], turnIdx = 0) {
       text));
   if (turnIdx > 0) bubble.dataset.turnIdx = String(turnIdx);
   box.append(bubble);
-  box.scrollTop = box.scrollHeight;
+  followLatest(box);
   return { bubble, fileRow };
 }
 
@@ -164,19 +199,39 @@ export function createAssistantBlock(paneUI, role, label = '', variant = '', tur
   if (turnIdx > 0) block.dataset.turnIdx = String(turnIdx);
   blkState.block = block;
   box.append(block);
-  box.scrollTop = box.scrollHeight;
+  followLatest(box);
   return blkState;
 }
 
-export function reviewOutcome(votes, { converged, persisted = true, evasions = [] }) {
-  if (converged === true && persisted && !evasions?.length && votes.every(v => v.verdict === 'ACCEPT' && v.blockers === 0)) {
-    const roles = new Set(votes.map(v => v.role).filter(Boolean));
-    if (roles.size === votes.length && roles.has('lead')) {
-      if (roles.has('deputy_a') && roles.has('deputy_b')) {
-        return { full: true, label: ['全席签批通过', 'All Seats Signed Off'] };
-      }
-      if (roles.size === 2) return { full: false, label: ['1 人复核', '1 reviewer'] };
+// The server verifies the original bytes. Never promote legacy prefix-only
+// records or mixed tickets to a confirmed sign-off on replay.
+function acceptedTicket(v, reference, sha16) {
+  const ticket = v.ticket;
+  return v.verdict === 'ACCEPT' && v.blockers === 0 && ticket?.blockers === 0 &&
+    ticket.domain === 'whole_file_vote' && reference &&
+    typeof ticket.task_id === 'string' && ticket.task_id.trim() && ticket.task_id === reference.task_id &&
+    typeof ticket.version === 'string' && ticket.version.trim() && ticket.version === reference.version &&
+    Number.isSafeInteger(ticket.byte_length) && ticket.byte_length > 0 && ticket.byte_length === reference.byte_length &&
+    /^[0-9a-f]{64}$/.test(ticket.eof_sha256) && ticket.eof_sha256 === reference.eof_sha256 &&
+    ticket.sha256_16 === ticket.eof_sha256.slice(0, 16) && ticket.sha256_16 === v.sha256_16 &&
+    ticket.sha256_16 === sha16;
+}
+
+/**
+ * @param {any[]} votes
+ * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[], synthesis_sha256_16?: string }} opts
+ */
+export function reviewOutcome(votes, { converged, persisted = true, evasions = [], synthesis_sha256_16: sha16 }) {
+  const roles = new Set(votes.map(v => v.role).filter(role => ['lead', 'deputy_a', 'deputy_b', 'blade'].includes(role)));
+  const reviewers = votes.filter(v => v.author_adopt === false || v.author_adopt === undefined);
+  const authors = votes.filter(v => v.author_adopt === true);
+  if (converged === true && persisted && !evasions?.length && roles.size === votes.length &&
+      authors.length === 1 && reviewers.length + 1 === votes.length &&
+      votes.every(v => acceptedTicket(v, authors[0].ticket, sha16))) {
+    if (reviewers.length >= 2) {
+      return { full: true, label: ['议题一致', 'Topic consensus'], independent: reviewers.length };
     }
+    if (reviewers.length === 1) return { full: false, label: ['1 人复核', '1 reviewer'] };
   }
   return { full: false, label: ['复核未齐', 'Review incomplete'] };
 }
@@ -187,17 +242,25 @@ export function reviewSynthesisLabel({ full, label }) {
     : [`第三阶 · 综合草案（${label[0]}）`, `Phase 3 · Synthesis Draft (${label[1]})`];
 }
 
+/**
+ * @param {any} paneUI
+ * @param {string} sha16
+ * @param {any[]} [votes]
+ * @param {{ converged?: boolean, persisted?: boolean, evasions?: string[], verdictLabel?: string }} [opts]
+ */
 export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
-  const outcome = reviewOutcome(votes, opts);
+  const outcome = reviewOutcome(votes, { ...opts, synthesis_sha256_16: sha16 });
   const existing = paneUI.lead.stream.querySelector('.vote-strip-latest');
   if (existing) existing.remove();
   const evasions = Array.isArray(opts.evasions) ? opts.evasions : [];
   const isConfirmedPass = outcome.full;
   const srvLabel = typeof opts.verdictLabel === 'string' ? opts.verdictLabel.trim() : '';
+  /** @type {string | string[]} */
   let titleText = outcome.label;
   if (isConfirmedPass) {
-    const tally = ` (${votes.length}/${votes.length} ACCEPT · blockers=0)`;
-    titleText = srvLabel ? srvLabel + tally : titleText.map(label => label + tally);
+    const count = `${outcome.independent}/${outcome.independent} ACCEPT · blockers=0`;
+    titleText = [`${srvLabel || titleText[0]} · 主笔确认 · 独立复核 ${count}`,
+      `${srvLabel || titleText[1]} · Author confirmed · Independent review ${count}`];
   } else if (opts.persisted === false) {
     titleText = [`${titleText[0]} · 落盘失败`, `${titleText[1]} · Persistence Failed`];
   } else if (evasions.length > 0) {
@@ -209,11 +272,12 @@ export function renderVoteStrip(paneUI, sha16, votes = [], opts = {}) {
       el('div', 'row-sm', icon('shield'), el('strong', '', titleText)),
       sha16 ? el('code', 'badge-pill ' + (isConfirmedPass ? 'good' : 'warn'), `sha256_16: ${sha16}`) : null),
     el('div', 'row wrap', ...votes.map(v =>
-      el('span', 'status-pill ' + (v.verdict === 'ACCEPT' && v.blockers === 0 ? 'is-ready' : 'is-bad'),
+      el('span', 'status-pill ' + (acceptedTicket(v, votes[0]?.ticket, sha16) ? 'is-ready' : 'is-bad'),
         el('span', 'dot'),
+        v.author_adopt ? ['主笔确认 · ', 'Author confirmation · '] : ['复核票 · ', 'Review vote · '],
         `${v.role}: ${v.verdict} (blockers=${v.blockers})`)))) ;
   paneUI.lead.stream.append(strip);
-  paneUI.lead.stream.scrollTop = paneUI.lead.stream.scrollHeight;
+  followLatest(paneUI.lead.stream);
   return outcome;
 }
 

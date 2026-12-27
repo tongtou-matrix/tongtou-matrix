@@ -40,6 +40,7 @@ func setupV1ConvergeApp(t *testing.T, tid, runID string, leadOut, depAOut string
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.execSeatHook = func(context.Context, seatExecSpec, deltaFunc) error { return nil }
 	seats := []threadSeatTurn{
 		{Role: "lead", Route: "cli:agy", Label: "AGY", Provider: "google", Status: "done", Output: leadOut},
 		{Role: "deputy_a", Route: "cli:grok", Label: "Grok", Provider: "xai", Status: "done", Output: depAOut},
@@ -119,7 +120,6 @@ func TestV1Case1Realistic41322ByteLosslessRoundTrip(t *testing.T) {
 	// 1B. Web convergence (Round-1 proposal -> Round-2 critique -> Renegotiation -> Phase-4 vote) + Handoff
 	app, seats, byRoute := setupV1ConvergeApp(t, "th-v1-41322", "run-v1-41322", report, report)
 	longBlocker := "blocker-detail-" + strings.Repeat("B", 1200) + "-END-BLOCKER"
-	round := 0
 	app.execSeatHook = func(_ context.Context, spec seatExecSpec, emit deltaFunc) error {
 		switch {
 		case strings.Contains(spec.Prompt, "第二阶"):
@@ -138,11 +138,12 @@ func TestV1Case1Realistic41322ByteLosslessRoundTrip(t *testing.T) {
 			}
 			emit(report, false)
 		case strings.Contains(spec.Prompt, "第四阶"):
-			round++
-			if round == 1 {
+			if spec.Role == "lead" {
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: adopted"), false)
+			} else if strings.Contains(spec.Prompt, "\nversion: v1\n") {
 				emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: "+longBlocker, false)
 			} else {
-				emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified full 41322 bytes", false)
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ISSUE VOTE-deputy_a-R0 code_review closed verified full 41322 bytes and tail sentinel"), false)
 			}
 		}
 		return nil
@@ -484,8 +485,8 @@ func TestV1Case9SensitiveTokenBlockedAndDerivativeDigestSeparated(t *testing.T) 
 	signTestRequest(app, hReq)
 	hRec := httptest.NewRecorder()
 	app.handler().ServeHTTP(hRec, hReq)
-	if hRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(hRec.Body.String(), "ERR_EVIDENCE_GAP") {
-		t.Fatalf("expected 413 ERR_EVIDENCE_GAP on >128KiB handoff, got %d %s", hRec.Code, hRec.Body.String())
+	if hRec.Code != http.StatusOK || !strings.Contains(hRec.Body.String(), "spill-") || strings.Contains(hRec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("expected live spill handoff, got %d %s", hRec.Code, hRec.Body.String())
 	}
 	if exc := truncatePreviewWithMarker(strings.Repeat("P", 70000), maxLosslessPreviewBytes); !strings.Contains(exc, "[TRUNCATED bytes=65536/70000 full_sha256_16=") {
 		t.Fatalf("missing non-vote [TRUNCATED bytes=... full_sha256_16=...] marker: %q", exc[len(exc)-80:])

@@ -150,7 +150,7 @@ func TestV2_DualClaudeRoutingHistory16KiBAndChannelTransparency(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-	bladeClaudeSubProbe = func() string { return "unverified" }
+	bladeClaudeSubProbe = func(context.Context, string) string { return "unverified" }
 	bladeStreamRunner = func(_ context.Context, cliBin string, spec seatExecSpec, emit deltaFunc) error {
 		if cliBin != "agy" {
 			t.Fatalf("expected agy executable for cli:agy-claude, got %q", cliBin)
@@ -159,9 +159,12 @@ func TestV2_DualClaudeRoutingHistory16KiBAndChannelTransparency(t *testing.T) {
 		emit("VERDICT: ACCEPT\nBLOCKERS: 0\n", false)
 		return nil
 	}
-	code, out, diag := captureRun(t, "blade", "--via", "auto", "--prompt", "Audit auth boundary", "--json")
+	if code, _, diag := captureRun(t, "blade", "--via", "auto", "--prompt", "Audit auth boundary", "--json"); code == 0 || !strings.Contains(diag, "ERR_EVIDENCE_GAP") {
+		t.Fatalf("auto via must fail closed: code=%d diag=%q", code, diag)
+	}
+	code, out, diag := captureRun(t, "blade", "--via", "agy", "--prompt", "Audit auth boundary", "--json")
 	if code != 0 {
-		t.Fatalf("blade auto via agy failed: code=%d diag=%q", code, diag)
+		t.Fatalf("blade explicit agy failed: code=%d diag=%q", code, diag)
 	}
 	if gotSpec.Route != "cli:agy-claude" {
 		t.Fatalf("expected blade seatExecSpec.Route == \"cli:agy-claude\", got %q", gotSpec.Route)
@@ -174,44 +177,45 @@ func TestV2_DualClaudeRoutingHistory16KiBAndChannelTransparency(t *testing.T) {
 	//    - Prefers cli:agy-claude when agy is ready
 	//    - Marks unverified/unapproved_relay and refuses live auto fallback when agy is absent
 	t.Setenv("ANTHROPIC_BASE_URL", "https://relay.unapproved.example/v1")
-	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
+	bladeClaudeSubProbe = probeClaudeStatus
 	bladeLookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
-	_, _, _, _, subRelay, _, err := resolveBladeRoute("audit", "auto", "sonnet", "")
-	if err != nil || subRelay != "agy_builtin" {
-		t.Fatalf("auto with ready agy must prefer agy_builtin over relay claude: sub=%q err=%v", subRelay, err)
+	if _, _, _, _, _, _, err := resolveBladeRoute("audit", "auto", "sonnet", ""); !errors.Is(err, errEvidenceGap) {
+		t.Fatalf("auto must not choose a channel: %v", err)
+	}
+	cliName, _, _, _, subRelay, installed, err := resolveBladeRoute("audit", "agy", "sonnet", "")
+	if err != nil || !installed || cliName != "agy" || subRelay == "unapproved_relay" {
+		t.Fatalf("explicit agy must stay on agy: cli=%q sub=%q err=%v", cliName, subRelay, err)
 	}
 
-	// Now simulate agy missing + bare claude binary with unapproved relay
+	// Specified claude with an unapproved relay stops. It must not slide to agy.
 	bladeLookPath = func(name string) (string, error) {
 		if name == "claude" {
 			return "/usr/local/bin/claude", nil
 		}
 		return "", errors.New("agy missing")
 	}
-	if code, _, diag = captureRun(t, "blade", "--via", "auto", "--prompt", "Audit"); code == 0 || !strings.Contains(diag, "unapproved relay") {
-		t.Fatalf("expected live auto blade to block bare claude on unapproved relay: code=%d diag=%q", code, diag)
+	if code, _, diag = captureRun(t, "blade", "--via", "claude", "--prompt", "Audit"); code == 0 || !strings.Contains(diag, "unapproved relay") {
+		t.Fatalf("explicit claude must block an unapproved relay: code=%d diag=%q", code, diag)
+	}
+	if code, _, diag = captureRun(t, "blade", "--via", "agy", "--prompt", "Audit"); code == 0 || strings.Contains(diag, "unapproved relay") {
+		t.Fatalf("missing agy must not fall through to claude: code=%d diag=%q", code, diag)
 	}
 
-	// Now clear relay env, simulate bare claude binary without OAuth credentials -> unverified blocked in auto live mode
+	// A credential file does not verify claude, and empty --via stays closed.
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	emptyHome := t.TempDir()
 	t.Setenv("HOME", emptyHome)
-	if code, dryJSON, _ := captureRun(t, "blade", "--via", "auto", "--dry-run", "--json"); code != 0 || !strings.Contains(dryJSON, `"subscription_status":"unverified"`) {
-		t.Fatalf("expected dry-run to surface subscription_status=unverified: code=%d out=%s", code, dryJSON)
+	if code, _, diag = captureRun(t, "blade", "--via", "", "--dry-run", "--json"); code == 0 || !strings.Contains(diag, "ERR_EVIDENCE_GAP") {
+		t.Fatalf("empty via must fail closed: code=%d diag=%q", code, diag)
 	}
-	if code, _, diag = captureRun(t, "blade", "--via", "auto", "--prompt", "Audit"); code == 0 || !strings.Contains(diag, "subscription unverified") {
-		t.Fatalf("expected live auto blade to refuse unverified bare claude binary: code=%d diag=%q", code, diag)
-	}
-
-	// Seed verified Claude Code OAuth credentials -> auto mode succeeds cleanly
 	if err := os.MkdirAll(filepath.Join(emptyHome, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(emptyHome, ".claude", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"oat-verified","expiresAt":4102444800000}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := probeStandaloneClaudeSubscription(); got != "verified" {
-		t.Fatalf("expected verified standalone subscription, got %q", got)
+	if got := probeStandaloneClaudeSubscription(); got != "unverified" {
+		t.Fatalf("credential file must not verify claude, got %q", got)
 	}
 
 	// 3. stream_exec.go: cli:agy-claude defaults Effort to "medium" and preserves 16384-byte history turns.

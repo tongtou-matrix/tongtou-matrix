@@ -1,8 +1,70 @@
 import { copy, el, t } from './api.js';
 
 // Safe DOM-only Markdown renderer (zero innerHTML, zero external dependencies).
+const CODE_KW_RE = /\b(func|return|if|else|for|range|switch|case|default|type|struct|interface|package|import|export|const|let|var|async|await|function|class|new|try|catch|throw|finally|def|from|as|with|yield|true|false|null|nil|undefined|error|string|int|bool|void)\b/g;
+
+function appendHighlightedCodeLine(target, line) {
+  if (line.length > 2000) {
+    target.append(document.createTextNode(line));
+    return;
+  }
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('//') || trimmed.startsWith('# ')) {
+    target.append(el('span', 'md-tok-cmt', line));
+    return;
+  }
+  const parts = line.split(/("[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*')/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
+      target.append(el('span', 'md-tok-str', part));
+      continue;
+    }
+    let last = 0;
+    let m;
+    CODE_KW_RE.lastIndex = 0;
+    while ((m = CODE_KW_RE.exec(part)) !== null) {
+      if (m.index > last) target.append(document.createTextNode(part.slice(last, m.index)));
+      target.append(el('span', 'md-tok-kw', m[0]));
+      last = m.index + m[0].length;
+    }
+    if (last < part.length) target.append(document.createTextNode(part.slice(last)));
+  }
+}
+
+function buildCodeElement(lang, codeLines) {
+  const lower = String(lang || '').toLowerCase();
+  const isDiff = lower === 'diff' || lower === 'patch' ||
+    (codeLines.some(l => l.startsWith('@@ ')) && codeLines.some(l => l.startsWith('+') || l.startsWith('-')));
+  const codeEl = el('code', isDiff ? 'md-diff-code' : '');
+  if (isDiff) {
+    codeLines.forEach((line, idx) => {
+      let cls = 'md-diff-line';
+      if (line.startsWith('@@')) cls += ' is-hunk';
+      else if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-meta';
+      else if (line.startsWith('+')) cls += ' is-add';
+      else if (line.startsWith('-')) cls += ' is-del';
+      const row = el('span', cls);
+      appendHighlightedCodeLine(row, line);
+      codeEl.append(row);
+      if (idx + 1 < codeLines.length) codeEl.append(document.createTextNode('\n'));
+    });
+    return codeEl;
+  }
+  const highlightLangs = new Set(['go', 'golang', 'js', 'javascript', 'ts', 'typescript', 'py', 'python', 'sh', 'bash', 'zsh', 'rust', 'rs', 'json']);
+  if (highlightLangs.has(lower) && codeLines.length <= 400) {
+    codeLines.forEach((line, idx) => {
+      appendHighlightedCodeLine(codeEl, line);
+      if (idx + 1 < codeLines.length) codeEl.append(document.createTextNode('\n'));
+    });
+    return codeEl;
+  }
+  codeEl.textContent = codeLines.join('\n');
+  return codeEl;
+}
+
 function appendInline(parent, text) {
-  const regex = /(\[[^\]\n]{1,240}\]\([^)\s]{1,1024}\)|\*\*[^*\n]{1,600}\*\*|`[^`\n]{1,600}`|\*[^*\n]{1,400}\*)/g;
+  const regex = /(\[[^\]\n]{1,400}\]\([^)\s]{1,2048}\)|\*\*[^*\n]{1,4000}\*\*|`[^`\n]{1,4000}`|\*[^*\n]{1,2000}\*)/g;
   let last = 0;
   let match;
   while ((match = regex.exec(text)) !== null) {
@@ -64,7 +126,7 @@ export function renderMarkdown(container, rawText) {
         el('div', 'md-code-head',
           el('span', 'md-code-lang', lang),
           copy(codeText, ['复制', 'Copy'])),
-        el('pre', '', el('code', '', codeText)));
+        el('pre', '', buildCodeElement(lang, codeLines)));
       frag.append(block);
       continue;
     }

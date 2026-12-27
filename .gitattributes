@@ -2,3 +2,5 @@
 internal/evidence/v2_verify.go text eol=lf
 internal/seal/seal.go text eol=lf
 internal/provenance/governance_v2.go text eol=lf
+# Desktop staging hygiene checks the literal ignore entry on every OS.
+packaging/desktop/staging/.gitignore text eol=lf

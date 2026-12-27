@@ -1,4 +1,5 @@
-import { api, el, icon, localize, notify, t } from './api.js';
+import { action, api, el, icon, localize, notify, t } from './api.js';
+import { ledgerSummary } from './pane_metrics.js';
 
 export function createLifecycleController({
   getThreadId,
@@ -8,6 +9,7 @@ export function createLifecycleController({
   isStreaming,
   getInputText,
   getLeadSeat,
+  getPureCollab,
   onRunStep,
   onRefreshThreads,
   onLifecycleChange,
@@ -17,8 +19,28 @@ export function createLifecycleController({
   let state = null;
   let closingStep = false;
 
-  const stepBar = el('div', 'step-decomp-bar');
-  stepBar.hidden = true;
+  const stepsPanel = el('div', 'step-decomp-bar');
+  const ledgerPanel = el('div', 'step-decomp-bar');
+  ledgerPanel.setAttribute('role', 'status');
+  const stepBar = el('div', '', stepsPanel, ledgerPanel);
+  stepsPanel.hidden = ledgerPanel.hidden = true;
+  let ledgerSeq = 0;
+
+  async function refreshLedger() {
+    const tid = getThreadId();
+    if (!tid) return;
+    const seq = ++ledgerSeq;
+    const gen = getGeneration?.();
+    const data = await api('/ledger/unclosed?thread_id=' + encodeURIComponent(tid)).catch(() => null);
+    if (seq !== ledgerSeq || gen !== getGeneration?.() || tid !== getThreadId()) return;
+    ledgerPanel.hidden = data?.status === 'inactive';
+    if (ledgerPanel.hidden) return;
+    const refresh = action('', refreshLedger, 'icon-btn btn-xs', 'refresh');
+    const label = ['刷新合议状态', 'Refresh consensus status'];
+    localize(refresh, 'aria-label', label);
+    localize(refresh, 'title', label);
+    ledgerPanel.replaceChildren(ledgerSummary(data), refresh);
+  }
 
   const decomposeBtn = el('button', 'tool-btn', icon('layers'), el('span', '', ['分步', 'Steps']));
   decomposeBtn.type = 'button';
@@ -34,11 +56,11 @@ export function createLifecycleController({
   function renderStepBar() {
     const steps = state?.steps || [];
     if (!steps.length) {
-      stepBar.hidden = true;
-      stepBar.replaceChildren();
+      stepsPanel.hidden = true;
+      stepsPanel.replaceChildren();
       return;
     }
-    stepBar.hidden = false;
+    stepsPanel.hidden = false;
     const active = steps.find(s => s.status === 'active') || steps.find(s => s.status === 'pending');
     const doneCount = steps.filter(s => s.status === 'done').length;
 
@@ -81,12 +103,12 @@ export function createLifecycleController({
       actions.append(runStepBtn, closeStepBtn);
     } else {
       actions.append(el('span', 'step-decomp-done', [
-        `✓ 全部 ${doneCount}/${steps.length} 步已收口清零`,
-        `✓ All ${doneCount}/${steps.length} steps closed`
+        `✓ 已完成 ${doneCount}/${steps.length} 步`,
+        `✓ ${doneCount}/${steps.length} steps completed`
       ]));
     }
 
-    stepBar.replaceChildren(
+    stepsPanel.replaceChildren(
       el('span', 'step-decomp-label', [
         `分步执行 (${doneCount}/${steps.length})`,
         `Steps (${doneCount}/${steps.length})`
@@ -123,7 +145,13 @@ export function createLifecycleController({
         'Step closed: deputy contexts reset (history kept for review) with sealed sha256_16 handoff'
       ]);
     } catch (err) {
-      notify(err.translations || err.message, true);
+      if ((getGeneration && getGeneration() !== genAtStart) || getThreadId() !== tid) return;
+      if (err.status === 409) {
+        void refreshLedger();
+        notify(['收步受阻 · ' + err.message, 'Close blocked · ' + err.message], true);
+      } else {
+        notify(err.translations || err.message, true);
+      }
     } finally {
       closingStep = false;
       onClosingChange?.(false);
@@ -145,6 +173,7 @@ export function createLifecycleController({
       const lead = getLeadSeat();
       const res = await api('/decompose', {
         thread_id: getThreadId(),
+        pure_collab: getPureCollab(),
         worktree: getWorktree ? getWorktree() : '',
         prompt,
         route: lead.route,
@@ -171,12 +200,17 @@ export function createLifecycleController({
 
   function update(next) {
     state = next || null;
+    ledgerPanel.hidden = true;
+    void refreshLedger();
     renderStepBar();
     onLifecycleChange?.(state);
   }
 
   function reset() {
     state = null;
+    ledgerSeq++;
+    ledgerPanel.hidden = true;
+    ledgerPanel.replaceChildren();
     renderStepBar();
     onLifecycleChange?.(null);
   }

@@ -1,8 +1,11 @@
 import { cancelProcess } from './process_bar.js';
-import { el, icon, localize, notify, t } from './api.js';
+import { el, icon, localize, notify } from './api.js';
+import { createSeatControls } from './seat_controls.js';
+import { followLatest, seatViewport } from './seat_scroll.js';
+import { installSeatQueue } from './seat_queue.js';
 import {
   defaultVariantFor,
-  isClearCommandText,
+  modelBadge,
   populateSelect,
   populateVariantsAndEfforts
 } from './pane_helpers.js';
@@ -24,9 +27,7 @@ export function buildSeatPane(spec, deps) {
     updateLamp,
     syncBusToCtx,
     activeSeatPayload,
-    seatPayloadForRoles,
-    renderPaneEmpty,
-    getStreamRunner
+    renderPaneEmpty
   } = deps;
 
   const routeSel = el('select', 'pane-select');
@@ -35,7 +36,8 @@ export function buildSeatPane(spec, deps) {
   localize(routeSel, 'aria-label', ['模型来源', 'Model provider']);
   localize(modelSel, 'aria-label', ['模型版本', 'Model variant']);
   localize(effortSel, 'aria-label', ['推理强度', 'Reasoning effort']);
-  const setupBtn = el('button', 'btn-setup-key', icon('key'), el('span', '', ['安装/配Key', 'Setup']));
+  const setupLabel = el('span');
+  const setupBtn = el('button', 'btn-setup-key', icon('key'), setupLabel);
   setupBtn.type = 'button';
   setupBtn.hidden = true;
 
@@ -63,7 +65,8 @@ export function buildSeatPane(spec, deps) {
   const attachRow = el('div', 'attached-bar pane-attached-bar');
   attachRow.hidden = true;
 
-  const paneStatusDot = el('span', 'pane-status-dot', '●');
+  const paneStatusDot = el('span', 'pane-status-dot');
+  const paneHealthText = el('span', 'pane-health-text');
   const paneQuota = el('span', 'pane-quota-pill');
   const paneClearBadge = el('span', 'pane-clear-badge');
   paneClearBadge.hidden = true;
@@ -71,7 +74,7 @@ export function buildSeatPane(spec, deps) {
   paneCacheChip.hidden = true;
   const paneModeTag = el('span', 'pane-mode-tag');
   const paneStatusLine = el('div', 'pane-status-line',
-    el('div', 'pane-status-left', paneStatusDot, paneQuota, paneClearBadge, paneCacheChip),
+    el('div', 'pane-status-left', paneStatusDot, paneHealthText, paneQuota, paneClearBadge, paneCacheChip),
     paneModeTag);
 
   const panePromptGlyph = el('span', 'pane-prompt-glyph', '❯');
@@ -96,17 +99,19 @@ export function buildSeatPane(spec, deps) {
   const paneInputRow = el('div', 'pane-input-row', panePromptGlyph, paneInput, fileBtn, paneSendBtn);
   const paneFoot = el('div', 'pane-foot', attachRow, paneInputRow, paneStatusLine);
 
+  const controls = createSeatControls(modelSel, effortSel);
+  const { modelWrap, modelPill, modelPop } = controls;
+
   const head = el('div', 'pane-head',
     el('div', 'pane-head-left',
       el('span', 'role-dot role-' + spec.accent),
       localize(el('span', 'pane-role', spec.short), 'title', spec.title),
       routeSel,
-      modelSel,
-      effortSel,
+      modelWrap,
       setupBtn),
     el('div', 'pane-head-right', fontBadge, statusBadge, stopSeatBtn, copyPaneBtn, zoomBtn));
 
-  const paneEl = el('section', 'pane pane-' + spec.accent, head, streamBox, paneFoot);
+  const paneEl = el('section', 'pane pane-' + spec.accent, head, seatViewport(streamBox), paneFoot);
   paneEl.dataset.role = spec.role;
   paneEl.addEventListener('mouseenter', () => setFocusedPane(spec.role, false));
   paneEl.addEventListener('mousedown', () => setFocusedPane(spec.role, false));
@@ -116,10 +121,14 @@ export function buildSeatPane(spec, deps) {
     const cur = state.seatConfig[spec.role];
     const m = ctx.models.find(x => x.route === cur.route);
     const v = (m?.variants || []).find(x => x.id === cur.model);
-    const modelLabel = v?.label || cur.model || m?.label || cur.route;
-    const modeLabel = cur.effort ? `${modelLabel} · ${cur.effort}` : modelLabel;
+    const rawLabel = v?.label || cur.model || m?.label || cur.route;
+    const shortLabel = rawLabel.replace(/\s*\((?:默认|Default)\)\s*/gi, '').trim();
+    const effortShort = cur.effort ? cur.effort.replace(/^medium$/i, 'Med').replace(/^high$/i, 'High').replace(/^low$/i, 'Low') : '';
+    const modeLabel = effortShort ? `${shortLabel} · ${effortShort}` : shortLabel;
+    controls.showSelection(modeLabel, cur.effort);
     paneModeTag.textContent = modeLabel;
     paneModeTag.title = modeLabel;
+    paneModeTag.hidden = true;
   };
 
   const syncControls = () => {
@@ -128,9 +137,16 @@ export function buildSeatPane(spec, deps) {
     const synced = populateVariantsAndEfforts(ctx.models, modelSel, effortSel, cur.route, cur.model, cur.effort);
     cur.model = synced.model;
     cur.effort = synced.effort;
+    controls.refresh();
     const m = ctx.models.find(x => x.route === cur.route);
-    setupBtn.hidden = !m || m.ready;
-    setupBtn.onclick = () => ctx.drawer.open('models', m?.name || '');
+    const health = modelBadge(m);
+    paneStatusDot.textContent = health.mark;
+    paneStatusDot.className = 'pane-status-dot is-' + health.state;
+    localize(paneHealthText, '', health.text);
+    setupBtn.hidden = !m || health.state === 'ready';
+    localize(setupLabel, '', m?.group === 'cli' && m.installed
+      ? ['登录命令', 'Sign-in command'] : ['配置指引', 'Setup']);
+    setupBtn.onclick = () => ctx.drawer.open('models', m?.route || '');
     updatePaneModeTag();
     renderPaneQuotaForRole({ role: spec.role, state });
     lineup.syncButtonLabel();
@@ -179,7 +195,10 @@ export function buildSeatPane(spec, deps) {
   };
 
   effortSel.onchange = () => {
-    if (state.activeMasterRun || state.masterStreaming || uiState.busy) return;
+    if (effortSel.disabled || state.activeMasterRun || state.masterStreaming || uiState.busy || !effortSel.selectedOptions.length) {
+      effortSel.value = state.seatConfig[spec.role].effort;
+      return;
+    }
     state.seatConfig[spec.role].effort = effortSel.value;
     updatePaneModeTag();
   };
@@ -194,7 +213,7 @@ export function buildSeatPane(spec, deps) {
   };
 
   const uiState = {
-    el: paneEl, routeSel, modelSel, effortSel, setupBtn, fontBadge, statusBadge, stopSeatBtn,
+    el: paneEl, routeSel, modelSel, effortSel, modelPill, modelPop, setupBtn, fontBadge, statusBadge, stopSeatBtn,
     copyPaneBtn, zoomBtn, stream: streamBox, paneFoot, paneQuota, paneClearBadge, paneCacheChip,
     paneInput, paneSendBtn, fileBtn, attachRow, growInput,
     lastText: '', syncControls,
@@ -207,8 +226,7 @@ export function buildSeatPane(spec, deps) {
       uiState.activeExecId = execId;
       uiState.soloAbort = abortCtrl || null;
       stopSeatBtn.hidden = false;
-      paneSendBtn.classList.add('is-stop');
-      paneSendBtn.replaceChildren(icon('stop'));
+      queue.refresh();
       syncSeatLockStates();
     },
     setRunId(token, runId) {
@@ -233,27 +251,13 @@ export function buildSeatPane(spec, deps) {
       uiState.activeExecId = '';
       uiState.soloAbort = null;
       stopSeatBtn.hidden = true;
-      paneSendBtn.classList.remove('is-stop');
-      paneSendBtn.replaceChildren(icon('send'));
+      followLatest(streamBox);
+      queue.refresh();
       syncSeatLockStates();
-      uiState.drainPendingQueue();
     },
     pendingQueue: [],
-    drainPendingQueue() {
-      if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
-      setTimeout(() => {
-        if (uiState.busy || !uiState.pendingQueue.length || (state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role))) return;
-        const head = uiState.pendingQueue[0];
-        if (head.threadId !== state.currentThreadId || head.originWs !== (ctx.workspace?.path_id || '')) {
-          uiState.pendingQueue.shift();
-          uiState.drainPendingQueue();
-          return;
-        }
-        submitPanePrompt(head);
-      }, 0);
-    },
     async stopOnlyThisSeat() {
-      uiState.pendingQueue.length = 0;
+      queue.pause();
       const tok = uiState.ownerToken;
       uiState.stopping = true;
       localize(statusBadge, '', ['取消中', 'Cancelling']);
@@ -266,15 +270,16 @@ export function buildSeatPane(spec, deps) {
       }
     }
   };
-  window.addEventListener('tongtou:process', ({ detail: p }) => {
-    if (!uiState.busy || !p.exec_id || uiState.activeExecId !== p.exec_id) return;
+  window.addEventListener('tongtou:process', evt => {
+    const p = /** @type {CustomEvent} */ (evt).detail;
+    if (!uiState.busy || !p?.exec_id || uiState.activeExecId !== p.exec_id) return;
     if (p.progress_state === 'cancelling') {
-      uiState.pendingQueue.length = 0;
+      queue.pause();
       uiState.stopping = true;
       localize(statusBadge, '', ['取消中', 'Cancelling']);
     }
     if (p.progress_state === 'cancelled' && p.reap_confirmed) {
-      uiState.pendingQueue.length = 0;
+      queue.pause();
       statusBadge.className = 'pane-timer';
       localize(statusBadge, '', ['已取消', 'Cancelled']);
       uiState.releaseBusy(uiState.ownerToken, '', true);
@@ -294,77 +299,8 @@ export function buildSeatPane(spec, deps) {
     paneHistIdx = -1;
   };
 
-  const submitPanePrompt = async (queued = null) => {
-    const runner = getStreamRunner();
-    const txt = queued ? queued.txt : paneInput.value.trim();
-    if (!txt) {
-      if (!queued) paneInput.focus();
-      return;
-    }
-    if (state.workspaceSwitching || state.closingStep) {
-      if (!queued) notify(state.closingStep
-        ? ['正在收口清屏并保存本步交接单，请稍候再发送…', 'Closing step and resetting contexts, please wait…']
-        : ['正在同步当前会话的项目工作区目录，请稍候…', 'Syncing session project directory, please wait…'], true);
-      return;
-    }
-    if (!queued && isClearCommandText(txt)) {
-      if (uiState.busy) await uiState.stopOnlyThisSeat();
-      clearPaneInput();
-      await runner.tryHandleLocalCommand(txt, spec.role);
-      return;
-    }
-    const masterLocked = Boolean(state.activeMasterRun && state.activeMasterRun.roles?.includes(spec.role));
-    if (uiState.busy || masterLocked) {
-      if (queued || uiState.stopping) return;
-      const qFiles = [...(state.paneAttachments[spec.role] || [])];
-      state.paneAttachments[spec.role] = [];
-      filePicker.renderPaneAttachChips(spec.role);
-      clearPaneInput();
-      uiState.pendingQueue.push({ txt, files: qFiles, originWs: ctx.workspace?.path_id || '', threadId: state.currentThreadId });
-      notify([`已排队（${uiState.pendingQueue.length} 条），本轮结束后自动发送`, `Queued (${uiState.pendingQueue.length}); will send automatically when ready`], false);
-      return;
-    }
-    if (!queued && await runner.tryHandleLocalCommand(txt, spec.role)) {
-      clearPaneInput();
-      return;
-    }
-    const seatCfg = state.seatConfig[spec.role];
-    const m = ctx.models.find(x => x.route === seatCfg.route);
-    if (m && !m.ready) {
-      if (queued) uiState.pendingQueue.shift();
-      notify([`${m.label} 尚未安装或配置密钥（输入草稿已为你保留）`, `${m.label} needs setup (your draft is preserved)`], true);
-      ctx.drawer.open('models', m.name);
-      return;
-    }
-    const originWs = queued ? queued.originWs : (ctx.workspace?.path_id || '');
-    const filesForTurn = queued ? [...(queued.files || [])] : [...(state.paneAttachments[spec.role] || [])];
-    if (queued) {
-      uiState.pendingQueue.shift();
-    } else {
-      state.paneAttachments[spec.role] = [];
-      filePicker.renderPaneAttachChips(spec.role);
-      clearPaneInput();
-    }
-    runner.startStream(txt, seatPayloadForRoles([spec.role]), 'blind', {
-      fromPane: true,
-      files: filesForTurn,
-      restoreOnEarlyFail: () => {
-        if (!paneInput.value) {
-          paneInput.value = txt;
-          growInput();
-        }
-        if (filesForTurn.length && !state.paneAttachments[spec.role].length && (ctx.workspace?.path_id || '') === originWs) {
-          state.paneAttachments[spec.role] = filesForTurn;
-          filePicker.renderPaneAttachChips(spec.role);
-        }
-      }
-    });
-  };
-
-  paneSendBtn.onclick = () => {
-    if (uiState.busy) uiState.stopOnlyThisSeat();
-    else submitPanePrompt();
-  };
+  const queue = installSeatQueue(spec.role, uiState, deps, clearPaneInput);
+  const submitPanePrompt = queue.submit;
 
   paneInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -384,6 +320,7 @@ export function buildSeatPane(spec, deps) {
         }
         paneInput.value = state.cmdHistory[paneHistIdx];
         growInput();
+        queue.refresh();
         paneInput.setSelectionRange(paneInput.value.length, paneInput.value.length);
       }
       return;
@@ -400,6 +337,7 @@ export function buildSeatPane(spec, deps) {
           paneInput.value = paneDraft;
         }
         growInput();
+        queue.refresh();
         paneInput.setSelectionRange(paneInput.value.length, paneInput.value.length);
       }
     }

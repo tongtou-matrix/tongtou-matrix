@@ -61,7 +61,7 @@ func TestP01StopConfirmedMidRenegotiationWithNilErrBlocksCommit(t *testing.T) {
 			if n == 1 {
 				emit("VERDICT: CONTEST\nBLOCKERS: 1\nNOTE: need concrete fix", false)
 			} else {
-				emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok", false)
+				emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok"), false)
 			}
 			return nil
 		default:
@@ -82,7 +82,7 @@ func TestP01StopConfirmedMidRenegotiationWithNilErrBlocksCommit(t *testing.T) {
 	if convOK {
 		t.Fatal("P01 regression: confirmed stop during renegotiation still converged")
 	}
-	if got := voteCalls.Load(); got != 1 {
+	if got := voteCalls.Load(); int(got) != len(draftSeats) {
 		t.Fatalf("P01 regression: expected exactly 1 vote round before stop, got %d", got)
 	}
 	th := app.studio.getThread(tid)
@@ -107,8 +107,8 @@ func TestP02CloseStepBusyConflictStaleVersionAndIndependentBladePreserved(t *tes
 	}
 	tid, runID := "th-p02close01", "run-p02close01"
 	seats := []threadSeatTurn{
-		{Role: "lead", Route: "sim:offline", Label: "Lead", Model: "offline", Provider: "simulated", Status: "done", Output: "lead out"},
-		{Role: "deputy_a", Route: "sim:offline", Label: "Dep A", Model: "offline", Provider: "simulated", Status: "done", Output: "dep a out"},
+		{Role: "lead", Route: "cli:agy", Label: "Lead", Model: "default", Provider: "google", Status: "done", Output: "lead out"},
+		{Role: "deputy_a", Route: "cli:grok", Label: "Dep A", Model: "default", Provider: "xai", Status: "done", Output: "dep a out"},
 	}
 	app.studio.upsertTurn(tid, "quad", threadTurn{
 		ID: "turn-1", RunID: runID, Prompt: "step 1", Mode: "quad", Pipeline: "converge", Seats: seats,
@@ -123,11 +123,16 @@ func TestP02CloseStepBusyConflictStaleVersionAndIndependentBladePreserved(t *tes
 	if err := app.studio.setSynthesis(tid, runID, synth); err != nil {
 		t.Fatal(err)
 	}
-	sha16, _ := sealCaliberASynthesis(runID, synth)
-	votes := []seatVoteRecord{
-		{Role: "lead", Label: "Lead", Provider: "simulated", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
-		{Role: "deputy_a", Label: "Dep A", Provider: "simulated", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
+	sha16, shaErr := sealedDigest(runID, synth)
+	if shaErr != nil {
+		t.Fatal(shaErr)
 	}
+	votes := []seatVoteRecord{
+		{Role: "lead", Label: "Lead", Provider: "google", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
+		{Role: "deputy_a", Label: "Dep A", Provider: "xai", Verdict: "ACCEPT", Blockers: 0, SHA25616: sha16},
+	}
+	bindTestVotes(app.studio.getThread(tid).Turns[0], votes)
+	freezeEmptyMatrix(t, app.studio.stateDir, runID, wholeFileDigest(synth), voteBallotSHA16(votes), reviewBaseFor(app.studio.getThread(tid).Turns[0]))
 
 	// 1. Auto-converge of lead+deputy_a must NOT delete busy blade's CLI session.
 	convOK, lc, err := app.studio.commitConvergenceOutcome(tid, runID, synth, sha16, seats, votes, true)

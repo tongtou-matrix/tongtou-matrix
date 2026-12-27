@@ -12,6 +12,7 @@ import (
 )
 
 type controlHub struct {
+	persistent   persistentSeats
 	mu           sync.Mutex
 	closed       bool
 	jobs         sync.WaitGroup
@@ -37,6 +38,8 @@ type execution struct {
 	cancel                 context.CancelFunc
 	done, failed, stopping bool
 	holdsWriteLock         bool
+	replyRoute             string
+	healthGeneration       uint64
 }
 
 type executionKey struct{}
@@ -212,7 +215,20 @@ func (a *webApp) endSeat(ctx context.Context, err error) bool {
 	p.EndedAt = time.Now().UTC()
 	e.finishLocked()
 	h.mu.Unlock()
-	return a.studio.clearSeatCancel(p.ExecID, p.Role) && !stopped
+	finished := a.studio.clearSeatCancel(p.ExecID, p.Role) && !stopped
+	if finished && p.State == "done" && e.replyRoute != "" {
+		e.healthGeneration = recordCLIReply(e.replyRoute)
+	}
+	return finished
+}
+
+// finishStreamSeat reports whether stop won, even if a disconnect or transport
+// deadline raced with cancellation. A deadline before registration has no stop.
+func (a *webApp) finishStreamSeat(ctx context.Context, err error) (stopped bool) {
+	if currentExecution(ctx) == nil {
+		return context.Cause(ctx) == context.Canceled
+	}
+	return !a.endSeat(ctx, err)
 }
 
 func (e *execution) finishLocked() {
@@ -406,6 +422,10 @@ func (h *controlHub) stop(t stopTarget) (stopResult, int) {
 	for _, cancel := range callbacks {
 		cancel()
 	}
+	if t.global && t.reason != "server_shutdown" && !h.persistent.drain(false) {
+		res.ProgressState = progressCancelling
+		res.ReapConfirmed = false
+	}
 	if !res.ReapConfirmed {
 		return res, 202
 	}
@@ -463,6 +483,7 @@ func (h *controlHub) shutdown() {
 	h.closed = true
 	h.mu.Unlock()
 	h.stop(stopTarget{global: true, reason: "server_shutdown"})
+	h.persistent.drain(true)
 	h.jobs.Wait()
 }
 

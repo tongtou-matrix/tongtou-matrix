@@ -67,7 +67,7 @@ func (a *webApp) servePRReplyDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, unitEv, staticEv := a.prTestSnapshot(r.Context(), dir)
-	draft := buildPRReply(*turn, cur, unitEv, staticEv)
+	draft := buildPRReply(*turn, a.studio.stateDir, cur, unitEv, staticEv)
 	wire, err := a.prReplyBytes(r, draft)
 	if err != nil {
 		worktreeError(w, 422, "draft_unavailable")
@@ -157,9 +157,9 @@ var prDriverName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 
 // The general convergence checker also accepts two-seat quorums. A PR reply
 // requires all three primary votes, even when a fourth participant voted.
-func prReviewConverged(turn threadTurn) bool {
+func prReviewConverged(turn threadTurn, stateDir string) bool {
 	// isTurnConverged includes verifyTurnVotesAndSynthesis.
-	if !isTurnConverged(turn) {
+	if !isTurnConverged(turn, stateDir) {
 		return false
 	}
 	var lead, a, b bool
@@ -200,8 +200,8 @@ func prSourceGrade(turn threadTurn) string {
 	return "unknown"
 }
 
-func buildPRReply(turn threadTurn, cur testTree, unitEv, staticEv *localTestEvidence) prReplyDraft {
-	d := prReplyDraft{Converged: prReviewConverged(turn), Grade: prSourceGrade(turn)}
+func buildPRReply(turn threadTurn, stateDir string, cur testTree, unitEv, staticEv *localTestEvidence) prReplyDraft {
+	d := prReplyDraft{Converged: prReviewConverged(turn, stateDir), Grade: prSourceGrade(turn)}
 	var md strings.Builder
 	md.WriteString("## PR review reply ")
 	if !d.Converged {
@@ -211,9 +211,10 @@ func buildPRReply(turn threadTurn, cur testTree, unitEv, staticEv *localTestEvid
 	}
 	fmt.Fprintf(&md, "\n\nSource grade: %s\n\n", d.Grade)
 	if strings.TrimSpace(turn.Synthesis) != "" {
-		if sha, _ := sealCaliberASynthesis(turn.RunID, turn.Synthesis); sha == turn.SynthesisSHA16 {
-			d.SynthesisSHA16 = sha
-			fmt.Fprintf(&md, "Synthesis (Caliber A sha256_16): %s\n\n", sha)
+		full, caliber, match := verifiedSynthesisView(turn)
+		if match {
+			d.SynthesisSHA16 = full
+			fmt.Fprintf(&md, "Synthesis (whole-file sha256_16): %s\nCaliber A sha256_16: %s\n\n", full, caliber)
 		} else {
 			md.WriteString("Synthesis digest mismatch.\n\n")
 		}
@@ -309,6 +310,9 @@ func writePRVotes(md *strings.Builder, votes []seatVoteRecord, sha string) {
 			md.WriteString("invalid vote\n")
 		default:
 			fmt.Fprintf(md, "%s (blockers=%d)", vote.Verdict, vote.Blockers)
+			if vote.AuthorAdopt {
+				md.WriteString(" [author confirmation]")
+			}
 			if sha == "" || vote.SHA25616 != sha {
 				md.WriteString(" — unverified digest")
 			}

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": false,
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "verbatimModuleSyntax": false
+  },
+  "include": ["src/main/**/*.ts", "src/shared/**/*.d.ts", "src/contracts/**/*.ts"]
+}

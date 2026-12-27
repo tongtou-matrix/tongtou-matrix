@@ -261,6 +261,9 @@ func (a *webApp) serveSession(next http.Handler, w http.ResponseWriter, r *http.
 			w = &sessionStream{w, f, ctx, id.life}
 		}
 	}
+	if webBusinessAction(r.Method, r.URL.Path) && onlyHeader(r, "X-Tongtou-User-Initiated") != "0" {
+		w = a.auth.actionResponse(w, id, a.auth.webSID(r))
+	}
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 

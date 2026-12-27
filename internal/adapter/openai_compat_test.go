@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -166,14 +167,29 @@ func TestOpenAICompatTimeoutAndTruncatedJSONAtMostOnce(t *testing.T) {
 		s.Close()
 	}
 	var calls atomic.Int64
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); <-time.After(30 * time.Millisecond) }))
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		// Drain the POST body so net/http can detect the client disconnect.
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read request body: %v", err)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			t.Error("client did not cancel the request")
+		}
+	}))
 	defer s.Close()
-	a, err := NewOpenAICompatAdapter(OpenAICompatConfig{Provider: "fixture", BaseURL: s.URL + "/v1", Model: "fixture", MaxRisk: protocol.RiskR0, Timeout: time.Millisecond, allowLoopbackFixture: true})
+	a, err := NewOpenAICompatAdapter(OpenAICompatConfig{
+		Provider: "fixture", BaseURL: s.URL + "/v1", Model: "fixture",
+		MaxRisk: protocol.RiskR0, Timeout: 200 * time.Millisecond, allowLoopbackFixture: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = a.Dispatch(authorizedContext(context.Background()), testEnvelope("timeout-once"))
-	if err == nil || calls.Load() != 1 {
+	if !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 1 {
 		t.Fatalf("timeout: %v calls=%d", err, calls.Load())
 	}
 }

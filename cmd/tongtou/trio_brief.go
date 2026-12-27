@@ -77,14 +77,11 @@ func saveTrioManifest(plan trioPlan, subMap map[string]string) error {
 }
 
 func saveTrioManifestWithState(stateDirOverride string, plan trioPlan, subMap map[string]string) error {
-	sdir, err := resolveStateDir(stateDirOverride)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(sdir, "trio")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
+	_, err := publishTrioManifestClaim(stateDirOverride, plan, subMap)
+	return err
+}
+
+func encodeTrioManifest(plan trioPlan, subMap map[string]string) ([]byte, error) {
 	flagship := len(plan.Panes) == 3 && isFlagshipTrioCLIs(plan.Panes[0].CLI, plan.Panes[1].CLI, plan.Panes[2].CLI)
 	m := trioSessionManifest{
 		Session:           plan.Session,
@@ -110,11 +107,7 @@ func saveTrioManifestWithState(stateDirOverride string, plan trioPlan, subMap ma
 			DutyZH:         dutyZH,
 		})
 	}
-	raw, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicFile(filepath.Join(dir, plan.Session+".json"), raw)
+	return json.MarshalIndent(m, "", "  ")
 }
 
 func readTrioManifestFile(p, session string) (trioSessionManifest, error) {

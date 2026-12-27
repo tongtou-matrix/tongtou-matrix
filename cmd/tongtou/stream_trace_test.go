@@ -153,7 +153,7 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 		t.Fatalf("codex trace=%q text=%q tok=%d", reasonBuf.String(), textBuf.String(), gotTok)
 	}
 
-	// 4. Native CLI invocation fidelity for Grok (no --no-plan; --no-subagents only for non-lead) and Kimi (-m model)
+	// 4. Native CLI invocation fidelity for Grok (no --no-plan; --no-subagents only for non-lead) and Kimi (unsupported transport)
 	grokLead, _ := buildCLIInvocationArgs("grok", seatExecSpec{Role: "lead", Permission: "workspace"}, "hi", "", "grok-4.7", "medium")
 	if strings.Contains(strings.Join(grokLead, " "), "--no-plan") || strings.Contains(strings.Join(grokLead, " "), "--no-subagents") {
 		t.Fatalf("grok lead args must omit --no-plan and --no-subagents: %v", grokLead)
@@ -162,8 +162,8 @@ func TestParseCLIJSONLineAllSeatsParity(t *testing.T) {
 	if strings.Contains(strings.Join(grokDep, " "), "--no-plan") || !strings.Contains(strings.Join(grokDep, " "), "--no-subagents") {
 		t.Fatalf("grok non-lead args must omit --no-plan and keep --no-subagents: %v", grokDep)
 	}
-	kimiArgs, _ := buildCLIInvocationArgs("kimi", seatExecSpec{Permission: "workspace"}, "hi", "", "kimi-k2.5", "")
-	if strings.Join(kimiArgs, " ") != "--prompt hi -m kimi-k2.5" {
+	kimiArgs, _ := buildCLIInvocationArgs("kimi", seatExecSpec{Permission: "workspace"}, "", "", "kimi-k2.5", "")
+	if len(kimiArgs) != 0 {
 		t.Fatalf("unexpected kimi args: %v", kimiArgs)
 	}
 }

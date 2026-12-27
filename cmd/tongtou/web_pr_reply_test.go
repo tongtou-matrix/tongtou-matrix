@@ -21,12 +21,22 @@ const (
 
 func prTurn(text string) threadTurn {
 	turn := threadTurn{RunID: "run-pr", Synthesis: text, Converged: true, Grade: "cross_vendor_independent"}
-	turn.SynthesisSHA16, _ = sealCaliberASynthesis(turn.RunID, text)
+	caliber, _, err := sealCaliberASynthesis(turn.RunID, text)
+	if err != nil || caliber == "" {
+		turn.SynthesisSHA16 = ""
+		return turn
+	}
+	turn.CaliberASHA16 = caliber
+	turn.WholeFileSHA256 = wholeFileDigest(text)
+	turn.WholeFileSHA16 = wholeFileSHA16(text)
+	turn.SynthesisSHA16 = turn.WholeFileSHA16
 	for i, role := range []string{"lead", "deputy_a", "deputy_b"} {
 		provider := []string{"google", "xai", "openai"}[i]
-		turn.Seats = append(turn.Seats, threadSeatTurn{Role: role, Provider: provider, Output: "private seat output", Status: "done"})
-		turn.Votes = append(turn.Votes, seatVoteRecord{Role: role, Verdict: "ACCEPT", SHA25616: turn.SynthesisSHA16})
+		turn.Seats = append(turn.Seats, threadSeatTurn{Role: role, Provider: provider, Route: "cli:" + provider, Output: "private seat output", Status: "done"})
+		turn.Votes = append(turn.Votes, seatVoteRecord{Role: role, Provider: provider, Verdict: "ACCEPT", Blockers: 0, SHA25616: turn.SynthesisSHA16})
 	}
+	turn.SynthesisRevision = 1
+	bindTestVotes(turn, turn.Votes)
 	return turn
 }
 
@@ -35,6 +45,18 @@ func prSetTurns(f wtFixture, turns ...threadTurn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.threads = []*studioThread{{ID: "review", Worktree: f.repo, Turns: turns}}
+	for _, turn := range turns {
+		if !turn.Converged {
+			continue
+		}
+		whole := turn.WholeFileSHA256
+		if whole == "" {
+			whole = wholeFileDigest(turn.Synthesis)
+		}
+		if err := saveFrozenMatrix(s.stateDir, turn.RunID, whole, voteBallotSHA16(turn.Votes), reviewBaseFor(turn)); err != nil {
+			panic(err)
+		}
+	}
 }
 
 func prRead(t *testing.T, f wtFixture, path, run string) prReplyDraft {
@@ -81,7 +103,7 @@ func TestPRReplyCurrentAndStale(t *testing.T) {
 		t.Fatalf("unexpected review: %+v", d)
 	}
 	for _, want := range []string{turn.SynthesisSHA16, turn.Grade, turn.Synthesis, head, diff,
-		"lead: ACCEPT", "deputy_a: ACCEPT", "deputy_b: ACCEPT", "Verified Local Test PASS", "go_test"} {
+		"lead: ACCEPT (blockers=0) [author confirmation]", "deputy_a: ACCEPT", "deputy_b: ACCEPT", "Verified Local Test PASS", "go_test"} {
 		if !strings.Contains(d.Markdown, want) {
 			t.Fatalf("missing %s", want)
 		}

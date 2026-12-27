@@ -50,6 +50,7 @@ type trioWatchdog struct {
 	seats           map[string]*watchSeatState
 	persistedDedup  map[string]bool
 	startGeneration uint64
+	receipts        watchReceiptCursor
 }
 
 func newTrioWatchdog(stateDir, session string, interval, stallTimeout, compactTimeout time.Duration, autonomous bool) *trioWatchdog {
@@ -124,6 +125,13 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 	if err != nil {
 		return res, err
 	}
+	arrived, err := w.receipts.poll(w.StateDir, w.Session)
+	if err != nil {
+		return res, err
+	}
+	if arrived {
+		res.Wake = append(res.Wake, "RECEIPT")
+	}
 	effAuto := w.effectiveAutonomous(manifest.Worktree)
 	res.Autonomous = effAuto
 	tmuxBin := manifest.TmuxPath
@@ -135,6 +143,7 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 	}
 
 	reachableCount := 0
+	newPrompt := false
 	for _, pane := range manifest.Panes {
 		if strings.TrimSpace(pane.TmuxSession) == "" {
 			continue
@@ -144,6 +153,10 @@ func (w *trioWatchdog) Tick() (watchTickResult, error) {
 			reachableCount++
 		}
 		res.Seats = append(res.Seats, snap)
+		newPrompt = newPrompt || snap.newPrompt
+	}
+	if newPrompt {
+		res.Wake = append(res.Wake, watchStateNeedsUser)
 	}
 	res.SessionAlive = reachableCount > 0
 	return res, nil
@@ -265,6 +278,7 @@ func (w *trioWatchdog) handleAwaitingUser(_ string, pane trioPaneManifest, probe
 
 	promptHash := watchScreenHash(probe.ScreenText)
 	if st.LastNeedsUserHash != promptHash {
+		snap.newPrompt = true
 		st.LastNeedsUserHash = promptHash
 		_ = w.emitBus("handoff", "watch", "lead", fmt.Sprintf("SEAT_NEEDS_USER seat=%s pane=%s hash=%s detail=%s", pane.Role, probe.PaneID, promptHash, probe.Detail))
 	}
@@ -370,13 +384,10 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = "bare-shell restart already sent; awaiting CLI boot"
 		return
 	}
-	restartCmd := strings.TrimSpace(pane.Command)
-	if restartCmd == "" {
-		if _, derived, _, err := trioSeatCommand(pane.CLI, w.Session, pane.Role); err == nil {
-			restartCmd = derived
-		}
-	}
-	if restartCmd == "" {
+	// A manifest can describe an earlier interactive launch, including
+	// arbitrary shell text. A restart may only start a known CLI, unprompted.
+	_, restartCmd, _, err := trioSeatCommand(pane.CLI, w.Session, pane.Role)
+	if err != nil || !validSeatRoleSet[pane.Role] {
 		return
 	}
 	// Serialize the final permission check and dispatch with revoke and kill-all.
@@ -397,6 +408,12 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = fmt.Sprintf("restart cap (%d) reached; stopped", watchMaxAutoRestarts)
 		return
 	}
+	// A newly started watcher cannot infer a second exit from the same
+	// bare shell. It must observe a live seat before another restart.
+	if cur > 0 && st.LastActivePID == 0 {
+		snap.Detail = "unconfirmed prior restart; awaiting observed boot"
+		return
+	}
 	// Fail-closed: write audit log BEFORE sending restart command.
 	if err := w.writeAudit(watchAuditEntry{
 		Session: w.Session, Role: pane.Role, CLI: pane.CLI, PaneID: probe.PaneID,
@@ -406,20 +423,9 @@ func (w *trioWatchdog) handleShellOnly(tmuxBin string, pane trioPaneManifest, pr
 		snap.Detail = "audit write failed; 0 keys sent: " + err.Error()
 		return
 	}
-	if err := saveWatchRestartCount(w.StateDir, w.Session, pane.Role, cur+1); err != nil {
-		snap.Detail = "restart count persist failed; 0 keys sent: " + err.Error()
-		return
-	}
-	execFn := w.Runner
-	if execFn == nil {
-		execFn = defaultTmuxRunner
-	}
-	if _, err := execFn(tmuxBin, "send-keys", "-l", "-t", probe.PaneID, "--", restartCmd); err != nil {
-		snap.Detail = "auto-restart literal send failed: " + err.Error()
-		return
-	}
-	if _, err := execFn(tmuxBin, "send-keys", "-t", probe.PaneID, "Enter"); err != nil {
-		snap.Detail = "auto-restart Enter failed: " + err.Error()
+	if err := w.b02Restart(tmuxBin, pane, probe, restartCmd, cur+1); err != nil {
+		st.LastActivePID = 0
+		snap.Detail = err.Error()
 		return
 	}
 	st.RestartedShellKey = shellKey

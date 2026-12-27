@@ -1,12 +1,16 @@
+import { installOnboarding } from './onboarding.js';
+import { resetSeatStatus, syncSeatDots } from './seat_status.js';
 import { openPairedTab } from './auth.js';
 import { api, el, icon, initialLaunchMode, localize, notify, t } from './api.js';
 import { createLifecycleController } from './lifecycle.js';
 import { createLineupController } from './lineup.js';
 import { buildSeatPane, renderPaneCacheChip, renderPaneQuotaForRole } from './pane_card.js';
 import {
+  canSubmitModel,
   computeClientGrade,
   createFilePickerController,
   defaultVariantFor,
+  evaluateClientHeterogeneity,
   gradeMeta,
   loadCmdHistory,
   loadPaneFonts,
@@ -26,7 +30,8 @@ export function createWorkbench(ctx) {
     focusedRole: 'lead',
     lastInputRole: 'lead',
     splitRatio: 52,
-    permission: ctx.workspace?.path_id ? 'workspace' : 'read_only',
+    permission: 'read_only',
+    pureCollab: false,
     currentThreadId: '',
     currentThreadObj: null,
     currentEnvelopes: [],
@@ -57,19 +62,21 @@ export function createWorkbench(ctx) {
   const filePicker = createFilePickerController({ ctx, rootEl, state });
 
   function anySeatBusy() {
-    return swapping || Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy));
+    return swapping || Boolean(state.activeMasterRun) || state.masterStreaming || Boolean(state.closingStep) || Boolean(lifecycle?.isClosingStep?.()) || SEAT_SPECS.some(s => Boolean(state.paneUI[s.role]?.busy || state.paneUI[s.role]?.queue?.active()));
   }
 
   function ensureThreadId() {
     if (!state.currentThreadId) {
       const rnd = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 8);
       state.currentThreadId = 'th-' + rnd + Date.now().toString(36).slice(-5);
+      setPureCollab(state.pureCollab);
     }
     return state.currentThreadId;
   }
 
   function activeRoles() {
     if (state.mode === 'solo') return ['lead'];
+    if (state.mode === 'dual') return ['lead', 'deputy_a'];
     if (state.mode === 'quad') return ['lead', 'deputy_a', 'deputy_b', 'blade'];
     return ['lead', 'deputy_a', 'deputy_b'];
   }
@@ -109,6 +116,7 @@ export function createWorkbench(ctx) {
       state.worktreeRestoreFailed = '';
     }
     if (prevPath !== nextPath) {
+      Object.values(state.paneUI).forEach(ui => ui.queue?.pause());
       filePicker.clearAllPaneAttachments();
       if ((!nextPath || ctx.workspace?.unavailable) && state.permission === 'workspace') {
         state.permission = 'read_only';
@@ -140,7 +148,7 @@ export function createWorkbench(ctx) {
     const dirtyCount = ctx.workspace?.is_git ? (ctx.workspace.files?.length || 0) : 0;
     projDirtyBadge.hidden = dirtyCount === 0;
     projDirtyBadge.textContent = dirtyCount > 0 ? String(dirtyCount) : '';
-    const modeTag = state.mode === 'solo' ? t('单屏', 'Solo') : (state.mode === 'quad' ? t('四席', '4-Pane') : t('三席', '3-Pane'));
+    const modeTag = state.mode === 'solo' ? t('单屏', 'Solo') : (state.mode === 'dual' ? t('双席 1+1', '2-Seat') : (state.mode === 'quad' ? t('四席', '4-Pane') : t('三席', '3-Pane')));
     const runPrefix = anySeatBusy() ? t('● 运行中 · ', '● Running · ') : '';
     const projPart = displayLabel ? `${displayLabel} · ${modeTag}` : modeTag;
     document.title = `${runPrefix}${projPart} — Tongtou Matrix`;
@@ -152,6 +160,8 @@ export function createWorkbench(ctx) {
 
   const btnSolo = el('button', 'seg-btn', icon('solo'), el('span', '', ['单屏', 'Solo']));
   btnSolo.type = 'button';
+  const btnDual = el('button', 'seg-btn', icon('columns'), el('span', '', ['双席 1+1', '2-Seat']));
+  btnDual.type = 'button';
   const btnTrio = el('button', 'seg-btn', icon('columns'), el('span', '', ['一窗三屏', '3-Pane Trio']));
   btnTrio.type = 'button';
   const btnBlade = el('button', 'seg-btn blade-toggle', icon('layers'), el('span', '', ['+1 扩展屏', '+1 Extension']));
@@ -203,6 +213,26 @@ export function createWorkbench(ctx) {
   };
   syncPermBtn();
 
+  // Keep the opt-in scoped to this page and thread, including its first draft.
+  const pureThreads = new Set();
+  const pureBtn = el('button', 'tool-btn', icon('sparkles'), el('span', '', ['纯净协作', 'Pure Collab']));
+  pureBtn.id = 'pure-collab';
+  pureBtn.type = 'button';
+  localize(pureBtn, 'aria-label', ['纯净协作模式', 'Pure Collaboration Mode']);
+  localize(pureBtn, 'title', [
+    '仅对本会话接下来发送的 CLI 请求生效。支持时限制本地人设来源，否则仅添加中性提示。不会修改本地配置。',
+    'Applies to new CLI requests in this thread. Limits local persona sources where supported, otherwise adds a neutral prompt only. Local settings stay unchanged.'
+  ]);
+  function setPureCollab(enabled = pureThreads.has(state.currentThreadId)) {
+    state.pureCollab = enabled;
+    if (enabled && state.currentThreadId) pureThreads.add(state.currentThreadId);
+    else pureThreads.delete(state.currentThreadId);
+    pureBtn.setAttribute('aria-pressed', String(enabled));
+    pureBtn.classList.toggle('is-accent', enabled);
+  }
+  pureBtn.onclick = () => setPureCollab(!state.pureCollab);
+  setPureCollab();
+
   const btnSeal = el('button', 'tool-btn', icon('shield'), el('span', '', ['封存证明', 'Seal Proof']));
   btnSeal.type = 'button';
   btnSeal.hidden = true;
@@ -225,7 +255,7 @@ export function createWorkbench(ctx) {
 
   lifecycle = createLifecycleController({
     getThreadId: () => state.currentThreadId,
-    setThreadId: id => { state.currentThreadId = id; },
+    setThreadId: id => { state.currentThreadId = id; setPureCollab(state.pureCollab); },
     getGeneration: () => state.threadGeneration,
     getWorktree: () => ctx.workspace?.path_id || '',
     isStreaming: () => anySeatBusy() || Boolean(state.workspaceSwitching || state.worktreeRestoreFailed),
@@ -234,6 +264,7 @@ export function createWorkbench(ctx) {
       return state.paneUI[target]?.paneInput?.value || state.paneUI.lead?.paneInput?.value || '';
     },
     getLeadSeat: () => state.seatConfig.lead,
+    getPureCollab: () => state.pureCollab,
     onRunStep: stepPrompt => streamRunner.startStream(stepPrompt, seatPayloadForRoles(['lead']), 'blind', { fromPane: true }),
     onRefreshThreads: id => ctx.refreshThreads(id),
     onLifecycleChange: lc => {
@@ -255,9 +286,14 @@ export function createWorkbench(ctx) {
 
   const lineup = createLineupController(ctx, {
     getSeatConfig: () => state.seatConfig,
+    getActiveRoles: () => activeRoles(),
     getGeneration: () => state.threadGeneration,
     hasContext: () => Boolean(state.knownTurnCount || state.lifecycle?.steps?.length || state.lifecycle?.compacted_brief),
     setSwapping: value => { swapping = value; syncSeatLockStates(); },
+    onSeatChanged: role => {
+      resetSeatStatus(state.paneUI[role]);
+      syncSeatDots(state, activeRoles());
+    },
     onLeadSwap: res => {
       if (res.lifecycle) {
         if (state.currentThreadObj) state.currentThreadObj.lifecycle = res.lifecycle;
@@ -271,8 +307,9 @@ export function createWorkbench(ctx) {
     applyPreset: async (seats, announce) => {
       if (anySeatBusy()) return false;
       const hasHistory = Boolean(state.currentThreadId && state.currentThreadObj?.turns?.length);
+      const visibleRoles = new Set(activeRoles());
       for (const st of seats) {
-        if (!state.seatConfig[st.role]) continue;
+        if (!visibleRoles.has(st.role) || !state.seatConfig[st.role]) continue;
         const prevCfg = { ...state.seatConfig[st.role] };
         const nextCfg = { route: st.route, model: st.model || '', effort: st.effort || '' };
         state.seatConfig[st.role] = nextCfg;
@@ -303,19 +340,29 @@ export function createWorkbench(ctx) {
     permBtn.disabled = swapping;
     lineup.setLocked(anyBusy);
     btnSolo.disabled = anyBusy;
+    btnDual.disabled = anyBusy;
     btnTrio.disabled = anyBusy;
     btnBlade.disabled = anyBusy;
     for (const spec of SEAT_SPECS) {
       const ui = state.paneUI[spec.role];
       if (!ui) continue;
-      const lockPane = masterBusy || state.workspaceSwitching || ui.busy;
+      const lockPane = masterBusy || state.workspaceSwitching || ui.busy || ui.queue?.active();
       ui.paneInput.disabled = swapping;
       ui.routeSel.disabled = lockPane;
       ui.modelSel.disabled = lockPane;
       ui.effortSel.disabled = lockPane;
-      ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
+      if (ui.modelPill) ui.modelPill.disabled = lockPane;
+      if (lockPane && ui.modelPop) ui.modelPop.hidden = true;
+      ui.paneSendBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing || state.vendorConflict);
+      if (state.vendorConflict) {
+        localize(ui.paneSendBtn, 'title', [state.vendorConflict.reasonZH, state.vendorConflict.reasonEN]);
+      } else {
+        localize(ui.paneSendBtn, 'title', [`发送给 ${spec.short[0]} (Enter)`, `Send to ${spec.short[1]} (Enter)`]);
+      }
+      ui.queue?.refresh();
     }
-    lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing);
+    syncSeatDots(state, activeRoles());
+    lifecycle.decomposeBtn.disabled = Boolean(state.workspaceSwitching || state.worktreeRestoreFailed || closing || state.vendorConflict);
     syncProjectTitle();
   }
 
@@ -323,22 +370,31 @@ export function createWorkbench(ctx) {
     el('div', 'toolbar-left',
       railExpandBtn,
       btnProjTop,
-      el('div', 'mode-seg', btnSolo, btnTrio),
+      el('div', 'mode-seg', btnSolo, btnDual, btnTrio),
       btnBlade,
       btnNewWin,
       lineup.button,
       lampPill),
-    el('div', 'toolbar-right', permBtn, btnSeal, btnExport, btnCmdK, btnHelp)
+    el('div', 'toolbar-right', pureBtn, permBtn, btnSeal, btnExport, btnCmdK, btnHelp)
   );
 
   function updateLamp(gradeOverride = '') {
     syncPermBtn();
     const allActive = activeRoles().map(role => ({ role, route: state.seatConfig[role].route, model: state.seatConfig[role].model }));
+    const het = evaluateClientHeterogeneity(allActive, ctx.models);
+    state.vendorConflict = allActive.length > 1 && !het.allowed ? het : null;
+    for (const spec of SEAT_SPECS) {
+      const ui = state.paneUI[spec.role];
+      if (!ui?.el) continue;
+      const isConflict = Boolean(state.vendorConflict && het.conflictingRoles.has(spec.role));
+      ui.el.classList.toggle('is-vendor-conflict', isConflict);
+    }
     const g = gradeOverride || computeClientGrade(allActive, ctx.models);
     const info = gradeMeta(g, allActive, ctx.models);
     lampPill.className = 'lamp-pill ' + info.cls;
     lampText.replaceChildren(el('span', '', info.text));
     if (info.tip) localize(lampPill, 'title', info.tip);
+    syncSeatLockStates();
   }
 
   // --- Full-Height Stage & Draggable Splitter ---
@@ -474,10 +530,12 @@ export function createWorkbench(ctx) {
     stage.dataset.mode = state.mode;
     stage.dataset.zoom = '';
     btnSolo.classList.toggle('active', state.mode === 'solo');
+    btnDual.classList.toggle('active', state.mode === 'dual');
     btnTrio.classList.toggle('active', state.mode === 'trio');
     btnBlade.classList.toggle('active', state.mode === 'quad');
-    btnBlade.hidden = state.mode === 'solo';
+    btnBlade.hidden = state.mode === 'solo' || state.mode === 'dual';
     lineup.button.hidden = state.mode === 'solo';
+    lineup.syncButtonLabel();
     for (const spec of SEAT_SPECS) {
       state.paneUI[spec.role].el.hidden = !activeRoles().includes(spec.role);
       if (state.paneUI[spec.role].paneFoot) state.paneUI[spec.role].paneFoot.hidden = false;
@@ -495,6 +553,7 @@ export function createWorkbench(ctx) {
   }
 
   btnSolo.onclick = () => applyMode('solo');
+  btnDual.onclick = () => applyMode('dual');
   btnTrio.onclick = () => applyMode('trio');
   btnBlade.onclick = () => applyMode(state.mode === 'quad' ? 'trio' : 'quad');
 
@@ -543,6 +602,7 @@ export function createWorkbench(ctx) {
     activeRoles,
     seatPayloadForRoles,
     ensureThreadId,
+    setPureCollab,
     applyMode,
     renderPaneEmpty,
     syncProjectTitle,
@@ -599,7 +659,7 @@ export function createWorkbench(ctx) {
       onRevert: old => { state.seatConfig.lead = old; state.paneUI.lead.syncControls(); updateLamp(); },
       onEnvelope: env => { state.currentEnvelopes.push(env); syncBusToCtx(); }
     });
-    if (ok && !m.ready) ctx.drawer.open('models', m.name);
+    if (ok && !canSubmitModel(m)) ctx.drawer.open('models', m.route);
   }
 
   syncProjectTitle();
@@ -607,16 +667,10 @@ export function createWorkbench(ctx) {
 
   return {
     newThread: streamRunner.newThread,
-    async loadThread(thread) {
-      const loading = streamRunner.loadThread(thread);
-      const gen = state.threadGeneration;
-      await loading;
-      const pending = thread.pending_lead;
-      if (gen !== state.threadGeneration || !pending || !ctx.models.some(m => m.route === pending.route)) return;
-      state.seatConfig.lead = { route: pending.route, model: pending.model || '', effort: pending.effort || '' };
-      state.paneUI.lead.syncControls();
-      updateLamp();
-    },
+    loadThread: streamRunner.loadThread,
+    showOnboarding: installOnboarding(ctx, { state, anySeatBusy, applyMode, setPureCollab, refreshModels, focusLeadInput }),
+    refreshSeatDots: () => syncSeatDots(state, activeRoles()),
+    isBusy: anySeatBusy,
     refreshModels,
     applyMode,
     runDemo: streamRunner.runDemo,

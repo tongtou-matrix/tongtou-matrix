@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -53,13 +55,31 @@ var (
 	trioProcLister procListFn = listSystemProcesses
 )
 
+// Only the short-lived control client belongs to the caller. The tmux
+// server and interactive sessions have their own lifetime and identity.
+func runTerminalControl(cmd *exec.Cmd) error {
+	ctx, cancel := context.WithTimeout(context.Background(), managedExecTimeout)
+	defer cancel()
+	return runOwned(ctx, cmd, "")
+}
+
+func controlOutput(cmd *exec.Cmd, combined bool) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if combined {
+		cmd.Stderr = &out
+	}
+	err := runTerminalControl(cmd)
+	return out.Bytes(), err
+}
+
 func defaultTmuxRunner(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	out, err := controlOutput(exec.Command(name, args...), true)
 	return strings.TrimRight(string(out), "\r\n"), err
 }
 
 func listSystemProcesses() ([]procEntry, error) {
-	out, err := exec.Command("ps", "-eo", "pid=,ppid=,stat=,comm=,args=").Output()
+	out, err := controlOutput(exec.Command("ps", "-eo", "pid=,ppid=,stat=,comm=,args="), false)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +329,7 @@ func probeTmuxSeatWithDeps(tmuxPath, target, expectedSession, expectedRole, expe
 	}
 	res.MatchedProcess = matched
 	res.MatchedPID = matchedPID
-	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-J", "-S", "-40", "-t", res.PaneID)
+	capText, capErr := runner(tmuxPath, "capture-pane", "-p", "-J", "-t", res.PaneID)
 	if capErr != nil {
 		res.Status, res.Detail = seatStatusUnknown, "capture-pane failed"
 		return res

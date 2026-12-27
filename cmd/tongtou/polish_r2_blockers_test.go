@@ -61,6 +61,10 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 	execIDRe := regexp.MustCompile(`"exec_id":"([^"]+:d\d+:deputy_a)"`)
 
 	for _, pipeline := range []string{"blind", "converge"} {
+		t.Run("StopWinsAfterDisconnect_"+pipeline, func(t *testing.T) {
+			testStopAfterPeerDisconnect(t, pipeline)
+		})
+
 		t.Run("StopWinsBeforeCompletion_"+pipeline, func(t *testing.T) {
 			dir := testStateDir(t)
 			app, err := newConfiguredWebApp("zh-CN", dir, "", false)
@@ -95,7 +99,7 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 				return nil
 			}
 			tid := "th-r2p01stop-" + pipeline
-			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
+			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"api:gemini","model":"gemini-4-neon"}]}`
 			app.serveStream(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream", bytes.NewBufferString(body)))
 			if !stopConfirmed.Load() {
 				t.Fatalf("expected asynchronous stop acceptance (pipeline=%s)", pipeline)
@@ -164,14 +168,14 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 					_, _ = spec.PeerTool(ctx, "deputy_a", "blind review task", false)
 					emit("lead final draft", false)
 				case strings.Contains(spec.Prompt, "第四阶") || strings.Contains(spec.Prompt, "Phase 4"):
-					emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok", false)
+					emit(withDeclaredVoteDigest(spec.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: ok"), false)
 				default:
 					emit("concrete peer output", false)
 				}
 				return nil
 			}
 			tid := "th-r2p01win-" + pipeline
-			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"sim:offline","model":"offline"}]}`
+			body := `{"thread_id":"` + tid + `","prompt":"check","mode":"trio","pipeline":"` + pipeline + `","seats":[{"role":"lead","route":"api:deepseek"}],"peer_seats":[{"role":"deputy_a","route":"api:gemini","model":"gemini-4-neon"}]}`
 			app.serveStream(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream", bytes.NewBufferString(body)))
 			if !stopCalled.Load() {
 				t.Fatalf("expected peer-reply hook to invoke serveStopSeat (pipeline=%s)", pipeline)

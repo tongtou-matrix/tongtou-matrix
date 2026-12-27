@@ -83,8 +83,10 @@ func (b *peerBridgeSession) augmentLeadSpec(addr string, spec *seatExecSpec) {
 		}
 		spec.rootBridge = b
 		spec.ExtraEnv = []string{"TONGTOU_PEER_URL=http://" + addr, "TONGTOU_PEER_CAP=" + b.secret}
-		spec.MeshLine = prefix + shellSingleQuote(selfBinaryPath()) + " peer [--to <role|all>] [--delegate-write] [--converge] \"<neutral brief>\". " +
-			"Default read-only. --delegate-write requires one explicit local CLI --to <lead|deputy_a|deputy_b|blade>, never --converge. Wait synchronously for write access to return."
+		if b.app != nil {
+			spec.ExtraEnv = append(spec.ExtraEnv, "TONGTOU_PEER_STATE_DIR="+b.app.b02Dir(), "TONGTOU_PEER_SESSION="+b.threadID, "TONGTOU_PEER_TURN="+digestHex([]byte(b02ScopeOf(b.callerCtx).id)))
+		}
+		spec.MeshLine = cliPeerMeshLine(prefix, shellSingleQuote(selfBinaryPath()), spec.DirectChat)
 	case strings.HasPrefix(spec.Route, "custom:"):
 		spec.Permission = "read_only"
 		if b.app == nil || b.app.studio == nil {
@@ -117,9 +119,14 @@ func stampMeshSeat(st *threadSeatTurn, q *convergenceQuorum, formal bool) {
 
 // Called after the bridge has drained. Preserve all records for display,
 // but the formal pipeline accepts only the frozen batch.
-func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn) {
+func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn, peers *peerRound) {
+	if turn.Gaps.blocksAccept() {
+		turn.Truncated = true
+	}
 	if b != nil && b.quorum != nil {
 		turn.Quorum = b.quorum
+		stampReviewGaps(&turn.Gaps, "", b.quorum.Topic, "", nil, nil)
+		turn.Truncated = turn.Truncated || turn.Gaps.blocksAccept()
 		stampMeshSeat(&turn.Seats[0], b.quorum, true)
 		return
 	}
@@ -135,6 +142,11 @@ func freezeStreamQuorum(b *peerBridgeSession, in streamRequest, turn *threadTurn
 		}
 	}
 	turn.Quorum = newMeshQuorum(chair, turn.Prompt, roles)
+	if peers != nil {
+		turn.Quorum.ConvergeBatchID = peers.batch
+	}
+	stampReviewGaps(&turn.Gaps, "", turn.Quorum.Topic, "", nil, nil)
+	turn.Truncated = turn.Truncated || turn.Gaps.blocksAccept()
 	for i := range turn.Seats {
 		stampMeshSeat(&turn.Seats[i], turn.Quorum, true)
 	}
@@ -202,6 +214,9 @@ func (b *peerBridgeSession) admitBatch(target, topic string, targets []streamSea
 	defer b.mu.Unlock()
 	if b.closing || b.callerCtx == nil || b.callerCtx.Err() != nil {
 		return nil, 401, errors.New("peer bridge session closed")
+	}
+	if b.quorum != nil && !formal {
+		return nil, 409, errors.New("blind review in progress")
 	}
 	if delegate {
 		if code, err := b.checkWriteLease(targets, formal); err != nil {
@@ -281,13 +296,9 @@ func (b *peerBridgeSession) returnWrite() {
 	b.resumeRoot()
 }
 
-func (b *peerBridgeSession) setRootPID(pid int) {
+func (b *peerBridgeSession) setRootGroup(group *ownedGroup) {
 	b.mu.Lock()
-	if pid == 0 {
-		b.rootGroup = nil
-	} else {
-		b.rootGroup = newOwnedGroup(pid)
-	}
+	b.rootGroup = group
 	b.mu.Unlock()
 }
 

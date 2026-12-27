@@ -362,11 +362,11 @@ func TestActivityIdleContextRenewsOnOutputAndKillsHungProcess(t *testing.T) {
 	defer cleanup()
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", "for i in 1 2 3 4 5 6 7; do echo tick$i; sleep 0.06; done")
 	var got string
-	_, readErr, waitErr := drainCommandPipesConcurrentlyWithTouch(cmd, touch, func(r io.Reader) error {
+	_, readErr, waitErr := drainSeat(runCtx, cmd, nil, touch, func(r io.Reader) error {
 		b, err := io.ReadAll(r)
 		got = string(b)
 		return err
-	}, 1024)
+	}, "", 1024)
 	if readErr != nil || waitErr != nil || timedOut() {
 		t.Fatalf("active process should survive past idleDur: readErr=%v waitErr=%v timedOut=%v", readErr, waitErr, timedOut())
 	}
@@ -379,11 +379,11 @@ func TestActivityIdleContextRenewsOnOutputAndKillsHungProcess(t *testing.T) {
 	defer cleanupHung()
 	start := time.Now()
 	hungCmd := exec.CommandContext(hungCtx, "/bin/sh", "-c", "sleep 5")
-	configureSubprocessGroup(hungCmd)
-	_, _, hungWaitErr := drainCommandPipesConcurrentlyWithTouch(hungCmd, touchHung, func(r io.Reader) error {
+
+	_, _, hungWaitErr := drainSeat(hungCtx, hungCmd, nil, touchHung, func(r io.Reader) error {
 		_, err := io.ReadAll(r)
 		return err
-	}, 1024)
+	}, "", 1024)
 	elapsed := time.Since(start)
 	if hungWaitErr == nil || !hungTimedOut() {
 		t.Fatalf("hung process should be killed on idle timeout: waitErr=%v timedOut=%v", hungWaitErr, hungTimedOut())

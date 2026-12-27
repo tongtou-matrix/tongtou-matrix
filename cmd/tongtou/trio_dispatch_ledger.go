@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,6 +16,8 @@ const (
 )
 
 type dispatchJournalRecord struct {
+	From       string    `json:"from,omitempty"`
+	AfterSeq   int       `json:"after_seq,omitempty"`
 	DispatchID string    `json:"dispatch_id"`
 	Session    string    `json:"session"`
 	Role       string    `json:"role"`
@@ -27,18 +28,12 @@ type dispatchJournalRecord struct {
 }
 
 type trioSendDeps struct {
+	commandID    string
+	brief        string
 	runner       tmuxExecFn
 	lister       procListFn
 	writeJournal func(stateDirOverride string, rec dispatchJournalRecord) error
 	appendBus    func(stateDirOverride, sid, kind, stage, fromSeat, toRole, dispatchID, body string) error
-}
-
-func generateDispatchID() string {
-	suffix := strings.ToLower(rand.Text())
-	if len(suffix) > 8 {
-		suffix = suffix[:8]
-	}
-	return fmt.Sprintf("dsp-%d-%s", time.Now().Unix(), suffix)
 }
 
 func dispatchJournalPath(stateDirOverride, session string) (string, error) {
@@ -220,5 +215,5 @@ func recoverPendingDispatches(stateDirOverride, session string, busAppender func
 		}
 		reconciled++
 	}
-	return reconciled, nil
+	return reconciled, b02ReconcileTrio(stateDirOverride, session)
 }

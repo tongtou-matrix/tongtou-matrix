@@ -24,7 +24,7 @@ const (
 
 func validBriefSourceProvider(sp string) bool {
 	switch sp {
-	case "", "google", "openai", "anthropic", "xai", "deepseek", "qwen", "kimi", "doubao":
+	case "", "google", "openai", "anthropic", "xai", "deepseek", "qwen", "kimi", "doubao", "glm", "minimax":
 		return true
 	}
 	return false
@@ -171,7 +171,7 @@ func briefGrade(seats []briefSeatDispatch, sourceProviders ...string) string {
 	if sourceProvider != "" {
 		eval = make([]briefSeatDispatch, 0, len(seats))
 		for _, s := range seats {
-			if s.Provider != sourceProvider {
+			if !briefSeatSameSource(s.Provider, s.Model, sourceProvider) {
 				eval = append(eval, s)
 			}
 		}
@@ -189,25 +189,16 @@ func briefGrade(seats []briefSeatDispatch, sourceProviders ...string) string {
 	if grade := sourceGrade(sources); grade != "" {
 		return grade
 	}
-	for i, first := range eval {
-		author := provenance.AuthorRecordV2{
-			OriginSeat: first.Role, AuthorProviders: []string{first.Provider}, AuthorAccounts: []string{first.Route},
-			NestedStatus: provenance.NestedNone, ProviderTrust: sources[i].trust, TransportKind: "studio",
-			ActualModels: []string{first.Model},
-		}
-		for j := i + 1; j < len(eval); j++ {
-			seat := eval[j]
-			vote := provenance.ReviewVoteV2{
-				SeatRole: seat.Role, ProviderID: seat.Provider, AccountID: seat.Route,
-				NestedStatus: provenance.NestedNone, ProviderTrust: sources[j].trust, TransportKind: "studio",
-				ActualModels: []string{seat.Model},
-			}
-			if provenance.EligibleReviewer(author, vote) {
-				return "cross_vendor_blind"
-			}
+	evalLineup := make([]provenance.LineupSeat, len(eval))
+	for i, s := range eval {
+		evalLineup[i] = provenance.LineupSeat{
+			Role: s.Role, Route: s.Route, Provider: s.Provider, Model: s.Model, ProviderTrust: sources[i].trust,
 		}
 	}
-	return "same_vendor_warning"
+	if rep := provenance.EvaluateLineupHeterogeneity(evalLineup); !rep.Allowed {
+		return "same_vendor_warning"
+	}
+	return "cross_vendor_blind"
 }
 
 func (a *webApp) commitBriefReview(r *http.Request, in briefCommitRequest) ([]byte, int) {
@@ -225,6 +216,12 @@ func (a *webApp) commitBriefReview(r *http.Request, in briefCommitRequest) ([]by
 	defer tx.store.unlock()
 	if tx.refusal != "" {
 		return tx.finish("blocked", tx.refusal)
+	}
+	if len(tx.requests) >= 2 {
+		if rep := checkBriefRequestsHeterogeneity(tx.requests); !rep.Allowed {
+			tx.receipt.ReviewGrade = rep.Grade
+			return tx.finish("blocked", rep.ReasonCode)
+		}
 	}
 	if reason := a.checkBriefBatch(r.Context(), tx.requests); reason != "" {
 		return tx.finish("blocked", reason)
@@ -292,7 +289,7 @@ func (tx *briefReview) dispatch(ctx context.Context, requests []briefSeatDispatc
 func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) ([]byte, int) {
 	r := &tx.receipt
 	entry := briefLedgerEntry{Role: req.Role, Provider: req.Provider, State: "reviewing"}
-	if r.SourceProvider != "" && req.Provider == r.SourceProvider {
+	if briefSeatSameSource(req.Provider, req.Model, r.SourceProvider) {
 		entry.SameSourceWarning, entry.SameSourceNotice = true, briefSameSourceNotice
 		r.SameSourceWarning, r.SameSourceNotice = true, briefSameSourceNotice
 	}
@@ -305,7 +302,7 @@ func (tx *briefReview) dispatchOne(ctx context.Context, req briefSeatDispatch) (
 	var result briefSeatResult
 	err := redact.ErrRedactionFailed
 	if cleanBriefDispatch(req) {
-		result, err = tx.runner(ctx, req)
+		result, err = tx.runner(b02Context(ctx, "brief", "", req.IdempotencyKey), req)
 	}
 	if code := ollamaCode(err); code != "" {
 		r.ModelCalls--
@@ -494,6 +491,6 @@ func (a *webApp) briefHTTPRound(ctx context.Context, spec seatExecSpec, req brie
 	if err != nil {
 		return err
 	}
-	_, _, _, _, err = a.doOneOpenAIRound(ctx, preset, endpoint, key, spec.Model, spec.Effort, messages, false, emit, nil)
+	_, _, _, _, err = a.doOneOpenAIRound(ctx, preset, endpoint, key, spec, messages, false, emit, 0)
 	return err
 }

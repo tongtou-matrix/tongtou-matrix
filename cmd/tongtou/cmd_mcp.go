@@ -21,6 +21,9 @@ import (
 // runMCP exposes bounded, read-only local tools through stdio JSON-RPC.
 // The transport writes protocol frames only to stdout.
 func runMCP(args []string) error {
+	if len(args) == 1 && args[0] == "--peer-mode" {
+		return relayPeerStdio(os.Stdin, os.Stdout)
+	}
 	if isHelpArg(args) {
 		fmt.Fprintln(os.Stdout, "usage: tongtou mcp [--state-dir DIR] [--worktree DIR]\nStart the directory-confined read-only stdio JSON-RPC MCP server (status, seats, redact, verify, observe).")
 		return nil

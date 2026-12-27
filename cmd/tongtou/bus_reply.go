@@ -261,6 +261,8 @@ func runBusSend(rest []string) error {
 	body, replyTo := fs.String("body", "", ""), fs.String("reply-to", "", "")
 	verdictFlag, blockersFlag := fs.String("verdict", "", ""), fs.Int("blockers", -1, "")
 	sha16Flag, providerFlag, asJSON := fs.String("sha16", "", ""), fs.String("provider", "", ""), fs.Bool("json", false, "")
+	ticketFlags := registerBusTicketFlags(fs)
+	authorAdopt := fs.Bool("author-adopt", false, "")
 	redactFlag := fs.Bool("redact", false, "")
 	allowSeatsFlag := fs.String("allow-seats", "", "")
 	ttlFlag := fs.Duration("ttl", defaultBusBlobTTL, "")
@@ -390,6 +392,12 @@ func runBusSend(rest []string) error {
 		sanitizeEnvelopeSummary(effectivePayload) != effectivePayload ||
 		len(allowedSeats) > 0 || ttlSet || prov.IsRedactedDerivative
 	rec := busRecord{Envelope: env, TaskID: strings.TrimSpace(*taskID), Verdict: verdict, Blockers: blockersPtr, SHA16: sha16}
+	if ticketFlags.enabled(fs) {
+		rec.TaskID = *taskID
+		if err := ticketFlags.bindVote(&rec, *authorAdopt); err != nil {
+			return err
+		}
+	}
 	if needsBlob {
 		if err := rec.attachBody(busPath, effectivePayload, busBlobWriteOpts{AllowedSeats: allowedSeats, ChunkSize: *chunkSizeFlag, TTL: *ttlFlag, Original: origBytes}); err != nil {
 			return err

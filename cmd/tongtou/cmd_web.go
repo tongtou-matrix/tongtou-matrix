@@ -86,14 +86,19 @@ func newConfiguredWebApp(locale, dir, worktree string, allowMetered bool) (*webA
 }
 
 func (a *webApp) snapshot() (map[string]any, error) {
+	return a.snapshotFor([32]byte{})
+}
+
+func (a *webApp) snapshotFor(owner [32]byte) (map[string]any, error) {
 	summary, err := a.state.transcripts.SnapshotSummary()
 	if err != nil {
 		return nil, err
 	}
-	s, audit, err := stateObservation(a.state)
+	s, audit, err := stateObservation(a.state, a.controls.persistent.observations(owner)...)
 	if err != nil {
 		return nil, err
 	}
+	pending, scanErr := b02Scan(a.state.dir)
 	packID, dialogue := "", "not_run"
 	switch s.StageID {
 	case "pack":
@@ -102,6 +107,8 @@ func (a *webApp) snapshot() (map[string]any, error) {
 		dialogue = s.State
 	}
 	return map[string]any{
+		"seat_lifecycles":     s.SeatLifecycles,
+		"unresolved_commands": pending, "recovery_incomplete": scanErr != nil,
 		"locale": a.locale, "version": Version, "snapshot_id": s.SnapshotID,
 		"view_seq": audit.Count + 1, "five_phase": map[string]any{"phase": s.StageID},
 		"task_id": s.TaskID, "state": s.State,
@@ -183,7 +190,7 @@ func (a *webApp) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET required", 405)
 		return
 	}
-	s, err := a.snapshot()
+	s, err := a.snapshotFor(webIdentityFrom(r.Context()).session)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
@@ -196,7 +203,7 @@ func (a *webApp) serveDiff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET required", 405)
 		return
 	}
-	s, err := a.snapshot()
+	s, err := a.snapshotFor(webIdentityFrom(r.Context()).session)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
@@ -223,7 +230,7 @@ func (a *webApp) serveEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for {
-		s, err := a.snapshot()
+		s, err := a.snapshotFor(webIdentityFrom(r.Context()).session)
 		if err != nil {
 			return
 		}
@@ -245,8 +252,11 @@ func staticWorkbench() http.Handler {
 	static := http.FileServer(http.FS(web.Assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg", "/hero-light.jpg", "/hero-morandi.jpg":
-		case "/auth.js", "/process_bar.js", "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/pr_reply.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/worktrees.js", "/palette.js", "/brief_bridge.js":
+		case "/", "/index.html", "/app.css", "/logo.jpg", "/hero.jpg", "/hero-light.jpg", "/hero-morandi.jpg",
+			"/seat_controls.css", "/thread_tools.css", "/onboarding.css", "/seat_queue.css":
+		case "/auth.js", "/process_bar.js", "/api.js", "/app.js", "/autonomous.js", "/workbench.js", "/pane_helpers.js", "/pane_card.js", "/pane_metrics.js", "/pane_activity.js", "/stream_runner.js", "/welcome.js", "/lifecycle.js", "/lineup.js", "/evidence.js", "/pr_reply.js", "/history.js", "/connect.js", "/markdown.js", "/drawers.js", "/worktrees.js", "/palette.js", "/brief_bridge.js",
+			"/seat_status.js", "/thread_restore.js", "/onboarding.js", "/onboarding_steps.js",
+			"/seat_controls.js", "/seat_scroll.js", "/markdown_preview.js", "/seat_queue.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		default:
 			http.NotFound(w, r)
@@ -305,6 +315,9 @@ Use macOS/Linux or WSL2 for process-group cleanup and managed Worktrees (path_id
 ` + webBoundaries
 
 func runWeb(args []string) error {
+	if err := RejectInsecurePassphraseFlags(args); err != nil {
+		return err
+	}
 	if isHelpArg(args) {
 		fmt.Fprintln(os.Stdout, webUsage)
 		return nil
@@ -316,6 +329,7 @@ func runWeb(args []string) error {
 	metered := fs.Bool("allow-metered", false, "allow explicitly priced routes")
 	autoOpen := fs.Bool("open", false, "open in a local browser when interactive")
 	pairFD := fs.Int("pair-fd", -1, "private anonymous pipe for one pairing code")
+	passFD := fs.Int("passphrase-fd", -1, "inherited FD carrying Vault passphrase for protected leaf state")
 	addr := fs.String("addr", defaultWebAddr, "loopback listen address")
 	locale := fs.String("locale", "en", "en or zh-CN")
 	if err := fs.Parse(args); err != nil {
@@ -337,6 +351,11 @@ func runWeb(args []string) error {
 	if err != nil {
 		return err
 	}
+	cleanupVault, err := unlockProcessVaultForStartup(*passFD)
+	if err != nil {
+		return err
+	}
+	defer cleanupVault()
 	app, err := newConfiguredWebApp(*locale, *dir, *worktree, *metered)
 	if err != nil {
 		return err

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send --to ROLE (--message TEXT | --reset-idle)] [--worktree DIR] [--session NAME] [--dry-run] [--json] [initial prompt...]
+const trioUsage = `usage: tongtou trio [-c|--continue] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--raw] [--verify SESSION] [--send [--command-id ID] --to ROLE (--message TEXT | --reset-idle)] [--worktree DIR] [--session NAME] [--dry-run] [--json] [initial prompt...]
 Launch an interactive 1-Window 3-Pane terminal workspace connected to the 'tongtou bus' multi-directional protocol bus:
   - Auto backend: native iTerm2 3-pane split on macOS iTerm2 (per-pane ⌘+/- zoom + live bottom quota bars), or tmux elsewhere
   - Default Trio lineup & division of labor (--pick to choose any custom 3-CLI combination):
@@ -50,6 +50,7 @@ type trioPlan struct {
 	ITermAvailable    bool           `json:"iterm2_available"`
 	IndependenceGrade string         `json:"independence_grade"`
 	Ready             bool           `json:"ready"`
+	Continue          bool           `json:"continue,omitempty"`
 	Panes             []trioPanePlan `json:"panes"`
 }
 
@@ -79,7 +80,7 @@ func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	case "qwen":
 		return []string{"-m", "qwen3-coder-plus"}, "Qwen3-Coder-Plus"
 	case "kimi":
-		return nil, "Kimi K3.1 Pro"
+		return nil, "unknown"
 	default:
 		return nil, cliName
 	}
@@ -213,6 +214,7 @@ func runTrio(args []string) error {
 	verifySID := fs.String("verify", "", "verify live readiness & division-of-labor of an active trio session")
 	watchID := fs.String("watch-lease", "", "reconcile an inbound dispatch")
 	sendMode := fs.Bool("send", false, "guarded cross-pane dispatch with anti-cross-window watermark verification")
+	commandID := fs.String("command-id", "", "stable ID for an explicit dispatch round")
 	sendTo := fs.String("to", "", "target role for --send (lead, deputy_a or deputy_b)")
 	sendMsg := fs.String("message", "", "prompt text for --send")
 	resetIdle := fs.Bool("reset-idle", false, "safely reset an idle seat (/new or /clear) with READY_IDLE gate")
@@ -230,6 +232,9 @@ func runTrio(args []string) error {
 	explicitFlags := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 	initialPrompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if explicitFlags["command-id"] && (!*sendMode || !validB02TrioID(*commandID)) {
+		return errors.New("invalid --command-id for trio --send")
+	}
 	if explicitFlags["watch-lease"] {
 		if *watchID == "" || *sendMode || *resetIdle || *verifySID != "" || initialPrompt != "" || *dryRun {
 			return errors.New(trioUsage)
@@ -249,7 +254,7 @@ func runTrio(args []string) error {
 		if *dryRun {
 			return errors.New("--dry-run cannot be combined with --send")
 		}
-		return runExternalTrioSend(*stateDir, *session, *sendTo, *sendMsg, *resetIdle)
+		return runExternalTrioSend(*stateDir, *session, *sendTo, *sendMsg, *resetIdle, *commandID)
 	}
 	if strings.TrimSpace(*verifySID) != "" {
 		if initialPrompt != "" {
@@ -275,6 +280,7 @@ func runTrio(args []string) error {
 	plan.Title = strings.TrimSpace(*winTitle)
 	contMode := *contLong || *contShort
 	reusedLive := false
+	plan.Continue = contMode
 	if contMode {
 		var cerr error
 		reusedLive, cerr = applyContinueToPlanWithOpts(*stateDir, &plan, trioContinueOpts{
@@ -286,6 +292,9 @@ func runTrio(args []string) error {
 		if cerr != nil {
 			return cerr
 		}
+	}
+	if _, err := bindPlanTargets(os.Getenv, plan.Session); err != nil {
+		return err
 	}
 	if *dryRun {
 		if *asJSON {
@@ -348,14 +357,14 @@ func runTrio(args []string) error {
 
 // preparePerSeatQuotaTmux creates a dedicated 1-pane tmux session for a seat with
 // immutable @tongtou_session watermarks and a live 10-second bottom quota status bar.
-func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan, deferLaunch bool) error {
-	args := []string{"new-session", "-d", "-s", subSession, "-c", worktree}
+func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree string, pane trioPanePlan, deferLaunch bool, token string) error {
+	command := ""
 	if !deferLaunch {
-		args = append(args, pane.Command)
+		command = pane.Command
 	}
-	out, err := exec.Command(tmuxPath, args...).CombinedOutput()
+	id, _, err := createTrioSession(tmuxPath, subSession, worktree, token, command)
 	if err != nil {
-		return fmt.Errorf("tmux seat %s init failed: %s", pane.Role, strings.TrimSpace(string(out)))
+		return err
 	}
 	selfQ := shellSingleQuote(selfBinaryPath())
 	_, modeBadge := trioSeatDefaultArgs(pane.CLI)
@@ -386,9 +395,9 @@ func preparePerSeatQuotaTmux(tmuxPath, parentSession, subSession, worktree strin
 		{"status-right", rightFmt},
 	}
 	for _, kv := range opts {
-		if out, err := exec.Command(tmuxPath, "set-option", "-t", tmuxExactPaneTarget(subSession), kv[0], kv[1]).CombinedOutput(); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
-			_ = exec.Command(tmuxPath, "kill-session", "-t", "="+subSession).Run()
-			return fmt.Errorf("tmux %s watermark %s: %w (%s)", pane.Role, kv[0], err, strings.TrimSpace(string(out)))
+		if out, err := controlOutput(exec.Command(tmuxPath, "set-option", "-t", id, kv[0], kv[1]), true); err != nil && strings.HasPrefix(kv[0], "@tongtou_") {
+			cause := fmt.Errorf("tmux %s watermark %s: %w (%s)", pane.Role, kv[0], err, strings.TrimSpace(string(out)))
+			return errors.Join(cause, removeOwnedTrioSession(tmuxPath, subSession, token, ""))
 		}
 	}
 	return nil
@@ -408,42 +417,7 @@ func launchITerm2NativeTrio(plan trioPlan, stateDirOverride string, rawMode, con
 		return err
 	}
 
-	setup := newITermSetup(plan, stateDirOverride, contMode)
-	defer setup.rollback()
-	rightTopExec, err := setup.prepare(1)
-	if err != nil {
-		return err
-	}
-	rightBotExec, err := setup.prepare(2)
-	if err != nil {
-		return err
-	}
-	if _, err = setup.prepare(0); err != nil {
-		return err
-	}
-	if err = splitITermSeats(uuid, rightTopExec, rightBotExec); err != nil {
-		return err
-	}
-	if err = waitAndLaunchTmuxSeats(plan.TmuxPath, setup.deputies); err != nil {
-		return err
-	}
-	pending, err := setup.startLead(rawMode, initialPrompt)
-	if err != nil {
-		return err
-	}
-	if err = setup.publish(); err != nil {
-		return err
-	}
-	sessLead := setup.targets["lead"]
-	showITermTitle(plan)
-	if err := deliverTrioLead(plan, stateDirOverride, sessLead, pending); err != nil {
-		return err
-	}
-	checks, verifyErr := runTrioVerifyLiveReport(stateDirOverride, plan.Session, false)
-	if verifyErr != nil || (!contMode && !rawMode && strings.TrimSpace(initialPrompt) == "") {
-		fmt.Fprintln(os.Stdout, formatTrioStartupBanner(plan, checks, nil))
-	}
-	return attachTmuxSession(plan.TmuxPath, sessLead)
+	return openITermTrio(plan, stateDirOverride, uuid, rawMode, contMode, initialPrompt)
 }
 
 func splitITermSeats(uuid, rightTopExec, rightBotExec string) error {
@@ -476,7 +450,7 @@ func splitITermSeats(uuid, rightTopExec, rightBotExec string) error {
 	error "SESSION_NOT_FOUND"
 end tell`, appleScriptEscape(uuid), cmdRightTop, cmdRightBot)
 
-	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
+	out, err := controlOutput(exec.Command("/usr/bin/osascript", "-e", script), true)
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "ALREADY_SPLIT") {

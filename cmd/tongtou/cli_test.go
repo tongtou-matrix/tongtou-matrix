@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/brand"
 )
 
 // captureRun exercises the same router and exit contract used by main.
@@ -52,7 +53,7 @@ func TestCLIExitContract(t *testing.T) {
 	if code, _, _ := captureRun(t, "help", "nonexistent"); code != 1 {
 		t.Fatalf("help unknown command should exit 1: %d", code)
 	}
-	if code, out, _ := captureRun(t, "--version"); code != 0 || out != "tongtou 1.0.0\n" {
+	if code, out, _ := captureRun(t, "--version"); code != 0 || out != "tongtou "+brand.DefaultEngineVersion+"\n" {
 		t.Fatalf("version: %d %q", code, out)
 	}
 	if code, _, diag := captureRun(t); code != 1 || !strings.Contains(diag, "missing command") {

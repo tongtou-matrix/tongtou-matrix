@@ -244,6 +244,9 @@ func (s *runSession) consume(ctx context.Context, id string, confirm bool, in ru
 			return runPreview{}, errRunDenied
 		}
 	}
+	// Retain the consumed, owner-bound authorization as the stable identity
+	// of this batch. A second explicit confirmation is a separate effect.
+	card.ID = id
 	return card, nil
 }
 
@@ -279,6 +282,17 @@ func (s *runSession) commit(ctx context.Context, id string, confirm bool, in run
 		s.mu.Unlock()
 	}
 	return result, nil
+}
+
+func (s *runSession) peek(id string) ([]byte, bool) {
+	s.mu.Lock()
+	s.expire(time.Now())
+	candidate, ok := s.results[id]
+	s.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	return candidate.data, true
 }
 
 func (s *runSession) seal(id string) (any, error) {

@@ -49,7 +49,7 @@ func (a *webApp) registerWorkbench(mux webRoutes) {
 				http.Error(w, "invalid request", 400)
 				return
 			}
-			postWorkbench(w, name, bytes.TrimSpace(body))
+			a.postWorkbench(w, name, bytes.TrimSpace(body))
 		})
 	}
 }
@@ -72,7 +72,7 @@ func decodePayload(body []byte, dst any) bool {
 	return d.Decode(dst) == nil && d.Decode(new(any)) == io.EOF
 }
 
-func postWorkbench(w http.ResponseWriter, name string, body []byte) {
+func (a *webApp) postWorkbench(w http.ResponseWriter, name string, body []byte) {
 	switch name {
 	case "demo/run":
 		if len(body) == 0 || decodePayload(body, &struct{}{}) {
@@ -96,6 +96,11 @@ func postWorkbench(w http.ResponseWriter, name string, body []byte) {
 			return
 		}
 	case "provenance/check":
+		var lineupReq lineupProvenanceRequest
+		if decodePayload(body, &lineupReq) && len(lineupReq.Seats) > 0 {
+			jsonReply(w, checkStudioHeterogeneity(a.studio.models(), lineupReq.Seats))
+			return
+		}
 		var in provenanceRequest
 		if decodePayload(body, &in) {
 			if verdict, err := checkProvenance(in); err == nil {

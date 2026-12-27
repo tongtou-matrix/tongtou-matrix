@@ -18,12 +18,17 @@ type iTermSetup struct {
 	created     []string
 	deputies    []trioDeferredSeat
 	leadCreated bool
+	token       string
 	previous    trioSessionManifest
 }
 
 func newITermSetup(plan trioPlan, dir string, cont bool) *iTermSetup {
 	plan.Panes = slices.Clone(plan.Panes)
-	setup := &iTermSetup{plan: plan, dir: dir, cont: cont, targets: make(map[string]string)}
+	plan.Continue = cont
+	setup := &iTermSetup{
+		plan: plan, dir: dir, cont: cont, targets: make(map[string]string),
+		token: fmt.Sprintf("inst-%d", timeNowUnix()),
+	}
 	if cont {
 		setup.previous, _ = loadTrioManifestFromState(dir, plan.Session)
 	}
@@ -31,9 +36,7 @@ func newITermSetup(plan trioPlan, dir string, cont bool) *iTermSetup {
 }
 
 func (s *iTermSetup) rollback() {
-	for _, target := range s.created {
-		_ = exec.Command(s.plan.TmuxPath, "kill-session", "-t", "="+target).Run()
-	}
+	_ = rollbackCreatedTrioSessions(s.plan.TmuxPath, s.created, s.token)
 }
 
 func (s *iTermSetup) prepare(i int) (string, error) {
@@ -41,11 +44,15 @@ func (s *iTermSetup) prepare(i int) (string, error) {
 	target := s.plan.Session + "-" + strings.ReplaceAll(p.Role, "_", "-")
 	prev := trioTargetPane(s.previous, p.Role)
 	// Preserve old per-deputy names only on a verified, live continuation.
-	if s.cont && p.Role != "lead" && prev.TmuxSession != "" && validTrioSessionRe.MatchString(prev.TmuxSession) &&
-		prev.TmuxSession != target && tmuxTargetAlive(s.plan.TmuxPath, prev.TmuxSession) {
-		target = prev.TmuxSession
+	if s.cont && p.Role != "lead" && prev.TmuxSession != "" {
+		if !rosterAlias(s.plan, *p, prev.TmuxSession, false) {
+			return "", rosterAliasError(p.Role, prev.TmuxSession)
+		}
+		if prev.TmuxSession != target && tmuxTargetAlive(s.plan.TmuxPath, prev.TmuxSession) {
+			target = prev.TmuxSession
+		}
 	}
-	cmd, created, err := prepareITermTmuxSeat(s.plan.TmuxPath, s.plan.Session, target, s.plan.Worktree, *p, s.cont, true, nil, nil)
+	cmd, created, err := prepareITermTmuxSeat(s.plan.TmuxPath, s.plan.Session, target, s.plan.Worktree, *p, s.cont, true, nil, nil, s.token)
 	if err != nil {
 		return "", err
 	}
@@ -75,8 +82,8 @@ func (s *iTermSetup) startLead(raw bool, task string) (string, error) {
 	if !s.leadCreated {
 		return pending, nil
 	}
-	out, err := exec.Command(s.plan.TmuxPath, "respawn-pane", "-k", "-t", tmuxExactPaneTarget(s.targets["lead"]),
-		"-c", s.plan.Worktree, wrapTmuxShellFallback(cmd)).CombinedOutput()
+	out, err := controlOutput(exec.Command(s.plan.TmuxPath, "respawn-pane", "-k", "-t", tmuxExactPaneTarget(s.targets["lead"]),
+		"-c", s.plan.Worktree, wrapTmuxShellFallback(cmd)), true)
 	if err != nil {
 		return "", fmt.Errorf("start lead: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

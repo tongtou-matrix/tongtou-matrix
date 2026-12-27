@@ -12,30 +12,44 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/provenance"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
-// ReleasePublicKeyHex is stamped via -ldflags "-X main.ReleasePublicKeyHex=..." on official signed builds.
-var ReleasePublicKeyHex = ""
+// Build-time pinned update trust anchors stamped via -ldflags on official signed releases (EG-13a).
+var (
+	ReleaseKeyID            = ""
+	ReleasePublicKeyHex     = ""
+	ReleaseRootKeyID        = ""
+	ReleaseRootPublicKeyHex = ""
+	ReleaseNextKeyID        = ""
+	ReleaseNextPublicKeyHex = ""
+	ReleaseTransitionWindow = ""
+)
+
+// EmbeddedBuildMonotonicSeqStr is the built-in anti-downgrade floor stamped via
+// -ldflags "-X main.EmbeddedBuildMonotonicSeqStr=..." on official signed builds (§4.7).
+var EmbeddedBuildMonotonicSeqStr = "1"
 
 const (
 	defaultGlobalManifestURL = "https://github.com/tongtou-matrix/tongtou-matrix/releases/latest/download/release-manifest.json"
 	defaultCNManifestURL     = "https://dl.tongtoumatrix.com/releases/latest/release-manifest.json"
 )
 
-const updateUsage = `usage: tongtou update [--check] [--source auto|global|cn] [--manifest-url URL] [--pubkey-hex HEX] [--json]
+const updateUsage = `usage: tongtou update [--check] [--rollback] [--source auto|global|cn] [--manifest-url URL] [--json]
        tongtou update --sign-manifest --in FILE --privkey-hex HEX --out FILE
 Synchronize and self-upgrade Tongtou Matrix across Global & Mainland China mirrors with Ed25519 verification:
   - --source auto (default): Concurrently races GitHub Releases and domestic China mirror CDN (fastest wins)
   - --check:                 Check for a newer signed X.Y.Z release without modifying the local binary
-  - Fail-closed security:    Refuses any update whose Ed25519 signature or SHA-256 digest does not match 100%.`
+  - --rollback:              Restore the previous local pinned .prev executable without network downloads
+  - Fail-closed security:    Build-pinned root & release keys only (EG-13a disabled when unprovisioned).`
 
 type fetchedManifest struct {
 	manifest releaseManifest
+	raw      []byte
 	origin   string
 }
 
@@ -87,11 +101,18 @@ func fetchSingleManifest(ctx context.Context, originLabel, urlStr string) (fetch
 	if err != nil {
 		return fetchedManifest{}, err
 	}
+	var peek struct {
+		SchemaVer string `json:"schema_ver"`
+		Version   string `json:"version"`
+	}
+	if json.Unmarshal(raw, &peek) == nil && peek.SchemaVer == seal.UpdateManifestSchemaV2 {
+		return fetchedManifest{manifest: releaseManifest{Version: peek.Version}, raw: raw, origin: originLabel}, nil
+	}
 	var m releaseManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return fetchedManifest{}, err
 	}
-	return fetchedManifest{manifest: m, origin: originLabel}, nil
+	return fetchedManifest{manifest: m, raw: raw, origin: originLabel}, nil
 }
 
 // raceFetchManifest concurrently probes Global and China mirrors so domestic users never stall on GitHub timeouts.
@@ -203,44 +224,6 @@ func downloadVerifiedPayload(ctx context.Context, art releaseArtifact, preferCN 
 	return nil, "", fmt.Errorf("download failed: %v", lastErr)
 }
 
-func atomicReplaceExecutable(targetPath string, newBin []byte) error {
-	dir := filepath.Dir(targetPath)
-	tmp, err := os.CreateTemp(dir, ".tongtou-upgrade-*")
-	if err != nil {
-		return fmt.Errorf("cannot stage update in %s (check write permissions): %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpPath) }
-	if _, err := tmp.Write(newBin); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	// Smoke-test the new executable before replacing the running binary!
-	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(sctx, tmpPath, "--version").CombinedOutput(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("ERR_UPDATE_SMOKE_FAILED: new binary failed --version self-check (%s)", strings.TrimSpace(string(out)))
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
-}
-
 func runUpdate(args []string) error {
 	if isHelpArg(args) {
 		fmt.Fprintln(os.Stdout, updateUsage)
@@ -249,9 +232,11 @@ func runUpdate(args []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	checkOnly := fs.Bool("check", false, "check for updates without installing")
+	rollbackOnly := fs.Bool("rollback", false, "restore local .prev executable without network access")
 	source := fs.String("source", "auto", "auto, global, or cn")
 	manifestURL := fs.String("manifest-url", "", "override release manifest URL")
-	pubHex := fs.String("pubkey-hex", "", "override Ed25519 release public key hex")
+	installChannel := fs.String("install-channel", "", "optional deb channel hint (system /opt/tongtou-matrix always forces deb)")
+	hwFile := fs.String("hw-file", "", "persistent high-water JSON file (defaults alongside target binary)")
 	targetExe := fs.String("target-bin", "", "optional target binary path override for testing")
 	signMode := fs.Bool("sign-manifest", false, "sign a release manifest JSON with Ed25519 private key")
 	inFile := fs.String("in", "", "unsigned manifest JSON path")
@@ -260,6 +245,35 @@ func runUpdate(args []string) error {
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New(updateUsage)
+	}
+
+	if *rollbackOnly && (*checkOnly || *signMode) {
+		return errors.New("ERR_UPDATE_CONFLICTING_FLAGS: --rollback 不能与 --check 或 --sign-manifest 同时使用")
+	}
+
+	if *rollbackOnly {
+		dest := strings.TrimSpace(*targetExe)
+		if dest == "" {
+			dest = selfBinaryPath()
+		}
+		if resolveInstallChannel(*installChannel, dest) == "deb" {
+			return fmt.Errorf("本地回滚已禁用（.deb 系统包须由 apt/dpkg 管理）：%w", provenance.ErrDebSystemManagedOnly)
+		}
+		unlock, lerr := acquireUpdateTargetLock(dest)
+		if lerr != nil {
+			return lerr
+		}
+		defer unlock()
+		if err := provenance.RollbackToLocalPrev(dest, ""); err != nil {
+			return fmt.Errorf("本地回滚失败（请核查目标程序当前状态）：%w", err)
+		}
+		if *asJSON {
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"ok": true, "rolled_back": true, "target": dest, "network_used": false,
+			})
+		}
+		fmt.Fprintf(os.Stdout, "已从本地已验 .prev 备份恢复 %s（零网络下载）。\n", dest)
+		return nil
 	}
 
 	if *signMode {
@@ -282,66 +296,48 @@ func runUpdate(args []string) error {
 		return os.WriteFile(*outFile, append(signed, '\n'), 0o600)
 	}
 
-	trustPub := strings.TrimSpace(*pubHex)
-	if trustPub == "" {
-		trustPub = ReleasePublicKeyHex
+	// F5-03: Production CLI trust anchors come exclusively from build-pinned package variables (zero argv substitution).
+	cfg := updateV2Config{
+		KeyID:            strings.TrimSpace(ReleaseKeyID),
+		PubHex:           strings.TrimSpace(ReleasePublicKeyHex),
+		RootKeyID:        strings.TrimSpace(ReleaseRootKeyID),
+		RootPubHex:       strings.TrimSpace(ReleaseRootPublicKeyHex),
+		NextKeyID:        strings.TrimSpace(ReleaseNextKeyID),
+		NextPubHex:       strings.TrimSpace(ReleaseNextPublicKeyHex),
+		TransitionWindow: strings.EqualFold(strings.TrimSpace(ReleaseTransitionWindow), "true"),
+		HWPath:           strings.TrimSpace(*hwFile),
+		TargetExe:        strings.TrimSpace(*targetExe),
+		InstallChannel:   strings.TrimSpace(*installChannel),
+		CheckOnly:        *checkOnly,
+		AsJSON:           *asJSON,
 	}
+	// EG-13a: Validate pinned release + root trust anchors BEFORE any network fetch!
+	trust, terr := buildUpdateTrustSet(cfg)
+	if terr != nil {
+		if *asJSON && errors.Is(terr, seal.ErrUpdateDisabledEG13a) {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"update_enabled": false,
+				"evidence_gap":   "EG-13a",
+				"reason":         seal.ErrUpdateDisabledEG13a.Error(),
+			})
+		}
+		return terr
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	fm, err := raceFetchManifest(ctx, *source, strings.TrimSpace(*manifestURL))
 	if err != nil {
-		return err
+		return fmt.Errorf("获取更新清单失败，已保留原程序：%w", err)
 	}
-	if err := verifyReleaseManifest(fm.manifest, trustPub); err != nil {
-		return err
+	var peek struct {
+		SchemaVer string `json:"schema_ver"`
 	}
-
-	platKey := runtime.GOOS + "/" + runtime.GOARCH
-	art, ok := fm.manifest.Artifacts[platKey]
-	if !ok {
-		return fmt.Errorf("no release artifact published for platform %s", platKey)
+	if json.Unmarshal(fm.raw, &peek) != nil || peek.SchemaVer != seal.UpdateManifestSchemaV2 {
+		return fmt.Errorf("更新清单格式不受支持，已保留原程序：%w (legacy v1 manifests are disabled)", seal.ErrUpdateSchema)
 	}
-	upToDate := compareSemVer3(Version, fm.manifest.Version) >= 0
-	if *checkOnly || upToDate {
-		if *asJSON {
-			return json.NewEncoder(os.Stdout).Encode(map[string]any{
-				"current_version": Version, "latest_version": fm.manifest.Version,
-				"up_to_date": upToDate, "origin": fm.origin, "signature_verified": true,
-			})
-		}
-		if upToDate {
-			fmt.Fprintf(os.Stdout, "tongtou %s is already up to date (verified via %s, Ed25519 PASS).\n", Version, fm.origin)
-		} else {
-			fmt.Fprintf(os.Stdout, "Update available: %s -> %s (origin=%s, Ed25519 PASS). Run 'tongtou update' to install.\n",
-				Version, fm.manifest.Version, fm.origin)
-		}
-		return nil
-	}
-
-	preferCN := strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
-	payload, usedURL, err := downloadVerifiedPayload(ctx, art, preferCN)
-	if err != nil {
-		return err
-	}
-	newBin, err := extractBinaryFromArchiveOrRaw(payload, "tongtou")
-	if err != nil {
-		return err
-	}
-	dest := strings.TrimSpace(*targetExe)
-	if dest == "" {
-		dest = selfBinaryPath()
-	}
-	if err := atomicReplaceExecutable(dest, newBin); err != nil {
-		return err
-	}
-	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"ok": true, "previous_version": Version, "installed_version": fm.manifest.Version,
-			"origin": fm.origin, "download_url": usedURL, "signature_verified": true,
-		})
-	}
-	fmt.Fprintf(os.Stdout, "Successfully upgraded tongtou %s -> %s (Ed25519 + SHA-256 verified from %s).\n",
-		Version, fm.manifest.Version, fm.origin)
-	return nil
+	cfg.Origin = fm.origin
+	cfg.PreferCN = strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
+	return runUpdateV2Manifest(ctx, fm.raw, trust, cfg)
 }

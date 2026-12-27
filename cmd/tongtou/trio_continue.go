@@ -163,7 +163,7 @@ func checkITerm2TabSinglePane(uuid string) error {
 	end repeat
 	error "SESSION_NOT_FOUND"
 end tell`, appleScriptEscape(uuid))
-	out, err := exec.Command("/usr/bin/osascript", "-e", script).CombinedOutput()
+	out, err := controlOutput(exec.Command("/usr/bin/osascript", "-e", script), true)
 	if err == nil {
 		return nil
 	}
@@ -176,7 +176,7 @@ end tell`, appleScriptEscape(uuid))
 
 // prepareITermTmuxSeat reuses a verified live seat session under -c or creates a fresh
 // one when absent; it NEVER kills an existing tmux session that cannot be safely reused.
-func prepareITermTmuxSeat(tmuxPath, parentSession, subSess, worktree string, pane trioPanePlan, contMode, deferLaunch bool, runner tmuxExecFn, lister procListFn) (attachCmd string, created bool, err error) {
+func prepareITermTmuxSeat(tmuxPath, parentSession, subSess, worktree string, pane trioPanePlan, contMode, deferLaunch bool, runner tmuxExecFn, lister procListFn, instance ...string) (attachCmd string, created bool, err error) {
 	execFn := runner
 	if execFn == nil {
 		execFn = defaultTmuxRunner
@@ -193,7 +193,10 @@ func prepareITermTmuxSeat(tmuxPath, parentSession, subSess, worktree string, pan
 		}
 		return "", false, fmt.Errorf("ERR_SESSION_CONFLICT: existing tmux session %q cannot be safely reused (status=%s: %s); preserving live session — use a new --session or inspect/close %q manually", subSess, probe.Status, detail, subSess)
 	}
-	if perr := preparePerSeatQuotaTmux(tmuxPath, parentSession, subSess, worktree, pane, deferLaunch); perr != nil {
+	if len(instance) != 1 {
+		return "", false, errors.New("missing trio creation identity")
+	}
+	if perr := preparePerSeatQuotaTmux(tmuxPath, parentSession, subSess, worktree, pane, deferLaunch, instance[0]); perr != nil {
 		return "", false, perr
 	}
 	return tmuxPath + " attach-session -t =" + subSess, true, nil
@@ -206,24 +209,13 @@ func applyContinueToPlan(stateDirOverride string, plan *trioPlan) (bool, error) 
 // applyContinueToPlanWithOpts rewrites all 3 seat launch commands to resume their last persisted sessions,
 // enforces worktree matching, restores previous CLIs when unspecified, and strictly verifies live tmux seats.
 func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts trioContinueOpts) (reusedLive bool, err error) {
-	var prev *trioSessionManifest
-	if opts.ExplicitSession {
-		m, lerr := loadTrioManifestFromState(stateDirOverride, plan.Session)
-		if lerr != nil {
-			return false, fmt.Errorf("ERR_SESSION_NOT_FOUND: %w", lerr)
-		}
-		if !sameWorktreePath(m.Worktree, plan.Worktree) {
-			return false, fmt.Errorf("ERR_WORKTREE_MISMATCH: session %q belongs to worktree %q, not current %q", m.Session, m.Worktree, plan.Worktree)
-		}
-		prev = &m
-	} else {
-		if m := findLatestWorktreeManifest(stateDirOverride, plan.Worktree); m != nil {
-			if !sameWorktreePath(m.Worktree, plan.Worktree) {
-				return false, fmt.Errorf("ERR_WORKTREE_MISMATCH: session %q belongs to worktree %q, not current %q", m.Session, m.Worktree, plan.Worktree)
-			}
-			prev = m
-			plan.Session = m.Session
-		}
+	plan.Continue = true
+	prev, err := selectContinueManifest(stateDirOverride, plan, opts.ExplicitSession)
+	if err != nil {
+		return false, err
+	}
+	if _, err := bindPlanTargets(os.Getenv, plan.Session); err != nil {
+		return false, err
 	}
 	if prev != nil && prev.Backend != "" && prev.Backend != plan.Backend {
 		return false, fmt.Errorf("ERR_BACKEND_MISMATCH: session %q uses backend %q, not %q; preserve original session and use a new --session to switch backends", prev.Session, prev.Backend, plan.Backend)
@@ -276,14 +268,9 @@ func applyContinueToPlanWithOpts(stateDirOverride string, plan *trioPlan, opts t
 				return false, fmt.Errorf("ERR_SESSION_DEGRADED: tmux session %q exists with degraded seats (%s); inspect/close it manually or pass a new --session", plan.Session, detail)
 			}
 		} else if plan.Backend == "iterm2" && len(plan.Panes) == 3 {
-			sA, sB := plan.Session+"-a", plan.Session+"-b"
-			if prev != nil && len(prev.Panes) == 3 {
-				if prev.Panes[1].TmuxSession != "" && !isTmuxPaneID(prev.Panes[1].TmuxSession) {
-					sA = prev.Panes[1].TmuxSession
-				}
-				if prev.Panes[2].TmuxSession != "" && !isTmuxPaneID(prev.Panes[2].TmuxSession) {
-					sB = prev.Panes[2].TmuxSession
-				}
+			sA, sB, err := continuedDeputies(*plan, prev)
+			if err != nil {
+				return false, err
 			}
 			probeA := probeTmuxSeat(tmuxBin, sA, plan.Session, "deputy_a", plan.Panes[1].CLI)
 			probeB := probeTmuxSeat(tmuxBin, sB, plan.Session, "deputy_b", plan.Panes[2].CLI)
@@ -384,7 +371,7 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 			attached := false
 			attachDeadline := time.Now().Add(8 * time.Second)
 			for time.Now().Before(attachDeadline) {
-				out, err := exec.Command(tmuxPath, "list-clients", "-t", exactSess).Output()
+				out, err := controlOutput(exec.Command(tmuxPath, "list-clients", "-t", exactSess), false)
 				if err == nil && strings.TrimSpace(string(out)) != "" {
 					attached = true
 					break
@@ -401,7 +388,7 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 			promptOK := false
 			promptDeadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(promptDeadline) {
-				capOut, err := exec.Command(tmuxPath, "capture-pane", "-p", "-t", exactPane).Output()
+				capOut, err := controlOutput(exec.Command(tmuxPath, "capture-pane", "-p", "-t", exactPane), false)
 				if err == nil && shellPromptReady(string(capOut)) {
 					promptOK = true
 					break
@@ -415,14 +402,14 @@ func waitAndLaunchTmuxSeats(tmuxPath string, seats []trioDeferredSeat) error {
 				return
 			}
 
-			if out, err := exec.Command(tmuxPath, "send-keys", "-l", "-t", exactPane, "--", "clear && "+s.Command).CombinedOutput(); err != nil {
+			if out, err := controlOutput(exec.Command(tmuxPath, "send-keys", "-l", "-t", exactPane, "--", "clear && "+s.Command), true); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Sprintf("seat %s (%s): send-keys failed: %s", s.Role, s.Session, strings.TrimSpace(string(out))))
 				mu.Unlock()
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
-			if out, err := exec.Command(tmuxPath, "send-keys", "-t", exactPane, "Enter").CombinedOutput(); err != nil {
+			if out, err := controlOutput(exec.Command(tmuxPath, "send-keys", "-t", exactPane, "Enter"), true); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Sprintf("seat %s (%s): Enter send failed: %s", s.Role, s.Session, strings.TrimSpace(string(out))))
 				mu.Unlock()

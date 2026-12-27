@@ -74,9 +74,23 @@ func (a *webApp) serveRunSeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "run_id required", 400)
 		return
 	}
-	result, err := a.runs.seal(in.ID)
+	if raw, ok := a.runs.peek(in.ID); ok {
+		if err := checkCandidateSealHeterogeneity(a.studio.models(), raw); err != nil {
+			runError(w, err)
+			return
+		}
+	}
+	result, err := a.sealWithLedger(in.ID)
+	if errors.Is(err, errLedgerBlocked) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
-		runError(w, err)
+		if errors.Is(err, errRunConflict) {
+			runError(w, err)
+		} else {
+			sealError(w, err)
+		}
 		return
 	}
 	switch v := result.(type) {
@@ -203,23 +217,11 @@ func (a *webApp) serveThreadDelete(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"ok": true, "threads": a.studio.listThreads()})
 }
 
-func votePrompt(locale, sha16, synthesis string) string {
-	if locale == "zh-CN" {
-		return "进入【第四阶·口径 A 指纹表决签批】（无需调用任何工具，直接审阅下方定盘稿文本作答）。以下综合定盘稿已封算口径 A 指纹 `sha256_16: " + sha16 + "`。\n" +
-			singlePassReviewRuleZH + "\n" +
-			"请严格核查你此前指出的关键漏洞与分歧是否均已闭合，以及本次修订是否引入新回归（严禁同主题多轮挤牙膏加码）。必须按以下三行固定格式直接作答（若无致命阻塞填 `BLOCKERS: 0` 与 `VERDICT: ACCEPT`）：\n" +
-			"VERDICT: ACCEPT 或 CONTEST\nBLOCKERS: 0\nNOTE: 一句话签批意见\n\n【待表决综合定盘稿 (sha256_16=" + sha16 + ")】\n" + synthesis
-	}
-	return "Enter [Phase 4 · Caliber-A sha256_16 Sign-Off Vote]. The synthesis below has Caliber-A digest `sha256_16: " + sha16 + "`.\n" +
-		singlePassReviewRuleEN + "\n" +
-		"Verify closure of prior blockers and newly introduced regressions only (no same-topic drip-feeding), then reply in exact 3-line format:\n" +
-		"VERDICT: ACCEPT or CONTEST\nBLOCKERS: 0\nNOTE: one-line sign-off reason\n\n[Synthesis Draft (sha256_16=" + sha16 + ")]\n" + synthesis
-}
+var embeddedVoteKeyRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:verdict|blockers?|task_id|version|byte_length|eof_sha256|sha256_16|domain|confirmation_kind)[\s` + "`" + `*_~"'()\[\]{}<>-]*[:=：]`)
 
-var embeddedVoteKeyRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:verdict|blockers?)[\s` + "`" + `*_~"'()\[\]{}<>-]*[:=：]`)
-
-func parseVoteOutput(role, label, provider, sha16, raw string) seatVoteRecord {
-	rec := seatVoteRecord{Role: role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1, SHA25616: sha16}
+// Parse the verdict header only. parseSignOff verifies the separate ticket.
+func parseVoteOutput(role, label, provider, _, raw string) seatVoteRecord {
+	rec := seatVoteRecord{Role: role, Label: label, Provider: provider, Verdict: "CONTEST", Blockers: 1}
 	verdictLines := 0
 	verdictAccept := false
 	blockerLines := 0
@@ -358,32 +360,18 @@ func (s *studioState) acquireMissingSeatRuns(threadID, ownerID string, seats []t
 	return newlyAcquired, true
 }
 
-func allVotesMatchDigest(votes []seatVoteRecord, seats []threadSeatTurn, sha16 string, evasions []string) bool {
-	if sha16 == "" || len(evasions) > 0 || len(seats) < 2 || len(votes) != len(seats) {
+func verifyTurnVotesAndSynthesis(turn threadTurn, stateDir string) bool {
+	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated || turn.Gaps.blocksAccept() {
 		return false
 	}
-	accepted := make(map[string]bool, len(votes))
-	for _, v := range votes {
-		if accepted[v.Role] || !validSeatRoleSet[v.Role] || v.Verdict != "ACCEPT" || v.Blockers != 0 || v.SHA25616 != sha16 {
-			return false
-		}
-		accepted[v.Role] = true
-	}
-	for _, st := range seats {
-		if st.Status != "done" || strings.TrimSpace(st.Output) == "" || !accepted[st.Role] {
-			return false
-		}
-		delete(accepted, st.Role)
-	}
-	return true
-}
-
-func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
-	if strings.TrimSpace(turn.Synthesis) == "" || turn.Truncated {
+	okReplay, evs := synthesisReplayOK(turn)
+	if !okReplay {
 		return false
 	}
-	sha, evs := sealCaliberASynthesis(turn.RunID, turn.Synthesis)
-	if sha != turn.SynthesisSHA16 {
+	if !voteIdentitiesAllow(turn.Votes, writerIdentitySet(turn)) {
+		return false
+	}
+	if stateDir == "" || matrixBlocksClose(stateDir, turn.RunID, turn.WholeFileSHA256, voteBallotSHA16(turn.Votes), reviewBaseFor(turn)) != nil {
 		return false
 	}
 	participants := turn.ConvergeSeats
@@ -400,11 +388,14 @@ func verifyTurnVotesAndSynthesis(turn threadTurn) bool {
 	} else if len(participants) == 0 {
 		participants = turn.Seats
 	}
-	return allVotesMatchDigest(turn.Votes, participants, sha, evs)
+	if !votesMatchFrozenSeats(turn.Votes, participants) {
+		return false
+	}
+	return allVotesMatchDigest(turn.Votes, participants, turn.synthesisTicket(), evs)
 }
 
-func isTurnConverged(turn threadTurn) bool {
-	return turn.Converged && verifyTurnVotesAndSynthesis(turn)
+func isTurnConverged(turn threadTurn, stateDir string) bool {
+	return turn.Converged && verifyTurnVotesAndSynthesis(turn, stateDir)
 }
 
 func (s *studioState) resolveRequestWorktree(requested, threadID string, requireValid bool) (string, int, error) {
@@ -444,8 +435,8 @@ func (s *studioState) resolveRequestedPath(requested, threadID string, requireVa
 	}
 	if tid := strings.TrimSpace(threadID); tid != "" {
 		if th := s.getThread(tid); th != nil && strings.TrimSpace(th.Worktree) != "" {
-			resolvedTh, err := s.validateWorkspacePath(th.Worktree)
-			if err != nil || resolvedTh == "" || !canonicalSelection(th.Worktree, resolvedTh) {
+			resolvedTh, valid := s.boundWorkspace(th.Worktree)
+			if !valid {
 				return "", http.StatusConflict, errors.New("thread bound workspace directory is unavailable; rebind workspace first")
 			}
 			if resolvedReq != "" && normalizeWorktreeLockKey(resolvedReq) != normalizeWorktreeLockKey(resolvedTh) {
@@ -457,9 +448,14 @@ func (s *studioState) resolveRequestedPath(requested, threadID string, requireVa
 	if resolvedReq != "" {
 		return resolvedReq, 0, nil
 	}
-	def := s.resolveSafeWorktree("")
-	if requireValid && strings.TrimSpace(def) == "" {
-		return "", http.StatusBadRequest, errors.New("workspace write mode requires a bound project directory")
+	def := s.getWorkspace()
+	if def != "" {
+		if _, valid := s.boundWorkspace(def); !valid {
+			return "", http.StatusConflict, errors.New("workspace unavailable, select a project folder again")
+		}
+	}
+	if requireValid && def == "" {
+		return "", http.StatusBadRequest, errors.New("workspace write mode requires a bound project directory, select a project folder first")
 	}
 	return def, 0, nil
 }

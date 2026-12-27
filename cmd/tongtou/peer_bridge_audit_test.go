@@ -454,16 +454,19 @@ func TestMidTurnClearEpochOversizedTurnStorageAndHandoffLock(t *testing.T) {
 	app.studio.upsertTurnWithWorktree(convTID, "trio", ws, threadTurn{
 		ID: "turn-c1", RunID: "run-c1", Prompt: "test",
 		Seats: []threadSeatTurn{
-			{Role: "lead", Status: "done", Output: "L"},
-			{Role: "deputy_a", Status: "done", Output: "A"},
+			{Role: "lead", Provider: "google", Status: "done", Output: "L"},
+			{Role: "deputy_a", Provider: "xai", Status: "done", Output: "A"},
 		},
 	})
 	app.studio.setSynthesis(convTID, "run-c1", "First clean synthesis")
-	shaFirst := app.studio.getThread(convTID).Turns[0].SynthesisSHA16
-	app.studio.setVotes(convTID, "run-c1", []seatVoteRecord{
-		{Role: "lead", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
-		{Role: "deputy_a", Verdict: "ACCEPT", Blockers: 0, SHA25616: shaFirst},
-	})
+	first := app.studio.getThread(convTID).Turns[0]
+	votes := []seatVoteRecord{
+		{Role: "lead", Provider: "google", Verdict: "ACCEPT", SHA25616: first.SynthesisSHA16},
+		{Role: "deputy_a", Provider: "xai", Verdict: "ACCEPT", SHA25616: first.SynthesisSHA16},
+	}
+	bindTestVotes(first, votes)
+	freezeEmptyMatrix(t, app.studio.stateDir, "run-c1", first.WholeFileSHA256, voteBallotSHA16(votes), reviewBaseFor(first))
+	app.studio.setVotes(convTID, "run-c1", votes)
 	if !app.studio.getThread(convTID).Turns[0].Converged {
 		t.Fatal("expected clean unanimous synthesis to mark Converged=true")
 	}

@@ -127,7 +127,7 @@ func (a *webApp) maybeOpenLeadPeerBridge(
 		callerRole:          caller.Role,
 		callerRoute:         caller.Route,
 		callerLabel:         cLabel,
-		callerCtx:           callerCtx,
+		callerCtx:           b02Request(callerCtx, "stream", threadID, in.CommandID, in),
 		sse:                 sse,
 		threadID:            threadID,
 		runID:               runID,
@@ -253,6 +253,10 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 		reqCtx = baseCtx
 	}
 	a := sess.app
+	var peers *peerRound
+	if converge {
+		peers = a.newPeerRound(sess.threadID, sess.runID, batch.ConvergeBatchID, batch.ExpectedRoles)
+	}
 	fromRole := sess.callerRole
 	if fromRole == "" {
 		fromRole = "lead"
@@ -319,6 +323,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			peerCtx, disconnect := context.WithCancelCause(peerCtx)
 			defer disconnect(nil)
 			stopForward := context.AfterFunc(reqCtx, func() { disconnect(context.DeadlineExceeded) })
+			peerCtx = b02Request(peerCtx, "peer", sess.threadID, "", []any{b02ScopeOf(baseCtx).id, fromRole, seat.Role, cleanTask, converge, delegate})
 			peerCtx, closeControl := a.beginSeat(peerCtx, sess.runID, execID, seat.Role, seat.Route)
 			defer closeControl()
 			cancelCleared := false
@@ -332,15 +337,19 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 
 			started := time.Now()
 			strength := streamEffort(seat.Route, mdl, eff)
-			sess.sse.send("seat_start", map[string]any{
+			process := sess.sse.startSeat(a.studio, peers != nil, map[string]any{
 				"role": seat.Role, "route": seat.Route, "label": m.Label,
 				"model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "phase": "peer",
 				"permission": perm, "prompt": displayBubble, "exec_id": execID,
 			})
 			var outBuf, reasonBuf strings.Builder
 			reportedTokens, reportedCached, reportedHasCached := 0, 0, false
+			var continuations int
 			err := a.execMeshStream(peerCtx, seatExecSpec{
-				ThreadID: sess.threadID, PeerChild: true, writeLease: lease,
+				peerContinuations: &continuations,
+				PureCollab:        sess.sse.pureCollab, Process: process,
+				peerRound: peers,
+				ThreadID:  sess.threadID, PeerChild: true, writeLease: lease,
 				Role:   seat.Role,
 				Route:  seat.Route,
 				Model:  mdl,
@@ -366,29 +375,32 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				sess.sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "peer", "exec_id": execID})
 			})
 			cancelCleared = true
-			userStoppedSeat := !a.endSeat(peerCtx, err)
-			parentUserStopped := errors.Is(baseCtx.Err(), context.Canceled)
+			stopped := a.finishStreamSeat(peerCtx, err) || errors.Is(baseCtx.Err(), context.Canceled)
 			timedOut := errors.Is(context.Cause(peerCtx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
 				errors.Is(peerCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(reqCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(baseCtx.Err(), context.DeadlineExceeded)
-			reqDropped := !userStoppedSeat && !parentUserStopped && reqCtx.Err() != nil
+			reqDropped := reqCtx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if timedOut || reqDropped {
-				status, errMsg = "error", peerTimeoutErrorMessage(sess.locale)
-			} else if userStoppedSeat || parentUserStopped {
+			if stopped {
 				status = "stopped"
+			} else if timedOut || reqDropped {
+				status, errMsg = "error", peerTimeoutErrorMessage(sess.locale)
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(sess.scrubMeshText(err.Error()))
 			}
 			turnRec := threadSeatTurn{effortReceipt: strength,
-				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
-				Provider: m.Provider, Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
+				PeerContinuations: continuations,
+				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff,
+				Provider: effectiveSeatProvider(m, mdl), Prompt: displayBubble, Status: status, Reasoning: reasonBuf.String(),
 				Output: outBuf.String(), Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: curClearSeq,
 			}
 			stampMeshSeat(&turnRec, batch.convergenceQuorum, converge)
+			if delegate {
+				turnRec.Phase = "delegate_write"
+			}
 			recorded[i] = &turnRec
 			voteLabel := ""
 			if !converge {
@@ -422,7 +434,7 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 			if voteLabel != "" {
 				donePayload["vote_status"] = voteLabel
 			}
-			sess.sse.send("seat_done", donePayload)
+			sess.sse.seatDone(peerCtx, donePayload)
 			sess.emitCallerTrace(formatPeerResultLine(sess.locale, seat.Role, status, errMsg, timedOut || reqDropped, elapsed))
 		}()
 	}
@@ -438,6 +450,16 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 	sess.batches[batch.index] = batchTurns
 	sess.envelopes = append(sess.envelopes, localEnvs...)
 	sess.mu.Unlock()
+	if converge {
+		// The initiating seat is also a blind author. Only the host keeps
+		// the draft and raw diagnostics until the formal batch is claimed.
+		for i := range replies {
+			replies[i].Output = "Blind draft withheld until cross-exam."
+			if replies[i].Error != "" {
+				replies[i].Error = "Blind draft unavailable."
+			}
+		}
+	}
 	return replies, http.StatusOK, nil
 }
 

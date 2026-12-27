@@ -1,13 +1,11 @@
 package adapter
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -24,8 +22,12 @@ func safeCommandPath(executable, resolvedPath string) string {
 	seen := make(map[string]bool)
 	add := func(dir string, checkPerm bool) {
 		dir = strings.TrimSpace(dir)
+		key := dir
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(dir)
+		}
 		if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir ||
-			strings.ContainsAny(dir, "\x00\r\n"+string(os.PathListSeparator)) || seen[dir] {
+			strings.ContainsAny(dir, "\x00\r\n"+string(os.PathListSeparator)) || seen[key] {
 			return
 		}
 		if checkPerm {
@@ -34,7 +36,7 @@ func safeCommandPath(executable, resolvedPath string) string {
 				return
 			}
 		}
-		seen[dir] = true
+		seen[key] = true
 		dirs = append(dirs, dir)
 	}
 	for _, candidate := range []string{resolvedPath, executable} {
@@ -61,15 +63,28 @@ func runCommand(ctx context.Context, executable string, args []string, input []b
 	if executable == "" || strings.ContainsAny(executable, "\x00\n") {
 		return nil, ErrAdapterUnavailable
 	}
-	cmd := exec.CommandContext(ctx, executable, args...)
-	cmd.Stdin = bytes.NewReader(input)
-	env := []string{"PATH=" + safeCommandPath(executable, cmd.Path), "LANG=C"}
+	cli, err := ResolveCLI(executable)
+	if err != nil {
+		return nil, err
+	}
+	cmd := cli.CommandContext(ctx, args...)
+	cmd.Stdin = CLIInput(input)
+	key := "PATH"
+	if runtime.GOOS == "windows" {
+		for _, kv := range os.Environ() {
+			if k, _, _ := strings.Cut(kv, "="); strings.EqualFold(k, "PATH") {
+				key = k
+				break
+			}
+		}
+	}
+	env := []string{key + "=" + safeCommandPath(cli.Path, cmd.Path), "LANG=C"}
 	if runtime.GOOS == "windows" {
 		if sysRoot, ok := os.LookupEnv("SystemRoot"); ok && !strings.ContainsAny(sysRoot, "\x00\r\n") {
 			env = append(env, "SystemRoot="+sysRoot)
 		}
 	}
-	cmd.Env = env
+	cmd.Env = MergeCLIEnv(env)
 	return cmd.CombinedOutput()
 }
 

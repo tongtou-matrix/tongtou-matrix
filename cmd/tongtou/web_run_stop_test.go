@@ -11,6 +11,93 @@ import (
 	"time"
 )
 
+func testStopAfterPeerDisconnect(t *testing.T, pipeline string) {
+	dir := testStateDir(t)
+	app, err := newConfiguredWebApp("en", dir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.listenAddr = "127.0.0.1:0"
+	req, drop := context.WithCancel(t.Context())
+	defer drop()
+	app.execSeatHook = func(ctx context.Context, spec seatExecSpec, emit deltaFunc) error {
+		if spec.Role == "lead" {
+			if spec.PeerTool == nil {
+				t.Error("missing peer tool")
+				return context.Canceled
+			}
+			_, _ = spec.PeerTool(req, "deputy_a", "review", false)
+			return context.DeadlineExceeded
+		}
+		emit("partial deputy output", false)
+		// Let the disconnect callback set the cause while the seat is still live.
+		drop()
+		select {
+		case <-ctx.Done():
+			if context.Cause(ctx) != context.DeadlineExceeded {
+				t.Errorf("unexpected peer cause: %v", context.Cause(ctx))
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("peer did not observe disconnect")
+		}
+		id := currentExecution(ctx).proc.ExecID
+		if code, accepted := callStopSeat(app, id, spec.Role); code != 202 || !accepted {
+			t.Errorf("stop before completion: code=%d accepted=%v", code, accepted)
+		}
+		return ctx.Err()
+	}
+	th, raw := meshStream(t, app, streamRequest{
+		ThreadID: "th-stop-drop", Prompt: "check", Mode: "trio", Pipeline: pipeline,
+		Seats:     []streamSeatReq{{Role: "lead", Route: "api:deepseek"}},
+		PeerSeats: []streamSeatReq{{Role: "deputy_a", Route: "api:gemini", Model: "gemini-4-neon"}},
+	})
+	assertStoppedStream(t, dir, th.ID, raw)
+}
+
+func assertStoppedStream(t *testing.T, dir, id, raw string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for event := range strings.SplitSeq(raw, "\n\n") {
+		data, ok := strings.CutPrefix(event, "event: seat_done\ndata: ")
+		if !ok {
+			continue
+		}
+		var seat struct{ Role, Status, Error string }
+		if json.Unmarshal([]byte(data), &seat) != nil || seat.Status != "stopped" || seat.Error != "" || seen[seat.Role] {
+			t.Errorf("unexpected seat_done: %s", data)
+		}
+		seen[seat.Role] = true
+	}
+	if len(seen) != 2 || !seen["lead"] || !seen["deputy_a"] {
+		t.Errorf("missing stopped seats: %v", seen)
+	}
+	reloaded, err := newConfiguredWebApp("en", dir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := reloaded.studio.getThread(id)
+	if th == nil || len(th.Turns) != 1 || len(th.Turns[0].Seats) != 2 {
+		t.Fatalf("missing persisted lead or peer: %+v", th)
+	}
+	for _, seat := range th.Turns[0].Seats {
+		if !seen[seat.Role] || seat.Status != "stopped" || seat.Error != "" {
+			t.Errorf("reloaded %s status=%q error=%q", seat.Role, seat.Status, seat.Error)
+		}
+		delete(seen, seat.Role)
+	}
+}
+
+func TestStreamDeadlineBeforeRegistration(t *testing.T) {
+	app := makeBriefTestApp(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	seat, release := app.beginSeat(ctx, "run", "exec", "lead", "sim:offline")
+	defer release()
+	if currentExecution(seat) != nil || app.finishStreamSeat(seat, seat.Err()) {
+		t.Fatal("expired seat must remain a timeout without an accepted stop")
+	}
+}
+
 func confirmedRunStop(w *httptest.ResponseRecorder) bool {
 	var ack stopResult
 	return w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &ack) == nil && ack.OK &&

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -166,9 +167,19 @@ func (a *webApp) serveThreadClearSeat(w http.ResponseWriter, r *http.Request) {
 	}
 	tid := strings.TrimSpace(in.ThreadID)
 	role := strings.TrimSpace(in.Role)
-	if a.studio.isSeatBusy(tid, role) {
-		http.Error(w, "seat is currently busy; stop it before clearing", http.StatusConflict)
+	if !validSeatRoleSet[role] || (tid != "" && (len(tid) > 40 || !strings.HasPrefix(tid, "th-") || !cliSessionIDRe.MatchString(tid))) {
+		http.Error(w, "invalid thread or seat", http.StatusBadRequest)
 		return
+	}
+	// Reserve the same slot as a stream through persistence. A separate
+	// busy check would let a new turn start before the clear commits.
+	if tid != "" {
+		owner := "clear-" + rand.Text()
+		if !a.studio.tryAcquireSeatRun(tid, role, owner) {
+			http.Error(w, "seat is currently busy; stop it before clearing", http.StatusConflict)
+			return
+		}
+		defer a.studio.releaseSeatRun(tid, role, owner)
 	}
 	lc, resetTurnIdx, err := a.studio.tryClearSeatContext(tid, role)
 	if err != nil {
@@ -190,7 +201,7 @@ func allSeatsLocalRoute(seats []streamSeatReq) bool {
 
 func normalizeModelChoice(val, fallback string) string {
 	v := strings.TrimSpace(val)
-	if v == "" || v == "default" {
+	if v == "" || strings.EqualFold(v, "default") {
 		return fallback
 	}
 	return v

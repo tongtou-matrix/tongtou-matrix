@@ -36,7 +36,7 @@ Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
                             Zero-token multi-directional pkg/protocol.Envelope bus & Caliber-A sha256_16 sealer
   peer [--to all|lead|deputy_a|deputy_b|blade] [--converge] "<message or neutral brief>"
                             Direct all-seat A<->B<->C live mesh bridge (--converge escalates to single-pass 5-step sign-off)
-  blade [--mode audit|plan] [--via auto|agy|claude] [--diff] [--file PATH] [--out FILE]
+  blade [--mode audit|plan] --via agy|claude [--diff] [--file PATH] [--out FILE]
                             Invoke the on-demand 4th Challenger Blade (Claude Sonnet/Opus 5.5 slim-feed specialist)
   update [--check] [--source auto|global|cn] [--json]
                             Dual-origin (Global + China mirror) Ed25519-verified atomic self-upgrade
@@ -54,6 +54,7 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
                             Sign a local Ed25519 V2 evidence pack outside Git
   verify --dir DIR [--anchor PATH --anchor-sha256 HEX] [--json]
                             Verify an evidence pack; LOCAL_PASS verifies a local seal without review approval
+  bundle <export|verify>    Export P0-redacted <=8 KiB offline request bundles or verify Ed25519 report projections
   observe [--state-dir DIR] [--demo] [--json]
                             Verify the persistent SHA-256 audit hash chain or an isolated example
   transcript status|export|purge-preview|purge [--state-dir DIR] [--json]
@@ -61,6 +62,17 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
   transcript --demo         Run an isolated AEAD encrypted local transcript export self-test
   mcp [--state-dir DIR] [--worktree DIR]
                             Start the directory-confined read-only stdio MCP server
+  state <status|recover|migrate>
+                            Inspect M0-M5b state root, run §2.4a recovery, or MigrationTxn v1 (--confirm)
+  vault recover             Archive prior Vault ciphertext and rebuild or import verified backup (--confirm)
+  worktree check [--git-bin PATH] [--json]
+                            Report the native worktree gate (Git >= 2.54.0)
+  session recover --wal PATH --key-fd N --session ID [--worktree DIR] [--state-meta PATH] [--json]
+                            Run F2 WAL replay, bounded drift scan, and ResumePacket v1 recovery
+  preflight | doctor [--json] [--check-route ID --user-confirm]
+                            Inspect 11-family zero-egress readiness or run a user-confirmed 3-segment probe
+  desktop-core [--socket-path PATH] [--worktree DIR] [--state-dir DIR] [--locale zh-CN|en]
+                            Run the Contract L desktop sidecar over local UDS/Pipe TLS 1.3 mTLS (zero TCP)
   help [command], --help, -h
                             Show this usage (or command usage); not a verification pass
   version, --version, -v    Show version (the version subcommand includes the build commit)
@@ -71,7 +83,7 @@ Exit codes: 0 = command succeeded or public verification rules passed;
 Models: AGY, Grok and Codex by default. See tongtou seats for nine API presets and local Ollama.
 Bus: same-UID writers can change unsigned payload_expires_at_unix. Expired summaries remain visible.
      Missing legacy attachments without a recorded expiry fail closed after GC.
-SemVer 2.0.0 releases start at v1.0.0, occasional v1.0.x fixes, then the v1.1.0 milestone.
+Releases follow SemVer 2.0.0. Run tongtou --version to check the installed version.
 
 Get started: tongtou demo
              tongtou web --open --locale zh-CN
@@ -144,6 +156,8 @@ func run(args []string) int {
 		err = runPack(args[1:])
 	case "verify":
 		err = runVerify(args[1:])
+	case "bundle":
+		err = runBundle(args[1:])
 	case "redact":
 		err = runRedact(args[1:])
 	case "seats":
@@ -170,6 +184,18 @@ func run(args []string) int {
 		err = runPeerCLI(args[1:])
 	case "update":
 		err = runUpdate(args[1:])
+	case "state":
+		return runStateCmd(args[1:])
+	case "vault":
+		return runVaultCmd(args[1:])
+	case "worktree":
+		err = runWorktreeCmd(args[1:])
+	case "session":
+		return runSessionCmd(args[1:])
+	case "preflight", "doctor":
+		err = runPreflightCmd(args[1:])
+	case "desktop-core":
+		err = runDesktopCore(args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q; run tongtou --help", args[0])
 	}

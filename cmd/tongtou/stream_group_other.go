@@ -1,32 +1,11 @@
-//go:build !linux && !darwin
+//go:build windows
 
 package main
 
-import (
-	"context"
-	"os/exec"
-)
+// Peer write delegation requires a verified pause of the whole group.
+// A Windows Job is used for ownership and shutdown only.
+type groupSignals struct{}
 
-type ownedGroup struct{ pid int }
-
-func newOwnedGroup(pid int) *ownedGroup { return &ownedGroup{pid} }
-func startOwned(ctx context.Context, cmd *exec.Cmd) (*ownedGroup, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	cmd.Cancel = nil
-	cmd.WaitDelay = 0
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return newOwnedGroup(cmd.Process.Pid), nil
-}
+func (g *ownedGroup) connect()          {}
 func (g *ownedGroup) suspend(bool) bool { return false }
-func (g *ownedGroup) abort()            {}
-func (g *ownedGroup) wait(ctx context.Context, cmd *exec.Cmd) (error, bool) {
-	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
-	err := cmd.Wait()
-	stop()
-	// Only the direct child can be confirmed on this platform.
-	return err, cmd.ProcessState != nil
-}
+func (g *ownedGroup) abort()            { g.tree.Shutdown() }

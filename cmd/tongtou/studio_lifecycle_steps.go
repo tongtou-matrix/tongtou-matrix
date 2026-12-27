@@ -41,6 +41,7 @@ func cloneStudioThread(th *studioThread) *studioThread {
 		return nil
 	}
 	cp := *th
+	cp.Ledger = th.Ledger.Clone()
 	cp.CLISessions = maps.Clone(th.CLISessions)
 	cp.ClearedTurnIdx = maps.Clone(th.ClearedTurnIdx)
 	cp.ResetMarkers = cloneResetMarkers(th.ResetMarkers)
@@ -143,7 +144,7 @@ func promoteThreadToFront(threads []*studioThread, idx int, updated *studioThrea
 
 func evictOldestOtherThread(candidate []*studioThread, keepThreadID string) ([]*studioThread, bool) {
 	for j := len(candidate) - 1; j >= 0; j-- {
-		if keepThreadID == "" || candidate[j].ID != keepThreadID {
+		if (keepThreadID == "" || candidate[j].ID != keepThreadID) && ledgerCloseError(candidate[j]) == nil {
 			out := make([]*studioThread, 0, len(candidate)-1)
 			out = append(out, candidate[:j]...)
 			out = append(out, candidate[j+1:]...)
@@ -281,8 +282,7 @@ func resetClosedRolesLocked(target *studioThread, lc *threadLifecycle, roles []s
 	}
 }
 
-// seatClearSeq consults the in-memory cache first. Publish only after the
-// candidate has been saved, so a failed close leaves both views untouched.
+// Publish only after a successful save so a failed close leaves both views untouched.
 func (s *studioState) publishClearSeqLocked(th *studioThread) {
 	if s.threadClearSeq == nil {
 		s.threadClearSeq = make(map[string]map[string]uint64)
@@ -391,7 +391,7 @@ func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		if errors.Is(err, errThreadBusy) || errors.Is(err, errStaleCloseStep) {
+		if errors.Is(err, errThreadBusy) || errors.Is(err, errStaleCloseStep) || errors.Is(err, errLedgerBlocked) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -409,13 +409,14 @@ func (a *webApp) serveCloseStep(w http.ResponseWriter, r *http.Request) {
 
 func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID string `json:"thread_id,omitempty"`
-		Prompt   string `json:"prompt"`
-		Route    string `json:"route"`
-		Model    string `json:"model,omitempty"`
-		Effort   string `json:"effort,omitempty"`
-		Worktree string `json:"worktree,omitempty"`
-		Locale   string `json:"locale,omitempty"`
+		PureCollab bool   `json:"pure_collab,omitempty"`
+		ThreadID   string `json:"thread_id,omitempty"`
+		Prompt     string `json:"prompt"`
+		Route      string `json:"route"`
+		Model      string `json:"model,omitempty"`
+		Effort     string `json:"effort,omitempty"`
+		Worktree   string `json:"worktree,omitempty"`
+		Locale     string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) || strings.TrimSpace(in.Prompt) == "" {
 		http.Error(w, "prompt required", 400)
@@ -439,8 +440,9 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 			ask = "Break the following large task into 3 to 5 sequential, independently verifiable steps. Output strictly one numbered line per step as `1. Short Title: Concrete deliverable & verification criteria`:\n\n" + cleanPrompt
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+		ctx = b02Request(ctx, "decompose", in.ThreadID, r.Header.Get("Idempotency-Key"), in)
 		dispatchErr := a.execSeatStream(ctx, seatExecSpec{
-			Role: "lead", Route: route, Model: in.Model, Effort: "low",
+			Role: "lead", Route: route, Model: in.Model, Effort: "low", PureCollab: in.PureCollab,
 			System: sys, Prompt: ask, Permission: "read_only",
 			WorkDir: workDir, Locale: in.Locale,
 		}, func(chunk string, reasoning bool) {
@@ -453,6 +455,10 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 			worktreeError(w, 409, "decompose_cancelled")
 			return
 		}
+		if dispatchErr != nil {
+			worktreeError(w, http.StatusBadGateway, "decompose_dispatch_failed")
+			return
+		}
 	}
 	steps := parseDecomposedSteps(rawBuf.String(), cleanPrompt)
 	th, lc, saveErr := a.studio.tryInitThreadSteps(in.ThreadID, workDir, cleanPrompt, steps)
@@ -460,5 +466,9 @@ func (a *webApp) serveDecompose(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to persist decomposed steps: "+redact.RedactCrashText(saveErr.Error()), http.StatusInternalServerError)
 		return
 	}
-	jsonReply(w, map[string]any{"ok": true, "thread_id": th.ID, "thread_title": th.Title, "steps": steps, "lifecycle": lc})
+	reply := map[string]any{"ok": true, "thread_id": th.ID, "thread_title": th.Title, "steps": steps, "lifecycle": lc}
+	if mode := collabMode(route, in.PureCollab, false); mode != "" {
+		reply["pure_collab_mode"] = mode
+	}
+	jsonReply(w, reply)
 }

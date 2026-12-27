@@ -17,6 +17,7 @@
   );
 
   function readActiveTabWorktree() {
+    /** @type {HTMLInputElement | null} */
     const inp = document.querySelector('#worktree-input, [data-worktree-input]');
     if (inp && typeof inp.value === 'string' && inp.value.trim()) return inp.value.trim();
     try {
@@ -44,7 +45,7 @@
     );
     bannerClose.setAttribute('aria-label', t('关闭提示', 'Dismiss notice'));
 
-    const btn = document.getElementById(BTN_ID);
+    const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById(BTN_ID));
     if (!btn) return;
     const enabled = Boolean(status?.enabled && !status.privileged_disabled);
     btn.disabled = busy || Boolean(status?.privileged_disabled_env);
@@ -228,3 +229,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
   else boot();
 })();
+
+export {};

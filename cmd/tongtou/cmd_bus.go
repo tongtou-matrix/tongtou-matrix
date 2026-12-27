@@ -20,9 +20,14 @@ const busUsage = `usage: tongtou bus <send|read|wait|seal|status|quota-line> [op
   tongtou bus send   [--session SID] [--from SEAT] [--to *|all|SEAT] [--kind proposal|critique|verdict|vote|handoff] [--task-id ID] [--verdict ACCEPT|CONTEST] [--blockers N] [--sha16 HEX16] [--provider NAME] [--reply-to ID] [--chunk-size 4096..65536] [--ttl 5m..720h] (--summary TEXT | --body TEXT)
   tongtou bus read   [--session SID] [--for SEAT] [--after SEQ] [--task-id ID] [--json]
   tongtou bus wait   [--session SID] [--for SEAT[,SEAT...]] [--require-from SEAT,...] [--kind KIND,...] [--task-id ID] [--after SEQ | --cursor NAME] [--from-tail] [--timeout 120s] [--json]
-  tongtou bus seal   [--session SID] [--from lead] --file PATH [--task-id ID] [--require-votes SEAT,...] [--require-cross-vendor] [--broadcast] [--json]
+  tongtou bus seal   [--session SID] [--from lead] --file PATH [--task-id ID] [--require-votes SEAT,...] [--require-cross-vendor] [--require-d09] [--broadcast] [--json]
   tongtou bus status [--session SID] [--json]
   tongtou bus quota-line --seat <codex|grok|agy|...> [--tmux]
+  Strict send: --strict --task-id ID --version V --bytes N --eof-sha256 HEX64 --sha16 HEX16 --verdict ACCEPT --blockers 0 [--author-adopt]
+  Strict seal: --strict --task-id ID --version V --require-votes SEAT,... [--bytes N] [--eof-sha256 HEX64] [--required-independent-accepts 2|3] [--safety-reviewer SEAT]
+  Include the --from author among three voters for topic consensus. Exclude the writer for code approval.
+  Strict gates require verified distinct vendors. The optional official Claude safety vote is additional.
+  Any ticket or gate flag enables strict verification. Legacy prefix-only votes cannot satisfy strict gates.
   Attachment TTL defaults to 24h. Explicit --ttl 0 is rejected.
   The unsigned payload_expires_at_unix trusts the local UID. Same-user writers can change the ledger.
   Expiry hides the attachment body only. The summary remains visible.

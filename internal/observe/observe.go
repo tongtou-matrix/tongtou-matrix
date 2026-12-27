@@ -23,6 +23,7 @@ type SeatObserveInput struct {
 	TokenCount          *int64
 	ActualModel         *string
 	InFlight            bool
+	Lifecycle           *SeatLifecycle
 }
 
 type Snapshot struct {
@@ -40,6 +41,7 @@ type Snapshot struct {
 	Approvals                                                   []ApprovalRecord
 	FileLocks                                                   []FileLock
 	CouncilVerdicts                                             []CouncilVerdictRecord
+	SeatLifecycles                                              map[string]SeatLifecycle `json:"seat_lifecycles,omitempty"`
 }
 
 type AuditReport struct {
@@ -84,9 +86,11 @@ func (c *Collector) Collect(ctx context.Context, taskID string, seatInputs []Sea
 	if out.CouncilVerdicts, err = c.st.ListCouncilVerdicts(taskID); err != nil {
 		return out, err
 	}
-	inFlight := false
+	busy := false
 	for _, in := range seatInputs {
-		inFlight = inFlight || in.InFlight
+		if out.recordLifecycle(in) {
+			busy = true
+		}
 		if in.BreakerReason != "" {
 			out.LastBreakerReason = in.BreakerReason
 		}
@@ -104,7 +108,7 @@ func (c *Collector) Collect(ctx context.Context, taskID string, seatInputs []Sea
 			out.ActualModel, out.ActualModelStatus = &v, "measured"
 		}
 	}
-	out.CompactSuggested = out.ContextWaterlinePct != nil && *out.ContextWaterlinePct >= 60 && !inFlight
+	out.CompactSuggested = out.ContextWaterlinePct != nil && *out.ContextWaterlinePct >= 60 && !busy
 	if out.LastBreakerReason == "" && out.UnknownCostLocked {
 		out.LastBreakerReason = "unknown_cost_locked"
 	} else if out.LastBreakerReason == "" {

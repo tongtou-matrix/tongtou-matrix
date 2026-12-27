@@ -31,7 +31,7 @@ function makeError(status, detail) {
 
 export async function api(path, body, opts = {}) {
   const method = opts.method || (body !== undefined ? 'POST' : 'GET');
-  const headers = {};
+  const headers = { ...(opts.headers || {}) };
   let payload = body;
   if (payload !== undefined && !(payload instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -74,7 +74,7 @@ export async function apiStream(path, body, handlers, signal) {
   }
   if (!reply.ok) {
     const detail = await reply.text().catch(() => '');
-    throw makeError(reply.status, detail.slice(0, 220));
+    throw makeError(reply.status, formatErrorDetail(detail));
   }
   if (!reply.body) throw Error(t('浏览器不支持流式响应。', 'Browser does not support streaming body.'));
   const reader = reply.body.getReader();
@@ -162,6 +162,7 @@ export const check = (name, control) => el('label', 'check', control, name);
 
 let timer;
 export function notify(message, failure = false) {
+  /** @type {HTMLElement | null} */
   const toast = document.querySelector('#toast');
   if (!toast) return;
   clearTimeout(timer);
@@ -215,6 +216,7 @@ export function receipt(pack) {
 }
 
 const paths = {
+  restore: 'M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2',
   plus: 'M12 5v14M5 12h14',
   panelLeft: 'M3 4h18v16H3ZM9 4v16',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',

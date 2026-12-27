@@ -27,6 +27,8 @@ func allowedGitCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
+	case "version":
+		return len(args) == 1
 	case "rev-parse", "status", "ls-files", "ls-tree", "check-attr", "merge-base":
 		return true
 	case "cat-file":
@@ -89,33 +91,87 @@ func gitOptions(extraC []string, args []string) ([]string, error) {
 	return append(opts, args[1:]...), nil
 }
 
+type gitResolvedKey struct{}
+type gitEnvKey struct{}
+
+// Read-only version probe. It takes no repository lock and no caller argv.
+// The env value is always installed so the probe cannot fall back to the parent PATH.
+func gitVersionOneShot(ctx context.Context, env []string) (string, string, bool, error) {
+	holder := new(string)
+	ctx = context.WithValue(ctx, gitResolvedKey{}, holder)
+	ctx = context.WithValue(ctx, gitEnvKey{}, append([]string(nil), env...))
+	out := &limitedOutputWriter{max: 64 << 10}
+	err := gitOneShotTo(ctx, "", out, nil, nil, "version")
+	return *holder, out.buf.String(), out.truncated, err
+}
+
 func gitOneShotTo(ctx context.Context, dir string, out io.Writer, pin *wtPin, extraC []string, args ...string) error {
 	opts, err := gitOptions(extraC, args)
 	if err != nil {
 		return err
 	}
-	mutation := args[0] == "update-ref" || args[0] == "worktree" && !slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"})
-	if mutation && (pin == nil || dir != pin.main.Path) {
-		return errWTChanged
-	}
-	if dir == "" {
-		return errors.New("git_directory_unavailable")
-	}
-	dir, err = packAbsolute(dir)
-	if err != nil || !realWorktreeDir(dir) {
-		if mutation {
+	desktopEnv, desktopVersion := desktopGitVersionEnv(ctx, args)
+	var mutation bool
+	if !(desktopVersion && dir == "") {
+		mutation = args[0] == "update-ref" || args[0] == "worktree" && !slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"})
+		if mutation && (pin == nil || dir != pin.main.Path) {
 			return errWTChanged
 		}
-		return errors.New("git_directory_unavailable")
+		if dir == "" {
+			return errors.New("git_directory_unavailable")
+		}
+		dir, err = packAbsolute(dir)
+		if err != nil || !realWorktreeDir(dir) {
+			if mutation {
+				return errWTChanged
+			}
+			return errors.New("git_directory_unavailable")
+		}
 	}
-	cmd := exec.CommandContext(ctx, "git", opts...)
-	cmd.Dir, cmd.Stdout = dir, out
-	cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
-	configureSubprocessGroup(cmd)
-	if mutation && !pin.mutationOK(cmd.Dir, args) {
-		return errWTChanged
+	name := "git"
+	bin := name
+	if desktopVersion {
+		resolved, rerr := ResolveDesktopSubprocessBinary(name, envValue(desktopEnv, "PATH"))
+		if rerr != nil {
+			return rerr
+		}
+		bin = resolved
 	}
-	return cmd.Run()
+	cmd := exec.CommandContext(ctx, bin, opts...)
+	if holder, ok := ctx.Value(gitResolvedKey{}).(*string); ok && holder != nil {
+		*holder = cmd.Path
+	}
+	if !(desktopVersion && dir == "") {
+		cmd.Dir = dir
+	}
+	cmd.Stdout = out
+	if desktopVersion {
+		cmd.Env = append([]string(nil), desktopEnv...)
+	} else {
+		cmd.Env = append(testCommandEnv(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
+	}
+	if !mutation {
+		return runOwned(ctx, cmd, "")
+	}
+	group, err := startChecked(ctx, cmd, "", func() error {
+		if !pin.mutationOK(cmd.Dir, args) {
+			return errWTChanged
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	err, _ = group.wait(ctx, cmd)
+	return err
+}
+
+func desktopGitVersionEnv(ctx context.Context, args []string) ([]string, bool) {
+	custom, ok := ctx.Value(gitEnvKey{}).([]string)
+	if !ok || len(args) != 1 || args[0] != "version" {
+		return nil, false
+	}
+	return custom, true
 }
 
 func worktreeGitBytes(ctx context.Context, dir string, args ...string) ([]byte, error) {

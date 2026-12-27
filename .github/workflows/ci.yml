@@ -5,6 +5,32 @@ on:
   pull_request:
 
 jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: packaging/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+      - name: Parse the deb policy without loading it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apparmor
+          apparmor_parser -Q -T linux/tongtou-matrix-deb.apparmor
+      - name: Verify desktop and read back the pinned Electron binary
+        env:
+          REQUIRE_ELECTRON_BINARY: '1'
+        run: |
+          set -euo pipefail
+          trap 'rm -rf node_modules dist' EXIT
+          npm install --global npm@11.11.0 --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          node node_modules/electron/install.js
+          npm run ci
+
   test:
     strategy:
       fail-fast: false
@@ -23,22 +49,13 @@ jobs:
         with:
           node-version: '20'
       - name: JS syntax check
-        run: |
-          set -euo pipefail
-          checked=0
-          for f in web/*.js packaging/npm/bin/tongtou.js; do
-            if [ ! -f "$f" ]; then
-              echo "missing expected tracked JS file: $f" >&2
-              exit 1
-            fi
-            node --check "$f"
-            checked=$((checked + 1))
-          done
-          echo "Verified syntax of $checked tracked JS files."
+        run: bash scripts/check-web-js.sh
       - name: Vet
         run: go vet ./...
       - name: Build
-        run: go build -trimpath -o tongtou ./cmd/tongtou
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -ldflags="-s -w" -o tongtou ./cmd/tongtou
       - name: CLI smoke
         run: |
           ./tongtou --version
@@ -134,11 +151,13 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Build
-        run: go build -trimpath -o tongtou.exe ./cmd/tongtou
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -ldflags="-s -w" -o tongtou.exe ./cmd/tongtou
       - name: CLI version
         run: |
           $version = .\tongtou.exe --version
-          if ($LASTEXITCODE -ne 0 -or $version -cne 'tongtou 1.0.0') { throw 'Version mismatch' }
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'tongtou 1.1.0') { throw 'Version mismatch' }
           Write-Output $version
       - name: Offline demo
         id: demo
@@ -146,21 +165,21 @@ jobs:
       # Windows Preview excludes Unix-only tmux, /bin/sh, and dirfd O_NOFOLLOW
       # worktree mutation and rollback isolation. Both ubuntu-latest and
       # ubuntu-24.04-arm run the full suite with -race above.
-      - name: Native state ACL and evidence seal regressions
-        run: go test -v -count=1 -run "^(TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
+      - name: Native state isolation, ACL and evidence seal regressions
+        run: go test -v -count=1 -run "^(TestLocalStateIsolation|TestWinStateACL|TestWinStateDescriptor|TestWinOpenStateDirHome|TestGoTestFailureAndEvidenceSeal)$" ./internal/brand ./cmd/tongtou
       # Collect independent results after a test failure without masking it.
-      - name: Native evidence rollback isolation boundary
+      - name: Native evidence rollback isolation and offline bundle boundaries
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "^TestWinEvidenceRollbackReturnsUnsupported$" ./internal/evidence
+        run: go test -v -count=1 -run "^(TestWinEvidenceRollbackReturnsUnsupported|TestOffline)" ./internal/evidence
       - name: Native tests (libraries and architecture)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         run: go test -v -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./internal/transcript ./pkg/protocol ./test/arch
       - name: Native tests (Ollama and wire budgets)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         run: go test -v -count=1 -run "TestWinNativeMemory|TestWinOllamaMemory|TestOllama|TestWindow|TestWireBudget" ./internal/adapter
-      - name: Native tests (Web, Windows and Git allowlist)
+      - name: Native tests (Web, Windows, Bundle and Git allowlist)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist" ./cmd/tongtou
+        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist|TestBundleCLI" ./cmd/tongtou
       - name: Native Web pairing via inherited --pair-fd
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         timeout-minutes: 2
@@ -194,4 +213,4 @@ jobs:
           if [ "${{ matrix.goos }}" = "windows" ]; then
             ext=".exe"
           fi
-          go build -trimpath -o "/tmp/tongtou-${{ matrix.goos }}-${{ matrix.goarch }}${ext}" ./cmd/tongtou
+          go build -trimpath -ldflags="-s -w" -o "/tmp/tongtou-${{ matrix.goos }}-${{ matrix.goarch }}${ext}" ./cmd/tongtou

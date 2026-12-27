@@ -1,0 +1,32 @@
+#threads-heading, .thread-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#threads-heading { min-height: 32px; }
+#restore-thread { margin-inline-start: auto; }
+#restore-thread:disabled { opacity: .38; cursor: default; }
+.thread-dots { flex: none; gap: 3px; }
+.thread-del:focus-visible { opacity: 1; }
+.seat-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  box-shadow: none;
+}
+.thread-dots .seat-dot { width: 6px; height: 6px; }
+.seat-dot[data-state=working] {
+  background: var(--accent-bright);
+  animation: seat-pulse 1.4s ease-in-out infinite;
+}
+.seat-dot[data-state=needs-input] { background: var(--warn); }
+.seat-dot[data-state=done] { background: var(--good); }
+.seat-dot[data-state=conflict], .seat-dot[data-state=error] { background: var(--bad); }
+@keyframes seat-pulse {
+  50% { box-shadow: 0 0 0 3px var(--bg-active); opacity: .55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seat-dot[data-state=working] { animation: none; }
+}

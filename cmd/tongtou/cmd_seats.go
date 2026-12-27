@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
@@ -72,12 +71,12 @@ func collectSeats() []SeatReadiness {
 			QuotaStatus: "unverified", UpstreamStatus: "unverified",
 			InstallURL: spec.url, InstallCommand: spec.command,
 		}
-		candidate, err := exec.LookPath(spec.name)
+		candidate, err := adapter.ResolveCLI(spec.name)
 		if err == nil {
-			info, statErr := os.Lstat(candidate)
+			info, statErr := os.Lstat(candidate.Path)
 			if statErr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
 				seat.Installed = true
-				seat.Version = candidateVersion(candidate)
+				seat.Version = candidateVersion(candidate.Path)
 			}
 		}
 		seats = append(seats, seat)

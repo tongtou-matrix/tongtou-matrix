@@ -1,7 +1,9 @@
 import { api, el, icon, localize, notify, t } from './api.js';
 import { roleFitBadge } from './lineup.js';
 import { reviewOutcome, reviewSynthesisLabel } from './pane_metrics.js';
-import { renderMarkdown, renderReasonTrace } from './markdown.js';
+import { resetSeatStatus } from './seat_status.js';
+import { renderMarkdown } from './markdown_preview.js';
+import { renderReasonTrace } from './markdown.js';
 
 const HISTORY_KEY = 'tongtou.cmd_history.v1';
 const FONT_KEY = 'tongtou.pane_fonts.v1';
@@ -52,23 +54,75 @@ export function defaultVariantFor(modelObj) {
   };
 }
 
+// A local scan can miss credentials kept in an OS keychain. Keep health
+// separate from permission to try an installed CLI.
+export function modelHealth(m) {
+  if (m?.group === 'cli' && m.installed === false) return 'missing';
+  if (['ready', 'needs_auth', 'api_env_present', 'missing'].includes(m?.health_state)) return m.health_state;
+  if (m?.ready) return 'ready';
+  return !m || (m.group === 'cli' && !m.installed) ? 'missing' : 'needs_auth';
+}
+
+// A rescan or key update can return a snapshot taken before a live reply.
+// Keep newer CLI evidence without rolling back unrelated catalog fields.
+export function mergeModelHealth(current, incoming) {
+  const byRoute = new Map(current.map(m => [m.route, m]));
+  return incoming.map(m => {
+    const old = byRoute.get(m.route);
+    if (m.group !== 'cli' || old?.group !== 'cli' ||
+        !(old.health_generation > (m.health_generation ?? 0))) return m;
+    const { health_generation, health_state, health_hint, ready, installed, key_configured, key_source } = old;
+    return { ...m, health_generation, health_state, health_hint, ready, installed, key_configured, key_source };
+  });
+}
+
+// Only the server's successful live CLI completion carries this generation.
+// Never derive readiness from a delta, reasoning trace or replayed history.
+export function applyLiveReply(ctx, ev, answer) {
+  const gen = ev.health_generation;
+  if (ev.status !== 'done' || !answer?.trim() || !Number.isSafeInteger(gen) || gen <= 0) return;
+  const seat = ctx.models.find(m => m.route === ev.route && m.group === 'cli');
+  if (!seat || gen <= (seat.health_generation ?? 0)) return;
+  const ready = { ...seat, installed: true, ready: true, key_configured: true, key_source: 'cli',
+    health_state: 'ready', health_hint: 'ready', health_generation: gen };
+  ctx.updateModels(ctx.models.map(m => m === seat ? ready : m));
+}
+
+export function canSubmitModel(m) {
+  if (m.group !== 'cli' && m.route !== 'local:ollama') return Boolean(m.ready);
+  return modelHealth(m) !== 'missing' && Boolean(m.installed || m.ready);
+}
+
+export function modelBadge(m) {
+  const state = modelHealth(m);
+  if (state === 'ready') return { state, mark: '●', text: ['已就绪', 'Ready'] };
+  if (state === 'api_env_present') return { state, mark: '▲', text: ['已安装 · API 环境变量（登录未核）', 'Installed · API env present, CLI login unverified'] };
+  if (state === 'missing') return { state, mark: '○', text: ['未安装', 'Not installed'] };
+  const text = m.group === 'cli' ? ['已安装 · 登录未核实', 'Installed · Login unverified']
+    : m.route === 'local:ollama' ? ['待验证', 'Unverified'] : ['需配置密钥', 'Key needed'];
+  return { state, mark: '▲', text };
+}
+
 export function pickDefaults(models) {
-  const ready = route => models.find(m => m.route === route && m.ready);
-  const firstReady = (excludeProviders = []) =>
-    models.find(m => m.ready && m.group !== 'simulated' && !excludeProviders.includes(m.provider));
+  // Preserve the local lineup for keychain users. Never replace an installed
+  // preferred CLI with a metered API solely because its credentials are hidden.
+  const eligible = m => canSubmitModel(m) && (m.ready ||
+    (m.group === 'cli' && m.route !== 'cli:claude' && m.route !== 'cli:agy-claude'));
+  const firstEligible = (excludeProviders = []) =>
+    models.find(m => eligible(m) && m.group !== 'simulated' && !excludeProviders.includes(m.provider));
 
   const chosen = {};
   const usedProviders = [];
   const assign = (role, preferred) => {
     for (const r of preferred) {
-      const m = ready(r);
+      const m = models.find(item => item.route === r && eligible(item));
       if (m && !usedProviders.includes(m.provider)) {
         chosen[role] = { route: m.route, ...defaultVariantFor(m) };
         usedProviders.push(m.provider);
         return;
       }
     }
-    const fb = firstReady(usedProviders) || firstReady([]);
+    const fb = firstEligible(usedProviders) || firstEligible([]);
     if (fb) {
       chosen[role] = { route: fb.route, ...defaultVariantFor(fb) };
       usedProviders.push(fb.provider);
@@ -88,8 +142,158 @@ function isUnverifiedRelay(m) {
   return m?.provider_trust === 'unverified_relay' || m?.route?.startsWith('custom:') || m?.provider?.startsWith('custom:');
 }
 
+export const VENDOR_CATALOG_VERSION = '2026.12.v1';
+
+const ROUTE_VENDOR_FAMILY = {
+  'cli:agy-claude': 'anthropic',
+  'cli:claude': 'anthropic',
+  'api:anthropic': 'anthropic',
+  'sub:claude': 'anthropic',
+  'cli:gemini': 'google',
+  'api:gemini': 'google',
+  'cli:codex': 'openai',
+  'api:openai': 'openai',
+  'cli:grok': 'xai',
+  'api:grok': 'xai',
+  'api:deepseek': 'deepseek',
+  'cli:qwen': 'qwen',
+  'api:qwen': 'qwen',
+  'sub:qwen-coding': 'qwen',
+  'cli:kimi': 'kimi',
+  'api:kimi': 'kimi',
+  'sub:kimi-coding': 'kimi',
+  'api:glm': 'glm',
+  'sub:glm-coding': 'glm',
+  'api:minimax': 'minimax',
+  'sub:minimax-coding': 'minimax',
+  'api:doubao': 'doubao',
+  'sub:doubao-coding': 'doubao'
+};
+
+function normalizeModelSlug(model = '') {
+  const mdl = String(model || '').trim().toLowerCase();
+  return mdl === 'default' ? '' : mdl;
+}
+
+function modelFamilySlug(model = '') {
+  const mdl = normalizeModelSlug(model);
+  if (!mdl) return { family: '', ambiguous: false };
+  if (mdl === 'offline' || mdl === 'simulated') return { family: 'simulated', ambiguous: false };
+  const matched = [];
+  const add = fam => { if (fam && !matched.includes(fam)) matched.push(fam); };
+  if (mdl.includes('claude') || mdl.includes('sonnet') || mdl.includes('opus') || mdl.includes('haiku')) add('anthropic');
+  if (mdl.includes('gemini') || mdl === 'orchestrator') add('google');
+  if (mdl.includes('grok')) add('xai');
+  const tail = mdl.includes('/') ? mdl.slice(mdl.lastIndexOf('/') + 1) : mdl;
+  if (mdl.includes('gpt') || mdl.includes('codex') || /^o[134]([-.]|$)/.test(tail)) add('openai');
+  if (mdl.includes('deepseek')) add('deepseek');
+  if (mdl.includes('qwen')) add('qwen');
+  if (mdl.includes('kimi') || mdl.includes('moonshot')) add('kimi');
+  if (mdl.includes('glm')) add('glm');
+  if (mdl.includes('minimax')) add('minimax');
+  if (mdl.includes('doubao')) add('doubao');
+  if (matched.length > 1) return { family: '', ambiguous: true };
+  if (matched.length === 1) return { family: matched[0], ambiguous: false };
+  return { family: '', ambiguous: false };
+}
+
+export function resolveClientVendorFamilies(m, selectedModel = '') {
+  const route = String(m?.route || '').trim().toLowerCase();
+  if (isUnverifiedRelay(m)) return { status: 'unverified_relay', families: [] };
+  if (route === 'sim:offline' || (!route && m?.provider === 'simulated')) return { status: 'simulated', families: ['simulated'] };
+  const rawSel = normalizeModelSlug(selectedModel);
+  const mdl = rawSel || normalizeModelSlug(m?.active_model) || normalizeModelSlug(m?.default_model);
+  const { family: mdlFam, ambiguous } = modelFamilySlug(mdl);
+  if (ambiguous) return { status: 'ambiguous', families: [] };
+  if (route === 'cli:agy') {
+    if (!mdl) return { status: 'resolved', families: ['google'] };
+    if (mdlFam === 'google' || mdlFam === 'anthropic') return { status: 'resolved', families: [mdlFam] };
+    return { status: 'ambiguous', families: [] };
+  }
+  if (route === 'local:ollama') {
+    return (mdlFam && mdlFam !== 'simulated') ? { status: 'resolved', families: [mdlFam] } : { status: 'unknown', families: [] };
+  }
+  const routeFam = ROUTE_VENDOR_FAMILY[route] || '';
+  if (!routeFam) return { status: 'unknown', families: [] };
+  if (route.startsWith('sub:')) {
+    if (!mdl) return { status: 'resolved', families: [routeFam] };
+    if (!mdlFam || mdlFam === 'simulated') return { status: 'ambiguous', families: [] };
+    if (mdlFam !== routeFam) return { status: 'resolved', families: [routeFam, mdlFam].sort() };
+    return { status: 'resolved', families: [routeFam] };
+  }
+  if (mdl && mdlFam && mdlFam !== routeFam) return { status: 'ambiguous', families: [] };
+  return { status: 'resolved', families: [routeFam] };
+}
+
+export function evaluateClientHeterogeneity(activeSeats, models) {
+  const byRoute = Object.fromEntries((models || []).map(m => [m.route, m]));
+  if (!activeSeats || activeSeats.length <= 1) {
+    return { allowed: true, grade: 'solo', conflicts: [], conflictingRoles: new Set(), reasonZH: '', reasonEN: '' };
+  }
+  const resolved = activeSeats.map(s => {
+    const m = byRoute[s.route] || { route: s.route, provider: s.provider || '' };
+    const r = resolveClientVendorFamilies(m, s.model || '');
+    return { role: s.role, route: s.route, model: s.model || '', provider: (m.provider || '').toLowerCase(), ...r };
+  });
+  const simCount = resolved.filter(r => r.status === 'simulated').length;
+  if (simCount === resolved.length) {
+    return { allowed: true, grade: 'simulated', conflicts: [], conflictingRoles: new Set(), reasonZH: '', reasonEN: '' };
+  }
+  if (simCount > 0) {
+    const conflictingRoles = new Set(resolved.map(r => r.role));
+    return {
+      allowed: false, grade: 'mixed_demo', conflicts: [{ kind: 'mixed_simulated' }], conflictingRoles,
+      reasonZH: '离线演示席位与真实席位混编，禁止确认',
+      reasonEN: 'Cannot mix offline demo seats with live provider seats'
+    };
+  }
+  const conflicts = [];
+  const conflictingRoles = new Set();
+  for (const r of resolved) {
+    if (r.status !== 'resolved' || !r.families.length) {
+      conflicts.push({ seatA: r.role, routeA: r.route, kind: r.status });
+      conflictingRoles.add(r.role);
+    }
+  }
+  for (let i = 0; i < resolved.length; i++) {
+    for (let j = i + 1; j < resolved.length; j++) {
+      const a = resolved[i];
+      const b = resolved[j];
+      const shared = a.families.find(f => b.families.includes(f));
+      if (shared) {
+        conflicts.push({ seatA: a.role, seatB: b.role, routeA: a.route, routeB: b.route, family: shared, kind: 'same_vendor_family' });
+        conflictingRoles.add(a.role);
+        conflictingRoles.add(b.role);
+      } else if (a.status === 'unverified_relay' && b.status === 'unverified_relay' && a.provider && a.provider === b.provider) {
+        conflicts.push({ seatA: a.role, seatB: b.role, routeA: a.route, routeB: b.route, family: a.provider, kind: 'same_vendor_family' });
+        conflictingRoles.add(a.role);
+        conflictingRoles.add(b.role);
+      }
+    }
+  }
+  if (conflicts.length) {
+    const same = conflicts.find(c => c.kind === 'same_vendor_family');
+    if (same) {
+      return {
+        allowed: false, grade: 'same_vendor_warning', conflicts, conflictingRoles,
+        reasonZH: `同源厂商冲突（${same.seatA} 与 ${same.seatB} 同属 ${same.family}），请更换不同厂商后再确认`,
+        reasonEN: `Same vendor family (${same.family}) across ${same.seatA} & ${same.seatB}; switch to distinct vendors`
+      };
+    }
+    const first = conflicts[0];
+    return {
+      allowed: false, grade: 'assisted_review', conflicts, conflictingRoles,
+      reasonZH: `席位 ${first.seatA}（${first.routeA}）厂商未知、存在歧义或为未核验中转，禁止确认`,
+      reasonEN: `Seat ${first.seatA} (${first.routeA}) has unknown, ambiguous, or unverified vendor provenance`
+    };
+  }
+  return { allowed: true, grade: 'cross_vendor_independent', conflicts: [], conflictingRoles, reasonZH: '', reasonEN: '' };
+}
+
 export function effectiveClientProvider(m, selectedModel = '') {
   if (isUnverifiedRelay(m)) return m.provider || 'unknown';
+  const res = resolveClientVendorFamilies(m, selectedModel);
+  if (res.status === 'resolved' && res.families.length) return res.families[0];
   const r = (m?.route || '').toLowerCase();
   if (r === 'cli:agy-claude' || r === 'cli:claude' || r === 'api:anthropic' || r === 'sub:claude') {
     return 'anthropic';
@@ -113,11 +317,21 @@ export function effectiveClientVendor(m, selectedModel = '') {
 }
 
 export function gradeMeta(grade, activeSeats, models) {
+  const het = evaluateClientHeterogeneity(activeSeats, models);
   const byRoute = Object.fromEntries(models.map(m => [m.route, m]));
+  if (activeSeats.length > 1 && !het.allowed) {
+    return {
+      cls: 'is-error',
+      text: het.grade === 'same_vendor_warning'
+        ? ['同源冲突 · 禁确认', 'Same Vendor · Blocked']
+        : ['厂商未证 · 禁确认', 'Unverified · Blocked'],
+      tip: [het.reasonZH, het.reasonEN]
+    };
+  }
   // Always reflect the active multi-seat lineup rather than clamping a 3-pane
   // view to "Solo Focus" after a single-pane side message or relay downgrade.
   if (activeSeats.length > 1 && (!grade || grade === 'solo' || grade === 'cross_vendor_independent')) {
-    grade = lineupGrade(activeSeats, byRoute);
+    grade = het.grade;
   }
   const vendors = [...new Set(activeSeats.map(s => effectiveClientVendor(byRoute[s.route], s.model)).filter(Boolean))];
   if (grade === 'solo' || activeSeats.length <= 1) {
@@ -129,6 +343,13 @@ export function gradeMeta(grade, activeSeats, models) {
   if (grade === 'cross_vendor_independent') {
     const tip = vendors.length ? `当前阵容采用不同厂商 · ${vendors.join(' / ')}` : '当前阵容采用不同厂商';
     const tipEN = vendors.length ? `Lineup uses distinct vendors · ${vendors.join(' / ')}` : 'Lineup uses distinct vendors';
+    if (activeSeats.length === 2) {
+      return {
+        cls: 'is-good',
+        text: ['2 厂 · 1 审席', '2 Vendors · 1-Rev'],
+        tip: [tip + '（双席 1+1：1 名独立审席复核）', tipEN + ' (Dual 1+1: single independent reviewer)']
+      };
+    }
     return { cls: 'is-good', text: [`${activeSeats.length} 厂独立`, `${activeSeats.length} Vendors`], tip: [tip, tipEN] };
   }
   if (grade === 'same_vendor_warning') {
@@ -139,7 +360,7 @@ export function gradeMeta(grade, activeSeats, models) {
 }
 
 export function computeClientGrade(activeSeats, models) {
-  return lineupGrade(activeSeats, Object.fromEntries(models.map(m => [m.route, m])));
+  return evaluateClientHeterogeneity(activeSeats, models).grade;
 }
 
 function lineupGrade(activeSeats, byRoute) {
@@ -176,18 +397,21 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
     for (const m of items) {
       const opt = document.createElement('option');
       opt.value = m.route;
-      const mark = m.ready ? '● ' : '○ ';
+      const { state, mark } = modelBadge(m);
       const fit = roleFitBadge(m, role);
       const chanVendor = effectiveClientVendor(m, m.active_model || m.default_model);
       const chanTag = (m.route === 'cli:agy-claude' || m.route === 'cli:claude') && chanVendor
         ? ` [${chanVendor}]`
         : '';
-      const note = m.ready
-        ? ''
-        : (m.group === 'cli'
-          ? t(' (未安装)', ' (install)')
-          : (m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)')));
-      opt.textContent = `${mark}${m.label}${chanTag}${fit}${note}`;
+      let note = '';
+      if (state === 'missing') note = t(' (未安装)', ' (install)');
+      if (state === 'needs_auth' || state === 'api_env_present') {
+        if (m.group === 'cli') note = t(' (已安装 · 登录未核实)', ' (installed, login unverified)');
+        else if (state === 'api_env_present') note = t(' (已安装 · 登录未核实)', ' (installed, login unverified)');
+        else if (m.group === 'local') note = t(' (待验证)', ' (verify)');
+        else note = m.group === 'subscription' ? t(' (填包月订阅Key)', ' (sub key)') : t(' (填按量Key)', ' (API key)');
+      }
+      opt.textContent = `${mark} ${m.label}${chanTag}${fit}${note}`;
       opt.title = `${m.route} · provider=${effectiveClientProvider(m, m.active_model || m.default_model)} · channel=${chanVendor || m.group} · model=${m.active_model || m.default_model || 'default'}`;
       if (m.route === currentRoute) opt.selected = true;
       og.append(opt);
@@ -206,7 +430,7 @@ export function populateVariantsAndEfforts(models, modelEl, effortEl, route, cur
   if (!variants.length || route === 'sim:offline') {
     modelEl.hidden = true;
     effortEl.hidden = true;
-    return { model: 'offline', effort: '' };
+    return { model: route === 'sim:offline' ? 'offline' : m?.active_model || m?.default_model || '', effort: '' };
   }
   modelEl.hidden = false;
   const activeVar = variants.find(v => v.id === curModel) || variants.find(v => v.default) || variants[0];
@@ -342,7 +566,8 @@ export function createFilePickerController({ ctx, rootEl, state }) {
   }
 
   document.addEventListener('click', e => {
-    if (!filePopover.hidden && !filePopover.contains(e.target) && !e.target.closest?.('.pane-file-btn')) {
+    const tgt = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+    if (!filePopover.hidden && (!tgt || (!filePopover.contains(tgt) && !tgt.closest('.pane-file-btn')))) {
       closePopover();
     }
   });
@@ -409,7 +634,7 @@ export function downloadMarkdownReport(state, notify) {
 }
 
 export function replayThreadTurns(thread, state, hooks) {
-  const { appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider, updateLamp, SEAT_SPECS } = hooks;
+  const { appendUserBubble, createAssistantBlock, renderVoteStrip, appendContextResetDivider, SEAT_SPECS } = hooks;
   const turns = thread.turns || [];
   const cutMap = thread.cleared_turn_idx || {};
   const markersMap = thread.reset_markers || {};
@@ -451,11 +676,15 @@ export function replayThreadTurns(thread, state, hooks) {
         renderedTruncatedNotice = true;
       }
       if (s.error) blk.mdBody.append(el('div', 'pane-error', s.error));
-      state.paneUI[s.role].lastText = s.output || '';
-      state.paneUI[s.role].lastCompletedRunId = turn.run_id || '';
       const sec = ((s.elapsed_ms || 0) / 1000).toFixed(1) + 's';
-      state.paneUI[s.role].statusBadge.textContent = sec;
-      state.paneUI[s.role].statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : 'is-done');
+      const pending = thread.pending_seats?.[s.role]?.route || (s.role === 'lead' && thread.pending_lead?.route);
+      if (!pending && turnNum > (cutMap[s.role] || 0)) {
+        const ui = state.paneUI[s.role];
+        ui.lastText = s.output || '';
+        ui.lastCompletedRunId = turn.run_id || '';
+        ui.statusBadge.textContent = sec;
+        ui.statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : s.status === 'done' ? 'is-done' : '');
+      }
       if (s.status === 'done' && s.elapsed_ms > 0) {
         blk.workedFoot.textContent = `Worked for ${sec}`;
         blk.workedFoot.hidden = false;
@@ -475,14 +704,15 @@ export function replayThreadTurns(thread, state, hooks) {
     }
     if (turn.synthesis) {
       const synthTitle = reviewSynthesisLabel(reviewOutcome(turn.votes || [], turn));
-      const sb = createAssistantBlock(state.paneUI, 'lead', synthTitle, 'is-synthesis', turnNum);
+      const chair = SEAT_SPECS.find(s => s.role === turn.quorum?.chair_role)?.role || 'lead';
+      const sb = createAssistantBlock(state.paneUI, chair, synthTitle, 'is-synthesis', turnNum);
       sb.mdBody.classList.remove('is-streaming');
       renderMarkdown(sb.mdBody, turn.synthesis);
       if (turn.truncated) {
         appendTruncatedNotice(sb.mdBody);
         renderedTruncatedNotice = true;
       }
-      state.paneUI.lead.lastText = turn.synthesis;
+      state.paneUI[chair].lastText = turn.synthesis;
     }
     if (turn.truncated && !renderedTruncatedNotice && state.paneUI.lead?.stream) {
       appendTruncatedNotice(state.paneUI.lead.stream);
@@ -493,7 +723,6 @@ export function replayThreadTurns(thread, state, hooks) {
         persisted: true
       });
     }
-    updateLamp();
     for (const spec of SEAT_SPECS) {
       if (markerSets[spec.role]?.has(turnNum)) appendContextResetDivider(state.paneUI, spec.role, turnNum);
     }
@@ -501,14 +730,19 @@ export function replayThreadTurns(thread, state, hooks) {
 }
 
 export function restoreThreadSeats(thread, state, ctx) {
-  const latestSeats = {};
+  const latestSeats = Object.create(null);
   for (const turn of thread.turns || []) {
     for (const s of turn.seats || []) {
       if (s.role && s.route && s.route !== 'sim:offline') latestSeats[s.role] = s;
     }
   }
-  for (const [r, st] of Object.entries(latestSeats)) {
-    if (state.seatConfig[r] && ctx.models.some(m => m.route === st.route)) {
+  // Match reconstructThreadRosterLocked. Legacy pending_lead takes precedence.
+  for (const r of Object.keys(state.seatConfig)) {
+    const pending = thread.pending_seats?.[r];
+    if (pending?.route) latestSeats[r] = pending;
+    if (r === 'lead' && thread.pending_lead?.route) latestSeats[r] = thread.pending_lead;
+    const st = latestSeats[r];
+    if (st && ctx.models.some(m => m.route === st.route)) {
       state.seatConfig[r] = { route: st.route, model: st.model || '', effort: st.effort || '' };
       state.paneUI[r]?.syncControls();
     }
@@ -530,7 +764,9 @@ export async function restoreThreadWorkspace(thread, gen, state, ctx, { syncSeat
   state.workspaceSwitching = true;
   syncSeatLockStates();
   try {
-    const ws = await api('/workspace', { path_id: thread.worktree, tab_only: true, thread_id: thread.id });
+    // Rebinding a restored thread can happen automatically at page startup.
+    const ws = await api('/workspace', { path_id: thread.worktree, tab_only: true, thread_id: thread.id },
+      { headers: { 'X-Tongtou-User-Initiated': '0' } });
     if (gen !== state.threadGeneration || (ctx.isCurrentWsSeq && !ctx.isCurrentWsSeq(wSeq))) return false;
     ctx.updateWorkspace(ws, { explicitRebind: true });
     return true;
@@ -568,11 +804,10 @@ export function applyThreadPanes(thread, state, hooks, opts = {}) {
     if (!ui) continue;
     ui.stream.replaceChildren();
     ui.lastText = '';
-    ui.lastCompletedRunId = '';
-    ui.statusBadge.textContent = '';
-    ui.statusBadge.className = 'pane-timer';
+    resetSeatStatus(ui);
   }
   replayThreadTurns(thread, state, hooks);
+  hooks.updateLamp();
   for (const r of activeRoles()) {
     if (state.paneUI[r] && !state.paneUI[r].stream.children.length) renderPaneEmpty(r);
   }

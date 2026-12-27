@@ -76,14 +76,18 @@ func sameDraftRoles(expected, actual []threadSeatTurn) bool {
 
 func (a *webApp) refreshConvergenceDrafts(threadID, runID string, expected []threadSeatTurn, opts []string) ([]threadSeatTurn, string) {
 	th := a.studio.getThread(threadID)
-	turn, drafts := collectThreadMultiSeatDrafts(th, runID)
-	if turn == nil || turn.Converged || turn.Truncated || !sameDraftRoles(expected, drafts) ||
-		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID) {
+	turn, drafts := collectReviewDrafts(th, runID, a.studio.stateDir)
+	resign := turnNeedsResign(turn, a.studio.stateDir)
+	if turn == nil || turn.Truncated || !sameDraftRoles(expected, drafts) ||
+		(th.Lifecycle != nil && runID != "" && th.Lifecycle.LastClosedRunID == runID && !resign) {
+		return nil, ""
+	}
+	if turn.Converged && !resign {
 		return nil, ""
 	}
 	cur := a.studio.snapshotClearSeqs(threadID)
 	for _, st := range drafts {
-		if st.ClearEpoch < cur[st.Role] {
+		if st.ClearEpoch != cur[st.Role] && !(resign && cur[st.Role] == th.ClearSeq[st.Role] && autoClosedDraft(th, runID, st)) {
 			return nil, ""
 		}
 	}
@@ -103,7 +107,8 @@ func (a *webApp) refreshConvergenceDrafts(threadID, runID string, expected []thr
 // Formal execution is independent of the peer bridge. Include the frozen
 // first-round drafts, then charge one run per actual model invocation.
 func maxConvergenceRunsPerTurn(seats int) int {
-	return 1 + (3+maxRenegotiateRounds)*seats
+	// Drafts + cross-exam, then one synthesis and a personal ballot from every seat per round.
+	return 2*seats + (1+maxRenegotiateRounds)*(1+seats)
 }
 
 type convergenceLedger struct {
@@ -126,6 +131,7 @@ func (l *convergenceLedger) exec(ctx context.Context, a *webApp, spec seatExecSp
 		return errors.New("convergence budget exhausted")
 	}
 	spec.PeerChild = true
+	spec.peerBudget = l
 	return a.execSeatStream(ctx, spec, emit)
 }
 
@@ -153,11 +159,17 @@ func (s *studioState) claimFormalBatch(tid, run string) (bool, error) {
 	defer s.mu.Unlock()
 	claimed := false
 	err := s.updateTurnAndSaveLocked(tid, run, func(turn *threadTurn) bool {
-		if turn.FormalStarted {
+		previous := priorBallot(turn, s.stateDir)
+		resign := previous != nil
+		if turn.FormalStarted && !resign {
 			return false
 		}
 		claimed = true
 		turn.FormalStarted = true
+		if resign {
+			turn.Resign = previous
+			turn.Converged = false
+		}
 		return true
 	})
 	return claimed, err

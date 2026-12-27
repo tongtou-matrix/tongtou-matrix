@@ -1,4 +1,100 @@
-import { action, api, el, localize, notify } from './api.js';
+import { action, api, el, icon, localize, notify } from './api.js';
+
+const marks = {
+  running: ['', ['运行中', 'Running']],
+  done: ['✓', ['已完成', 'Completed']],
+  error: ['×', ['失败', 'Failed']],
+  unknown: ['?', ['结果未知', 'Outcome unknown']]
+};
+
+function drawMark(node, status) {
+  const [symbol, label] = marks[status];
+  node.dataset.status = status;
+  node.textContent = symbol;
+  node.setAttribute('role', 'img');
+  localize(node, 'aria-label', label);
+  localize(node, 'title', label);
+}
+
+function processRow() {
+  const mark = el('span', 'process-mark');
+  const title = el('code', 'process-title');
+  const exit = el('span', 'process-exit');
+  const time = el('span', 'process-duration');
+  const output = el('pre');
+  const raw = el('details', 'process-raw',
+    el('summary', '', ['原始输出（已脱敏）', 'Raw output (redacted)']), output);
+  const root = el('div', 'process-step', el('div', 'process-line', mark, title, exit, time), raw);
+  // Render only requested text. Never parse command output as Markdown or HTML.
+  let text = '';
+  raw.ontoggle = () => { output.textContent = raw.open ? text : ''; };
+  function update(step) {
+    const status = Object.hasOwn(marks, step.status) ? step.status : 'unknown';
+    root.dataset.status = status;
+    drawMark(mark, status);
+    title.textContent = step.title || '…';
+    exit.hidden = !Number.isInteger(step.exit_code);
+    if (!exit.hidden) localize(exit, '', [`退出 ${step.exit_code}`, `Exit ${step.exit_code}`]);
+    const ms = step.duration_ms;
+    time.textContent = Number.isFinite(ms) && ms >= 0 && (ms || status !== 'running')
+      ? (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s') : '';
+    text = typeof step.raw === 'string' ? step.raw : '';
+    raw.hidden = !text;
+    if (raw.open) output.textContent = text;
+  }
+  return { root, update, mark };
+}
+
+// One disclosure per execution. Live snapshots replace individual rows in
+// place, preserving focus and the user's open/closed choices.
+export function createProcessSummary(anchor) {
+  const mark = el('span', 'process-mark');
+  const label = el('span');
+  const more = el('span', 'process-more', ['仅显示部分步骤', 'Some steps omitted']);
+  more.hidden = true;
+  const header = el('summary', '', mark, label, icon('chevronRight'));
+  const list = el('div', 'process-steps');
+  const details = el('details', 'process-summary', header, list, more);
+  anchor.before(details);
+  const rows = new Map();
+  let finished = false, hasTools = false;
+  function refresh() {
+    const states = new Set(Array.from(rows.values(), row => row.root.dataset.status));
+    if (!more.hidden) states.add('unknown');
+    drawMark(mark, ['running', 'error', 'unknown'].find(s => states.has(s)) || 'done');
+  }
+  function update(step) {
+    if (finished) return;
+    if (step.truncated) more.hidden = false;
+    let row = rows.get(step.id);
+    if (!row) {
+      if (rows.size >= 64) { more.hidden = false; return; }
+      row = processRow();
+      rows.set(step.id, row);
+      list.append(row.root);
+    }
+    row.update(step);
+    const n = Number.isSafeInteger(step.count) ? Math.max(step.count, rows.size) : rows.size;
+    const count = n + (more.hidden ? '' : '+');
+    hasTools ||= step.kind === 'tool' || Boolean(step.truncated);
+    const suffix = count === '1' ? '' : 's';
+    localize(label, '', hasTools
+      ? [`共 ${count} 个步骤`, `${count} step${suffix}`]
+      : [`已运行 ${count} 条命令`, `Ran ${count} command${suffix}`]);
+    refresh();
+  }
+  function finish() {
+    if (finished) return;
+    finished = true;
+    for (const row of rows.values()) {
+      if (row.root.dataset.status !== 'running') continue;
+      row.root.dataset.status = 'unknown';
+      drawMark(row.mark, 'unknown');
+    }
+    refresh();
+  }
+  return { update, finish, expanded: () => details.open };
+}
 
 function binding(ctx) {
   const worktree = ctx.workspace?.path_id;
@@ -175,7 +271,8 @@ class ProcessBar {
 
   mount() {
     window.addEventListener('tongtou:process-refresh', () => this.refresh());
-    window.addEventListener('tongtou:process', ({ detail }) => {
+    window.addEventListener('tongtou:process', e => {
+      const { detail } = /** @type {CustomEvent} */ (e);
       if (!detail.id) return;
       const item = this.pills.get(detail.id);
       item?.update(detail);
@@ -190,7 +287,7 @@ class ProcessBar {
     window.addEventListener('tongtou:worktree-changed', () => this.refresh(true));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.refresh(true); });
     document.addEventListener('pointerdown', e => {
-      if (!this.panel.hidden && !this.bar.contains(e.target)) this.show(false);
+      if (!this.panel.hidden && !this.bar.contains(/** @type {Node} */ (e.target))) this.show(false);
     });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !this.panel.hidden) {

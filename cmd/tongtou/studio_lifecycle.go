@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"fmt"
 	"maps"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -14,7 +12,7 @@ import (
 
 const (
 	leadEffectiveWindowTokens = 1000000
-	leadAutoCompactThreshold  = 60 // post-slice Lead compaction watermark
+	leadAutoCompactThreshold  = 60 // local checkpoint accounting only
 	claudeCacheTTLSec         = 300
 	claudeCacheWarnSec        = 200
 )
@@ -67,6 +65,7 @@ type threadLifecycle struct {
 	ClaudeCacheTTLSec    int               `json:"claude_cache_ttl_sec"`
 	ClaudeCacheWarnSec   int               `json:"claude_cache_warn_sec"`
 	SlicesClosed         int               `json:"slices_closed"`
+	CloseClearSeq        map[string]uint64 `json:"close_clear_seq,omitempty"`
 	LastClosedRunID      string            `json:"last_closed_run_id,omitempty"`
 	LastResetRoles       []string          `json:"last_reset_roles,omitempty"`
 	LastResetTurnIdx     int               `json:"last_reset_turn_idx,omitempty"`
@@ -127,6 +126,7 @@ func cloneLifecycle(lc *threadLifecycle) *threadLifecycle {
 		cp.Steps = make([]taskStepItem, len(lc.Steps))
 		copy(cp.Steps, lc.Steps)
 	}
+	cp.CloseClearSeq = maps.Clone(lc.CloseClearSeq)
 	cp.HandoffCleared = maps.Clone(lc.HandoffCleared)
 	cp.ClaudeLastActive = maps.Clone(lc.ClaudeLastActive)
 	cp.UsageSources = maps.Clone(cp.UsageSources)
@@ -224,7 +224,7 @@ func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, 
 	nowUnix := time.Now().Unix()
 
 	for _, sr := range results {
-		if sr.Status != "done" {
+		if sr.Status != "done" || sr.ClearEpoch != s.currentClearSeqLocked(threadID, sr.Role) {
 			continue
 		}
 		if isClaudeSeat(sr.Route, sr.Model) {
@@ -274,30 +274,11 @@ func (s *studioState) tryRecordTurnLifecycle(threadID, prompt, pipeline string, 
 	return *cloneLifecycle(lc), nil
 }
 
-func backgroundCompactAGY(sessionIDs []string) {
-	if len(sessionIDs) == 0 {
-		return
-	}
-	bin, err := exec.LookPath("agy")
-	if err != nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		for _, sid := range sessionIDs {
-			if cliSessionIDRe.MatchString(sid) {
-				_ = exec.CommandContext(ctx, bin, "conversations", "compact", "--yes", sid).Run()
-			}
-		}
-	}()
-}
-
 // closeSliceGovernance executes post-slice context hygiene once a step reaches verdict/seal (idle):
 // 1. Seals a self-contained Caliber-A sha256_16 handoff brief for the next step.
 // 2. Resets Deputy A, Deputy B, and 4th Blade seat contexts (scrollback kept) to prevent token snowballing.
 // 3. Marks the current decomposed step done and advances ActiveStep.
-// 4. Compacts Lead context automatically if LeadPct >= 60% (or when forceCompactLead is requested).
+// 4. Accounts for a local checkpoint at 60%. Only an explicit reset drops the Lead session.
 func (s *studioState) closeSliceGovernance(threadID, synthesis, sha16 string, forceCompactLead bool) threadLifecycle {
 	lc, _ := s.tryCloseSliceGovernance(threadID, synthesis, sha16, forceCompactLead)
 	return lc
@@ -311,6 +292,9 @@ func (s *studioState) tryCloseSliceGovernance(threadID, synthesis, sha16 string,
 func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 string, forceCompactLead bool, expectedSlicesClosed *int) (threadLifecycle, []string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.threadsUnavailable {
+		return *newDefaultLifecycle(), nil, 0, errLedgerBlocked
+	}
 	if s.isThreadAnySeatBusy(threadID) {
 		return *newDefaultLifecycle(), nil, 0, errThreadBusy
 	}
@@ -331,21 +315,34 @@ func (s *studioState) tryCloseSliceGovernanceGuarded(threadID, synthesis, sha16 
 			s.syncThreadClearSeqLocked(&thCopy)
 			thCopy.Lifecycle = cloneLifecycle(orig.Lifecycle)
 			resetRoles := []string{"deputy_a", "deputy_b", "blade"}
-			oldLeadSIDs, lc := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
+			_, lc, closeErr := applyCloseSliceOnThread(&thCopy, synthesis, sha16, forceCompactLead, resetRoles, "")
+			if closeErr != nil {
+				return *newDefaultLifecycle(), nil, 0, closeErr
+			}
+			if err := s.markLedgerClosed(&thCopy); err != nil {
+				return *newDefaultLifecycle(), nil, 0, err
+			}
 			next := promoteThreadToFront(s.threads, i, &thCopy)
 			if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 				return *newDefaultLifecycle(), nil, 0, err
 			}
 			s.publishClearSeqLocked(&thCopy)
 			actualLC, actualIdx := s.committedCloseResultLocked(orig.ID, len(thCopy.Turns), lc)
-			backgroundCompactAGY(oldLeadSIDs)
 			return actualLC, resetRoles, actualIdx, nil
 		}
 	}
 	return *newDefaultLifecycle(), nil, 0, errTargetNotFound
 }
 
-func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle) {
+func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forceCompactLead bool, resetRoles []string, runID string) ([]string, threadLifecycle, error) {
+	if err := ledgerCloseError(target); err != nil {
+		return nil, *newDefaultLifecycle(), err
+	}
+	for _, role := range resetRoles {
+		if target.ClearSeq[role] == ^uint64(0) {
+			return nil, *newDefaultLifecycle(), errStaleClearEpoch
+		}
+	}
 	if target.Lifecycle == nil {
 		target.Lifecycle = newDefaultLifecycle()
 	}
@@ -360,19 +357,60 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 			if sha16 == "" {
 				sha16 = last.SynthesisSHA16
 			}
-		} else if len(last.Seats) > 0 {
+		} else if len(last.Seats) > 0 && last.Seats[0].ClearEpoch == target.ClearSeq[last.Seats[0].Role] {
 			briefSource = last.Seats[0].Output
 		}
 	}
 	redactedBrief := strings.TrimSpace(redact.RedactCrashText(briefSource))
+	handoffSHA := sha16
+	if len(redactedBrief) > maxHandoffBriefBytes {
+		markerSHA := handoffSHA
+		if markerSHA == "" {
+			markerSHA = wholeFileSHA16(redactedBrief)
+		}
+		redactedBrief = capHandoffBrief(redactedBrief, markerSHA, maxHandoffBriefBytes)
+	}
+	if redactedBrief != "" && handoffSHA == "" {
+		got, _, serr := sealCaliberASynthesis("slice-"+rand.Text()[:8], redactedBrief)
+		if serr != nil || got == "" {
+			return nil, *cloneLifecycle(lc), evidenceGapErr("caliber seal failed")
+		}
+		handoffSHA = got
+	}
+	handoffBrief, handoffDigest := lc.LatestHandoffBrief, lc.LatestHandoffSHA16
+	suppressed := maps.Clone(lc.HandoffCleared)
+	if redactedBrief != "" {
+		handoffBrief = capHandoffBrief(redactedBrief, handoffSHA, maxHandoffBriefBytes)
+		handoffDigest = handoffSHA
+		// Re-closing an old turn must not undo a later manual clear.
+		// Only a fresh synthesis or a newer turn can replace that handoff.
+		for role := range suppressed {
+			if strings.TrimSpace(synthesis) != "" || target.ClearedTurnIdx[role] < len(target.Turns) {
+				delete(suppressed, role)
+			}
+		}
+	}
+	needCompact := !suppressed["lead"] && (forceCompactLead || lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID))
+	var compText, cSha string
+	if needCompact {
+		var digest strings.Builder
+		digest.WriteString(fmt.Sprintf("Slices completed: %d. Latest sealed synthesis (sha256_16=%s):\n%s",
+			lc.SlicesClosed+1, handoffDigest, capHandoffBrief(handoffBrief, handoffDigest, maxHandoffBriefBytes)))
+		compText = digest.String()
+		var serr error
+		cSha, _, serr = sealCaliberASynthesis("compact-"+rand.Text()[:8], compText)
+		if serr != nil || cSha == "" {
+			return nil, *cloneLifecycle(lc), evidenceGapErr("caliber seal failed")
+		}
+	}
 	if redactedBrief != "" {
 		if sha16 == "" {
-			sha16, _ = sealCaliberASynthesis("slice-"+rand.Text()[:8], redactedBrief)
+			sha16 = handoffSHA
 		}
-		lc.LatestHandoffBrief = capHandoffBrief(redactedBrief, sha16, maxHandoffBriefBytes)
-		lc.LatestHandoffSHA16 = sha16
+		lc.LatestHandoffBrief = handoffBrief
+		lc.LatestHandoffSHA16 = handoffDigest
 		lc.HandoffTurnIdx = len(target.Turns)
-		lc.HandoffCleared = nil
+		lc.HandoffCleared = suppressed
 	}
 
 	// Reset only the targeted non-lead roles (participating seats on auto-converge, or all deputies when idle)
@@ -384,6 +422,7 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 	lc.LastResetTurnIdx = len(target.Turns)
 	if runID != "" {
 		lc.LastClosedRunID = runID
+		lc.CloseClearSeq = maps.Clone(target.ClearSeq)
 	}
 	lc.SlicesClosed++
 
@@ -407,26 +446,22 @@ func applyCloseSliceOnThread(target *studioThread, synthesis, sha16 string, forc
 
 	var oldLeadSIDs []string
 	eventMsg := fmt.Sprintf("slice #%d closed (sha256_16=%s): deputy single-seat soft-clear applied (scrollback kept)", lc.SlicesClosed, sha16)
-	if (lc.LeadPct >= leadAutoCompactThreshold && meshIncludesLead(target, runID)) || forceCompactLead {
-		var digest strings.Builder
-		digest.WriteString(fmt.Sprintf("Slices completed: %d. Latest sealed synthesis (sha256_16=%s):\n%s",
-			lc.SlicesClosed, lc.LatestHandoffSHA16, capHandoffBrief(lc.LatestHandoffBrief, lc.LatestHandoffSHA16, maxHandoffBriefBytes)))
-		compText := digest.String()
-		cSha, _ := sealCaliberASynthesis("compact-"+rand.Text()[:8], compText)
+	if needCompact {
 		lc.CompactedBrief = compText
 		lc.CompactedSHA16 = cSha
-		oldLeadSIDs = clearRoleSessionsLocked(target, "lead")
-		if lc.ClaudeLastActive != nil {
+		if forceCompactLead {
+			oldLeadSIDs = clearRoleSessionsLocked(target, "lead")
 			delete(lc.ClaudeLastActive, "lead")
 		}
+		// This estimate describes the sealed checkpoint, never a verified client reset.
+		eventMsg += fmt.Sprintf("; lead ctx %d%%, local checkpoint only", lc.LeadPct)
 		lc.LeadCompactions++
 		lc.LeadTokens = max(1200, (len(compText)+3)/4)
 		lc.LeadUsageSource = usageSourceEstimated
 		lc.LeadPct = min(100, (lc.LeadTokens*100)/lc.LeadWindow)
-		eventMsg += fmt.Sprintf("; lead compacted on slice close (ctx -> %d%%)", lc.LeadPct)
 	}
 	syncLifecycleUsageSources(lc)
 	lc.ClaudeLastActiveUnix = maxClaudeActiveUnix(lc.ClaudeLastActive)
 	lc.LastEvent = eventMsg
-	return oldLeadSIDs, *cloneLifecycle(lc)
+	return oldLeadSIDs, *cloneLifecycle(lc), nil
 }

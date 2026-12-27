@@ -3,20 +3,20 @@ package main
 import (
 	"cmp"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/transcript"
 	"github.com/tongtou-matrix/tongtou-matrix/pkg/protocol"
 )
 
 type threadSeatTurn struct {
 	effortReceipt
+	PeerContinuations int `json:"peer_continuations,omitempty"`
+
 	Phase           string `json:"phase,omitempty"`
 	ConvergeBatchID string `json:"converge_batch_id,omitempty"`
 	TopicSHA16      string `json:"topic_sha16,omitempty"`
@@ -40,35 +40,48 @@ type threadSeatTurn struct {
 }
 
 type threadTurn struct {
-	FormalStarted  bool                `json:"formal_started,omitempty"`
-	Quorum         *convergenceQuorum  `json:"quorum,omitempty"`
-	ID             string              `json:"turn_id"`
-	RunID          string              `json:"run_id"`
-	Worktree       string              `json:"worktree,omitempty"`
-	Prompt         string              `json:"prompt"`
-	Files          []string            `json:"files,omitempty"`
-	Redacted       bool                `json:"redacted"`
-	Mode           string              `json:"mode"`
-	Pipeline       string              `json:"pipeline,omitempty"`
-	Grade          string              `json:"independence_grade"`
-	CreatedAt      time.Time           `json:"created_at"`
-	Seats          []threadSeatTurn    `json:"seats"`
-	ConvergeSeats  []threadSeatTurn    `json:"converge_seats,omitempty"`
-	Critiques      []threadSeatTurn    `json:"critiques,omitempty"`
-	Synthesis      string              `json:"synthesis,omitempty"`
-	SynthesisSHA16 string              `json:"synthesis_sha256_16,omitempty"`
-	Votes          []seatVoteRecord    `json:"votes,omitempty"`
-	Envelopes      []protocol.Envelope `json:"envelopes,omitempty"`
-	Sealed         bool                `json:"sealed"`
-	PackID         string              `json:"pack_id,omitempty"`
-	Converged      bool                `json:"converged,omitempty"`
-	Truncated      bool                `json:"truncated,omitempty"`
+	InputSHA256               string              `json:"input_sha256,omitempty"`
+	Resign                    *resignReceipt      `json:"resign,omitempty"`
+	FormalStarted             bool                `json:"formal_started,omitempty"`
+	Quorum                    *convergenceQuorum  `json:"quorum,omitempty"`
+	ID                        string              `json:"turn_id"`
+	RunID                     string              `json:"run_id"`
+	Worktree                  string              `json:"worktree,omitempty"`
+	Prompt                    string              `json:"prompt"`
+	Files                     []string            `json:"files,omitempty"`
+	Redacted                  bool                `json:"redacted"`
+	Mode                      string              `json:"mode"`
+	Pipeline                  string              `json:"pipeline,omitempty"`
+	Grade                     string              `json:"independence_grade"`
+	CreatedAt                 time.Time           `json:"created_at"`
+	Seats                     []threadSeatTurn    `json:"seats"`
+	ConvergeSeats             []threadSeatTurn    `json:"converge_seats,omitempty"`
+	Critiques                 []threadSeatTurn    `json:"critiques,omitempty"`
+	Synthesis                 string              `json:"synthesis,omitempty"`
+	SynthesisRevision         uint64              `json:"synthesis_revision,omitempty"`
+	SynthesisSHA16            string              `json:"synthesis_sha256_16,omitempty"`
+	CaliberASHA16             string              `json:"caliber_a_sha16,omitempty"`
+	WholeFileSHA256           string              `json:"whole_file_sha256,omitempty"`
+	WholeFileSHA16            string              `json:"whole_file_sha16,omitempty"`
+	SynthesisOriginalSHA256   string              `json:"synthesis_original_sha256,omitempty"`
+	SynthesisDerivativeSHA256 string              `json:"synthesis_derivative_sha256,omitempty"`
+	Gaps                      materialGaps        `json:"material_gaps,omitempty"`
+	Votes                     []seatVoteRecord    `json:"votes,omitempty"`
+	Envelopes                 []protocol.Envelope `json:"envelopes,omitempty"`
+	Sealed                    bool                `json:"sealed"`
+	PackID                    string              `json:"pack_id,omitempty"`
+	Converged                 bool                `json:"converged,omitempty"`
+	Truncated                 bool                `json:"truncated,omitempty"`
 }
 
 type studioThread struct {
-	PendingSwapBriefs map[string]string `json:"pending_swap_briefs,omitempty"`
-	PendingSwapSHA16  map[string]string `json:"pending_swap_sha16,omitempty"`
-	PendingLead       *streamSeatReq    `json:"pending_lead,omitempty"`
+	Ledger            *transcript.ConsensusLedger `json:"consensus_ledger,omitempty"`
+	LedgerRevision    uint64                      `json:"ledger_revision,omitempty"`
+	ledgerInvalid     bool
+	PendingSwapBriefs map[string]string        `json:"pending_swap_briefs,omitempty"`
+	PendingSwapSHA16  map[string]string        `json:"pending_swap_sha16,omitempty"`
+	PendingSeats      map[string]streamSeatReq `json:"pending_seats,omitempty"`
+	PendingLead       *streamSeatReq           `json:"pending_lead,omitempty"`
 
 	ID             string            `json:"id"`
 	Title          string            `json:"title"`
@@ -84,67 +97,14 @@ type studioThread struct {
 }
 
 type threadSummary struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Mode      string    `json:"mode"`
-	TurnCount int       `json:"turn_count"`
-	UpdatedAt time.Time `json:"updated_at"`
-	LastGrade string    `json:"last_grade,omitempty"`
-	Converged bool      `json:"converged"`
-}
-
-func truncateTitle(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	r := []rune(s)
-	if len(r) > 36 {
-		return string(r[:36]) + "…"
-	}
-	if len(r) == 0 {
-		return "New Session"
-	}
-	return s
-}
-
-func (s *studioState) threadsPath() string {
-	if s.stateDir == "" {
-		return ""
-	}
-	return filepath.Join(s.stateDir, "threads.json")
-}
-
-func (s *studioState) loadThreadsFromDisk() {
-	path := s.threadsPath()
-	if path == "" {
-		return
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 32<<20 {
-		return
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
-	if err != nil {
-		return
-	}
-	var loaded []*studioThread
-	if json.Unmarshal(raw, &loaded) == nil && len(loaded) > 0 {
-		if len(loaded) > 50 {
-			loaded = loaded[:50]
-		}
-		for _, th := range loaded {
-			th.Worktree = storedWorktree(th.Worktree)
-			for k := range th.CLISessions {
-				if !strings.HasSuffix(k, "|v2") && !strings.Contains(k, "|v2|") {
-					delete(th.CLISessions, k)
-				}
-			}
-		}
-		s.threads = loaded
-	}
+	SeatStates map[string]string `json:"seat_states,omitempty"`
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	Mode       string            `json:"mode"`
+	TurnCount  int               `json:"turn_count"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+	LastGrade  string            `json:"last_grade,omitempty"`
+	Converged  bool              `json:"converged"`
 }
 
 func (s *studioState) saveThreadsLocked() {
@@ -156,11 +116,14 @@ func (s *studioState) saveThreadsCandidateLocked(next []*studioThread) error {
 }
 
 func (s *studioState) saveThreadsCandidateLockedWithTarget(next []*studioThread, keepThreadID, keepRunID string) error {
+	if s.threadsUnavailable {
+		return errors.New("thread snapshot unavailable")
+	}
 	candidate := append([]*studioThread(nil), next...)
 	for len(candidate) > 50 {
 		trimmed, ok := evictOldestOtherThread(candidate, keepThreadID)
 		if !ok {
-			break
+			return errors.New("thread capacity reserved for outstanding consensus")
 		}
 		candidate = trimmed
 	}
@@ -256,10 +219,17 @@ func (s *studioState) upsertTurn(threadID, mode string, turn threadTurn) *studio
 }
 
 func (s *studioState) upsertTurnWithWorktree(threadID, mode, worktree string, turn threadTurn) *studioThread {
-	return s.upsertTurnWithClearSnapshot(threadID, mode, worktree, turn, nil)
+	return s.upsertTurnWithClearSnapshot(threadID, mode, worktree, turn, s.snapshotClearSeqs(threadID))
 }
 
 func (s *studioState) upsertTurnWithClearSnapshot(threadID, mode, worktree string, turn threadTurn, startClearSeq map[string]uint64) *studioThread {
+	// Synchronous callers may omit the stamp when constructing a turn.
+	turn.Seats = append([]threadSeatTurn(nil), turn.Seats...)
+	for i := range turn.Seats {
+		if turn.Seats[i].ClearEpoch == 0 {
+			turn.Seats[i].ClearEpoch = startClearSeq[turn.Seats[i].Role]
+		}
+	}
 	th, _ := s.tryUpsertTurnWithClearSnapshot(threadID, mode, worktree, turn, startClearSeq)
 	return th
 }
@@ -277,13 +247,14 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range turn.Seats {
-		if turn.Seats[i].ClearEpoch == 0 {
-			if startClearSeq != nil {
-				turn.Seats[i].ClearEpoch = startClearSeq[turn.Seats[i].Role]
-			} else {
-				turn.Seats[i].ClearEpoch = s.currentClearSeqLocked(threadID, turn.Seats[i].Role)
-			}
+	// Zero is a real epoch. Never restamp an incoming result. A peer
+	// child takes its own snapshot when it acquires the seat.
+	stale := false
+	for _, seat := range turn.Seats {
+		if seat.ClearEpoch != s.currentClearSeqLocked(threadID, seat.Role) ||
+			(seat.Prompt == "" && seat.ClearEpoch != startClearSeq[seat.Role]) {
+			stale = true
+			break
 		}
 	}
 	now := time.Now().UTC()
@@ -293,6 +264,17 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			thCopy.Turns = append(append([]threadTurn(nil), orig.Turns...), turn)
 			thCopy.ClearSeq = maps.Clone(orig.ClearSeq)
 			s.syncThreadClearSeqLocked(&thCopy)
+			if stale {
+				// As on save failure, return a detached view of the attempted
+				// turn for scrollback. No ledger, swap or thread is published.
+				return cloneSwapThread(&thCopy), errStaleClearEpoch
+			}
+			if len(orig.Turns) == 0 && orig.Title == "" {
+				thCopy.Title = truncateTitle(turn.Prompt)
+			}
+			if err := s.recordSoloReply(&thCopy, mode, turn); err != nil {
+				return cloneSwapThread(orig), err
+			}
 			acknowledgeSwaps(&thCopy, turn)
 			thCopy.UpdatedAt = now
 			if mode != "" {
@@ -311,6 +293,9 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 			return cloneSwapThread(&thCopy), saveErr
 		}
 	}
+	if stale {
+		return &studioThread{ID: threadID}, errStaleClearEpoch
+	}
 	id := threadID
 	if id == "" {
 		id = "th-" + rand.Text()[:12]
@@ -324,15 +309,11 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		CLISessions: make(map[string]string),
 		Turns:       []threadTurn{turn},
 	}
-	s.syncThreadClearSeqLocked(th)
-	prefix := id + "|"
-	var claimedKeys []string
-	for k, v := range s.pendingSessions {
-		if strings.HasPrefix(k, prefix) {
-			th.CLISessions[strings.TrimPrefix(k, prefix)] = v
-			claimedKeys = append(claimedKeys, k)
-		}
+	if err := s.recordSoloReply(th, mode, turn); err != nil {
+		return th, err
 	}
+	s.syncThreadClearSeqLocked(th)
+	claimedKeys := s.stagePendingSessionsLocked(th)
 	next := append([]*studioThread{th}, s.threads...)
 	saveErr := s.saveThreadsCandidateLockedWithTarget(next, th.ID, turn.RunID)
 	if saveErr == nil {
@@ -344,6 +325,18 @@ func (s *studioState) tryUpsertTurnWithClearSnapshot(threadID, mode, worktree st
 		}
 	}
 	return cloneSwapThread(th), saveErr
+}
+
+func (s *studioState) stagePendingSessionsLocked(th *studioThread) []string {
+	prefix := th.ID + "|"
+	var keys []string
+	for k, v := range s.pendingSessions {
+		if strings.HasPrefix(k, prefix) {
+			th.CLISessions[strings.TrimPrefix(k, prefix)] = v
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 func (s *studioState) setCritiques(threadID, runID string, critiques []threadSeatTurn) error {
@@ -358,20 +351,8 @@ func (s *studioState) setCritiques(threadID, runID string, critiques []threadSea
 	defer s.mu.Unlock()
 	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
 		t.Critiques = clean
-		return true
-	})
-}
-
-func (s *studioState) setSynthesis(threadID, runID, text string) error {
-	clean := s.scrubText(text)
-	sha16, _ := sealCaliberASynthesis(runID, clean)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
-		t.Synthesis = clean
-		t.SynthesisSHA16 = sha16
-		t.Votes = nil
-		t.Converged = false
+		stampReviewGaps(&t.Gaps, "", "", "", nil, clean)
+		t.Truncated = t.Truncated || t.Gaps.blocksAccept()
 		return true
 	})
 }
@@ -394,10 +375,12 @@ func (s *studioState) setVotes(threadID, runID string, votes []seatVoteRecord) e
 	defer s.mu.Unlock()
 	return s.updateTurnAndSaveLocked(threadID, runID, func(t *threadTurn) bool {
 		t.Votes = votesCopy
-		t.Converged = verifyTurnVotesAndSynthesis(*t)
+		t.Converged = ledgerCloseError(s.findThreadLocked(threadID)) == nil && verifyTurnVotesAndSynthesis(*t, s.stateDir)
 		return true
 	})
 }
+
+var errStaleClearEpoch = errors.New("seat clear epoch changed")
 
 func (s *studioState) clearSeatContext(threadID, role string) threadLifecycle {
 	lc, _, _ := s.tryClearSeatContext(threadID, role)
@@ -410,6 +393,9 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 	nextSeq := uint64(0)
 	if threadID != "" {
 		nextSeq = s.currentClearSeqLocked(threadID, role) + 1
+		if nextSeq == 0 {
+			return *newDefaultLifecycle(), 0, errStaleClearEpoch
+		}
 	}
 	clearEphemeralLocked := func() {
 		if threadID == "" {
@@ -431,7 +417,17 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 			}
 		}
 	}
-	for idx, orig := range s.threads {
+	// A pre-minted ID can be cleared before its first turn. Persist its
+	// epoch in the same atomic snapshot, without publishing on failure.
+	candidate := s.threads
+	var claimedKeys []string
+	if threadID != "" && s.findThreadLocked(threadID) == nil {
+		th := &studioThread{ID: threadID, UpdatedAt: time.Now().UTC(), Turns: []threadTurn{}, CLISessions: make(map[string]string)}
+		claimedKeys = s.stagePendingSessionsLocked(th)
+		s.syncThreadClearSeqLocked(th)
+		candidate = append([]*studioThread{th}, s.threads...)
+	}
+	for idx, orig := range candidate {
 		if orig.ID != threadID {
 			continue
 		}
@@ -475,10 +471,13 @@ func (s *studioState) tryClearSeatContext(threadID, role string) (threadLifecycl
 		}
 		setLifecycleSeatUsageSource(thCopy.Lifecycle, role, usageSourceUnknown)
 		thCopy.Lifecycle.LastEvent = role + " single-seat soft-clear (/clear; scrollback kept, distinct from Web full-thread /new and Terminal Codex /new)"
-		next := append([]*studioThread(nil), s.threads...)
+		next := append([]*studioThread(nil), candidate...)
 		next[idx] = &thCopy
 		if err := s.saveThreadsCandidateLockedWithTarget(next, orig.ID, ""); err != nil {
 			return *newDefaultLifecycle(), 0, err
+		}
+		for _, k := range claimedKeys {
+			delete(s.pendingSessions, k)
 		}
 		clearEphemeralLocked()
 		actualLC, actualIdx := s.committedClearResultLocked(orig.ID, role, turnCount, *cloneLifecycle(thCopy.Lifecycle))

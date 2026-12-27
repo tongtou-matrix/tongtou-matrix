@@ -6,8 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-EXPECTED_VERSION="v1.0.0"
-EXPECTED_SEMVER="1.0.0"
+EXPECTED_VERSION="v1.1.0"
+EXPECTED_SEMVER="1.1.0"
 
 if [ "$#" -gt 1 ]; then
   echo "usage: $0 [site-dir]" >&2
@@ -32,7 +32,9 @@ SITE_DIR="$(cd "$RAW_SITE_DIR" && pwd)"
 
 REQUIRED_FILES=(
   "index.html"
+  "styles.css"
   "app.js"
+  "metal.js"
   "install.ps1"
   "README.md"
 )
@@ -50,21 +52,73 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 node --check "$SITE_DIR/app.js"
+node --check "$SITE_DIR/metal.js"
 
-# 1. Version sync (v1.0.0 required, stale v0.x forbidden)
-for marker in \
-  "styles.css?v=${EXPECTED_SEMVER}" \
-  "app.js?v=${EXPECTED_SEMVER}" \
-  "releases/tag/${EXPECTED_VERSION}" \
-  "<span class=\"ver\">${EXPECTED_VERSION}</span>"; do
-  if ! grep -Fq "$marker" "$SITE_DIR/index.html"; then
-    echo "ERROR: index.html missing expected ${EXPECTED_VERSION} marker: $marker" >&2
-    exit 1
-  fi
-done
+# 1. Version sync & active asset tags (v1.1.0 product markers required, stale v0.x forbidden;
+#    static asset ?v= cache-busting tokens are decoupled from product semver).
+node - "$SITE_DIR/index.html" "$EXPECTED_VERSION" <<'NODE'
+const fs = require('fs');
+const [htmlPath, expectedVersion] = process.argv.slice(2);
+const raw = fs.readFileSync(htmlPath, 'utf8');
+// Strip HTML comments so commented-out tags or markers cannot satisfy the gate.
+const active = raw.replace(/<!--[\s\S]*?-->/g, '');
 
-for check_file in "$SITE_DIR/index.html" "$SITE_DIR/app.js"; do
-  if grep -Eq 'v0\.[0-9]+\.|\?v=0\.' "$check_file"; then
+function parseAttrs(tag) {
+  const attrs = Object.create(null);
+  const body = tag.replace(/^<[A-Za-z0-9-]+\b/, '').replace(/\/?>$/, '');
+  for (const m of body.matchAll(/(?:^|\s)([A-Za-z_:][A-Za-z0-9:._-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const name = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    if (!(name in attrs)) attrs[name] = val;
+  }
+  return attrs;
+}
+
+const activeLinks = [...active.matchAll(/<link\b[^>]*>/gi)].map(m => parseAttrs(m[0]));
+const activeScripts = [...active.matchAll(/<script\b[^>]*>/gi)].map(m => parseAttrs(m[0]));
+const activeAnchors = [...active.matchAll(/<a\b[^>]*>/gi)].map(m => parseAttrs(m[0]));
+
+const expectedReleaseSuffix = `/releases/tag/${expectedVersion}`;
+const hasActiveReleaseAnchor = activeAnchors.some(a => {
+  const href = a.href || '';
+  return href.endsWith(expectedReleaseSuffix) &&
+    /^https:\/\/github\.com\/tongtou-matrix\/tongtou-matrix\/releases\/tag\/[^/?#]+$/.test(href);
+});
+if (!hasActiveReleaseAnchor) {
+  console.error(`ERROR: active index.html missing active <a href="...${expectedReleaseSuffix}"> release link`);
+  process.exit(1);
+}
+
+const hasActiveVerSpan = [...active.matchAll(/<span\b[^>]*>([^<]*)<\/span>/gi)].some(m => {
+  const attrs = parseAttrs(m[0].slice(0, m[0].indexOf('>') + 1));
+  return (attrs.class || '').split(/\s+/).includes('ver') && m[1].trim() === expectedVersion;
+});
+if (!hasActiveVerSpan) {
+  console.error(`ERROR: active index.html missing active <span class="ver">${expectedVersion}</span>`);
+  process.exit(1);
+}
+
+const hasActiveStylesheet = activeLinks.some(a =>
+  (a.rel || '').toLowerCase().split(/\s+/).includes('stylesheet') &&
+  /^(?:\.\/|\/)?styles\.css\?v=[A-Za-z0-9._-]+$/.test(a.href || '')
+);
+if (!hasActiveStylesheet) {
+  console.error('ERROR: active index.html missing active <link rel="stylesheet" href="styles.css?v=...">');
+  process.exit(1);
+}
+
+for (const jsAsset of ['app.js', 'metal.js']) {
+  const escaped = jsAsset.replace('.', '\\.');
+  const re = new RegExp(`^(?:\\.\\/|\\/)?${escaped}\\?v=[A-Za-z0-9._-]+$`);
+  if (!activeScripts.some(a => re.test(a.src || ''))) {
+    console.error(`ERROR: active index.html missing active <script src="${jsAsset}?v=...">`);
+    process.exit(1);
+  }
+}
+NODE
+
+for check_file in "$SITE_DIR/index.html" "$SITE_DIR/styles.css" "$SITE_DIR/app.js" "$SITE_DIR/metal.js"; do
+  if grep -Eq '(^|[^A-Za-z0-9_])v0\.[0-9]+(\.[0-9]+)?|\?v=0\.' "$check_file"; then
     echo "ERROR: stale v0.x reference found in $check_file" >&2
     exit 1
   fi

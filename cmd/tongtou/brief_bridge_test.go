@@ -104,6 +104,7 @@ func TestBriefAllowlist(t *testing.T) {
 		"grok": "https://grok.com/", "claude": "https://claude.ai/",
 		"kimi": "https://kimi.moonshot.cn/", "deepseek": "https://chat.deepseek.com/",
 		"qwen": "https://chat.qwen.ai/", "doubao": "https://www.doubao.com/",
+		"glm": "https://chatglm.cn/", "minimax": "https://www.minimaxi.com/",
 	}
 	app := makeBriefTestApp(t)
 	if asset := webRequest(app, "/brief_bridge.js", nil); asset.Code != 200 || asset.Body.Len() == 0 {
@@ -127,7 +128,7 @@ func TestBriefAllowlist(t *testing.T) {
 	}
 	for _, p := range data.Providers {
 		if p.URL != want[p.ID] || p.Label == "" ||
-			p.Primary != (p.ID != "claude" && p.ID != "qwen" && p.ID != "doubao") {
+			p.Primary != (p.ID != "claude" && p.ID != "qwen" && p.ID != "doubao" && p.ID != "glm" && p.ID != "minimax") {
 			t.Errorf("unexpected provider %+v", p)
 		}
 		delete(want, p.ID)

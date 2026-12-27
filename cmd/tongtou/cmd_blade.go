@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
@@ -20,16 +20,19 @@ import (
 const (
 	bladeMaxDiffBytes          = 18000
 	bladeMaxUntrackedFileBytes = 6144
-	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] [--via auto|agy|claude] [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
+	bladeUsage                 = `usage: tongtou blade [--mode audit|plan] --via agy|claude [--tier sonnet|opus] [--effort low|medium|high|xhigh|max]
                      [--prompt TEXT | --prompt-file FILE] [--diff] [--file REL_PATH] [--target-file FILE] [--target-sha16 HEX16] [--task-id ID]
                      [--worktree DIR] [--out FILE] [--session|--bus-session BUS_SID] [--dry-run] [--json]`
 )
 
 var (
-	bladeStreamRunner   = runStreamCLI
-	bladeLookPath       = exec.LookPath
-	bladeAGYSubProbe    = probeAGYSubscription
-	bladeClaudeSubProbe = probeStandaloneClaudeSubscription
+	bladeStreamRunner = runStreamCLI
+	bladeLookPath     = func(name string) (string, error) {
+		cli, err := adapter.ResolveCLI(name)
+		return cli.Path, err
+	}
+	bladeAGYSubProbe    = probeAGYStatus
+	bladeClaudeSubProbe = probeClaudeStatus
 )
 
 type bladePlan struct {
@@ -87,8 +90,9 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 	if validEffort(eff) == "" {
 		return "", "", "", "", "", false, errors.New("--effort must be low, medium, high, xhigh, or max")
 	}
-	if via = strings.ToLower(strings.TrimSpace(via)); via == "" {
-		via = "auto"
+	via = strings.ToLower(strings.TrimSpace(via))
+	if via == "" || via == "auto" {
+		return "", "", "", "", "", false, evidenceGapErr("blade --via must be agy or claude")
 	}
 	_, agyErr := bladeLookPath("agy")
 	_, claudeErr := bladeLookPath("claude")
@@ -96,34 +100,23 @@ func resolveBladeRoute(mode, via, tier, effort string, roots ...string) (cliName
 	if len(roots) > 0 {
 		root = roots[0]
 	}
-	if via == "auto" {
-		via = "agy"
-		if agyErr == nil {
-			subStatus = agyStatus()
-		}
-		if subStatus != "agy_builtin" && claudeErr == nil {
-			via = "claude"
-		}
-	}
 	switch via {
 	case "agy":
 		cliName, installed = "agy", agyErr == nil
 		if !installed {
 			subStatus = "unverified"
-		} else if subStatus == "" {
-			subStatus = agyStatus()
 		}
 	case "claude":
 		cliName, installed, subStatus = "claude", claudeErr == nil, "unverified"
 		if installed {
-			subStatus = standaloneStatus(root)
+			subStatus = claudeLocalBlock(root)
 		}
 	default:
-		return "", "", "", "", "", false, errors.New("--via must be auto, agy, or claude")
+		return "", "", "", "", "", false, errors.New("--via must be agy or claude")
 	}
 	channel, modelSlug = "standalone_claude_cli", tier
 	if cliName == "agy" {
-		channel, modelSlug = "agy_builtin_claude", map[string]string{"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}[tier]
+		channel, modelSlug = "agy_builtin_claude", map[string]string{"opus": agyDefaultOpusModel, "sonnet": agyDefaultSonnetModel}[tier]
 	}
 	return
 }
@@ -215,6 +208,13 @@ func runBlade(args []string) error {
 	if abs, aerr := filepath.Abs(root); aerr == nil {
 		root = abs
 	}
+	if *dryRun && installed && subStatus != "unapproved_relay" {
+		if cliName == "agy" {
+			subStatus = sharedAGYStatus(context.Background(), root, resolveAGYModelSlug(modelSlug, eff))
+		} else if cliName == "claude" {
+			subStatus = refreshClaudeStatus(context.Background(), root)
+		}
+	}
 	s1, s2 := strings.TrimSpace(*session), strings.TrimSpace(*busSession)
 	if s1 != "" && s2 != "" && s1 != s2 {
 		return errors.New("--session and --bus-session conflict")
@@ -241,7 +241,10 @@ func runBlade(args []string) error {
 		visiblePromptInput = redact.RedactCrashText(rawPromptInput)
 	}
 
-	sdir, _ := resolveStateDir(*stateDir)
+	sdir, stateErr := resolveStateDir(*stateDir)
+	if stateErr != nil && *stateDir != "" {
+		return stateErr
+	}
 	coverage, includedFiles, omittedFiles, diffTruncated := "full", []string{}, []string{}, false
 	attachedFileRaw, attachedFileText, diffText := "", "", ""
 	if *attachFile != "" && root != "" {
@@ -292,8 +295,10 @@ func runBlade(args []string) error {
 	if !installed {
 		return evidenceGapErr(cliName + " CLI not installed")
 	}
-	if err := requireSubscription(cliName, subStatus); err != nil {
-		return err
+	if subStatus != "" {
+		if err := requireSubscription(cliName, subStatus); err != nil {
+			return err
+		}
 	}
 	cleanBrief := visiblePromptInput
 	if !hasPromptInput && (*attachDiff || targetBound || targetRedactedAltered) {
@@ -322,7 +327,13 @@ func runBlade(args []string) error {
 	// Single-source-of-truth invariant: verify the exact embedded target body inside the
 	// final model prompt still matches targetSHA16; any mismatch downgrades to unsealed critique.
 	if targetSHA16 != "" {
-		recomputedVisSHA, _ := sealCaliberASynthesis("bus-verdict", binding.EmbeddedBody)
+		recomputedCaliber, _, serr := sealCaliberASynthesis("bus-verdict", binding.EmbeddedBody)
+		recomputedVisSHA := wholeFileSHA16(binding.EmbeddedBody)
+		if serr != nil || recomputedCaliber == "" || recomputedVisSHA == "" {
+			targetBound = false
+			targetRedactedAltered = true
+			recomputedVisSHA = ""
+		}
 		targetVisibleSHA16 = recomputedVisSHA
 		if binding.EmbeddedBody == "" || !strings.Contains(cleanBrief, binding.EmbeddedBody) || recomputedVisSHA != targetSHA16 {
 			targetBound = false
@@ -334,9 +345,12 @@ func runBlade(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	var outBuf strings.Builder
+	ctx = b02Context(ctx, "blade", busSID, strings.TrimSpace(*taskIDFlag))
 	if err = bladeStreamRunner(ctx, cliName, seatExecSpec{
-		Role: "blade", Route: execRoute, Model: modelSlug, Effort: eff,
+		stateDir: sdir,
+		Role:     "blade", Route: execRoute, Model: modelSlug, Effort: eff,
 		System: sysPrompt, Prompt: cleanBrief, Permission: "read_only", WorkDir: root, Locale: "zh-CN",
+		OnSubscriptionVerified: func(st string) { subStatus = st },
 	}, func(chunk string, reasoning bool) {
 		if !reasoning {
 			outBuf.WriteString(chunk)
@@ -348,7 +362,10 @@ func runBlade(args []string) error {
 		return err
 	}
 	finalText := outBuf.String()
-	artifactSHA16, evasions := sealCaliberASynthesis("blade", finalText)
+	artifactSHA16, evasions, serr := sealCaliberASynthesis("blade", finalText)
+	if serr != nil || artifactSHA16 == "" {
+		return evidenceGapErr("caliber seal failed")
+	}
 	if evasions == nil {
 		evasions = []string{}
 	}

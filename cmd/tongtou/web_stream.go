@@ -22,12 +22,16 @@ type streamSeatReq struct {
 }
 
 type streamRequest struct {
+	ExpectedClearEpoch *uint64 `json:"expected_clear_epoch,omitempty"`
+
+	PureCollab      bool            `json:"pure_collab,omitempty"`
+	CommandID       string          `json:"command_id,omitempty"`
 	OllamaPage      string          `json:"ollama_page,omitempty"`
 	ConfiguredRoles []string        `json:"configured_roles,omitempty"`
 	ThreadID        string          `json:"thread_id,omitempty"`
 	Worktree        string          `json:"worktree,omitempty"`
 	Prompt          string          `json:"prompt"`
-	Mode            string          `json:"mode"`               // "solo" | "trio" | "quad"
+	Mode            string          `json:"mode"`               // "solo" | "dual" | "trio" | "quad"
 	Pipeline        string          `json:"pipeline,omitempty"` // "blind" | "converge"
 	Permission      string          `json:"permission,omitempty"`
 	Redact          *bool           `json:"redact,omitempty"`
@@ -43,25 +47,12 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	rawPrompt := strings.TrimSpace(in.Prompt)
-	if rawPrompt == "" {
+	rawPrompt := in.Prompt
+	if strings.TrimSpace(rawPrompt) == "" {
 		http.Error(w, "prompt required", 400)
 		return
 	}
-	if len(in.Seats) == 0 || len(in.Seats) > 4 || len(in.PeerSeats) > 4 {
-		http.Error(w, "1 to 4 seats required", 400)
-		return
-	}
-	if err := in.validateRoster(); err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	if err := validateSeatReqs(in.Seats, true); err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	if err := validateSeatReqs(in.PeerSeats, true); err != nil {
-		http.Error(w, err.Error(), 400)
+	if !a.validateStreamInput(w, &in) {
 		return
 	}
 	flush, ok := w.(http.Flusher)
@@ -109,6 +100,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outboundPrompt := cleanPrompt
+	diffCut := in.AttachDiff && workDir == ""
 	var attachedFiles, skippedFiles []string
 	if len(in.Files) > 0 {
 		for _, rel := range in.Files {
@@ -128,9 +120,15 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AttachDiff && workDir != "" {
 		gitInfo := inspectWorkspaceGit(r.Context(), workDir)
-		if diff, _ := gitInfo["diff"].(string); strings.TrimSpace(diff) != "" {
-			diff = truncatePreviewWithMarker(diff, maxLosslessPreviewBytes)
-			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + diff + "\n```"
+		diff, available := gitInfo["diff"].(string)
+		// The workspace response also carries an empty diff on a failed Git
+		// read. Only a successful read sets the completeness flag.
+		upstream, read := gitInfo["diff_incomplete"].(bool)
+		diffCut = !available || !read || upstream
+		if strings.TrimSpace(diff) != "" {
+			shown, cut := takePreview(diff, maxLosslessPreviewBytes)
+			diffCut = diffCut || cut
+			outboundPrompt += "\n\n[Workspace Git Diff]\n```diff\n" + shown + "\n```"
 		}
 	}
 
@@ -153,7 +151,34 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trimmedTID := strings.TrimSpace(in.ThreadID)
-	startClearSeq := a.studio.snapshotClearSeqs(trimmedTID)
+	runID := "run-" + rand.Text()[:16]
+	threadID := trimmedTID
+	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
+		threadID = "th-" + rand.Text()[:12]
+	}
+	var acquiredRoles []string
+	for _, st := range in.Seats {
+		if !a.studio.tryAcquireSeatRun(threadID, st.Role, runID) {
+			for _, rName := range acquiredRoles {
+				a.studio.releaseSeatRun(threadID, rName, runID)
+			}
+			http.Error(w, fmt.Sprintf("seat %s is already busy in this session", st.Role), http.StatusConflict)
+			return
+		}
+		acquiredRoles = append(acquiredRoles, st.Role)
+	}
+	defer func() {
+		for _, rName := range acquiredRoles {
+			a.studio.releaseSeatRun(threadID, rName, runID)
+		}
+	}()
+	// Read epochs and history only after all directly addressed seats are reserved.
+	startClearSeq := a.studio.snapshotClearSeqs(threadID)
+	// A queued follow-up belongs to the original turn's epoch, even if another tab cleared it.
+	if e := in.ExpectedClearEpoch; e != nil && (len(in.Seats) != 1 || threadID != trimmedTID || startClearSeq[in.Seats[0].Role] != *e) {
+		http.Error(w, "seat clear epoch changed", http.StatusConflict)
+		return
+	}
 	normWorkDir := ""
 	if workDir != "" {
 		normWorkDir = normalizeWorktreeLockKey(workDir)
@@ -161,8 +186,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	// Build prior thread history per role (respecting /clear watermarks, worktree isolation & per-seat prompts)
 	var existingTh *studioThread
 	priorByRole := map[string][]chatMessage{}
-	if trimmedTID != "" {
-		if th := a.studio.getThread(trimmedTID); th != nil {
+	if threadID != "" {
+		if th := a.studio.getThread(threadID); th != nil {
 			existingTh = th
 			for idx, turn := range th.Turns {
 				turnWT := turn.Worktree
@@ -176,7 +201,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					if st.Status != "done" || st.Output == "" {
 						continue
 					}
-					if st.ClearEpoch < startClearSeq[st.Role] {
+					if st.ClearEpoch != startClearSeq[st.Role] {
 						continue
 					}
 					clearCut := 0
@@ -200,27 +225,6 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	runID := "run-" + rand.Text()[:16]
-	threadID := trimmedTID
-	if threadID == "" || len(threadID) > 40 || !strings.HasPrefix(threadID, "th-") || !cliSessionIDRe.MatchString(threadID) {
-		threadID = "th-" + rand.Text()[:12]
-	}
-	var acquiredRoles []string
-	for _, st := range in.Seats {
-		if !a.studio.tryAcquireSeatRun(threadID, st.Role, runID) {
-			for _, rName := range acquiredRoles {
-				a.studio.releaseSeatRun(threadID, rName, runID)
-			}
-			http.Error(w, fmt.Sprintf("seat %s is already busy in this session", st.Role), http.StatusConflict)
-			return
-		}
-		acquiredRoles = append(acquiredRoles, st.Role)
-	}
-	defer func() {
-		for _, rName := range acquiredRoles {
-			a.studio.releaseSeatRun(threadID, rName, runID)
-		}
-	}()
 	reqPerm := in.Permission
 	permDowngraded := false
 	if reqPerm == "workspace" && len(in.Seats) == 1 && !strings.HasPrefix(in.Seats[0].Route, "cli:") {
@@ -237,16 +241,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	a.studio.markThreadRun(threadID, 1)
 	defer a.studio.markThreadRun(threadID, -1)
 	flagshipTrio := isDefaultFlagshipTrio(in.Seats)
-	mode := in.Mode
-	if mode == "" {
-		if len(in.Seats) == 1 && len(in.PeerSeats) == 0 && len(in.ConfiguredRoles) < 2 {
-			mode = "solo"
-		} else if len(in.Seats) == 4 {
-			mode = "quad"
-		} else {
-			mode = "trio"
-		}
-	}
+	mode := resolvedStreamMode(in, existingThreadMode(existingTh))
 	locale := in.Locale
 	if locale == "" {
 		locale = a.locale
@@ -256,7 +251,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse := &sseWriter{w: w, flush: flush}
+	sse := &sseWriter{w: w, flush: flush, pureCollab: in.PureCollab, request: r}
 
 	var initEnvelopes []protocol.Envelope
 	if briefEnv, ok := mintBusEnvelope(runID, "brief", "user", "*", "brief", cleanPrompt); ok {
@@ -275,8 +270,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		metaSeats[i] = map[string]string{
 			"exec_id": seatExecIDs[i], "role": st.Role, "route": st.Route, "label": m.Label, "provider": m.Provider, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 		}
+		if mode := collabMode(st.Route, in.PureCollab, len(in.Seats) > 1); mode != "" {
+			metaSeats[i]["pure_collab_mode"] = mode
+		}
 	}
 	sse.send("meta", map[string]any{
+		"clear_seq":             startClearSeq,
+		"pure_collab":           in.PureCollab,
 		"thread_id":             threadID,
 		"run_id":                runID,
 		"mode":                  mode,
@@ -302,14 +302,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	results := make([]threadSeatTurn, len(in.Seats))
 	specs := a.streamSpecs(in, streamInputs{
 		threadID: threadID, workDir: workDir, normWorkDir: normWorkDir, permission: reqPerm, mode: mode, locale: locale,
-		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute,
+		prompt: outboundPrompt, flagship: flagshipTrio, thread: existingTh, history: priorByRole, models: byRoute, bridge: peerBridge,
 	})
-	batchErr := a.checkStreamBatch(runCtx, specs)
+	batchErr := a.preparePeerDrafts(runCtx, specs, runID, startClearSeq)
 	callerDraftEnvs := make([]*protocol.Envelope, len(in.Seats))
 	var wg sync.WaitGroup
 	for i, seat := range in.Seats {
 		i, seat := i, seat
-		seatCtx := seatCtxs[i]
+		seatCtx := b02Request(seatCtxs[i], "stream", trimmedTID, in.CommandID, in)
 		execID := seatExecIDs[i]
 		m := byRoute[seat.Route]
 		mdl, eff := specs[i].Model, specs[i].Effort
@@ -319,9 +319,11 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			defer seatCancels[i]()
 			started := time.Now()
 			execSpec := specs[i]
+			var continuations int
+			execSpec.peerContinuations = &continuations
 			effPerm := execSpec.Permission
 			strength := streamEffort(seat.Route, mdl, eff)
-			sse.send("seat_start", map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
+			execSpec.Process = sse.startSeat(a.studio, execSpec.peerRound != nil, map[string]any{"role": seat.Role, "route": seat.Route, "model": mdl, "effort": eff, "requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote, "permission": effPerm, "exec_id": execID})
 			var outBuf, reasonBuf strings.Builder
 			var bufMu sync.Mutex
 			const maxSeatBytes = 2 << 20
@@ -352,13 +354,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				}
 				a.closeLeadPeerBridge(peerBridge)
 			}
-			seatStopped := !a.endSeat(seatCtx, err) || errors.Is(seatCtx.Err(), context.Canceled)
+			seatStopped := a.finishStreamSeat(seatCtx, err)
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if timedOut {
-				status, errMsg = "error", peerTimeoutErrorMessage(locale)
-			} else if seatStopped {
+			if seatStopped {
 				status = "stopped"
+			} else if timedOut {
+				status, errMsg = "error", peerTimeoutErrorMessage(locale)
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(err.Error())
 				if peerBridge != nil {
@@ -369,7 +371,8 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 			finalReason, finalOut := reasonBuf.String(), outBuf.String()
 			bufMu.Unlock()
 			results[i] = threadSeatTurn{effortReceipt: strength,
-				Role: seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: m.Provider,
+				PeerContinuations: continuations,
+				Role:              seat.Role, Route: seat.Route, Label: m.Label, Model: mdl, Effort: eff, Provider: effectiveSeatProvider(m, mdl),
 				Status: status, Reasoning: finalReason, Output: finalOut, Error: errMsg, ElapsedMS: elapsed,
 				Tokens: reportedTokens, CachedTokens: reportedCached, HasCachedTokens: reportedHasCached, ClearEpoch: startClearSeq[seat.Role],
 			}
@@ -380,7 +383,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 					sse.send("envelope", pEnv)
 				}
 			}
-			sse.send("seat_done", map[string]any{"requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
+			sse.seatDone(seatCtx, map[string]any{"requested_effort": strength.RequestedEffort, "effective_effort": strength.EffectiveEffort, "effort_note": strength.EffortNote,
 				"role":       seat.Role,
 				"status":     status,
 				"elapsed_ms": elapsed,
@@ -434,7 +437,12 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		Seats:     results,
 		Envelopes: initEnvelopes,
 	}
-	freezeStreamQuorum(peerBridge, in, &turn)
+	turn.InputSHA256 = wholeFileDigest(outboundPrompt)
+	turn.Gaps.Attachments = len(skippedFiles) > 0
+	turn.Gaps.Diff = diffCut
+	stampReviewGaps(&turn.Gaps, cleanPrompt, "", "", results, nil)
+	turn.Truncated = turn.Gaps.blocksAccept()
+	freezeStreamQuorum(peerBridge, in, &turn, specs[0].peerRound)
 	th, saveErr := a.studio.tryUpsertTurnWithClearSnapshot(threadID, mode, workDir, turn, startClearSeq)
 	allPersisted := saveErr == nil
 	lc := *newDefaultLifecycle()
@@ -485,7 +493,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		"independence_grade": grade,
 		"complete":           complete,
 		"persisted":          allPersisted,
-		"sealable":           true,
+		"sealable":           allPersisted && ledgerCloseError(a.studio.getThread(th.ID)) == nil,
 		"lifecycle":          lc,
 	})
 }

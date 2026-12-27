@@ -1,0 +1,67 @@
+appId: com.tongtoumatrix.desktop
+productName: Tongtou Matrix
+asar: true
+disableAsarIntegrity: false
+extraMetadata:
+  homepage: https://github.com/tongtou-matrix/tongtou-matrix
+afterPack: scripts/after-pack.js
+files:
+  - package.json
+  - dist/main/index.js
+  - dist/main/allowlist.js
+  - dist/main/app_forward.js
+  - dist/main/bridge_host.js
+  - dist/main/bridge_policy.js
+  - dist/main/core_launch.js
+  - dist/main/env_sanitize.js
+  - dist/main/lifecycle.js
+  - dist/main/mtls_client.js
+  - dist/preload/index.js
+  - dist/allowlist.json
+  - "!src/**"
+  - "!**/*.ts"
+  - "!**/*.d.ts"
+  - "!**/*.map"
+  - "!test/**"
+  - "!scripts/**"
+  - "!fuses.json"
+  - "!node_modules/**"
+mac:
+  hardenedRuntime: true
+  extraResources:
+    - from: staging/tongtou
+      to: tongtou
+  binaries:
+    - Contents/Resources/tongtou
+win:
+  target:
+    - nsis
+  extraResources:
+    - from: staging/tongtou.exe
+      to: tongtou.exe
+nsis:
+  perMachine: false
+linux:
+  category: Development
+  desktop:
+    entry:
+      Name: Tongtou Matrix
+  target:
+    - deb
+    - AppImage
+  executableName: tongtou-matrix
+  extraResources:
+    - from: staging/tongtou
+      to: tongtou
+    - from: linux/tongtou-matrix-deb.apparmor
+      to: apparmor/tongtou-matrix-deb
+deb:
+  packageName: tongtou-matrix
+  maintainer: Tongtou Matrix Contributors <opensource@tongtoumatrix.com>
+  appArmorProfile: linux/tongtou-matrix-deb.apparmor
+  afterInstall: linux/deb-postinst
+  afterRemove: linux/deb-postrm
+  fpm:
+    - "--depends=apparmor (>= 4.0)"
+appImage:
+  executableArgs: []

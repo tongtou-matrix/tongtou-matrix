@@ -22,25 +22,27 @@ type sessionCred struct {
 }
 
 type studioState struct {
-	worktreePaths    sync.Map // path_id -> canonical directory
-	mu               sync.RWMutex
-	runMu            sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
-	stateDir         string
-	workspace        string
-	creds            map[string]sessionCred
-	usage            map[string]providerRuntimeUsage
-	vault            keyVaultBackend
-	threads          []*studioThread
-	pendingSessions  map[string]string
-	sessionEpoch     map[string]uint64
-	streamSem        chan struct{}
-	seatCancels      map[string]context.CancelFunc
-	activeThreadRuns map[string]int
-	swapBriefs       map[string]string
-	peerBridges      map[string]*peerBridgeSession
-	threadClearSeq   map[string]map[string]uint64
-	busySeats        map[string]string
-	busyWorktrees    map[string]string
+	worktreePaths        sync.Map // path_id -> canonical directory
+	mu                   sync.RWMutex
+	runMu                sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
+	stateDir             string
+	workspace            string
+	creds                map[string]sessionCred
+	usage                map[string]providerRuntimeUsage
+	vault                keyVaultBackend
+	threads              []*studioThread
+	threadsUnavailable   bool
+	pendingSessions      map[string]string
+	collabRulesDelivered map[string]bool // thread|session; missing replays role rules once
+	sessionEpoch         map[string]uint64
+	streamSem            chan struct{}
+	seatCancels          map[string]context.CancelFunc
+	activeThreadRuns     map[string]int
+	swapBriefs           map[string]string
+	peerBridges          map[string]*peerBridgeSession
+	threadClearSeq       map[string]map[string]uint64
+	busySeats            map[string]string
+	busyWorktrees        map[string]string
 }
 
 func newStudioState(worktree, stateDir string) *studioState {
@@ -49,20 +51,9 @@ func newStudioState(worktree, stateDir string) *studioState {
 			stateDir = realState
 		}
 	}
-	ws := storedWorktree(worktree)
-	if ws == "" {
-		if cwd, err := os.Getwd(); err == nil {
-			if realCwd, err2 := filepath.EvalSymlinks(cwd); err2 == nil {
-				cwd = realCwd
-			}
-			if isSafeDefaultWorkspace(cwd, stateDir) {
-				ws = cwd
-			}
-		}
-	}
 	st := &studioState{
 		stateDir:         stateDir,
-		workspace:        ws,
+		workspace:        storedWorktree(worktree),
 		creds:            make(map[string]sessionCred),
 		usage:            make(map[string]providerRuntimeUsage),
 		pendingSessions:  make(map[string]string),
@@ -75,18 +66,27 @@ func newStudioState(worktree, stateDir string) *studioState {
 		busySeats:        make(map[string]string),
 		busyWorktrees:    make(map[string]string),
 	}
+	if worktree == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			if real, err := filepath.EvalSymlinks(cwd); err == nil {
+				st.workspace, _ = st.boundWorkspace(real)
+			}
+		}
+	}
 	st.loadThreadsFromDisk()
+	for _, th := range st.threads {
+		recheckStoredBallots(th, st.stateDir)
+	}
 	return st
 }
 
-func isSafeDefaultWorkspace(dir, stateDir string) bool {
-	if dir == "" || dir == "/" {
-		return false
+// Defaults and saved bindings must still identify the same project.
+func (s *studioState) boundWorkspace(raw string) (string, bool) {
+	dir, err := s.validateWorkspacePath(raw)
+	if err != nil || dir == "" || raw != strings.TrimSpace(raw) || !canonicalSelection(raw, dir) {
+		return "", false
 	}
-	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Clean(home) {
-		return false
-	}
-	return !withinDir(dir, stateDir)
+	return dir, true
 }
 
 func withinDir(target, base string) bool {
@@ -126,8 +126,8 @@ func (s *studioState) studioBoundWorktreeLocked(r *http.Request) (string, int, e
 			return "", http.StatusConflict, errors.New("thread is no longer available; refresh the workspace")
 		}
 	}
-	resolved, err := s.validateWorkspacePath(bound)
-	if err != nil || resolved == "" || !canonicalSelection(bound, resolved) {
+	resolved, ok := s.boundWorkspace(bound)
+	if !ok {
 		return "", http.StatusConflict, errors.New("bound workspace is unavailable; rebind the workspace")
 	}
 	if displayed, ok := s.worktreeRef(query.Get("worktree")); !ok || displayed != "" && displayed != resolved {
@@ -194,6 +194,9 @@ func (s *studioState) validateWorkspacePath(raw string) (string, error) {
 	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
 		return "", errors.New("workspace must be a directory")
+	}
+	if resolved == filepath.Dir(resolved) {
+		return "", errors.New("select a project folder below the filesystem root")
 	}
 	if isHomeRootDir(resolved) {
 		return "", errors.New("refusing to bind user home root directory directly; select a specific project subfolder")
@@ -285,6 +288,7 @@ func (s *studioState) setKey(name, apiKey, model string, persistKeychain bool) e
 	}
 	cur.inKeychain = storedInKC
 	s.creds[name] = cur
+	s.rotateCredLocked(name)
 	s.saveKeychainIndexLocked()
 	return nil
 }
@@ -294,6 +298,7 @@ func (s *studioState) clearKey(name string) {
 	v := s.vault
 	wasKC := s.creds[name].inKeychain
 	delete(s.creds, name)
+	s.rotateCredLocked(name)
 	s.saveKeychainIndexLocked()
 	s.mu.Unlock()
 	if wasKC && v != nil && v.Supported() {
@@ -319,6 +324,9 @@ func (a *webApp) registerStudio(mux webRoutes) {
 	mux.HandleFunc("POST /api/v1/studio/editor/open", a.serveEditorOpen)
 	mux.HandleFunc("GET /api/v1/workspace/files", a.serveWorkspaceFiles)
 	mux.HandleFunc("GET /api/v1/workspace/browse", a.serveWorkspaceBrowse)
+	mux.HandleFunc("GET /api/v1/ledger/unclosed", a.serveUnclosed)
+	mux.HandleFunc("POST /api/v1/ledger/pending", a.servePending)
+	mux.HandleFunc("POST /api/v1/ledger/seat-report", a.serveSeatReport)
 	mux.HandleFunc("GET /api/v1/threads", a.serveThreads)
 	mux.HandleFunc("GET /api/v1/threads/get", a.serveThreadGet)
 	mux.HandleFunc("POST /api/v1/threads/delete", a.serveThreadDelete)
@@ -333,6 +341,9 @@ func (a *webApp) registerStudio(mux webRoutes) {
 }
 
 func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
+	if scan := r.URL.Query()["rescan"]; r.Method == http.MethodGet && len(scan) == 1 && scan[0] == "1" && onlyHeader(r, "X-Tongtou-User-Initiated") == "1" {
+		refreshOfficialCLISnapshots(r.Context(), "")
+	}
 	snippets, _ := a.mcpSnippets()
 	jsonReply(w, map[string]any{
 		"models":             a.studio.models(),
@@ -340,6 +351,7 @@ func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
 		"workspace":          a.studio.rememberWorktree(a.studio.getWorkspace()),
 		"keychain_supported": a.studio.keychainSupported(),
 		"mcp":                snippets,
+		"guidance":           sharedGuidanceLines(),
 	})
 }
 
@@ -418,9 +430,12 @@ func inspectWorkspaceGit(ctx context.Context, dir string) map[string]any {
 		resp["files"] = files
 	}
 	if diff, err := runGit("diff", "--no-ext-diff", "--no-textconv", "--no-color"); err == nil {
+		diffCut := false
 		if len(diff) > 128<<10 {
-			diff = diff[:128<<10] + "\n... [diff truncated at 128 KiB]"
+			diffCut = true
+			diff = diff[:128<<10] + "\n[TRUNCATED diff at 128 KiB]"
 		}
+		resp["diff_incomplete"] = diffCut
 		resp["diff"] = redact.RedactCrashText(strings.ReplaceAll(diff, dir, "[workspace]"))
 	}
 	return resp

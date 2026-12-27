@@ -162,7 +162,11 @@ func parseAGYUsageRaw(raw json.RawMessage) (seatUsage, int, bool) {
 	}, thinkTok, true
 }
 
-func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), onUsage func(seatUsage), emit deltaFunc) {
+// Keep failure details separate from model text and tool output.
+func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *bool, onSession func(string), onUsage func(seatUsage), emit deltaFunc, summary ...*processSummary) (failure string) {
+	// Structured process events replace only the legacy rendered tool lines.
+	// Never classify a model delta as tool output based on its text.
+	structured := len(summary) != 0 && summary[0] != nil
 	noteSession := func(id string) {
 		if onSession != nil && cliSessionIDRe.MatchString(id) {
 			onSession(id)
@@ -207,9 +211,15 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		} else if ev.Result.ConversationID != "" {
 			noteSession(ev.Result.ConversationID)
 		}
+		if ev.Event == "error" || ev.Event == "failed" {
+			return cliFailureFrame(line)
+		}
 		if ev.Event == "step_update" {
 			u, thinkTok, ok := parseAGYUsageRaw(ev.StepUpdate.Usage)
 			noteUsage(u, ok)
+			if structured && ev.StepUpdate.StepType == "tool" {
+				return
+			}
 			if ev.StepUpdate.ThoughtDelta != "" {
 				*emittedThought = true
 				emit(ev.StepUpdate.ThoughtDelta, true)
@@ -251,7 +261,12 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			SessionID string          `json:"sessionId"`
 			Usage     json.RawMessage `json:"usage"`
 		}
-		if json.Unmarshal([]byte(line), &ev) != nil {
+		err := json.Unmarshal([]byte(line), &ev)
+		// Failure frames can use an object for data instead of text.
+		if ev.Type == "error" || ev.Type == "failed" {
+			return cliFailureFrame(line)
+		}
+		if err != nil {
 			return
 		}
 		if ev.SessionID != "" {
@@ -269,6 +284,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				emit(ev.Data, true)
 			}
 		case "tool_call", "tool_use", "tool":
+			if structured {
+				return
+			}
 			prefix := ""
 			if *emittedThought {
 				prefix = "\n"
@@ -287,7 +305,7 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				emit(prefix+"● Ran ("+cleanWorkspaceDisplayArg(workDir, ev.Data)+")\n", true)
 			}
 		case "tool_call_update":
-			if ev.Status == "completed" && len(ev.RawOutput) > 0 {
+			if !structured && ev.Status == "completed" && len(ev.RawOutput) > 0 {
 				if cmdStr := strParam(ev.RawOutput, "command"); cmdStr != "" {
 					if step := formatTerminalToolStep(workDir, "run_terminal_command", map[string]any{"command": cmdStr}); step != "" {
 						emit(step+"\n", true)
@@ -337,7 +355,7 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 			noteUsage(u1, ok1)
 			u2, ok2 := parseClaudeUsageRaw(ev.Event.Usage)
 			noteUsage(u2, ok2)
-			if ev.Event.Type == "content_block_start" && ev.Event.ContentBlock.Type == "tool_use" && ev.Event.ContentBlock.Name != "" {
+			if !structured && ev.Event.Type == "content_block_start" && ev.Event.ContentBlock.Type == "tool_use" && ev.Event.ContentBlock.Name != "" {
 				if step := formatTerminalToolStep(workDir, ev.Event.ContentBlock.Name, ev.Event.ContentBlock.Input); step != "" {
 					emit(step+"\n", true)
 				}
@@ -401,10 +419,11 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 		}
 		if ev.Type == "error" || ev.Type == "turn.failed" {
 			if msg := firstNonEmpty(ev.Message, ev.Error.Message); msg != "" {
-				emit("⚠ "+truncateUTF8(strings.ReplaceAll(msg, "\n", " "), 200)+"\n", true)
+				failure = cliDiagnosticText(msg, maxCLIDetail)
+				emit("⚠ "+strings.ReplaceAll(failure, "\n", " ")+"\n", true)
 			}
 		}
-		if ev.Type == "item.started" {
+		if !structured && ev.Type == "item.started" {
 			switch ev.Item.Type {
 			case "command_execution":
 				if ev.Item.Command != "" {
@@ -433,6 +452,9 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 					}
 				}
 			case "file_change":
+				if structured {
+					return
+				}
 				var paths []string
 				for _, ch := range ev.Item.Changes {
 					if p := cleanWorkspaceDisplayArg(workDir, ch.Path); p != "" {
@@ -460,9 +482,11 @@ func parseCLIJSONLine(name, workDir, line string, emittedText, emittedThought *b
 				}
 			case "error":
 				if msg := firstNonEmpty(ev.Item.Message, ev.Item.Text); msg != "" {
-					emit("⚠ "+truncateUTF8(strings.ReplaceAll(msg, "\n", " "), 200)+"\n", true)
+					failure = cliDiagnosticText(msg, maxCLIDetail)
+					emit("⚠ "+strings.ReplaceAll(failure, "\n", " ")+"\n", true)
 				}
 			}
 		}
 	}
+	return failure
 }

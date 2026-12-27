@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
+	"github.com/tongtou-matrix/tongtou-matrix/internal/ipc"
 	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
@@ -56,9 +56,7 @@ func (v macOSKeychainVault) Put(account, secret string) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/security", "-i")
 	line := "add-generic-password -U -s \"" + keychainServiceName + "\" -a \"" + account + "\" -w \"" + secret + "\"\n"
 	cmd.Stdin = strings.NewReader(line)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := runOwned(ctx, cmd, ""); err != nil {
 		return errors.New("keychain write rejected")
 	}
 	return nil
@@ -70,11 +68,13 @@ func (v macOSKeychainVault) Get(account string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keychainServiceName, "-a", account, "-w").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keychainServiceName, "-a", account, "-w")
+	var out lockedBuffer
+	cmd.Stdout = &out
+	if err := runOwned(ctx, cmd, ""); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out.String()), nil
 }
 
 func (v macOSKeychainVault) Delete(account string) error {
@@ -83,7 +83,11 @@ func (v macOSKeychainVault) Delete(account string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "/usr/bin/security", "delete-generic-password", "-s", keychainServiceName, "-a", account).Run()
+	cmd := exec.CommandContext(ctx, "/usr/bin/security", "delete-generic-password", "-s", keychainServiceName, "-a", account)
+	err := runOwned(ctx, cmd, "")
+	if errors.Is(err, errGroupUnconfirmed) || errors.Is(err, ipc.ErrTreeQuarantined) {
+		return err
+	}
 	return nil
 }
 

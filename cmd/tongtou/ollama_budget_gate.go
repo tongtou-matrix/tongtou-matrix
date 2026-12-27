@@ -82,6 +82,7 @@ type streamInputs struct {
 	thread                                                           *studioThread
 	history                                                          map[string][]chatMessage
 	models                                                           map[string]studioModel
+	bridge                                                           *peerBridgeSession
 }
 
 func (a *webApp) streamSpecs(in streamRequest, x streamInputs) []seatExecSpec {
@@ -92,19 +93,26 @@ func (a *webApp) streamSpecs(in streamRequest, x streamInputs) []seatExecSpec {
 	for i, seat := range in.Seats {
 		m := x.models[seat.Route]
 		perm := capabilityAwarePermission(x.permission, seat.Route, len(in.Seats), i, seat.Role)
+		perm = bridgeEffectivePermission(x.bridge, seat.Route, seat.Role, perm)
+		direct := singleSeatDirectChat(in, x.bridge, seat.Route, perm)
 		prompt := a.studio.consumeSwapBrief(x.threadID, seat.Role) + prependLifecycleContext(x.thread, seat.Role, x.prompt)
+		system := roleSystemPromptForSeat(seat.Role, seat.Route, x.mode, perm, x.locale, x.flagship)
+		if direct {
+			system = directChatSystemPrompt(seat.Route, perm, x.locale)
+		}
 		specs[i] = seatExecSpec{
-			ThreadID: x.threadID, Role: seat.Role, Route: seat.Route, Model: normalizeModelChoice(seat.Model, m.ActiveModel),
+			PureCollab: in.PureCollab,
+			ThreadID:   x.threadID, Role: seat.Role, Route: seat.Route, Model: normalizeModelChoice(seat.Model, m.ActiveModel),
 			Effort: normalizeModelChoice(seat.Effort, m.DefaultEffort), Permission: perm, WorkDir: x.workDir, Locale: x.locale,
-			System: roleSystemPromptForSeat(seat.Role, seat.Route, x.mode, perm, x.locale, x.flagship),
+			System: system, DirectChat: direct, leadAlone: len(in.Seats) == 1 && seat.Role == "lead",
 			Prompt: prompt, History: x.history[seat.Role],
 		}
 	}
 	return specs
 }
 
-// A multi-seat stream never has a peer tool on the initial draft. Preflight
-// these drafts before any sibling is started. Each actual POST checks again.
+// Preflight the complete draft including structured response instructions.
+// Each actual POST (including continuations) checks again.
 func (a *webApp) checkStreamBatch(ctx context.Context, specs []seatExecSpec) error {
 	if len(specs) < 2 {
 		return nil

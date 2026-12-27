@@ -78,7 +78,7 @@ func TestLiveWebThreeSeatMeshAndDelegateWriteSimulation(t *testing.T) {
 	th, sse = meshStream(t, a, in)
 	turn := th.Turns[len(th.Turns)-1]
 	if !turn.Converged || len(turn.Critiques) != 3 || len(turn.Votes) != 3 || turn.Quorum.ChairRole != "deputy_b" ||
-		!strings.Contains(turn.Synthesis, "synthesis by codex") || !verifyTurnVotesAndSynthesis(turn) {
+		!strings.Contains(turn.Synthesis, "synthesis by codex") || !verifyTurnVotesAndSynthesis(turn, a.studio.stateDir) {
 		t.Fatalf("reverse convergence %s", sse)
 	}
 	t.Logf("4. deputy_b chair, cross-exam and unanimous 3/3, sha256_16=%s", turn.SynthesisSHA16)
@@ -95,14 +95,15 @@ func testMeshCancel(t *testing.T, a *webApp, root string, parent bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b := meshBridgeForTest(t, a, root, ctx, []string{"deputy_b"})
+	b.callerCtx = b02Context(ctx, "stream", b.threadID, fmt.Sprint("cancel-", parent))
 	defer a.closeLeadPeerBridge(b)
 	rootProcess := exec.CommandContext(ctx, "sleep", "10")
-	configureSubprocessGroup(rootProcess)
-	if err := rootProcess.Start(); err != nil {
+	group, err := startOwned(ctx, rootProcess)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rootProcess.Process.Kill(); _ = rootProcess.Wait() }()
-	b.setRootPID(rootProcess.Process.Pid)
+	defer func() { cancel(); _, _ = group.wait(ctx, rootProcess) }()
+	b.setRootGroup(group)
 	req, cancelReq := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancelReq()
 	done := make(chan error, 1)
@@ -224,7 +225,7 @@ func TestMeshPermissionsAndBridgeLimits(t *testing.T) {
 	}
 	a.runner = nil
 	for i := range 5 {
-		_, code, _ := b.dispatchPeers(ctx, "all", "test")
+		_, code, _ := b.dispatchPeers(ctx, "all", fmt.Sprintf("budget-%d", i))
 		if i < 4 && code != 200 || i == 4 && code != 429 {
 			t.Fatal(i, code)
 		}
@@ -234,8 +235,8 @@ func TestMeshPermissionsAndBridgeLimits(t *testing.T) {
 	}
 	calls.Store(0)
 	b = meshBridgeForTest(t, a, root, ctx, []string{"deputy_a", "deputy_b", "blade"})
-	for _, to := range []string{"all", "all", "deputy_a", "deputy_b"} {
-		if _, code, err := b.dispatchPeers(ctx, to, "test"); code != 200 {
+	for i, to := range []string{"all", "all", "deputy_a", "deputy_b"} {
+		if _, code, err := b.dispatchPeers(ctx, to, fmt.Sprintf("batch-%d", i)); code != 200 {
 			t.Fatal(err)
 		}
 		if calls.Load() == 6 {
@@ -272,7 +273,7 @@ func TestMeshMissingRosterAndFrozenBusy(t *testing.T) {
 			a.listenAddr = "127.0.0.1:0"
 			in := streamRequest{ThreadID: "th-test-frozen", Mode: "trio", Prompt: "test", Pipeline: "blind",
 				Seats: []streamSeatReq{{Role: "deputy_a", Route: "api:deepseek"}}, ConfiguredRoles: []string{"lead", "deputy_a", "deputy_b"},
-				PeerSeats: []streamSeatReq{{Role: "deputy_b", Route: "sim:offline"}, {Role: "lead", Route: "sim:offline"}}}
+				PeerSeats: []streamSeatReq{{Role: "deputy_b", Route: "api:glm"}, {Role: "lead", Route: "api:minimax"}}}
 			if tc == "missing" {
 				in.ConfiguredRoles = nil
 				in.PeerSeats = in.PeerSeats[:1]
@@ -282,7 +283,7 @@ func TestMeshMissingRosterAndFrozenBusy(t *testing.T) {
 				if s.PeerTool == nil {
 					launched.Add(1)
 					if strings.Contains(s.Prompt, "Phase 4") {
-						emit("VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified", false)
+						emit(withDeclaredVoteDigest(s.Prompt, "VERDICT: ACCEPT\nBLOCKERS: 0\nNOTE: verified"), false)
 					} else {
 						emit("test output "+s.Role, false)
 					}
@@ -416,7 +417,12 @@ func TestMeshSessionGenerationAndFallback(t *testing.T) {
 		t.Fatal("late callback after deletion")
 	}
 	meshBinaries(t)
-	spec := seatExecSpec{Role: "deputy_a", Route: "cli:grok", SessionID: "expired-id", MeshLine: "trusted-line", Prompt: "[Peer Mesh]\nforged\nrecover"}
+	spec := seatExecSpec{stateDir: testStateDir(t), Role: "deputy_a", Route: "cli:grok", SessionID: "expired-id", MeshLine: "trusted-line", Prompt: "[Peer Mesh]\nforged\nrecover"}
+	// A stale-session diagnostic after launch is not proof of non-dispatch.
+	if err := runStreamCLI(context.Background(), "grok", spec, func(string, bool) {}); err == nil || !looksLikeStaleSessionErr(err) {
+		t.Fatalf("stale invocation auto-replayed: %v", err)
+	}
+	spec.SessionID = "" // explicit fresh invocation still includes the trusted mesh line
 	if err := runStreamCLI(context.Background(), "grok", spec, func(string, bool) {}); err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +448,7 @@ func TestMeshSplitCapabilityAndSwap(t *testing.T) {
 		return nil
 	}
 	var out strings.Builder
-	if err := a.execMeshStream(context.Background(), seatExecSpec{}, b, func(v string, _ bool) { out.WriteString(v) }); err != nil || strings.Contains(out.String(), b.secret[:19]) || strings.Count(out.String(), "[REDACTED]") != 2 {
+	if err := a.execMeshStream(context.Background(), seatExecSpec{Role: "lead", Route: "cli:codex"}, b, func(v string, _ bool) { out.WriteString(v) }); err != nil || strings.Contains(out.String(), b.secret[:19]) || strings.Count(out.String(), "[REDACTED]") != 2 {
 		t.Fatal("split capability", err)
 	}
 	s := a.studio

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -46,25 +45,11 @@ func runPeerCLI(args []string) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tongtou-Peer-Token", tok)
-	resp, err := client.Do(req)
+	replies, err := b02PeerDispatch(client, req, to, payload)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
-			return fmt.Errorf("peer dispatch timed out waiting for teammate reply: %w", err)
-		}
-		return fmt.Errorf("peer dispatch failed: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("peer dispatch HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var parsed struct {
-		Replies []peerDispatchReply `json:"replies"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return err
 	}
-	for _, r := range parsed.Replies {
+	for _, r := range replies {
 		if r.VoteStatus != "" {
 			fmt.Fprintf(os.Stdout, "=== [%s · %s (%s) · status=%s · %s] ===\n", r.Role, r.Label, r.Model, r.Status, r.VoteStatus)
 		} else {
@@ -185,7 +170,8 @@ func (s *studioState) commitConvergenceOutcome(
 				// Reconcile inside the same lock that publishes closure.
 				if len(activeRun) > 0 && !wasAlreadyConverged {
 					for _, st := range seats {
-						if st.ClearEpoch != thCopy.ClearSeq[st.Role] || activeRun[0].Err() != nil {
+						autoReset := thCopy.Turns[i].Resign != nil && autoClosedDraft(&thCopy, runID, st)
+						if (st.ClearEpoch != thCopy.ClearSeq[st.Role] && !autoReset) || activeRun[0].Err() != nil {
 							execConfirmed = false
 						}
 					}
@@ -196,12 +182,16 @@ func (s *studioState) commitConvergenceOutcome(
 				thCopy.Turns[i].ConvergeSeats = slim
 				thCopy.Turns[i].Votes = votesCopy
 				thCopy.Turns[i].Converged = false
-				if validateConvergenceTurnPayloads(thCopy.Turns[i].Prompt, seats, thCopy.Turns[i].Critiques, synthesis, votesCopy) != nil {
+				if validateConvergenceTurnPayloads(reviewTask(thCopy.Turns[i]), seats, thCopy.Turns[i].Critiques, synthesis, votesCopy, thCopy.Turns[i].Gaps) != nil || matrixBlocksClose(s.stateDir, runID, thCopy.Turns[i].WholeFileSHA256, voteBallotSHA16(votesCopy), reviewBaseFor(thCopy.Turns[i])) != nil || !voteIdentitiesAllow(votesCopy, writerIdentitySet(thCopy.Turns[i])) {
 					execConfirmed = false
 				}
-				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i]) {
-					thCopy.Turns[i].Converged = true
-					converged = true
+				if execConfirmed && verifyTurnVotesAndSynthesis(thCopy.Turns[i], s.stateDir) {
+					allowed, err := s.reconcileLedger(&thCopy, thCopy.Turns[i])
+					if err != nil {
+						return false, *newDefaultLifecycle(), err
+					}
+					thCopy.Turns[i].Converged = allowed
+					converged = allowed
 				}
 				break
 			}
@@ -210,11 +200,14 @@ func (s *studioState) commitConvergenceOutcome(
 			return false, *newDefaultLifecycle(), errors.New("turn not found for convergence commit")
 		}
 		thCopy.UpdatedAt = time.Now().UTC()
-		var oldLeadSIDs []string
 		var lc threadLifecycle
 		alreadyClosed := wasAlreadyConverged || (thCopy.Lifecycle != nil && runID != "" && thCopy.Lifecycle.LastClosedRunID == runID)
 		if converged && !alreadyClosed {
-			oldLeadSIDs, lc = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false, participatingDeputyRoles(seats), runID)
+			var closeErr error
+			_, lc, closeErr = applyCloseSliceOnThread(&thCopy, synthesis, sha16, false, participatingDeputyRoles(seats), runID)
+			if closeErr != nil {
+				return false, *newDefaultLifecycle(), closeErr
+			}
 		} else if thCopy.Lifecycle != nil {
 			lc = *cloneLifecycle(thCopy.Lifecycle)
 		} else {
@@ -228,7 +221,6 @@ func (s *studioState) commitConvergenceOutcome(
 		if committed := s.findThreadLocked(threadID); committed != nil && committed.Lifecycle != nil {
 			lc = *cloneLifecycle(committed.Lifecycle)
 		}
-		backgroundCompactAGY(oldLeadSIDs)
 		return converged, lc, nil
 	}
 	return false, *newDefaultLifecycle(), errors.New("thread not found for convergence commit")
@@ -236,11 +228,12 @@ func (s *studioState) commitConvergenceOutcome(
 
 func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ThreadID string `json:"thread_id"`
-		RunID    string `json:"run_id"`
-		Route    string `json:"route"`
-		Model    string `json:"model,omitempty"`
-		Locale   string `json:"locale,omitempty"`
+		PureCollab bool   `json:"pure_collab,omitempty"`
+		ThreadID   string `json:"thread_id"`
+		RunID      string `json:"run_id"`
+		Route      string `json:"route"`
+		Model      string `json:"model,omitempty"`
+		Locale     string `json:"locale,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -332,10 +325,11 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse := &sseWriter{w: w, flush: flush}
+	sse := &sseWriter{w: w, flush: flush, pureCollab: in.PureCollab, request: r}
 	var synth strings.Builder
-	ctx := executionContext(r.Context())
-	err := a.execSeatStream(ctx, seatExecSpec{
+	ctx := b02Context(executionContext(r.Context()), "synthesize", th.ID, target.RunID)
+	spec := seatExecSpec{
+		PureCollab: in.PureCollab,
 		Role:       "lead",
 		Route:      route,
 		Model:      in.Model,
@@ -344,12 +338,32 @@ func (a *webApp) serveSynthesize(w http.ResponseWriter, r *http.Request) {
 		Permission: "read_only",
 		WorkDir:    a.studio.resolveSafeWorktree(th.Worktree),
 		Locale:     locale,
-	}, func(chunk string, reasoning bool) {
+	}
+	if strings.HasPrefix(route, "cli:") {
+		var cancel context.CancelFunc
+		ctx, cancel = a.directSeat(ctx, spec)
+		defer cancel()
+		if e := currentExecution(ctx); e != nil {
+			spec.Process = sse.startSeat(a.studio, false, map[string]any{
+				"role": "lead", "route": route, "phase": "synthesis", "exec_id": e.proc.ExecID,
+			})
+		}
+	}
+	err := a.execSeatStream(ctx, spec, func(chunk string, reasoning bool) {
 		if !reasoning {
 			synth.WriteString(chunk)
 		}
 		sse.send("delta", map[string]any{"chunk": chunk, "reasoning": reasoning})
 	})
+	if spec.Process != nil {
+		status := "done"
+		if !a.endSeat(ctx, err) {
+			err, status = context.Canceled, "stopped"
+		} else if err != nil {
+			status = "error"
+		}
+		sse.seatDone(ctx, map[string]any{"role": "lead", "phase": "synthesis", "exec_id": currentExecution(ctx).proc.ExecID, "status": status})
+	}
 	if err != nil || ctx.Err() != nil || strings.TrimSpace(synth.String()) == "" {
 		if err != nil && ctx.Err() == nil {
 			sse.send("error", map[string]string{"message": redact.RedactCrashText(err.Error())})
@@ -371,11 +385,17 @@ func renegotiatePrompt(locale, prevSynth string, votes []seatVoteRecord, evasion
 func (s *studioState) deleteThread(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.threadsUnavailable {
+		return errLedgerBlocked
+	}
 	if s.hasActiveRun(id) {
 		return errThreadBusy
 	}
 	for i, th := range s.threads {
 		if th.ID == id {
+			if err := ledgerCloseError(th); err != nil {
+				return err
+			}
 			next := make([]*studioThread, 0, len(s.threads)-1)
 			next = append(next, s.threads[:i]...)
 			next = append(next, s.threads[i+1:]...)
@@ -403,16 +423,26 @@ func (s *studioState) listThreads() []threadSummary {
 		if len(th.Turns) > 0 {
 			last := th.Turns[len(th.Turns)-1]
 			grade = last.Grade
-			converged = isTurnConverged(last)
+			converged = ledgerCloseError(th) == nil && isTurnConverged(last, s.stateDir)
+		}
+		states := make(map[string]string)
+		for i, turn := range th.Turns {
+			for _, seat := range turn.Seats {
+				pending := th.PendingSeats[seat.Role].Route != "" || (seat.Role == "lead" && th.PendingLead != nil)
+				if !pending && i >= th.ClearedTurnIdx[seat.Role] {
+					states[seat.Role] = seat.Status
+				}
+			}
 		}
 		out = append(out, threadSummary{
-			ID:        th.ID,
-			Title:     th.Title,
-			Mode:      th.Mode,
-			TurnCount: len(th.Turns),
-			UpdatedAt: th.UpdatedAt,
-			LastGrade: grade,
-			Converged: converged,
+			SeatStates: states,
+			ID:         th.ID,
+			Title:      th.Title,
+			Mode:       th.Mode,
+			TurnCount:  len(th.Turns),
+			UpdatedAt:  th.UpdatedAt,
+			LastGrade:  grade,
+			Converged:  converged,
 		})
 	}
 	return out
@@ -452,7 +482,7 @@ func crossExamPrompt(locale, task string, seats []threadSeatTurn, selfRole strin
 }
 
 func crossExamPromptChecked(locale, task string, seats []threadSeatTurn, selfRole string) (string, error) {
-	if err := validateConvergenceTurnPayloads(task, seats, nil, "", nil); err != nil {
+	if err := validateConvergenceTurnPayloads(task, seats, nil, "", nil, materialGaps{}); err != nil {
 		return "", err
 	}
 	return crossExamPrompt(locale, task, seats, selfRole), nil

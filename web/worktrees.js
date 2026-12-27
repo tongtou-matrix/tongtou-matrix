@@ -2,7 +2,7 @@ import { openPairedTab } from './auth.js';
 import { action, api, el, icon, localize, notify, t } from './api.js';
 
 function openParallelTab(pathID) {
-  return openPairedTab(document.querySelector('.stage')?.dataset.mode, pathID);
+  return openPairedTab(/** @type {HTMLElement | null} */ (document.querySelector('.stage'))?.dataset.mode, pathID);
 }
 
 function worktreeRow(tree, disabled, operations) {

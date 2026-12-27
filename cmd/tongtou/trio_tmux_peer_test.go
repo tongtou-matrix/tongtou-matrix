@@ -78,7 +78,7 @@ func TestLeadPeerPromptStaysPureSystemOnly(t *testing.T) {
 		} {
 			warmSpec.Permission = permission.mode
 			warm := buildCLIFullPrompt(warmSpec)
-			if want := strings.TrimSpace(permission.marker) + "\n" + spec.MeshLine + "\n" + origPrompt; warm != want {
+			if want := strings.TrimSpace(permission.marker) + "\n" + spec.MeshLine + "\n[User Message]\n" + origPrompt; warm != want {
 				t.Fatalf("warm CLI resume must preserve permission without replaying system context: got %q, want %q", warm, want)
 			}
 		}

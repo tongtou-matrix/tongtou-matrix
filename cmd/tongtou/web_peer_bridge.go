@@ -375,19 +375,18 @@ func (sess *peerBridgeSession) dispatchPeers(reqCtx context.Context, rawTo, rawT
 				sess.sse.send("delta", map[string]any{"role": seat.Role, "chunk": chunk, "reasoning": reasoning, "phase": "peer", "exec_id": execID})
 			})
 			cancelCleared = true
-			userStoppedSeat := !a.endSeat(peerCtx, err)
-			parentUserStopped := errors.Is(baseCtx.Err(), context.Canceled)
+			stopped := a.finishStreamSeat(peerCtx, err) || errors.Is(baseCtx.Err(), context.Canceled)
 			timedOut := errors.Is(context.Cause(peerCtx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
 				errors.Is(peerCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(reqCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(baseCtx.Err(), context.DeadlineExceeded)
-			reqDropped := !userStoppedSeat && !parentUserStopped && reqCtx.Err() != nil
+			reqDropped := reqCtx.Err() != nil
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if timedOut || reqDropped {
-				status, errMsg = "error", peerTimeoutErrorMessage(sess.locale)
-			} else if userStoppedSeat || parentUserStopped {
+			if stopped {
 				status = "stopped"
+			} else if timedOut || reqDropped {
+				status, errMsg = "error", peerTimeoutErrorMessage(sess.locale)
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(sess.scrubMeshText(err.Error()))
 			}

@@ -61,6 +61,10 @@ func TestR2P01PeerBridgeLinearizableStopBothPipelines(t *testing.T) {
 	execIDRe := regexp.MustCompile(`"exec_id":"([^"]+:d\d+:deputy_a)"`)
 
 	for _, pipeline := range []string{"blind", "converge"} {
+		t.Run("StopWinsAfterDisconnect_"+pipeline, func(t *testing.T) {
+			testStopAfterPeerDisconnect(t, pipeline)
+		})
+
 		t.Run("StopWinsBeforeCompletion_"+pipeline, func(t *testing.T) {
 			dir := testStateDir(t)
 			app, err := newConfiguredWebApp("zh-CN", dir, "", false)

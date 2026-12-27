@@ -354,13 +354,13 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 				}
 				a.closeLeadPeerBridge(peerBridge)
 			}
-			seatStopped := !a.endSeat(seatCtx, err) || errors.Is(seatCtx.Err(), context.Canceled)
+			seatStopped := a.finishStreamSeat(seatCtx, err)
 			elapsed := time.Since(started).Milliseconds()
 			status, errMsg := "done", ""
-			if timedOut {
-				status, errMsg = "error", peerTimeoutErrorMessage(locale)
-			} else if seatStopped {
+			if seatStopped {
 				status = "stopped"
+			} else if timedOut {
+				status, errMsg = "error", peerTimeoutErrorMessage(locale)
 			} else if err != nil {
 				status, errMsg = "error", redact.RedactCrashText(err.Error())
 				if peerBridge != nil {

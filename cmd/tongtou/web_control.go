@@ -222,6 +222,15 @@ func (a *webApp) endSeat(ctx context.Context, err error) bool {
 	return finished
 }
 
+// finishStreamSeat reports whether stop won, even if a disconnect or transport
+// deadline raced with cancellation. A deadline before registration has no stop.
+func (a *webApp) finishStreamSeat(ctx context.Context, err error) (stopped bool) {
+	if currentExecution(ctx) == nil {
+		return context.Cause(ctx) == context.Canceled
+	}
+	return !a.endSeat(ctx, err)
+}
+
 func (e *execution) finishLocked() {
 	if e.done {
 		return

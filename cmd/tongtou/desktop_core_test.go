@@ -379,10 +379,7 @@ func TestDesktopCoreContractLHandshakeMTLSSSELockoutAndStdinEOFDrain(t *testing.
 			t.Fatalf("F6G-05 separator %q must fail ErrPermission, got %v", bad, err)
 		}
 	}
-	_, envOut, _, envErr := srvRef.runDesktopSubprocess(context.Background(), desktopProbeSpec{Name: "env", Timeout: 2 * time.Second})
-	if envErr != nil || !strings.Contains(envOut, "NO_PROXY="+desktopNoProxyValue) || strings.Contains(envOut, "ELECTRON_") {
-		t.Fatalf("F6G-05 child env violation: out=%q err=%v", envOut, envErr)
-	}
+	checkDesktopChildEnv(t, srvRef, approvedDir)
 
 	// T-O1-07 + T-LL-01: Deleting UDS fails closed; stdin EOF drains <= 3s cleanly!
 	_ = os.Remove(ready.Endpoint)

@@ -19,6 +19,24 @@ import (
 
 func TestWinStateACL(t *testing.T) {
 	t.Run("diagnostics", testWinStateDiagnostics)
+	t.Run("missing-suffix", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "existing")
+		if err := privateDirectory(parent); err != nil {
+			t.Fatal(err)
+		}
+		missing := filepath.Join(parent, "missing")
+		root := filepath.Join(missing, "state")
+		if got, err := gateStartupStateRoot(root, nil, true); err != nil || got != root {
+			t.Fatalf("first use: %q %v", got, err)
+		}
+		grantUsersAccess(t, parent, "0x40")
+		if _, err := openState(root); !errors.Is(err, ErrMigrationHalted) || !strings.Contains(err.Error(), "delete-child") {
+			t.Fatalf("unsafe ancestor above missing suffix: %v", err)
+		}
+		if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("probe or rejection created a directory: %v", err)
+		}
+	})
 	for _, name := range []string{
 		"parent", "state", "transcript.key", "audit.jsonl",
 		"transcripts", "transcripts/sessions/one.ndjson",

@@ -334,9 +334,23 @@ func TestWinB03BareJobExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(), "pAtH=;.;"+cwd+";"+bin, "TONGTOU_PROC_HELPER=combined")
-	out, diag, app, _, err := RunManagedCommand("git", []string{"-test.run=^TestProcJobHelper$"}, TreeOptions{Env: env})
-	if err != nil || out != "out1errout2" || diag != "" || app.Mode != modeJob || !app.ZeroOrphansInScope {
+	args := []string{"-test.run=^TestProcJobHelper$"}
+	// Native Git needs separate data and diagnostics, even for a bare name.
+	out, diag, app, _, err := RunManagedCommand("git", args, TreeOptions{Env: env})
+	if err != nil || out != "out1out2" || diag != "err" || app.Mode != modeJob || !app.ZeroOrphansInScope {
 		t.Fatalf("bare launch: stdout=%q stderr=%q report=%+v err=%v", out, diag, app, err)
+	}
+	// A shared writer requests a single pipe and must preserve write order.
+	var combined lockedBuffer
+	tree, err := LaunchManagedTree("git", args, TreeOptions{Env: env, Stdout: &combined, Stderr: &combined})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitErr := tree.rt.WaitFor(10 * time.Second)
+	app, _ = tree.Shutdown()
+	if waitErr != nil || tree.ExitError() != nil || tree.rt.OutputIncomplete() ||
+		combined.String() != "out1errout2" || app.Mode != modeJob || !app.ZeroOrphansInScope {
+		t.Fatalf("combined bare launch: output=%q report=%+v wait=%v exit=%v", combined.String(), app, waitErr, tree.ExitError())
 	}
 }
 

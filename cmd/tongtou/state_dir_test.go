@@ -162,6 +162,22 @@ func TestLocalStateUnsafePaths(t *testing.T) {
 	}
 }
 
+func TestExplicitStateRejectionDiagnostic(t *testing.T) {
+	root := filepath.Join(testStateDir(t), "hidden-project")
+	if err := privateDirectory(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openState(root)
+	if !errors.Is(err, ErrMigrationHalted) || !errors.Is(err, errState) ||
+		!strings.Contains(err.Error(), "compat=M3 row=a") || !strings.Contains(err.Error(), "outside Git") ||
+		strings.Contains(err.Error(), filepath.Base(root)) {
+		t.Fatalf("expected a path-free M3 state diagnostic, got %v", err)
+	}
+}
+
 func TestPrivateDirectoryRequiresCleanAbsolutePath(t *testing.T) {
 	root := testStateDir(t)
 	for _, path := range []string{filepath.Base(root), root + string(filepath.Separator) + "."} {

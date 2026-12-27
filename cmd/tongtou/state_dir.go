@@ -130,18 +130,6 @@ func stateDirOverlapsLeaf(abs, leaf string) bool {
 	return false
 }
 
-func probeExplicitDirSafetyForStartup(abs string) bool {
-	if abs == "" {
-		return false
-	}
-	if _, err := os.Lstat(abs); err == nil {
-		return checkPrivateDirectory(abs, false) == nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	return brand.VerifyDirAncestorsNoFollow(filepath.Dir(abs)) == nil
-}
-
 // gateStartupStateRoot routes EVERY production startup through Plan V3.6
 // §2.3/§2.4a/§2.5 ResolveStateRoot BEFORE any directory creation or business I/O.
 // Propagates DefaultStateLeaf errors fail-closed and selects <leaf>/state on
@@ -162,7 +150,8 @@ func gateStartupStateRoot(dir string, vrk []byte, strictExplicit bool) (string, 
 				target = filepath.Clean(eval)
 			}
 		}
-		safe := probeExplicitDirSafetyForStartup(target)
+		probeErr := probeExplicitDirSafetyForStartup(target)
+		safe := probeErr == nil
 		// Non-strict helper callers (watch/guardrail/bus) may pass an existing 0755
 		// directory such as t.TempDir(); still enforce O_NOFOLLOW ancestor & target
 		// verification without allowing symlinks (Codex R3 #2).
@@ -185,7 +174,8 @@ func gateStartupStateRoot(dir string, vrk []byte, strictExplicit bool) (string, 
 			LeafDir:          leaf,
 		})
 		if dec.Halted {
-			return "", fmt.Errorf("%w: compat=%s row=%s (%s)", ErrMigrationHalted, dec.Compat, dec.TableRow, dec.Diagnostic)
+			// Preserve the M3 decision and expose only the platform's path-free diagnostic.
+			return "", fmt.Errorf("%w: compat=%s row=%s: %w", ErrMigrationHalted, dec.Compat, dec.TableRow, stateDirFailure(probeErr))
 		}
 		return target, nil
 	}

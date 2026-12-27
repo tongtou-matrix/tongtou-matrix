@@ -42,6 +42,20 @@ func windowsStateError(err error) error {
 	}
 }
 
+// Walk existing components by handle without creating anything. A missing
+// suffix is normal on first use. OpenStateDir(create=true) rechecks the
+// entire chain and creates each missing directory with a private DACL.
+func probeExplicitDirSafetyForStartup(abs string) error {
+	h, err := brand.OpenStateDir(abs, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return windowsStateError(err)
+	}
+	return windows.CloseHandle(h)
+}
+
 func privateDirectory(root string) error {
 	return checkPrivateDirectory(root, true)
 }

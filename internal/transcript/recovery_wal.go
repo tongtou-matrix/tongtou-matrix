@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -382,6 +384,29 @@ func (w *RecoveryWAL) persistLocked(rep *WALReplayResult, rec RecoveryWALRecord)
 	return nil
 }
 
+// The caller holds the WAL lock through append and any rollback. On Windows
+// O_APPEND removes FILE_WRITE_DATA, so Truncate cannot undo a failed flush.
+func openWALAppend(path string, created bool, origSize int64) (*os.File, error) {
+	if created {
+		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	}
+	if runtime.GOOS != "windows" {
+		return os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	end, err := f.Seek(0, io.SeekEnd)
+	if err == nil && end != origSize {
+		err = errors.New("WAL size changed before append")
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
+
 func (w *RecoveryWAL) writeLine(line []byte) error {
 	if len(line) > WALMaxRecordBytes {
 		return ErrWALCapacityExceeded
@@ -393,10 +418,7 @@ func (w *RecoveryWAL) writeLine(line []byte) error {
 	}
 	created := errors.Is(stErr, os.ErrNotExist)
 	var origSize int64
-	flags := os.O_APPEND | os.O_WRONLY
-	if created {
-		flags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
-	} else {
+	if !created {
 		if !st.Mode().IsRegular() {
 			return errors.New("WAL path is not a regular file")
 		}
@@ -405,7 +427,7 @@ func (w *RecoveryWAL) writeLine(line []byte) error {
 	if origSize+int64(len(line)) > WALMaxFileBytes {
 		return ErrWALCapacityExceeded
 	}
-	f, err := os.OpenFile(w.path, flags, 0o600)
+	f, err := openWALAppend(w.path, created, origSize)
 	if err != nil {
 		return err
 	}

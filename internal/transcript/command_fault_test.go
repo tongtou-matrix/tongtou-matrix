@@ -95,6 +95,9 @@ func TestCommandDurabilityFaults(t *testing.T) {
 					t.Fatalf("expected injected error, got %v", err)
 				}
 				rep := ReplayRecoveryWALForSession(path, testWALKey(), "s", 0)
+				if step == "wal" && (rep.LastSeq != uint64(i) || rep.TailTruncated || rep.AntiRollbackFailed) {
+					t.Fatalf("failed flush must preserve exactly %d prior records, got seq=%d %s", i, rep.LastSeq, rep.Diagnostic)
+				}
 				if state.Phase != rep.Commands["c"].Phase {
 					t.Fatalf("returned %s, replayed %s", state.Phase, rep.Commands["c"].Phase)
 				}

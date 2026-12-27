@@ -28,6 +28,7 @@ type winTree struct {
 	process   windows.Handle
 	thread    windows.Handle
 	job       windows.Handle
+	members   []windows.Handle // wait-only handles owned by Shutdown
 	stdinW    *os.File
 	pipeR     []*os.File
 	pipes     *sync.WaitGroup
@@ -280,7 +281,9 @@ func (w *winTree) ForceGroup() error {
 	if w.job == 0 || !w.identityMatches(w.Direct()) {
 		return errPIDReused
 	}
-	return windows.TerminateJobObject(w.job, 1)
+	// Always terminate the job, even if we cannot confirm every exit.
+	pinErr := w.pinJobMembers()
+	return errors.Join(pinErr, windows.TerminateJobObject(w.job, 1))
 }
 
 func (w *winTree) identityMatches(id ProcIdentity) bool {
@@ -299,6 +302,10 @@ func (w *winTree) OutputIncomplete() bool {
 }
 
 func (w *winTree) Release() {
+	for _, h := range w.members {
+		_ = windows.CloseHandle(h)
+	}
+	w.members = nil
 	if w.job != 0 {
 		_ = windows.CloseHandle(w.job)
 		w.job = 0

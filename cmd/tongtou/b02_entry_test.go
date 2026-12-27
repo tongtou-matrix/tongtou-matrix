@@ -88,7 +88,10 @@ func TestB02CLIRealProcess(t *testing.T) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			dir := testStateDir(t)
 			trace := filepath.Join(dir, "calls")
-			script := "#!/bin/sh\nprintf x >> " + shellSingleQuote(trace) + "\nprintf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"verified answer\"}}'\n"
+			// PATH contains only the mock. Read the full prompt before replying.
+			script := "#!/bin/sh\nprintf x >> " + shellSingleQuote(trace) + "\n" +
+				"/bin/cat >/dev/null || exit 1\n" +
+				`printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"verified answer"}}'` + "\n"
 			if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}

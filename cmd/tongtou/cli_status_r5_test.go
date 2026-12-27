@@ -153,7 +153,8 @@ func TestBladeLiveReceiptSubscriptionStatus(t *testing.T) {
 	write := func(name, body string) {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		script := "#!/bin/sh\n/bin/cat >/dev/null || exit 1\n" + body
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

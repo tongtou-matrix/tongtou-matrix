@@ -205,13 +205,11 @@ func TestTV06_09_VaultRecoverAndNonArgvNonEnv(t *testing.T) {
 	}
 	t.Setenv("TONGTOU_PASSPHRASE", "")
 
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	r := testLinePipe(t, "fd-secret")
+	gotPass, err := ReadPassphraseFromFD(duplicateTestFD(t, r.Fd()))
+	if _, statErr := r.Stat(); statErr != nil {
+		t.Fatalf("passphrase consumer invalidated the test pipe: %v", statErr)
 	}
-	_, _ = w.WriteString("fd-secret\n")
-	_ = w.Close()
-	gotPass, err := ReadPassphraseFromFD(int(r.Fd()))
 	if err != nil || gotPass != "fd-secret" {
 		t.Fatalf("ReadPassphraseFromFD got %q, err=%v", gotPass, err)
 	}

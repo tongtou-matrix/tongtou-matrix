@@ -58,14 +58,7 @@ func TestF1R5ProductionUnlockedStartupRoutesToLeafWithoutTouchingLegacy(t *testi
 
 	// 2. Unlocked production `tongtou observe --passphrase-fd N` MUST succeed (exit 0)
 	//    and open <leaf>/state without touching legacy ~/.tongtou!
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw.WriteString("prod-restart-pass\n")
-	_ = pw.Close()
-	code := run([]string{"observe", "--passphrase-fd", fmt.Sprintf("%d", pr.Fd())})
-	_ = pr.Close()
+	code := run([]string{"observe", "--passphrase-fd", fmt.Sprintf("%d", inheritedLineFD(t, "prod-restart-pass"))})
 	if code != 0 {
 		t.Fatalf("unlocked production `tongtou observe --passphrase-fd` expected exit 0, got %d", code)
 	}
@@ -77,14 +70,7 @@ func TestF1R5ProductionUnlockedStartupRoutesToLeafWithoutTouchingLegacy(t *testi
 	// 3. Production web startup path (unlockProcessVaultForStartup -> newConfiguredWebApp)
 	//    routes openState("") directly to <leaf>/state!
 	worktree := realTempDir(t)
-	pr2, pw2, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw2.WriteString("prod-restart-pass\n")
-	_ = pw2.Close()
-	cleanup, err := unlockProcessVaultForStartup(int(pr2.Fd()))
-	_ = pr2.Close()
+	cleanup, err := unlockProcessVaultForStartup(inheritedLineFD(t, "prod-restart-pass"))
 	if err != nil {
 		t.Fatalf("unlockProcessVaultForStartup: %v", err)
 	}

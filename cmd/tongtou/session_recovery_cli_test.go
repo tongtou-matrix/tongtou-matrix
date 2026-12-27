@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,33 +41,19 @@ func TestSessionRecoveryCLIAndArgvKeyGuard(t *testing.T) {
 	}
 
 	// Clean WAL -> exit 0.
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw.WriteString(hex.EncodeToString(key) + "\n")
-	_ = pw.Close()
 	code := runSessionCmd([]string{
-		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr.Fd()),
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pipeKeyFD(t, key)),
 		"--session", "cli-s1", "--worktree", ws, "--expected-gen", "2", "--json",
 	})
-	_ = pr.Close()
 	if code != 0 {
 		t.Fatalf("expected exit 0 on clean session recovery, got %d", code)
 	}
 
 	// Anti-rollback gen mismatch -> Halted exit 1.
-	pr2, pw2, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw2.WriteString(hex.EncodeToString(key) + "\n")
-	_ = pw2.Close()
 	code = runSessionCmd([]string{
-		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr2.Fd()),
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pipeKeyFD(t, key)),
 		"--session", "cli-s1", "--expected-gen", "5",
 	})
-	_ = pr2.Close()
 	if code == 0 {
 		t.Fatal("expected non-zero exit on Halted anti-rollback mismatch")
 	}
@@ -76,33 +61,19 @@ func TestSessionRecoveryCLIAndArgvKeyGuard(t *testing.T) {
 	// Unknown (dispatch_started without receipt) -> exit 0 with ResumePacket JSON, not Halted.
 	_, _ = w.AppendDurable(transcript.RecoveryWALRecord{Gen: 2, SessionID: "cli-s1", TaskID: "t2", Phase: protocol.PhaseIntentRecorded})
 	_, _ = w.AppendDurable(transcript.RecoveryWALRecord{Gen: 2, SessionID: "cli-s1", TaskID: "t2", Phase: protocol.PhaseDispatchStarted})
-	pr3, pw3, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw3.WriteString(hex.EncodeToString(key) + "\n")
-	_ = pw3.Close()
 	code = runSessionCmd([]string{
-		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr3.Fd()),
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pipeKeyFD(t, key)),
 		"--session", "cli-s1", "--expected-gen", "2", "--json",
 	})
-	_ = pr3.Close()
 	if code != 0 {
 		t.Fatalf("expected exit 0 for non-Halted unknown recovery report, got %d", code)
 	}
 
 	// F2-07: --unscanned against nonexistent --worktree MUST return non-zero (never fake exit 0).
-	pr4, pw4, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw4.WriteString(hex.EncodeToString(key) + "\n")
-	_ = pw4.Close()
 	code = runSessionCmd([]string{
-		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr4.Fd()),
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pipeKeyFD(t, key)),
 		"--session", "cli-s1", "--worktree", filepath.Join(dir, "no-such-ws"), "--expected-gen", "2", "--unscanned",
 	})
-	_ = pr4.Close()
 	if code == 0 {
 		t.Fatal("F2-07 failed: --unscanned on nonexistent worktree must return non-zero exit")
 	}
@@ -110,17 +81,10 @@ func TestSessionRecoveryCLIAndArgvKeyGuard(t *testing.T) {
 	// B2: --state-meta high schema triggers version_back + readonly self-guard without crashing.
 	metaPath := filepath.Join(dir, "state.meta.json")
 	_ = os.WriteFile(metaPath, []byte(`{"schema_version":99,"writer_version":"v2.0.0"}`), 0o600)
-	pr5, pw5, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pw5.WriteString(hex.EncodeToString(key) + "\n")
-	_ = pw5.Close()
 	code = runSessionCmd([]string{
-		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pr5.Fd()),
+		"recover", "--wal", walPath, "--key-fd", fmt.Sprintf("%d", pipeKeyFD(t, key)),
 		"--session", "cli-s1", "--state-meta", metaPath, "--expected-gen", "2", "--json",
 	})
-	_ = pr5.Close()
 	if code != 0 {
 		t.Fatalf("expected exit 0 for version_back JSON report, got %d", code)
 	}

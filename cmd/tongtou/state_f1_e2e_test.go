@@ -395,28 +395,17 @@ func TestF1R3StartupWiringAndSyncFailureMonotonicSeq(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(src, "audit.jsonl"), []byte("split-brain-write\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pr, pw, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = pw.WriteString("migrate-pass\n")
-		_ = pw.Close()
-		code := run([]string{"state", "status", "--leaf", leaf, "--passphrase-fd", fmt.Sprintf("%d", pr.Fd())})
-		_ = pr.Close()
+		statusFD := inheritedLineFD(t, "migrate-pass")
+		code := run([]string{"state", "status", "--leaf", leaf, "--passphrase-fd", fmt.Sprintf("%d", statusFD)})
 		if code == 0 {
 			t.Fatal("production state status --passphrase-fd must exit non-zero on split-brain mutation")
 		}
 		// Production `tongtou state recover` on Row 3 exits 0!
-		pr2, pw2, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = pw2.WriteString("migrate-pass\n")
-		_ = pw2.Close()
-		if code := run([]string{"state", "recover", "--leaf", leaf, "--passphrase-fd", fmt.Sprintf("%d", pr2.Fd())}); code != 0 {
+		recoverFD := inheritedLineFD(t, "migrate-pass")
+		code = run([]string{"state", "recover", "--leaf", leaf, "--passphrase-fd", fmt.Sprintf("%d", recoverFD)})
+		if code != 0 {
 			t.Fatalf("production state recover on Row 3 expected exit 0, got %d", code)
 		}
-		_ = pr2.Close()
 	})
 
 	t.Run("Durability_sync_failure_preserves_monotonic_journal_seq", func(t *testing.T) {

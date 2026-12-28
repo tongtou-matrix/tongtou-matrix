@@ -3,13 +3,17 @@
 </p>
 <h1 align="center">通透矩陣 Tongtou Matrix</h1>
 
-![版本 v1.1.0](https://img.shields.io/badge/version-v1.1.0-blue)
+![版本 v1.1.1](https://img.shields.io/badge/version-v1.1.1-blue)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文
 
 通透矩陣（Tongtou Matrix）是一款本機三欄多模型 AI 程式開發工作台，命令列與 Web 介面隨同一個純 Go 執行檔發行（Web 服務僅監聽本機回環位址，預設 `127.0.0.1`，工作台零遙測；所選雲端請求直接發往對應服務商）。你可以按需邀請不同供應商的模型獨立交叉核驗關鍵結論與方案；經你授權後，具寫入權限的本機 CLI 可直接在既有專案中按受影響模組增量修改原生原始碼，省去手工拼接碎片程式碼的步驟。無本機寫入工具的純對話席位（雲端 HTTP API、自訂閘道、本機 HTTP Ollama 與網頁簡報橋）可參與規劃與審查，不直接修改本機檔案。Web 工作台可在你確認後執行支援的白名單本機測試預設並記錄對應的 Git `HEAD` 與差異摘要；請依實際建置與測試結果驗收。
 
-## v1.1.0 新功能
+## v1.1.1 新功能
+
+可在入門精靈選擇「單席直聊」，向已安裝的 CLI 傳送唯讀訊息，不計獨立評審票。預設陣容固定為 AGY、Grok Build 和 Codex。在 Windows 上請核對位置與指紋後再核准本機安裝，更新後重新偵測。
+
+### v1.1.0
 
 - **核對每一票。** 正式三席審查會跨 CLI 與 API 核對供應商，要求來自三家不同的供應商。每一席都要確認同一份完整檔案，重新啟動後仍可查閱待處理事項。
 - **中斷後追查進度。** 工作台會先記錄指令再送出請求。結果不明時會保留紀錄，等候核對，避免自動重送。
@@ -45,7 +49,14 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
-$bin = Join-Path $InstallDir 'tongtou.exe'
+```
+
+安裝後可開啟新的 PowerShell 視窗。請先用 `cd` 切換至自己的專案目錄，再啟動工作台。請將下方路徑換成實際專案路徑。
+
+```powershell
+Set-Location -LiteralPath 'D:\Projects\MyProject' -ErrorAction Stop
+$local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+$bin = Join-Path $local 'Programs\TongtouMatrix\bin\tongtou.exe'
 & $bin --version
 & $bin demo --json
 & $bin web
@@ -164,7 +175,7 @@ Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 <summary><strong>開發背景與公開路線圖</strong></summary>
 
 - **開發背景**：以我們實戰打磨數月的多模型跨廠協作方法論親手打造——首個可用版本僅一週成形，並在兩週內歷經多輪跨廠獨立盲審與三平台 CI 實測驗證迭代至 `v1.0.0` 正式上線。採用純 Go 單一執行檔與零建置原生 HTML/CSS/JS 內嵌架構，無須 Node、Python 或其他外部執行環境，本機每一行程式碼皆透明可稽核。
-- **公開路線圖**。版本遵循 SemVer 2.0.0。請參閱[路線圖](ROADMAP.md)與 [1.1.0 變更紀錄](CHANGELOG.md)。
+- **公開路線圖**。版本遵循 SemVer 2.0.0。請參閱[路線圖](ROADMAP.md)與 [1.1.1 變更紀錄](CHANGELOG.md)。
 
 </details>
 

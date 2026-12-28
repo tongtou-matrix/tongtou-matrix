@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Tongtou Matrix</h1>
 
-![Version v1.1.0](https://img.shields.io/badge/version-v1.1.0-blue)
+![Version v1.1.1](https://img.shields.io/badge/version-v1.1.1-blue)
 
 English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
@@ -11,9 +11,13 @@ English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
 The CLI and browser workbench share one Go executable. The Web server listens only on loopback and the workbench sends no telemetry. Cloud requests go to the provider or gateway you choose. Chat-only seats can plan and review. Only a local CLI with write permission can edit your files.
 
-[Quick start](#quick-start) · [What changed in 1.1.0](CHANGELOG.md) · [CLI reference](#cli-reference) · [License](LICENSE) · [Trademarks](TRADEMARK.md)
+[Quick start](#quick-start) · [What changed in 1.1.1](CHANGELOG.md) · [CLI reference](#cli-reference) · [License](LICENSE) · [Trademarks](TRADEMARK.md)
 
-## What's new in v1.1.0
+## What's new in v1.1.1
+
+Choose **Solo chat** in setup to send a read-only message to one installed CLI. Solo replies carry no review vote. The default team stays AGY, Grok Build and Codex. On Windows, review the location and fingerprint before approving a local installation. Re-scan after updates.
+
+### v1.1.0
 
 - **See who agreed to what.** Formal three-seat review checks for distinct provider families across CLI and API routes. Each seat confirms the same file down to the last byte. Unresolved items stay visible across restarts.
 - **Recover interrupted work.** The workbench records commands before dispatch. If a result is uncertain, it keeps the command open for reconciliation without sending it again.
@@ -36,7 +40,14 @@ tongtou --version && tongtou demo && tongtou web --open
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
-$bin = Join-Path $InstallDir 'tongtou.exe'
+```
+
+Use a new PowerShell window after installation. First change to your own project directory with `cd`. Replace the example path below.
+
+```powershell
+Set-Location -LiteralPath 'D:\Projects\MyProject' -ErrorAction Stop
+$local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+$bin = Join-Path $local 'Programs\TongtouMatrix\bin\tongtou.exe'
 & $bin --version
 & $bin demo --json
 & $bin web

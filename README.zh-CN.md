@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">通透矩阵 Tongtou Matrix</h1>
 
-![版本 v1.1.0](https://img.shields.io/badge/version-v1.1.0-blue)
+![版本 v1.1.1](https://img.shields.io/badge/version-v1.1.1-blue)
 
 [English](README.md) · 简体中文 · [繁體中文](README.zh-TW.md)
 
@@ -11,9 +11,13 @@
 
 命令行和 Web 界面共用一个 Go 可执行文件。Web 服务只监听本机回环地址，工作台不收集遥测数据。云端请求发往你选择的服务商或网关。纯对话席位可以参与规划与复核，只有具备写权限的本地 CLI 可以修改文件。
 
-[快速上手](#快速上手) · [1.1.0 变更记录](CHANGELOG.md) · [常用命令](#常用命令速查) · [许可证](LICENSE) · [商标政策](TRADEMARK.md)
+[快速上手](#快速上手) · [1.1.1 变更记录](CHANGELOG.md) · [常用命令](#常用命令速查) · [许可证](LICENSE) · [商标政策](TRADEMARK.md)
 
-## v1.1.0 新功能
+## v1.1.1 新功能
+
+可在入门向导选择「单席直聊」，向已安装的 CLI 发送只读消息，不计独立评审票。默认阵容固定为 AGY、Grok Build 和 Codex。Windows 上请核对位置与指纹后再核准本机安装，更新后重新检测。
+
+### v1.1.0
 
 - **看清谁确认了哪份稿件。** 正式三席复核会跨 CLI 和 API 核对底层厂商，要求三家不同。每席都要确认同一份文件的完整字节。重启后，未解决的问题仍会保留。
 - **中断后可查证。** 工作台先记录命令，再发起调用。结果不明时会保留记录等待核对，避免自动重发。
@@ -36,7 +40,14 @@ tongtou --version && tongtou demo && tongtou web --open
 
 ```powershell
 irm https://tongtoumatrix.com/install.ps1 | iex
-$bin = Join-Path $InstallDir 'tongtou.exe'
+```
+
+安装后可打开新的 PowerShell 窗口。请先用 `cd` 切换到自己的项目目录，再启动工作台。下方路径请换成实际项目路径。
+
+```powershell
+Set-Location -LiteralPath 'D:\Projects\MyProject' -ErrorAction Stop
+$local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+$bin = Join-Path $local 'Programs\TongtouMatrix\bin\tongtou.exe'
 & $bin --version
 & $bin demo --json
 & $bin web

@@ -43,7 +43,7 @@ func TestV019_NightlySequenceNumericOrder(t *testing.T) {
 }
 
 func TestV012DefaultAndSlowStep(t *testing.T) {
-	if DefaultEngineVersion != "1.1.0" {
+	if DefaultEngineVersion != "1.1.1" {
 		t.Fatalf("unexpected default %q", DefaultEngineVersion)
 	}
 	if err := ValidateStep("0.1.1-dev", "0.1.2-dev"); err != nil {

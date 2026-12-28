@@ -158,9 +158,9 @@ async function run() {
     await page.screenshot({ path: path.join(output, theme + '-trio.png') });
     phase = 'quick guide and models';
     await page.click('#onboarding .ob-skip');
-    assert.equal(await page.locator('#version').textContent(), '1.1.0');
+    assert.equal(await page.locator('#version').textContent(), '1.1.1');
     await page.click('#open-guide');
-    await page.getByText(/v1\.1\.0 使用提示|Using v1\.1\.0/).waitFor();
+    await page.getByText(/v1\.1\.1 使用提示|Using v1\.1\.1/).waitFor();
     await page.click('#drawer-close');
     await page.click('#open-models');
     await page.locator('.model-card').filter({ hasText: 'context_length' }).waitFor();

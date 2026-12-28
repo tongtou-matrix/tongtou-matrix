@@ -274,7 +274,7 @@ async function start() {
   find('open-guide').onclick = () => ctx.drawer.open('guide');
   updateRailBadges();
 
-  find('version').textContent = snapResp.version || '1.1.0';
+  find('version').textContent = snapResp.version || '1.1.1';
 
   wb = createWorkbench(ctx);
   if (ctx.workspace?.unavailable) {

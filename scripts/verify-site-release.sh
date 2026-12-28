@@ -6,8 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-EXPECTED_VERSION="v1.1.0"
-EXPECTED_SEMVER="1.1.0"
+EXPECTED_VERSION="v1.1.1"
+EXPECTED_SEMVER="1.1.1"
 
 if [ "$#" -gt 1 ]; then
   echo "usage: $0 [site-dir]" >&2
@@ -35,6 +35,8 @@ REQUIRED_FILES=(
   "styles.css"
   "app.js"
   "metal.js"
+  "install.sh"
+  "install-cn.sh"
   "install.ps1"
   "README.md"
 )
@@ -54,7 +56,7 @@ fi
 node --check "$SITE_DIR/app.js"
 node --check "$SITE_DIR/metal.js"
 
-# 1. Version sync & active asset tags (v1.1.0 product markers required, stale v0.x forbidden;
+# 1. Version sync & active asset tags (v1.1.1 product markers required, stale v0.x forbidden;
 #    static asset ?v= cache-busting tokens are decoupled from product semver).
 node - "$SITE_DIR/index.html" "$EXPECTED_VERSION" <<'NODE'
 const fs = require('fs');
@@ -232,6 +234,14 @@ if grep -Fq "web --open" "$SITE_DIR/install.ps1"; then
   echo "ERROR: site install.ps1 must not recommend 'web --open' on Windows CLI" >&2
   exit 1
 fi
+for installer in install.sh install-cn.sh; do
+  bash -n "$SITE_DIR/$installer"
+  cmp "$SITE_DIR/$installer" "$(dirname "$0")/$installer" || {
+    echo "ERROR: installer copy differs from source: $installer" >&2
+    exit 1
+  }
+done
+
 for ps_marker in '.\tongtou.exe --version' '.\tongtou.exe --help' "${EXPECTED_VERSION}" '.\tongtou.exe web' 'WSL2'; do
   if ! grep -Fq "$ps_marker" "$SITE_DIR/install.ps1"; then
     echo "ERROR: site install.ps1 missing required Windows CLI marker: $ps_marker" >&2

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] — Unreleased
+
+- Keep AGY, Grok Build and Codex in their assigned panes. Start read-only solo chat from setup with one eligible CLI. Solo replies carry no independent review vote.
+- Show Windows installation diagnostics without executing candidates. Local approval binds the installation files and runtime to their identities and digests. A changed installation requires a new check. Approval does not verify the publisher.
+- Retry a failed China mirror download from GitHub Releases on hosts without npm. Verify the downloaded archive against the matching source's SHA256SUMS before installation.
+
 ## [1.1.0]
 
 This entry describes the source tree. Check the version printed by `tongtou --version` after installing from a public channel. Unsigned desktop builds are restricted to managed machines.

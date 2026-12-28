@@ -12,6 +12,12 @@ Tongtou Matrix (`通透矩阵`) is a local three-pane multi-model AI coding work
 
 ![Tongtou Matrix three-pane browser workbench](https://tongtoumatrix.com/assets/workbench-en.png)
 
+## v1.1.1
+
+可在入门向导选择「单席直聊」，向已安装的 CLI 发送只读消息，不计独立评审票。默认阵容固定为 AGY、Grok Build 和 Codex。Windows 上请核对位置与指纹后再核准本机安装，更新后重新检测。
+
+Choose **Solo chat** in setup to send a read-only message to one installed CLI. Solo replies carry no review vote. The default team stays AGY, Grok Build and Codex. On Windows, review the location and fingerprint before approving a local installation. Re-scan after updates.
+
 ## v1.1.0 新功能 / What's new
 
 - **三席复核。** 三家不同厂商的席位逐一确认同一份完整文件。重启后仍可查看未结事项。

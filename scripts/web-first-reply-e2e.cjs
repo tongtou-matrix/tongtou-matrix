@@ -91,6 +91,12 @@ os.execv(sys.argv[1], sys.argv[1:] + ['--pair-fd', str(writer)])
     await solo.press('Enter');
     await page.locator('.stage[data-mode=solo]').waitFor();
     const input = page.locator('.pane-direct-input:visible').first();
+    if (width === 390) {
+      assert.ok(await input.evaluate(el => el.getBoundingClientRect().width >= 200));
+      await page.locator('.rail-expand-btn').click();
+      await page.locator('#rail-toggle').click();
+      assert.ok(await input.evaluate(el => el.getBoundingClientRect().width >= 200));
+    }
     await input.fill('Say hello');
     const response = page.waitForResponse(r=>r.url().endsWith('/api/v1/stream'));
     await input.press('Enter');

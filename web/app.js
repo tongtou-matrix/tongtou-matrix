@@ -98,6 +98,10 @@ function restoreTabDrafts(ctx, wb, drafts) {
 
 async function start() {
   const shell = find('shell');
+  const narrow = window.matchMedia('(max-width: 960px)');
+  const fitRail = () => shell.classList.toggle('rail-collapsed', narrow.matches);
+  fitRail();
+  narrow.addEventListener('change', fitRail);
   const railToggle = find('rail-toggle');
   railToggle.replaceChildren(icon('panelLeft'));
   localize(railToggle, 'title', ['折叠左侧边栏 (⌘B)', 'Collapse sidebar (⌘B)']);

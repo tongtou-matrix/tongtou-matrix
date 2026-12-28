@@ -436,7 +436,7 @@ func (s *studioState) modelsFor(dir string) []studioModel {
 				Provider: p.Provider, Vendor: vendor, BillingMode: "zero_local", DefaultModel: defModel,
 				ActiveModel: active, DefaultEffort: defEffort,
 				ModelChoices: variantIDs(variants), Variants: variants, Host: u.Host,
-				Installed: adapter.OllamaMetadata(), KeySource: "local",
+				Installed: adapter.OllamaMetadata(dir), KeySource: "local",
 			})
 			continue
 		}
@@ -469,7 +469,7 @@ func (s *studioState) modelsFor(dir string) []studioModel {
 		})
 	}
 	home, _ := os.UserHomeDir()
-	probe := studioCLIProbe{homeDir: home, getenv: os.Getenv}
+	probe := studioCLIProbe{homeDir: home, worktree: dir, getenv: os.Getenv}
 	for i := range out {
 		probe.annotate(&out[i])
 		annotateModelCapabilities(&out[i])

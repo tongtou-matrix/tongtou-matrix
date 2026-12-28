@@ -137,7 +137,7 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 	for _, m := range models {
 		byRoute[m.Route] = m
 	}
-	if !readyStreamSeats(w, byRoute, in) {
+	if !a.readyStreamSeats(w, byRoute, in) {
 		return
 	}
 	trimmedTID := strings.TrimSpace(in.ThreadID)

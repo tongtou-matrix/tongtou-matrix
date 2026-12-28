@@ -3,7 +3,6 @@ package adapter
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -20,7 +19,7 @@ type CLIExecutable struct {
 	Name, Version, InstallRoot, Path string
 	Identity                         string
 	files                            []string
-	binary                           string
+	binary, lookup                   string
 	prefix                           []string
 }
 
@@ -42,34 +41,6 @@ func ResolveCLI(name string) (CLIExecutable, error) {
 		return CLIExecutable{}, err
 	}
 	return CLIExecutable{Name: filepath.Base(name), Version: "unverified", Path: path, InstallRoot: filepath.Dir(path), binary: path}, nil
-}
-
-// Never search the working directory, consult PATHEXT or run a shim to probe it.
-func windowsCandidate(name, path string) (string, error) {
-	if filepath.IsAbs(name) {
-		return name, nil
-	}
-	if strings.ContainsAny(name, "/\\:") || name == "." || name == ".." {
-		return "", ErrAdapterUnavailable
-	}
-	suffixes := []string{".exe", ".cmd", ".ps1"}
-	if filepath.Ext(name) != "" {
-		suffixes = []string{""}
-	}
-	for _, dir := range filepath.SplitList(path) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		for _, suffix := range suffixes {
-			candidate := filepath.Join(dir, name+suffix)
-			if _, err := os.Lstat(candidate); err == nil {
-				return candidate, nil
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", err
-			}
-		}
-	}
-	return "", exec.ErrNotFound
 }
 
 func resolveWindowsCLI(path, programFiles string) (CLIExecutable, error) {

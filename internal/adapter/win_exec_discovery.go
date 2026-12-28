@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/redact"
 )
 
 const scanOnly = "\x00discover"
@@ -36,7 +37,7 @@ func (c CLIExecutable) Current(dir string) bool {
 	if runtime.GOOS != "windows" {
 		return true
 	}
-	now, err := DiscoverCLI(c.Name, dir).Executable()
+	now, err := DiscoverCLI(c.lookup, dir).Executable()
 	return err == nil && c.Identity != "" && c.Identity == now.Identity
 }
 
@@ -102,6 +103,7 @@ func checkComponents(root, rel string) error {
 
 type searchPolicy struct {
 	deadline                                      time.Time
+	truncated                                     bool
 	versions, fixed, banned, nodeDirs, controlled []string
 	registered                                    string
 	allowed                                       func(string) bool
@@ -194,8 +196,10 @@ func discoverWindows(name, workspace string, end time.Time) Discovery {
 	if !ok {
 		return Discovery{Reason: "incompatible"}
 	}
-	p := platformPolicy(workspace, dirs, end)
-	return p.scan(paths)
+	p := platformPolicy(workspace, append([]string{}, dirs...), end)
+	d := p.scan(paths)
+	d.cli.lookup = name
+	return d
 }
 
 func (p *searchPolicy) scan(paths []string) Discovery {
@@ -277,10 +281,10 @@ func sameInvocation(a, b CLIExecutable) bool {
 	}
 	return strings.EqualFold(a.Path, b.Path) || len(a.files) > 0 && len(b.files) > 0 && slices.Equal(a.files, b.files)
 }
-func OllamaMetadata() bool {
+func OllamaMetadata(workspace string) bool {
 	home, _ := os.UserHomeDir()
 	for _, dir := range []string{os.Getenv("OLLAMA_MODELS"), filepath.Join(home, ".ollama", "models")} {
-		if filepath.IsAbs(dir) && localModelDirectory(dir) {
+		if filepath.IsAbs(dir) && localModelDirectory(dir, workspace) {
 			return true
 		}
 	}
@@ -327,6 +331,8 @@ func (p *searchPolicy) interpreters(c CLIExecutable) ([]Discovery, string) {
 	dirs := p.nodeDirs
 	if _, e := os.Lstat(filepath.Join(c.InstallRoot, "node.exe")); !errors.Is(e, os.ErrNotExist) {
 		dirs = []string{c.InstallRoot}
+	} else if p.truncated {
+		return nil, "incomplete"
 	}
 	seen := map[string]bool{}
 	var hits []Discovery
@@ -385,7 +391,8 @@ func (p *searchPolicy) autoNode(npm, dir string) bool {
 
 func (p *searchPolicy) describe(c CLIExecutable, auto bool) Discovery {
 	sum := sha256.New()
-	for _, path := range append([]string{c.Path, c.binary}, c.files...) {
+	paths := append([]string{c.Path, c.binary}, c.files...)
+	for _, path := range slices.Compact(paths) {
 		if time.Now().After(p.deadline) || !p.allowed(filepath.Dir(path)) {
 			return Discovery{}
 		}

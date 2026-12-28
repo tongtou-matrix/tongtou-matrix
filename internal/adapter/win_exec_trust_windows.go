@@ -140,6 +140,9 @@ func (p *searchPolicy) walk(dir string, depth int) (string, error) {
 			return "", ErrAdapterUnavailable
 		}
 		cur = filepath.Join(cur, part)
+		if !p.local(cur) {
+			return "", os.ErrPermission
+		}
 		st, e := os.Lstat(cur)
 		if e != nil {
 			return "", e
@@ -198,7 +201,11 @@ func (p *searchPolicy) addVersions(base, suffix string) {
 		return
 	}
 	defer f.Close()
-	names, _ := f.Readdirnames(24)
+	names, _ := f.Readdirnames(25)
+	if len(names) > 24 {
+		p.truncated = true
+		return
+	}
 	for _, n := range names {
 		if !packageVersion.MatchString(strings.TrimPrefix(n, "v")) {
 			continue
@@ -231,6 +238,9 @@ func platformPolicy(workspace string, dirs []string, end time.Time) *searchPolic
 			err  error
 		}{real, e}
 		return real, e
+	}
+	if dirs == nil {
+		return p
 	}
 	if pf := machineProgramFiles(); pf != "" {
 		p.controlled = append(p.controlled, filepath.Join(pf, "nodejs"))
@@ -302,12 +312,26 @@ func (d Discovery) UpdateBinding(workspace string) error {
 		return e
 	}
 	defer windows.CloseHandle(h)
+	return d.commitPin(h, func() Discovery { return DiscoverCLI(name, workspace) })
+}
+
+func (d Discovery) commitPin(h windows.Handle, rediscover func() Discovery) error {
+	name := d.cli.Name
+	switch d.Reason {
+	case "approval_required", "bound", "changed", "ambiguous":
+	default:
+		return ErrAdapterUnavailable
+	}
 	lock, e := brand.LockStateFile(h, "bindings.lock", true)
 	if e != nil {
 		return e
 	}
 	defer lock.Close()
-	now := DiscoverCLI(name, workspace)
+	current, e := readPin(h, name)
+	if e != nil || current.Revision != d.Revision {
+		return ErrAdapterUnavailable
+	}
+	now := rediscover()
 	if now.Revision != d.Revision || now.Fingerprint != d.Fingerprint || now.Reason != d.Reason {
 		return ErrAdapterUnavailable
 	}
@@ -322,8 +346,8 @@ func (d Discovery) UpdateBinding(workspace string) error {
 	return brand.WriteStateFile(h, name+".json", b, false)
 }
 
-func localModelDirectory(path string) bool {
-	p := platformPolicy("", nil, time.Now().Add(100*time.Millisecond))
+func localModelDirectory(path, workspace string) bool {
+	p := platformPolicy(workspace, nil, time.Now().Add(100*time.Millisecond))
 	_, e := p.candidate(path)
 	return e == nil
 }

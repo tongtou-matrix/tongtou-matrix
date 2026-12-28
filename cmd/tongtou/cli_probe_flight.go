@@ -89,11 +89,15 @@ func sharedAGYStatus(ctx context.Context, workdir, model string) string {
 }
 
 func refreshOfficialCLISnapshots(ctx context.Context, targetModel string) {
+	refreshOfficialCLIFor(ctx, "", targetModel)
+}
+
+func refreshOfficialCLIFor(ctx context.Context, dir, targetModel string) {
 	// Keep overlapping user rescans together even if one CLI finishes early.
-	statusProbes.do(ctx, cliProbeKey{name: "rescan", target: targetModel}, "", func() string {
+	statusProbes.do(ctx, cliProbeKey{name: "rescan", dir: dir, target: targetModel}, "", func() string {
 		var wg sync.WaitGroup
-		wg.Go(func() { refreshClaudeStatus(ctx, "") })
-		wg.Go(func() { sharedAGYStatus(ctx, "", targetModel) })
+		wg.Go(func() { refreshClaudeStatus(ctx, dir) })
+		wg.Go(func() { sharedAGYStatus(ctx, dir, targetModel) })
 		wg.Wait()
 		return ""
 	})

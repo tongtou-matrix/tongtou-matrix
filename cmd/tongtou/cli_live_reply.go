@@ -28,11 +28,15 @@ func saveCLIReply(route, identity string) uint64 {
 
 // Read the evidence and its generation under one lock, including when expired.
 // A delayed rescan cannot give an old result a newer generation.
-func cliDisplayHealth(name string) (string, uint64) { return installationHealth(name, "") }
-func installationHealth(name, identity string) (status string, generation uint64) {
+func cliDisplayHealth(name string) (string, uint64) { return installationHealth(name, "", "") }
+func installationHealth(name, identity, dir string) (status string, generation uint64) {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
-	live, probe := cliSubCache["live:"+name], cliSubCache[name]
+	key := name
+	if name == "claude" {
+		key = claudeCacheKey(dir)
+	}
+	live, probe := cliSubCache["live:"+name], cliSubCache[key]
 	if identity != "" {
 		if live.identity != "" && live.identity != identity {
 			live = cliSubSnap{}

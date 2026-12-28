@@ -32,10 +32,20 @@ var agyEffortSuffixes = []string{"xhigh", "medium", "high", "low", "max"}
 
 func readCLISubSnapshot(name string) (string, bool) {
 	cliSubMu.Lock()
-	defer cliSubMu.Unlock()
 	snap := cliSubCache[name]
-	if !snap.fresh() {
+	fresh := snap.fresh()
+	cliSubMu.Unlock()
+	if !fresh {
 		return "", false
+	}
+	if snap.identity != "" {
+		bin, dir, _ := strings.Cut(name, "@")
+		if strings.HasPrefix(bin, "agy-claude") {
+			bin = "agy"
+		}
+		if cliIdentity(bin, dir) != snap.identity {
+			return "", false
+		}
 	}
 	return snap.status, true
 }
@@ -364,24 +374,6 @@ func applyAGYTarget(op uint64, target string, listed map[string]bool, ok bool) b
 	agyNoteSignedInLocked(op)
 	agyWriteTierLocked(op, tkey, true)
 	return true
-}
-
-func commitAGYLoginFailure(op uint64) {
-	cliSubMu.Lock()
-	applyAGYLoginFailure(op)
-	cliSubMu.Unlock()
-}
-
-func commitAGYFullRescan(op uint64, listed map[string]bool, modelsOK bool) bool {
-	cliSubMu.Lock()
-	defer cliSubMu.Unlock()
-	return applyAGYFullRescan(op, listed, modelsOK)
-}
-
-func commitAGYTarget(op uint64, target string, listed map[string]bool, ok bool) bool {
-	cliSubMu.Lock()
-	defer cliSubMu.Unlock()
-	return applyAGYTarget(op, target, listed, ok)
 }
 
 func agyProbeVerdict(target string, listed map[string]bool) string {

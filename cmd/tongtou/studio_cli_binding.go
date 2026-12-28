@@ -24,6 +24,7 @@ type bindTicket struct {
 type bindingTickets struct {
 	mu      sync.Mutex
 	pending map[string]bindTicket
+	persist func(adapter.Discovery, string) error
 }
 
 func (b *bindingTickets) issue(owner [32]byte, dir string, models []studioModel) {
@@ -94,9 +95,14 @@ func (a *webApp) applyBinding(r *http.Request, in bindRequest) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	d, ok := s.bindings.consume(webOwner(r.Context()), s.workspace, in)
-	return ok && activeBrowser(r) && d.UpdateBinding(s.workspace) == nil
+	persist := s.bindings.persist
+	if persist == nil {
+		persist = adapter.Discovery.UpdateBinding
+	}
+	return ok && activeBrowser(r) && persist(d, s.workspace) == nil
 }
 func (a *webApp) modelSnapshot(w http.ResponseWriter, r *http.Request) ([]studioModel, bool) {
+	dir := a.studio.getWorkspace()
 	q := r.URL.Query()
 	explicit := onlyHeader(r, "X-Tongtou-User-Initiated") == "1"
 	if v, ok := q["discovery"]; ok {
@@ -105,9 +111,8 @@ func (a *webApp) modelSnapshot(w http.ResponseWriter, r *http.Request) ([]studio
 			return nil, false
 		}
 	} else if scan := q["rescan"]; r.Method == "GET" && len(scan) == 1 && scan[0] == "1" && explicit {
-		refreshOfficialCLISnapshots(r.Context(), "")
+		refreshOfficialCLIFor(r.Context(), dir, "")
 	}
-	dir := a.studio.getWorkspace()
 	models := a.studio.modelsFor(dir)
 	if activeBrowser(r) {
 		a.studio.bindings.issue(webOwner(r.Context()), dir, models)

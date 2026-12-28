@@ -106,9 +106,9 @@ func TestWinExecNPM(t *testing.T) {
 				raw = strings.ReplaceAll(npmCMD, "<entry>", strings.ReplaceAll(rel, "/", "\\"))
 			}
 			path := writeWinTest(t, root, tc.name+ext, []byte("\ufeff"+strings.ReplaceAll(raw, "\n", "\r\n")+"\r\n"))
-			found, err := windowsCandidate(tc.name, root)
-			if err != nil || found != path {
-				t.Fatalf("%q not discovered: %q %v", path, found, err)
+			paths, ok := cliCandidates(tc.name, []string{root})
+			if !ok || !slices.Contains(paths, path) {
+				t.Fatalf("%q not discovered", path)
 			}
 			cli, err := resolveWindowsCLI(path, "")
 			if err != nil {

@@ -10,8 +10,8 @@ import (
 // probe, so needs_auth must not be treated as a failed execution grant.
 // An API environment variable does not prove a CLI login.
 type studioCLIProbe struct {
-	homeDir string
-	getenv  func(string) string
+	homeDir, worktree string
+	getenv            func(string) string
 }
 
 func (p studioCLIProbe) annotate(m *studioModel) {
@@ -34,7 +34,7 @@ func (p studioCLIProbe) annotate(m *studioModel) {
 	m.KeySource = ""
 	m.KeyConfigured = false
 	m.Ready = false
-	status, generation := installationHealth(m.Name, m.InstallationID)
+	status, generation := installationHealth(m.Name, m.InstallationID, p.worktree)
 	m.HealthGeneration = generation
 	if m.DiscoveryState != "" && !m.Eligible {
 		m.HealthState, m.HealthHint = m.DiscoveryState, m.DiscoveryState
@@ -45,7 +45,7 @@ func (p studioCLIProbe) annotate(m *studioModel) {
 		return
 	}
 	if m.Name == "claude" {
-		if block := claudeLocalBlock(""); block != "" {
+		if block := claudeLocalBlock(p.worktree); block != "" {
 			status = block
 		}
 		if status == "unapproved_relay" {

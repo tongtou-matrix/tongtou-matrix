@@ -176,10 +176,27 @@ jobs:
         run: go test -v -count=1 ./internal/i18n ./internal/ipc ./internal/observe ./internal/provenance ./internal/redact ./internal/seal ./internal/transcript ./pkg/protocol ./test/arch
       - name: Native tests (Ollama and wire budgets)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "TestWinExec|TestWinNativeMemory|TestWinOllamaMemory|TestOllama|TestWindow|TestWireBudget" ./internal/adapter
+        run: go test -v -count=1 -run "TestWinNativeMemory|TestWinOllamaMemory|TestOllama|TestWindow|TestWireBudget" ./internal/adapter
       - name: Native tests (Web, Windows, Bundle and Git allowlist)
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
-        run: go test -v -count=1 -run "TestCLIBind|TestSolo|TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist|TestBundleCLI" ./cmd/tongtou
+        run: go test -v -count=1 -run "TestWaveC|TestWebAuth|TestControlHub|TestWebControl|TestCancelRaceAndIsolation|TestWin|TestGitOneShotAllowlist|TestBundleCLI" ./cmd/tongtou
+      - name: Native CLI discovery, binding and solo dispatch
+        if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $events = go test -json -count=1 -run '^(TestWinExec|TestCLIBind|TestSolo)' ./internal/adapter ./cmd/tongtou
+          $result = $LASTEXITCODE
+          $events | Write-Output
+          if ($result -ne 0) { throw 'Native CLI tests failed' }
+          $tests = $events | ConvertFrom-Json | Where-Object { $_.Test }
+          if ($tests | Where-Object Action -eq 'skip') { throw 'Required test skipped' }
+          $passed = @($tests | Where-Object Action -eq 'pass' | ForEach-Object Test)
+          foreach ($group in 'TestWinExec','TestCLIBind','TestSolo') {
+            $count = @($passed | Where-Object { $_ -match "^$group[^/]*$" }).Count
+            Write-Output "$group passed $count"
+            if (!$count) { throw "No native tests for $group" }
+          }
+          if ($passed -notcontains 'TestWinExecDriveBoundary') { throw 'Missing native Windows test' }
       - name: Native Web pairing via inherited --pair-fd
         if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
         timeout-minutes: 2

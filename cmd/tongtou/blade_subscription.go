@@ -244,43 +244,44 @@ func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 	if obs.op == 0 || ctx.Err() != nil || obs.identity != cliIdentity("agy", workdir) {
 		return "unverified"
 	}
-	status := applyAGYObservation(obs, strings.ToLower(strings.TrimSpace(targetModel)))
 	cliSubMu.Lock()
+	defer cliSubMu.Unlock()
+	status := applyAGYObservation(obs, strings.ToLower(strings.TrimSpace(targetModel)))
 	for k, v := range cliSubCache {
 		if v.generation == obs.op && strings.HasPrefix(k, "agy") {
 			v.identity = obs.identity
 			cliSubCache[k] = v
 		}
 	}
-	cliSubMu.Unlock()
 	return status
 }
 
+// Caller holds cliSubMu so evidence and installation identity become visible together.
 func applyAGYObservation(obs agyObservation, targetModel string) string {
 	op, listed := obs.op, obs.listed
 	if !obs.signedIn {
-		commitAGYLoginFailure(op)
+		applyAGYLoginFailure(op)
 		return "unverified"
 	}
 	if listed == nil {
 		if targetModel == "" {
-			commitAGYFullRescan(op, nil, false)
+			applyAGYFullRescan(op, nil, false)
 			return "agy_signed_in"
 		}
-		commitAGYTarget(op, targetModel, nil, false)
+		applyAGYTarget(op, targetModel, nil, false)
 		return "unverified"
 	}
 	own := agyProbeVerdict(targetModel, listed)
 	if targetModel == "" {
-		if own == "agy_builtin" && !commitAGYFullRescan(op, listed, true) {
+		if own == "agy_builtin" && !applyAGYFullRescan(op, listed, true) {
 			return "unverified"
 		}
 		if own != "agy_builtin" {
-			commitAGYFullRescan(op, listed, true)
+			applyAGYFullRescan(op, listed, true)
 		}
 		return own
 	}
-	if !commitAGYTarget(op, targetModel, listed, own == "agy_builtin") && own == "agy_builtin" {
+	if !applyAGYTarget(op, targetModel, listed, own == "agy_builtin") && own == "agy_builtin" {
 		return "unverified"
 	}
 	return own

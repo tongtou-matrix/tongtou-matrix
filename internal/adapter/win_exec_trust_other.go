@@ -13,7 +13,7 @@ func redirected(st os.FileInfo) bool                           { return st == ni
 func platformPolicy(string, []string, time.Time) *searchPolicy { return nil }
 func loadPin(string) (installationPin, error)                  { return installationPin{}, nil }
 func (d Discovery) UpdateBinding(string) error                 { return ErrAdapterUnavailable }
-func localModelDirectory(path string) bool {
+func localModelDirectory(path, _ string) bool {
 	st, e := os.Lstat(path)
 	return e == nil && st.IsDir()
 }

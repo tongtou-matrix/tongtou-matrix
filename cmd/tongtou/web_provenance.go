@@ -178,15 +178,17 @@ func (in lineupProvenanceRequest) preview(models []studioModel) provenance.Heter
 	return checkStudioHeterogeneity(models, in.Seats)
 }
 
-func readyStreamSeats(w http.ResponseWriter, byRoute map[string]studioModel, in streamRequest) bool {
-	for _, list := range [][]streamSeatReq{in.Seats, in.PeerSeats} {
+func (a *webApp) readyStreamSeats(w http.ResponseWriter, byRoute map[string]studioModel, in streamRequest) bool {
+	for i, list := range [][]streamSeatReq{in.Seats, in.PeerSeats} {
 		for _, st := range list {
 			m, ok := byRoute[st.Route]
 			if !ok {
 				http.Error(w, "unknown model route", 400)
 				return false
 			}
-			if m.Group == "cli" && !m.dispatchable(in.Permission) {
+			// Directed turns only dispatch their targets. Peer launches check the
+			// installation separately. Injected transports have no host CLI.
+			if i == 0 && a.execSeatHook == nil && m.Group == "cli" && !m.dispatchable(in.Permission) {
 				http.Error(w, "CLI unavailable or permission incompatible", 409)
 				return false
 			}

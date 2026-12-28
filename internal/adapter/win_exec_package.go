@@ -100,6 +100,7 @@ func resolvePackageCLI(cli CLIExecutable, programFiles string) (CLIExecutable, e
 		return zero, ErrAdapterUnavailable
 	}
 	cli.Version = version
+	cli.files = []string{filepath.Join(cli.InstallRoot, "node_modules", npmCLIs[cli.Name].pkg, "package.json"), entry}
 	if filepath.Ext(entry) == ".exe" {
 		if !knownNativeShim(raw, filepath.Ext(cli.Path), rel) || !nativeImage(entry) {
 			return zero, ErrAdapterUnavailable
@@ -109,6 +110,10 @@ func resolvePackageCLI(cli CLIExecutable, programFiles string) (CLIExecutable, e
 	}
 	if !knownNodeShim(raw, filepath.Ext(cli.Path), rel) {
 		return zero, ErrAdapterUnavailable
+	}
+	cli.prefix = []string{entry}
+	if programFiles == scanOnly {
+		return cli, nil
 	}
 	cli.binary, err = nodeRuntime(cli.InstallRoot, programFiles)
 	if err != nil {
@@ -149,6 +154,7 @@ func resolvePythonCLI(cli CLIExecutable, raw string) (CLIExecutable, error) {
 		return zero, err
 	}
 	// Isolated mode excludes the workspace and PYTHONPATH from module lookup.
+	cli.files = []string{main, filepath.Join(filepath.Dir(main), "__init__.py")}
 	cli.binary = python
 	cli.prefix = []string{"-I", "-X", "utf8", "-m", "kimi_cli"}
 	return cli, nil

@@ -44,8 +44,10 @@ func safeCommandPath(executable, resolvedPath string) string {
 			add(filepath.Dir(candidate), true)
 		}
 	}
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		add(dir, true)
+	if runtime.GOOS != "windows" {
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			add(dir, true)
+		}
 	}
 	if runtime.GOOS != "windows" {
 		for _, sysDir := range []string{"/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/run/current-system/sw/bin"} {
@@ -85,6 +87,9 @@ func runCommand(ctx context.Context, executable string, args []string, input []b
 		}
 	}
 	cmd.Env = MergeCLIEnv(env)
+	if !cli.Current("") {
+		return nil, ErrAdapterUnavailable
+	}
 	return cmd.CombinedOutput()
 }
 

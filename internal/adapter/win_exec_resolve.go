@@ -18,6 +18,8 @@ import (
 // Path is the installed CLI candidate, never the command to pass to a shell.
 type CLIExecutable struct {
 	Name, Version, InstallRoot, Path string
+	Identity                         string
+	files                            []string
 	binary                           string
 	prefix                           []string
 }
@@ -33,11 +35,7 @@ func ResolveCLI(name string) (CLIExecutable, error) {
 		return CLIExecutable{}, ErrAdapterUnavailable
 	}
 	if runtime.GOOS == "windows" {
-		path, err := windowsCandidate(name, os.Getenv("PATH"))
-		if err != nil {
-			return CLIExecutable{}, err
-		}
-		return resolveWindowsCLI(path, machineProgramFiles())
+		return DiscoverCLI(name, "").Executable()
 	}
 	path, err := exec.LookPath(name)
 	if err != nil {
@@ -80,7 +78,7 @@ func resolveWindowsCLI(path, programFiles string) (CLIExecutable, error) {
 		strings.HasPrefix(filepath.VolumeName(path), `\\`) {
 		return zero, ErrAdapterUnavailable
 	}
-	root, err := filepath.EvalSymlinks(filepath.Dir(path))
+	root, err := cleanDirectory(filepath.Dir(path))
 	if err != nil {
 		return zero, err
 	}
@@ -118,11 +116,14 @@ func installedFile(root, rel string) (string, error) {
 		return "", ErrAdapterUnavailable
 	}
 	candidate := filepath.Join(root, rel)
+	if err := checkComponents(root, rel); err != nil {
+		return "", err
+	}
 	path, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
 		return "", err
 	}
-	if path != candidate {
+	if !strings.EqualFold(path, candidate) || runtime.GOOS != "windows" && path != candidate {
 		return "", ErrAdapterUnavailable
 	}
 	info, err := os.Stat(path)

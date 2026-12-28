@@ -20,20 +20,62 @@ case "$OS" in
 esac
 
 ARCHIVE="tongtou_${OS}_${ARCH}.tar.gz"
-SUMS="SHA256SUMS"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+# Resolve redirects one hop at a time. curl -L would contact the next host
+# before the installer can reject an obsolete mirror.
+validate_url() {
+  local url="$1" host port
+  local pattern='^https://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?(/[^[:space:]\\]*)?$'
+  [[ "$url" =~ $pattern ]] || { echo "Invalid HTTPS download URL" >&2; return 1; }
+  host="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+  port="${BASH_REMATCH[3]:-443}"
+  host="${host%.}"
+  if [[ "$host" == dl.tongtoumatrix.com ]]; then
+    echo "Download host retired. Remove the obsolete mirror override. 请移除旧镜像配置。" >&2
+    return 1
+  fi
+  [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ ]] &&
+    (( 10#$port > 0 && 10#$port <= 65535 )) || { echo "Invalid HTTPS host or port" >&2; return 1; }
+}
 
-echo "Downloading Tongtou Matrix (${OS}/${ARCH}) from ${BASE_URL}..."
-curl -fL --retry 3 --connect-timeout 10 -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-curl -fL --retry 3 --connect-timeout 10 -o "${TMP_DIR}/${SUMS}" "${BASE_URL}/${SUMS}"
+download() {
+  local file="$1" url="$BASE_URL/$1" result hop
+  for hop in 0 1 2 3 4 5; do
+    validate_url "$url" || return 1
+    result="$(curl -q -fgS --proto '=https' --connect-timeout 10 --max-time 60 \
+      -w '%{http_code} %{redirect_url}' -o "$TMP_DIR/$file" "$url")" || return 1
+    case "$result" in
+      "200 "*) return 0 ;;
+      30[12378]" "*)
+        url="${result#* }"
+        # Pin the checksum request to the same GitHub release as the archive.
+        if [[ "$file" == "$ARCHIVE" && "$url" == https://github.com/*/releases/download/*/"$ARCHIVE" ]]; then
+          BASE_URL="${url%/*}"
+        fi ;;
+      *) echo "Unexpected download response" >&2; return 1 ;;
+    esac
+  done
+  echo "Too many download redirects" >&2
+  return 1
+}
 
-EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*"f {print $1; exit}' "${TMP_DIR}/${SUMS}")"
-if [[ -z "${EXPECTED}" ]]; then
-  echo "Error: ${ARCHIVE} not found in SHA256SUMS" >&2
+[[ "$BASE_URL" != *'?'* && "$BASE_URL" != *'#'* ]] || { echo "Expected an HTTPS directory" >&2; exit 1; }
+BASE_URL="${BASE_URL%/}"
+download "$ARCHIVE"
+download SHA256SUMS
+EXPECTED="$(LC_ALL=C awk -v f="$ARCHIVE" '
+  { sub(/\r$/, "") }
+  $2 == f || $2 == "*" f {
+    count++
+    if (NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/) bad = 1
+    hash = tolower($1)
+  }
+  END { if (count != 1 || bad) exit 1; print hash }
+' "$TMP_DIR/SHA256SUMS")" || {
+  echo "Expected exactly one valid SHA256SUMS entry for $ARCHIVE" >&2
   exit 1
-fi
-
+}
 if command -v shasum >/dev/null 2>&1; then
   ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
 else

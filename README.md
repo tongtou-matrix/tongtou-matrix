@@ -28,6 +28,8 @@ Choose **Solo chat** in setup to send a read-only message to one installed CLI. 
 
 These commands install the latest published CLI and its built-in Web UI. Run them from your project directory and check the installed version. The version above describes this source tree.
 
+The scripts in this version (`install.sh`, `install-cn.sh` and `install.ps1`) default to GitHub Releases and verify the archive against SHA256SUMS before extraction. npm is a separate choice. To use a trusted HTTPS mirror for both files, set `TONGTOU_CN_URL` for `install-cn.sh` or `TONGTOU_BASE_URL` for the other scripts.
+
 **macOS / Linux / WSL2**
 
 ```bash
@@ -177,7 +179,7 @@ Only an explicit `online_pr: true` on a DELETE request can use the local `gh` CL
 | `tongtou peer [--converge] "<brief>"` | Consult peers from an active Web seat or request formal review. In a managed terminal seat, use `tongtou peer --to deputy_a "<message>"`. |
 | `tongtou blade --diff` | Invoke the fourth seat to review the current diff. |
 | `tongtou demo [--json]` | Run offline checks for redaction, cross-provider review, tamper detection, and signed evidence verification. |
-| `tongtou update [--check]` | Check for updates or install an Ed25519-verified update. |
+| `tongtou update [--check]` | Builds with pinned keys verify Ed25519 signatures. `auto` and `global` use GitHub Releases. `cn` exits without connecting. |
 
 For restricted attachments, use a named seat with `bus read --for` or `bus wait --for`. Seat checks apply within one local UID. The bus accepts 4–64 KiB chunks (16 KiB by default), up to 64 chunks and 256 KiB per message. Re-send legacy attachments that lack the metadata digest. Use `--json` and read `payload_body` for exact attachment bytes.
 

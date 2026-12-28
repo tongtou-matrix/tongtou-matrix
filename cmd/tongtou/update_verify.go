@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/tongtou-matrix/tongtou-matrix/internal/seal"
 )
 
 const maxUpdateArchiveBytes = 64 << 20 // 64 MiB hard ceiling against decompression bombs
@@ -83,6 +85,11 @@ func verifyReleaseManifest(m releaseManifest, pubKeyHex string) error {
 func signReleaseManifest(m *releaseManifest, priv ed25519.PrivateKey) error {
 	if len(priv) != ed25519.PrivateKeySize {
 		return errors.New("invalid Ed25519 private key length")
+	}
+	for _, a := range m.Artifacts {
+		if err := seal.ValidateReleaseURLs(a.URL, a.CNURL); err != nil {
+			return err
+		}
 	}
 	if m.Schema == "" {
 		m.Schema = "tongtou-release-v1"

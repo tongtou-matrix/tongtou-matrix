@@ -34,7 +34,6 @@ type updateV2Config struct {
 	TargetExe        string
 	InstallChannel   string
 	CheckOnly        bool
-	PreferCN         bool
 	AsJSON           bool
 }
 
@@ -132,7 +131,7 @@ func selectV2Artifact(arts []seal.UpdateArtifact, channel string) (*seal.UpdateA
 	var cliMatch, debMatch *seal.UpdateArtifact
 	for i := range arts {
 		a := &arts[i]
-		if a.Platform != runtime.GOOS || a.Arch != runtime.GOARCH {
+		if a.Platform != runtime.GOOS || a.Arch != runtime.GOARCH || seal.ValidateUpdateURL(a.URL) != nil {
 			continue
 		}
 		if provenance.IsDebArtifact(a.PackageType, a.Filename) {
@@ -286,8 +285,7 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 		return nil
 	}
 
-	art := releaseArtifact{URL: chosen.URL, CNURL: chosen.CNURL, SHA256: chosen.SHA256, Size: chosen.SizeBytes}
-	payload, usedURL, err := downloadVerifiedPayload(ctx, art, cfg.PreferCN)
+	payload, err := downloadVerifiedPayload(ctx, chosen)
 	if err != nil {
 		return fmt.Errorf("更新下载或摘要校验失败，已保留原程序：%w", err)
 	}
@@ -367,7 +365,7 @@ func runUpdateV2Manifest(ctx context.Context, rawManifest []byte, trust seal.Tru
 	if cfg.AsJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"ok": true, "schema_ver": m.SchemaVer, "installed_version": m.Version,
-			"monotonic_seq": m.MonotonicSeq, "origin": cfg.Origin, "download_url": usedURL, "signature_verified": true,
+			"monotonic_seq": m.MonotonicSeq, "origin": cfg.Origin, "download_url": chosen.URL, "signature_verified": true,
 		})
 	}
 	fmt.Fprintf(os.Stdout, "已成功升级 tongtou %s -> %s (v2 seq=%d, Ed25519+SHA256 校验通过).\n", Version, m.Version, m.MonotonicSeq)

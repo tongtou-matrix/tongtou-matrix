@@ -109,7 +109,7 @@ func TestUpdateEd25519VerifyTamperBlockAndAtomicSwap(t *testing.T) {
 		Artifacts: []seal.UpdateArtifact{
 			{
 				Platform: runtime.GOOS, Arch: runtime.GOARCH, Filename: "tongtou",
-				PackageType: "cli", URL: baseURL + "/bin", CNURL: baseURL + "/bin",
+				PackageType: "cli", URL: baseURL + "/bin",
 				SHA256: goodSHA, SizeBytes: int64(len(fakeNewBin)),
 			},
 		},

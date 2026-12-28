@@ -28,6 +28,8 @@
 
 以下命令安装公开渠道当前提供的 CLI 和内置 Web 界面。请在项目目录中任选一种方式运行，用 `tongtou --version` 查看实际安装版本。页首版本对应本分支源码。
 
+本版的 `install.sh`、`install-cn.sh` 和 `install.ps1` 默认从 GitHub Releases 下载，按 SHA256SUMS 校验通过后才解压。npm 可单独选用。若要从自有可信 HTTPS 镜像同时获取安装包与校验表，请为 `install-cn.sh` 设置 `TONGTOU_CN_URL`，其余脚本使用 `TONGTOU_BASE_URL`。
+
 **macOS / Linux / WSL2**
 
 ```bash
@@ -157,7 +159,7 @@ Ollama 可选模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 | `tongtou peer [--converge] "<题面>"` | 在活跃的 Web 席位中征询意见或发起正式复核。受管终端席位用 `tongtou peer --to deputy_a "<消息>"` 定向发送。 |
 | `tongtou blade --diff` | 唤起第四席复核当前差异。 |
 | `tongtou demo [--json]` | 离线检查脱敏、跨厂商复核、篡改检测和证据包验签。 |
-| `tongtou update [--check]` | 检查更新，或安装通过 Ed25519 验签的更新。 |
+| `tongtou update [--check]` | 内置可信公钥的版本使用 Ed25519 验签。默认的 `auto` 和 `global` 使用 GitHub Releases，`cn` 提示暂未上线并离线退出。 |
 
 <details>
 <summary><strong>三档自然对话与诚实票型规则</strong></summary>

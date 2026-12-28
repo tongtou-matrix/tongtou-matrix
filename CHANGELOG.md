@@ -4,7 +4,8 @@
 
 - Keep AGY, Grok Build and Codex in their assigned panes. Start read-only solo chat from setup with one eligible CLI. Solo replies carry no independent review vote.
 - Show Windows installation diagnostics without executing candidates. Local approval binds the installation files and runtime to their identities and digests. A changed installation requires a new check. Approval does not verify the publisher.
-- Retry a failed China mirror download from GitHub Releases on hosts without npm. Verify the downloaded archive against the matching source's SHA256SUMS before installation.
+- Download CLI archives from GitHub Releases by default. All three installers require one matching SHA256SUMS entry before extraction. npm remains a separate option.
+- Use GitHub Releases for signed updates with `auto` and `global`. The unavailable `cn` option exits offline. Updates use only the verified primary URL.
 
 ## [1.1.0]
 

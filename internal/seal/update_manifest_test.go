@@ -31,7 +31,7 @@ func sampleManifestV2(now time.Time, seq uint64, keyID string) UpdateManifestV2 
 		Artifacts: []UpdateArtifact{
 			{
 				Platform: "darwin", Arch: "arm64", Filename: "tongtou-darwin-arm64.tar.gz",
-				PackageType: "cli", SizeBytes: 1024,
+				PackageType: "cli", SizeBytes: 1024, URL: "https://example.org/tongtou.tar.gz",
 				SHA256: strings.Repeat("a", 64),
 			},
 		},

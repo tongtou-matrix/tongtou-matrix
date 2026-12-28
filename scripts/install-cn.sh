@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tongtou Matrix — 国内高速直连一键安装脚本 (macOS & Linux · 零运行时依赖 + SHA-256 强校验)
-# 用法 1 (独立二进制直连): curl -fsSL https://tongtoumatrix.com/install-cn.sh | bash
+# Tongtou Matrix — 中文安装脚本 (macOS & Linux · 零运行时依赖 + SHA-256 强校验)
+# 用法 1 (GitHub Releases): curl -fsSL https://tongtoumatrix.com/install-cn.sh | bash
 # 用法 2 (阿里淘宝 npmmirror 镜像通道): npm install -g tongtou-matrix --registry=https://registry.npmmirror.com
 set -euo pipefail
 
 INSTALL_DIR="${TONGTOU_INSTALL_DIR:-$HOME/.local/bin}"
-CN_CDN="${TONGTOU_CN_URL:-https://dl.tongtoumatrix.com/releases/latest}"
-NPM_MIRROR="https://registry.npmmirror.com"
+BASE_URL="${TONGTOU_CN_URL:-https://github.com/tongtou-matrix/tongtou-matrix/releases/latest/download}"
+echo "也可单独使用 npm i -g tongtou-matrix --registry=https://registry.npmmirror.com（本脚本不会自动切换）"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
@@ -23,32 +23,60 @@ esac
 ARCHIVE="tongtou_${OS}_${ARCH}.tar.gz"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
-
-echo "正在从国内高速镜像源下载 Tongtou Matrix (${OS}/${ARCH})..."
-download_pair() {
-  local source="$1"
-  curl -fL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 5 --max-time 15 -o "${TMP_DIR}/${ARCHIVE}" "${source}/${ARCHIVE}" &&
-    curl -fL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 5 --max-time 10 -o "${TMP_DIR}/SHA256SUMS" "${source}/SHA256SUMS"
-}
-if ! download_pair "$CN_CDN"; then
-  if command -v npm >/dev/null 2>&1; then
-    echo "直连 CDN 切换至阿里云 npmmirror 高速镜像通道..."
-    npm install -g tongtou-matrix@latest --registry="${NPM_MIRROR}"
-    echo "安装完成！直接输入 tongtou web --open 或 tongtou trio 即可启动。"
-    exit 0
+# Resolve redirects one hop at a time. curl -L would contact the next host
+# before the installer can reject an obsolete mirror.
+validate_url() {
+  local url="$1" host port
+  local pattern='^https://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?(/[^[:space:]\\]*)?$'
+  [[ "$url" =~ $pattern ]] || { echo "Invalid HTTPS download URL" >&2; return 1; }
+  host="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+  port="${BASH_REMATCH[3]:-443}"
+  host="${host%.}"
+  if [[ "$host" == dl.tongtoumatrix.com ]]; then
+    echo "Download host retired. Remove the obsolete mirror override. 请移除旧镜像配置。" >&2
+    return 1
   fi
-  echo "国内镜像不可达，正在从 GitHub Releases 下载并校验..."
-  download_pair "https://github.com/tongtou-matrix/tongtou-matrix/releases/latest/download" || {
-    echo "两个下载源均不可用。" >&2
-    exit 1
-  }
-fi
+  [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ ]] &&
+    (( 10#$port > 0 && 10#$port <= 65535 )) || { echo "Invalid HTTPS host or port" >&2; return 1; }
+}
 
-EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*"f {print $1}' "${TMP_DIR}/SHA256SUMS")"
-if [[ ! "${EXPECTED}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-  echo "校验错误: SHA256SUMS 中未找到 ${ARCHIVE}" >&2
+download() {
+  local file="$1" url="$BASE_URL/$1" result hop
+  for hop in 0 1 2 3 4 5; do
+    validate_url "$url" || return 1
+    result="$(curl -q -fgS --proto '=https' --connect-timeout 10 --max-time 60 \
+      -w '%{http_code} %{redirect_url}' -o "$TMP_DIR/$file" "$url")" || return 1
+    case "$result" in
+      "200 "*) return 0 ;;
+      30[12378]" "*)
+        url="${result#* }"
+        # Pin the checksum request to the same GitHub release as the archive.
+        if [[ "$file" == "$ARCHIVE" && "$url" == https://github.com/*/releases/download/*/"$ARCHIVE" ]]; then
+          BASE_URL="${url%/*}"
+        fi ;;
+      *) echo "Unexpected download response" >&2; return 1 ;;
+    esac
+  done
+  echo "Too many download redirects" >&2
+  return 1
+}
+
+[[ "$BASE_URL" != *'?'* && "$BASE_URL" != *'#'* ]] || { echo "Expected an HTTPS directory" >&2; exit 1; }
+BASE_URL="${BASE_URL%/}"
+download "$ARCHIVE"
+download SHA256SUMS
+EXPECTED="$(LC_ALL=C awk -v f="$ARCHIVE" '
+  { sub(/\r$/, "") }
+  $2 == f || $2 == "*" f {
+    count++
+    if (NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/) bad = 1
+    hash = tolower($1)
+  }
+  END { if (count != 1 || bad) exit 1; print hash }
+' "$TMP_DIR/SHA256SUMS")" || {
+  echo "Expected exactly one valid SHA256SUMS entry for $ARCHIVE" >&2
   exit 1
-fi
+}
 if command -v shasum >/dev/null 2>&1; then
   ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
 else

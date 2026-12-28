@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -34,37 +33,29 @@ var (
 // -ldflags "-X main.EmbeddedBuildMonotonicSeqStr=..." on official signed builds (§4.7).
 var EmbeddedBuildMonotonicSeqStr = "1"
 
-const (
-	defaultGlobalManifestURL = "https://github.com/tongtou-matrix/tongtou-matrix/releases/latest/download/release-manifest.json"
-	defaultCNManifestURL     = "https://dl.tongtoumatrix.com/releases/latest/release-manifest.json"
-)
+const defaultGlobalManifestURL = "https://github.com/tongtou-matrix/tongtou-matrix/releases/latest/download/release-manifest.json"
 
 const updateUsage = `usage: tongtou update [--check] [--rollback] [--source auto|global|cn] [--manifest-url URL] [--json]
        tongtou update --sign-manifest --in FILE --privkey-hex HEX --out FILE
-Synchronize and self-upgrade Tongtou Matrix across Global & Mainland China mirrors with Ed25519 verification:
-  - --source auto (default): Concurrently races GitHub Releases and domestic China mirror CDN (fastest wins)
+Self-upgrade Tongtou Matrix with Ed25519 verification.
+  - --source auto (default) or global: GitHub Releases
+  - --source cn: Unavailable. Exits offline. Separate option: npm i -g tongtou-matrix --registry=https://registry.npmmirror.com
   - --check:                 Check for a newer signed X.Y.Z release without modifying the local binary
   - --rollback:              Restore the previous local pinned .prev executable without network downloads
   - Fail-closed security:    Build-pinned root & release keys only (EG-13a disabled when unprovisioned).`
 
-type fetchedManifest struct {
-	manifest releaseManifest
-	raw      []byte
-	origin   string
-}
-
-func isAllowedUpdateURL(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
-		return errors.New("invalid update URL")
+func updateSource(source, custom string) (origin, address string, err error) {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "cn":
+		return "", "", errors.New("国内独立更新源暂未上线，请使用默认源或国内 npm 镜像安装（原程序未改动）")
+	case "auto", "global", "":
+		if custom != "" {
+			return "custom", custom, seal.ValidateUpdateURL(custom)
+		}
+		return "global", defaultGlobalManifestURL, nil
+	default:
+		return "", "", errors.New("--source must be auto, global, or cn")
 	}
-	if u.Scheme == "https" {
-		return nil
-	}
-	if u.Scheme == "http" && loopbackHost(u.Hostname()) {
-		return nil
-	}
-	return errors.New("update URL must use HTTPS")
 }
 
 func newUpdateHTTPClient(timeout time.Duration) *http.Client {
@@ -74,154 +65,49 @@ func newUpdateHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= 6 {
 				return errors.New("too many update redirects")
 			}
-			return isAllowedUpdateURL(req.URL.String())
+			if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return errors.New("update redirect must use HTTPS")
+			}
+			return seal.ValidateUpdateURL(req.URL.String())
 		},
 	}
 }
 
-func fetchSingleManifest(ctx context.Context, originLabel, urlStr string) (fetchedManifest, error) {
-	if err := isAllowedUpdateURL(urlStr); err != nil {
-		return fetchedManifest{}, err
+func fetchUpdate(ctx context.Context, address string, timeout time.Duration, limit int64) ([]byte, error) {
+	if err := seal.ValidateUpdateURL(address); err != nil {
+		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return fetchedManifest{}, err
+		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	client := newUpdateHTTPClient(8 * time.Second)
-	resp, err := client.Do(req)
+	resp, err := newUpdateHTTPClient(timeout).Do(req)
 	if err != nil {
-		return fetchedManifest{}, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fetchedManifest{}, fmt.Errorf("%s HTTP %d", originLabel, resp.StatusCode)
+		return nil, fmt.Errorf("update HTTP %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return fetchedManifest{}, err
+		return nil, err
 	}
-	var peek struct {
-		SchemaVer string `json:"schema_ver"`
-		Version   string `json:"version"`
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("update download exceeded %d bytes", limit)
 	}
-	if json.Unmarshal(raw, &peek) == nil && peek.SchemaVer == seal.UpdateManifestSchemaV2 {
-		return fetchedManifest{manifest: releaseManifest{Version: peek.Version}, raw: raw, origin: originLabel}, nil
-	}
-	var m releaseManifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return fetchedManifest{}, err
-	}
-	return fetchedManifest{manifest: m, raw: raw, origin: originLabel}, nil
+	return raw, nil
 }
 
-// raceFetchManifest concurrently probes Global and China mirrors so domestic users never stall on GitHub timeouts.
-func raceFetchManifest(ctx context.Context, source, customURL string) (fetchedManifest, error) {
-	if customURL != "" {
-		return fetchSingleManifest(ctx, "custom", customURL)
+func downloadVerifiedPayload(ctx context.Context, art *seal.UpdateArtifact) ([]byte, error) {
+	raw, err := fetchUpdate(ctx, art.URL, 90*time.Second, maxUpdateArchiveBytes)
+	if err != nil {
+		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "global":
-		return fetchSingleManifest(ctx, "global", defaultGlobalManifestURL)
-	case "cn":
-		return fetchSingleManifest(ctx, "cn", defaultCNManifestURL)
-	case "", "auto":
-		rctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		type res struct {
-			fm  fetchedManifest
-			err error
-		}
-		ch := make(chan res, 2)
-		go func() {
-			fm, err := fetchSingleManifest(rctx, "cn_mirror", defaultCNManifestURL)
-			ch <- res{fm, err}
-		}()
-		go func() {
-			fm, err := fetchSingleManifest(rctx, "github_global", defaultGlobalManifestURL)
-			ch <- res{fm, err}
-		}()
-		var best *fetchedManifest
-		var firstErr error
-		// Wait briefly for the second mirror as well so a faster stale mirror cannot mask a newer release
-		for i := 0; i < 2; i++ {
-			var r res
-			if best == nil {
-				r = <-ch
-			} else {
-				select {
-				case r = <-ch:
-				case <-time.After(1200 * time.Millisecond):
-					cancel()
-					return *best, nil
-				}
-			}
-			if r.err == nil {
-				if best == nil {
-					cp := r.fm
-					best = &cp
-				} else if compareSemVer3(r.fm.manifest.Version, best.manifest.Version) > 0 {
-					cp := r.fm
-					best = &cp
-				}
-			} else if firstErr == nil {
-				firstErr = r.err
-			}
-		}
-		cancel()
-		if best != nil {
-			return *best, nil
-		}
-		return fetchedManifest{}, fmt.Errorf("all update mirrors unreachable (tip: can also run 'npm i -g tongtou-matrix --registry=https://registry.npmmirror.com'): %v", firstErr)
-	default:
-		return fetchedManifest{}, errors.New("--source must be auto, global, or cn")
+	if err := verifyArtifactDigest(raw, art.SHA256, art.SizeBytes); err != nil {
+		return nil, err
 	}
-}
-
-func downloadVerifiedPayload(ctx context.Context, art releaseArtifact, preferCN bool) ([]byte, string, error) {
-	urls := []string{art.URL}
-	if preferCN && art.CNURL != "" {
-		urls = []string{art.CNURL, art.URL}
-	} else if art.CNURL != "" {
-		urls = []string{art.URL, art.CNURL}
-	}
-	client := newUpdateHTTPClient(90 * time.Second)
-	var lastErr error
-	for _, u := range urls {
-		if strings.TrimSpace(u) == "" {
-			continue
-		}
-		if err := isAllowedUpdateURL(u); err != nil {
-			lastErr = err
-			continue
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxUpdateArchiveBytes+1))
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, u)
-			continue
-		}
-		if rerr != nil || int64(len(raw)) > maxUpdateArchiveBytes {
-			lastErr = errors.New("artifact download exceeded 64 MiB limit")
-			continue
-		}
-		if derr := verifyArtifactDigest(raw, art.SHA256, art.Size); derr != nil {
-			lastErr = derr
-			continue
-		}
-		return raw, u, nil
-	}
-	return nil, "", fmt.Errorf("download failed: %v", lastErr)
+	return raw, nil
 }
 
 func runUpdate(args []string) error {
@@ -249,6 +135,16 @@ func runUpdate(args []string) error {
 
 	if *rollbackOnly && (*checkOnly || *signMode) {
 		return errors.New("ERR_UPDATE_CONFLICTING_FLAGS: --rollback 不能与 --check 或 --sign-manifest 同时使用")
+	}
+
+	origin, address, err := updateSource(*source, strings.TrimSpace(*manifestURL))
+	if err != nil {
+		if *asJSON {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"ok": false, "network_used": false, "reason": err.Error(),
+			})
+		}
+		return err
 	}
 
 	if *rollbackOnly {
@@ -327,17 +223,16 @@ func runUpdate(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	fm, err := raceFetchManifest(ctx, *source, strings.TrimSpace(*manifestURL))
+	raw, err := fetchUpdate(ctx, address, 8*time.Second, 512<<10)
 	if err != nil {
 		return fmt.Errorf("获取更新清单失败，已保留原程序：%w", err)
 	}
 	var peek struct {
 		SchemaVer string `json:"schema_ver"`
 	}
-	if json.Unmarshal(fm.raw, &peek) != nil || peek.SchemaVer != seal.UpdateManifestSchemaV2 {
+	if json.Unmarshal(raw, &peek) != nil || peek.SchemaVer != seal.UpdateManifestSchemaV2 {
 		return fmt.Errorf("更新清单格式不受支持，已保留原程序：%w (legacy v1 manifests are disabled)", seal.ErrUpdateSchema)
 	}
-	cfg.Origin = fm.origin
-	cfg.PreferCN = strings.Contains(fm.origin, "cn") || strings.EqualFold(*source, "cn")
-	return runUpdateV2Manifest(ctx, fm.raw, trust, cfg)
+	cfg.Origin = origin
+	return runUpdateV2Manifest(ctx, raw, trust, cfg)
 }

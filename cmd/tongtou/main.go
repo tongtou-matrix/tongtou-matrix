@@ -39,7 +39,7 @@ Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   blade [--mode audit|plan] --via agy|claude [--diff] [--file PATH] [--out FILE]
                             Invoke the on-demand 4th Challenger Blade (Claude Sonnet/Opus 5.5 slim-feed specialist)
   update [--check] [--source auto|global|cn] [--json]
-                            Dual-origin (Global + China mirror) Ed25519-verified atomic self-upgrade
+                            Ed25519-verified update via GitHub Releases (auto/global). cn exits offline.
 
 Terminal CLI Commands (Non-Interactive & Scriptable):
   demo [--json]             Run a 60-second offline 4-check cryptographic & redaction proof

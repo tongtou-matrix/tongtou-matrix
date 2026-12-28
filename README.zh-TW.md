@@ -38,6 +38,8 @@
 
 頁首版本對應本分支的原始碼。請在專案目錄中擇一安裝，並用 `tongtou --version` 確認公開管道實際提供的版本。原始碼也可在 [Gitee 鏡像站](https://gitee.com/tongtou-matrix/tongtou-matrix)查閱。
 
+本版的 `install.sh`、`install-cn.sh` 和 `install.ps1` 預設從 GitHub Releases 下載，依 SHA256SUMS 驗證通過後才解壓縮。npm 可單獨選用。若要從自有可信 HTTPS 鏡像站同時取得安裝包與校驗表，請為 `install-cn.sh` 設定 `TONGTOU_CN_URL`，其餘指令碼使用 `TONGTOU_BASE_URL`。
+
 **macOS / Linux**（Linux 提供完整 Web + `tmux` 三窗格工作台，已於 `x64` 與 `ARM64` 架構驗證）
 
 ```bash
@@ -152,7 +154,7 @@ Ollama 可選模型 · `qwen2.5-coder:14b` / `deepseek-r1:14b` / `llama3.2`
 | `tongtou peer [--converge] "<任務說明>"` | 在使用中的 Web 工作階段徵詢意見，或用 `--converge` 發起正式審查。在受管終端機席位中，用 `tongtou peer --to deputy_a "<訊息>"` 指定收件席位。 |
 | `tongtou blade --diff` | 呼叫第四席審查目前的差異。 |
 | `tongtou demo [--json]` | 離線檢查資料遮蔽、跨供應商審查、竄改偵測與證據簽章驗證。 |
-| `tongtou update [--check]` | 檢查更新，或安裝已通過 Ed25519 簽章驗證的更新。 |
+| `tongtou update [--check]` | 內建可信公鑰的版本使用 Ed25519 驗證簽章。預設的 `auto` 和 `global` 使用 GitHub Releases，`cn` 提示尚未上線並離線結束。 |
 
 <details>
 <summary><strong>三種審查模式與表決結果</strong></summary>

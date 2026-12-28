@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -187,10 +189,45 @@ func CanonicalUpdateManifestBytes(m UpdateManifestV2) []byte {
 	return []byte(b.String())
 }
 
+// ValidateUpdateURL applies the same destination policy to signing, requests and redirects.
+// Plain HTTP is reserved for explicit loopback endpoints.
+func ValidateUpdateURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || raw != strings.TrimSpace(raw) {
+		return errors.New("invalid update URL")
+	}
+	host := strings.TrimRight(u.Hostname(), ".")
+	if strings.EqualFold(host, "dl.tongtoumatrix.com") {
+		return errors.New("该下载域名已停用，请移除旧的更新地址配置")
+	}
+	// Use ASCII hostnames to avoid implicit IDNA mappings before dialing.
+	if host == "" || strings.IndexFunc(host, func(r rune) bool { return r > 127 }) >= 0 {
+		return errors.New("invalid update host")
+	}
+	if u.Scheme == "https" || (u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback())) {
+		return nil
+	}
+	return errors.New("update URL must use HTTPS")
+}
+
+// ValidateReleaseURLs rejects obsolete mirrors on new releases without
+// changing the canonical representation of previously signed manifests.
+func ValidateReleaseURLs(primary, mirror string) error {
+	if mirror != "" {
+		return errors.New("cn_url 已停用，请移除该字段")
+	}
+	return ValidateUpdateURL(primary)
+}
+
 // SignUpdateManifestV2 appends an Ed25519 signature for keyID over m's canonical bytes.
 func SignUpdateManifestV2(m *UpdateManifestV2, keyID string, priv ed25519.PrivateKey) error {
 	if m == nil || strings.TrimSpace(keyID) == "" || len(priv) != ed25519.PrivateKeySize {
 		return ErrUpdateKeyRejected
+	}
+	for _, a := range m.Artifacts {
+		if err := ValidateReleaseURLs(a.URL, a.CNURL); err != nil {
+			return err
+		}
 	}
 	if m.SchemaVer == "" {
 		m.SchemaVer = UpdateManifestSchemaV2

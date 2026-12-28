@@ -81,7 +81,7 @@ export function renderGuideDrawer(container, ctx = null) {
         'tongtou trio                          # 启动原生 iTerm2/tmux 三屏 (AGY + Grok Build 4.7 medium + Codex)\n' +
         'tongtou blade --mode audit --diff     # 按需唤起扩展屏 Claude 独立安全审计\n' +
         'tongtou bus status                    # 检查多向 pkg/protocol.Envelope 通信总线\n' +
-        'tongtou update --check                # 双源 Ed25519 验签自升级检查\n' +
+        'tongtou update --check                # GitHub Releases (Ed25519)\n' +
         'tongtou demo                          # 60 秒离线四项密码学与防自审自证\n' +
         'tongtou seats                         # 只读扫描本机 5 大 CLI 与 10 大 API 预设\n' +
         'tongtou redact --file note.txt        # 终端脱敏过滤密钥与本机私有路径\n' +

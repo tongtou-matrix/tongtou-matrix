@@ -161,6 +161,9 @@ async function run() {
     assert.equal(await page.locator('#version').textContent(), '1.1.1');
     await page.click('#open-guide');
     await page.getByText(/v1\.1\.1 使用提示|Using v1\.1\.1/).waitFor();
+    const commands = page.locator('pre.code-block').filter({ hasText: 'tongtou update --check' });
+    assert.match(await commands.innerText(), /tongtou update --check.*GitHub Releases.*Ed25519/);
+    await commands.screenshot({ path: path.join(output, theme + '-update.png') });
     await page.click('#drawer-close');
     await page.click('#open-models');
     await page.locator('.model-card').filter({ hasText: 'context_length' }).waitFor();

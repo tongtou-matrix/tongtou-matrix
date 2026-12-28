@@ -252,7 +252,10 @@ func (p *persistentSeats) dispatch(ctx context.Context, cli adapter.CLIExecutabl
 	called := false
 	err = b02Stream(ctx, effect, emit, func(out deltaFunc) error {
 		called = true
-		if err := s.open(ctx, p, cmd, spec, cli.Name, model, effort); err != nil {
+		if !cli.Current(spec.WorkDir) {
+			return errors.Join(adapter.ErrAdapterUnavailable, s.stop(true))
+		}
+		if err := s.open(ctx, p, cmd, spec, cli.Name, model, effort, cli.Identity); err != nil {
 			return err
 		}
 		pending := func(wait bool) { s.publish(observe.Lifecycle(true, wait, false, false)) }
@@ -268,7 +271,7 @@ func (p *persistentSeats) dispatch(ctx context.Context, cli adapter.CLIExecutabl
 	return nil
 }
 
-func (s *persistentSeat) open(ctx context.Context, p *persistentSeats, cmd *exec.Cmd, spec seatExecSpec, name, model, effort string) error {
+func (s *persistentSeat) open(ctx context.Context, p *persistentSeats, cmd *exec.Cmd, spec seatExecSpec, name, model, effort, installationID string) error {
 	ctx = withTreeSeat(ctx, spec)
 	dir := cmd.Dir
 	if dir == "" {
@@ -279,7 +282,7 @@ func (s *persistentSeat) open(ctx context.Context, p *persistentSeats, cmd *exec
 		return err
 	}
 	// Fingerprint only. Never retain plaintext credentials in the registry.
-	config := digestHex([]byte(strings.Join([]string{cmd.Path, spec.Route, model, effort, cmd.Dir, spec.Permission,
+	config := digestHex([]byte(strings.Join([]string{cmd.Path, installationID, spec.Route, model, effort, cmd.Dir, spec.Permission,
 		spec.System, strconv.FormatBool(spec.PureCollab), strings.Join(cmd.Env, "\x00")}, "\x00")))
 	if s.conn != nil && (s.generation != spec.generation || s.config != config ||
 		!os.SameFile(root, s.root) || !p.clock().Before(s.expires)) {

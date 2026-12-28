@@ -61,8 +61,8 @@ func defaultRoleCharters() []seatRoleCharter {
 			Role: "deputy_a", PositionZH: "右上席", PositionEN: "Right-Top Pane",
 			TitleZH: "架构与边界复审 · 审席 A", TitleEN: "Architecture & Boundary · Critic A",
 			DefaultRoute: "cli:grok", DefaultModel: "grok-4.7", DefaultEffort: "medium",
-			DefaultDutyZH:   "Grok 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。",
-			DefaultDutyEN:   "Grok independently reviews architecture and protocol boundaries, raises findings, and participates in cross-examination and voting.",
+			DefaultDutyZH:   "Grok Build 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。",
+			DefaultDutyEN:   "Grok Build independently reviews architecture and protocol boundaries, raises findings, and participates in cross-examination and voting.",
 			UniversalDutyZH: "异源跨厂独立盲审，聚焦排查架构缺陷、协议边界漏洞与过度设计，开展交叉质询并投 ACCEPT/CONTEST 票（无论哪席主写均参与异源双审）。",
 			UniversalDutyEN: "Cross-vendor blind architecture critique, protocol boundary checks, cross-examination, and ACCEPT/CONTEST voting across every slice.",
 		},
@@ -150,10 +150,10 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 	}
 	flagship := lineupPreset{
 		ID:      "flagship_default",
-		BadgeZH: "🏆 官方默认旗舰三席（AGY + Grok + Codex）",
-		BadgeEN: "🏆 Default Flagship Trio (AGY + Grok + Codex)",
-		DescZH:  "内置默认三席位置、前后端单写手互斥分工表与五步工作流：左席 AGY 统筹与前端主写 + 右上 Grok 4.7 架构复审 + 右下 Codex 后端与安全验证 + 左下扩展屏 Claude 规划与独立终审。",
-		DescEN:  "Canonical Trio positions, frontend/backend single-writer charter, and 5-step workflow: Left AGY Lead/Frontend + Right-Top Grok 4.7 Arch + Right-Bottom Codex Backend/Sec + Left-Bottom Ext. Claude Plan/Audit.",
+		BadgeZH: "🏆 官方默认旗舰三席（AGY + Grok Build + Codex）",
+		BadgeEN: "🏆 Default Flagship Trio (AGY + Grok Build + Codex)",
+		DescZH:  "内置默认三席位置、前后端单写手互斥分工表与五步工作流：左席 AGY 统筹与前端主写 + 右上 Grok Build 4.7 架构复审 + 右下 Codex 后端与安全验证 + 左下扩展屏 Claude 规划与独立终审。",
+		DescEN:  "Canonical Trio positions, frontend/backend single-writer charter, and 5-step workflow: Left AGY Lead/Frontend + Right-Top Grok Build 4.7 Arch + Right-Bottom Codex Backend/Sec + Left-Bottom Ext. Claude Plan/Audit.",
 		Default: true,
 		Ready:   isReady("cli:agy", "cli:grok", "cli:codex"),
 		Seats: []lineupPresetSeat{
@@ -239,7 +239,9 @@ func buildLineupPresets(models []studioModel) []lineupPreset {
 }
 
 func (s *studioState) lineupCatalog() map[string]any {
-	models := s.models()
+	return s.catalogFor(s.models())
+}
+func (s *studioState) catalogFor(models []studioModel) map[string]any {
 	res := s.workspaceCharter()
 	return map[string]any{
 		"charters":        applyCharterToRoleCharters(defaultRoleCharters(), res),

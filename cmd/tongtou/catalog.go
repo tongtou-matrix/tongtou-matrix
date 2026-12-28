@@ -16,6 +16,8 @@ type routeRate struct {
 }
 
 type catalogRoute struct {
+	installation
+	DisplayName    string     `json:"display_name,omitempty"`
 	Route          string     `json:"route"`
 	Name           string     `json:"name"`
 	Provider       string     `json:"provider"`
@@ -97,7 +99,7 @@ func buildCatalog(seats []SeatReadiness, rates map[string]*routeRate) []catalogR
 	}
 	for _, seat := range seats {
 		rows = append(rows, catalogRoute{
-			Route: "cli:" + seat.Name, Name: seat.Name, Provider: seat.Provider,
+			installation: seat.installation, DisplayName: seat.DisplayName, Route: "cli:" + seat.Name, Name: seat.Name, Provider: seat.Provider,
 			Transport: adapter.TransportOfficialCLI, Cost: "discovery_only", Installed: seat.Installed,
 			InstallCommand: seat.InstallCommand, InstallURL: seat.InstallURL,
 		})

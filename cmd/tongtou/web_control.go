@@ -31,15 +31,15 @@ type runControl struct {
 }
 
 type execution struct {
-	hub                    *controlHub
-	owner                  [32]byte
-	proc                   managedProcess
-	track                  progressTracker
-	cancel                 context.CancelFunc
-	done, failed, stopping bool
-	holdsWriteLock         bool
-	replyRoute             string
-	healthGeneration       uint64
+	hub                                     *controlHub
+	owner                                   [32]byte
+	proc                                    managedProcess
+	track                                   progressTracker
+	cancel                                  context.CancelFunc
+	done, failed, stopping                  bool
+	holdsWriteLock                          bool
+	replyRoute, replyInstallation, replyDir string
+	healthGeneration                        uint64
 }
 
 type executionKey struct{}
@@ -217,7 +217,7 @@ func (a *webApp) endSeat(ctx context.Context, err error) bool {
 	h.mu.Unlock()
 	finished := a.studio.clearSeatCancel(p.ExecID, p.Role) && !stopped
 	if finished && p.State == "done" && e.replyRoute != "" {
-		e.healthGeneration = recordCLIReply(e.replyRoute)
+		e.healthGeneration = e.recordBoundReply()
 	}
 	return finished
 }

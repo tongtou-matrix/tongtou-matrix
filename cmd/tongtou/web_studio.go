@@ -22,6 +22,7 @@ type sessionCred struct {
 }
 
 type studioState struct {
+	bindings             bindingTickets
 	worktreePaths        sync.Map // path_id -> canonical directory
 	mu                   sync.RWMutex
 	runMu                sync.RWMutex // leaf mutex for seatCancels, activeThreadRuns, busySeats, busyWorktrees (zero disk I/O)
@@ -308,6 +309,7 @@ func (s *studioState) clearKey(name string) {
 
 func (a *webApp) registerStudio(mux webRoutes) {
 	mux.HandleFunc("GET /api/v1/models", a.serveModels)
+	mux.HandleFunc("POST /api/v1/models/cli-bind", a.serveCLIBind)
 	mux.HandleFunc("GET /api/v1/lineup", a.serveLineup)
 	mux.HandleFunc("GET /api/v1/charter", a.serveCharter)
 	mux.HandleFunc("POST /api/v1/seat/swap", a.serveSeatSwap)
@@ -341,13 +343,14 @@ func (a *webApp) registerStudio(mux webRoutes) {
 }
 
 func (a *webApp) serveModels(w http.ResponseWriter, r *http.Request) {
-	if scan := r.URL.Query()["rescan"]; r.Method == http.MethodGet && len(scan) == 1 && scan[0] == "1" && onlyHeader(r, "X-Tongtou-User-Initiated") == "1" {
-		refreshOfficialCLISnapshots(r.Context(), "")
+	models, ok := a.modelSnapshot(w, r)
+	if !ok {
+		return
 	}
 	snippets, _ := a.mcpSnippets()
 	jsonReply(w, map[string]any{
-		"models":             a.studio.models(),
-		"lineup":             a.studio.lineupCatalog(),
+		"models":             models,
+		"lineup":             a.studio.catalogFor(models),
 		"workspace":          a.studio.rememberWorktree(a.studio.getWorkspace()),
 		"keychain_supported": a.studio.keychainSupported(),
 		"mcp":                snippets,

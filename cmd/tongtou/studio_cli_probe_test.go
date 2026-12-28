@@ -162,7 +162,7 @@ func TestStudioCLIHealthCatalog(t *testing.T) {
 	}
 	checkModelHealth(t, first["api:deepseek"], "needs_auth")
 	checkModelHealth(t, first["sub:glm-coding"], "needs_auth")
-	checkModelHealth(t, first["local:ollama"], "ready")
+	checkModelHealth(t, first["local:ollama"], "local_preset")
 	t.Setenv("GEMINI_API_KEY", "fixture")
 	env := models()
 	checkModelHealth(t, env["cli:agy"], "needs_auth")

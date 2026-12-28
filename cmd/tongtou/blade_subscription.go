@@ -205,13 +205,14 @@ func probeAGYSubscription() string {
 }
 
 type agyObservation struct {
+	identity string
 	op       uint64
 	signedIn bool
 	listed   map[string]bool
 }
 
 func observeAGY(ctx context.Context, dir string) agyObservation {
-	obs := agyObservation{op: beginCLISubOp()}
+	obs := agyObservation{op: beginCLISubOp(), identity: cliIdentity("agy", dir)}
 	_, code, err := bladeExecStatus(ctx, dir, "agy", "login", "--status")
 	if err != nil || code != 0 {
 		return obs
@@ -240,10 +241,19 @@ func probeAGYStatus(ctx context.Context, workdir, targetModel string) string {
 	} else {
 		obs = read()
 	}
-	if obs.op == 0 || ctx.Err() != nil {
+	if obs.op == 0 || ctx.Err() != nil || obs.identity != cliIdentity("agy", workdir) {
 		return "unverified"
 	}
-	return applyAGYObservation(obs, strings.ToLower(strings.TrimSpace(targetModel)))
+	status := applyAGYObservation(obs, strings.ToLower(strings.TrimSpace(targetModel)))
+	cliSubMu.Lock()
+	for k, v := range cliSubCache {
+		if v.generation == obs.op && strings.HasPrefix(k, "agy") {
+			v.identity = obs.identity
+			cliSubCache[k] = v
+		}
+	}
+	cliSubMu.Unlock()
+	return status
 }
 
 func applyAGYObservation(obs agyObservation, targetModel string) string {

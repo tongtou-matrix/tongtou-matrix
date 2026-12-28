@@ -14,6 +14,8 @@ import (
 
 // SeatReadiness describes local binary discovery; identity and quota are unknown.
 type SeatReadiness struct {
+	installation
+	DisplayName    string `json:"display_name,omitempty"`
 	Name           string `json:"name"`
 	Provider       string `json:"provider"`
 	Installed      bool   `json:"installed"`
@@ -64,24 +66,7 @@ func collectPresets() []presetReadiness {
 
 // collectSeats never starts an external executable.
 func collectSeats() []SeatReadiness {
-	seats := make([]SeatReadiness, 0, len(officialSeatSpecs))
-	for _, spec := range officialSeatSpecs {
-		seat := SeatReadiness{
-			Name: spec.name, Provider: spec.provider, Version: "unverified", AuthStatus: "unverified",
-			QuotaStatus: "unverified", UpstreamStatus: "unverified",
-			InstallURL: spec.url, InstallCommand: spec.command,
-		}
-		candidate, err := adapter.ResolveCLI(spec.name)
-		if err == nil {
-			info, statErr := os.Lstat(candidate.Path)
-			if statErr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
-				seat.Installed = true
-				seat.Version = candidateVersion(candidate.Path)
-			}
-		}
-		seats = append(seats, seat)
-	}
-	return seats
+	return discoverSeats("", false)
 }
 
 // PATH discovery provides no trustworthy version, even for a private binary.
@@ -116,6 +101,7 @@ func runSeats(args []string) error {
 		if seat.Installed {
 			state = "binary found"
 		}
+		state += " (" + seat.DiscoveryState + ", " + seat.DisplayName + ")"
 		fmt.Fprintf(&report, "%s: %s; provider=%s; version=%s; auth=unverified; quota=unverified; upstream=unverified\n",
 			"cli:"+seat.Name, state, seat.Provider, seat.Version)
 		if !seat.Installed && seat.InstallURL != "" {

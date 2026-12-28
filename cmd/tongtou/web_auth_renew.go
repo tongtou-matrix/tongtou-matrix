@@ -34,7 +34,7 @@ func webBusinessAction(method, path string) bool {
 		"demo/run", "demo/tamper", "redact", "provenance/check", "run/preview", "run/commit", "run/seal",
 		"mcp/selfcheck", "pack", "verify", "workspace", "workspace/revert", "worktrees",
 		"studio/git/hunk/revert", "studio/editor/open", "studio/pr-reply/draft",
-		"models/gateways", "session/keys", "security/panic-wipe", "threads/delete", "threads/clear-seat",
+		"models/cli-bind", "models/gateways", "session/keys", "security/panic-wipe", "threads/delete", "threads/clear-seat",
 		"transcript/export", "transcript/purge-preview", "transcript/purge", "briefs/preview", "briefs/commit",
 		"processes/kill", "tests/run", "autonomous", "autonomous/kill-all", "ollama/confirm":
 		return true

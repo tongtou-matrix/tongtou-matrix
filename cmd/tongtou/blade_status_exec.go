@@ -36,7 +36,7 @@ func runOfficialCLIStatus(ctx context.Context, workdir string, argv ...string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cli, err := adapter.ResolveCLI(argv[0])
+	cli, err := adapter.DiscoverCLI(argv[0], workdir).Executable()
 	if err != nil {
 		return "", -1, err
 	}
@@ -50,6 +50,9 @@ func runOfficialCLIStatus(ctx context.Context, workdir string, argv ...string) (
 	capw := &capWriter{dst: &buf, lim: 64 << 10}
 	cmd.Stdout = capw
 	cmd.Stderr = io.Discard
+	if !cli.Current(workdir) {
+		return "", -1, adapter.ErrAdapterUnavailable
+	}
 	err = runOwned(ctx, cmd, cli.Name)
 	if capw.truncated {
 		return "", -1, errCLIStatusTruncated

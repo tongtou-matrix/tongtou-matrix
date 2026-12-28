@@ -11,6 +11,7 @@ import (
 const cliSubTTL = 120 * time.Second
 
 type cliSubSnap struct {
+	identity   string
 	status     string
 	generation uint64
 	at         time.Time
@@ -79,14 +80,14 @@ func claudeCacheKey(worktree string) string {
 	return "claude@" + worktree
 }
 
-func commitClaudeStatus(op uint64, key, status string) bool {
+func commitClaudeStatus(op uint64, key, status string, identity ...string) bool {
 	cliSubMu.Lock()
 	defer cliSubMu.Unlock()
 	if op < claudeCommittedSeq[key] {
 		return false
 	}
 	claudeCommittedSeq[key] = op
-	cliSubCache[key] = cliSubSnap{status: status, at: cliSubNow(), generation: op}
+	cliSubCache[key] = cliSubSnap{identity: strings.Join(identity, ""), status: status, at: cliSubNow(), generation: op}
 	return true
 }
 
@@ -398,6 +399,7 @@ func agyProbeVerdict(target string, listed map[string]bool) string {
 }
 
 func probeClaudeSnapshot(ctx context.Context, worktree string) string {
+	identity := cliIdentity("claude", worktree)
 	op := beginCLISubOp()
 	key := claudeCacheKey(worktree)
 	status := "unverified"
@@ -414,7 +416,10 @@ func probeClaudeSnapshot(ctx context.Context, worktree string) string {
 	if ctx != nil && ctx.Err() != nil {
 		return "unverified"
 	}
-	if !commitClaudeStatus(op, key, status) && status == "verified" {
+	if identity != cliIdentity("claude", worktree) {
+		return "unverified"
+	}
+	if !commitClaudeStatus(op, key, status, identity) && status == "verified" {
 		return "unverified"
 	}
 	return status

@@ -15,6 +15,14 @@ type studioCLIProbe struct {
 }
 
 func (p studioCLIProbe) annotate(m *studioModel) {
+	if m.Group == "local" {
+		m.HealthState = "local_preset"
+		if m.Installed {
+			m.HealthState = "local_metadata"
+		}
+		m.HealthHint = m.HealthState
+		return
+	}
 	if m.Group != "cli" {
 		if m.Ready {
 			m.HealthState, m.HealthHint = "ready", "ready"
@@ -26,8 +34,12 @@ func (p studioCLIProbe) annotate(m *studioModel) {
 	m.KeySource = ""
 	m.KeyConfigured = false
 	m.Ready = false
-	status, generation := cliDisplayHealth(m.Name)
+	status, generation := installationHealth(m.Name, m.InstallationID)
 	m.HealthGeneration = generation
+	if m.DiscoveryState != "" && !m.Eligible {
+		m.HealthState, m.HealthHint = m.DiscoveryState, m.DiscoveryState
+		return
+	}
 	if !m.Installed {
 		m.HealthState, m.HealthHint = "missing", "missing"
 		return

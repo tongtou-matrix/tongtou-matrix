@@ -182,6 +182,15 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 	if spec.Permission != "workspace" && noReadOnlyCLI(name) {
 		return readOnlyCLIRefusal(name)
 	}
+	discovery := adapter.DiscoverCLI(name, spec.WorkDir)
+	cli, err := discovery.Executable()
+	if err != nil {
+		return fmt.Errorf("%s CLI not installed or untrusted", name)
+	}
+	if e := currentExecution(ctx); e != nil {
+		e.replyInstallation = projectInstallation(discovery).InstallationID
+		e.replyDir = spec.WorkDir
+	}
 	execEnv := filteredCLIEnv(name, spec.ExtraEnv...)
 	if name == "claude" {
 		if err := validateClaudeExecEnv("claude", spec.WorkDir, execEnv, spec.ExtraEnv); err != nil {
@@ -210,10 +219,6 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 		if spec.OnSubscriptionVerified != nil {
 			spec.OnSubscriptionVerified(verified)
 		}
-	}
-	cli, err := adapter.ResolveCLI(name)
-	if err != nil {
-		return fmt.Errorf("%s CLI not installed or untrusted", name)
 	}
 	resumeID := strings.TrimSpace(spec.SessionID)
 	if !cliSessionIDRe.MatchString(resumeID) {
@@ -262,6 +267,9 @@ func runStreamCLIOnce(ctx context.Context, name string, spec seatExecSpec, emit 
 
 	effect := b02StreamEffect(ctx, spec, name)
 	return b02Stream(ctx, effect, emit, func(out deltaFunc) error {
+		if !cli.Current(spec.WorkDir) {
+			return adapter.ErrAdapterUnavailable
+		}
 		return input.settle(runPreparedCLI(ctx, name, spec, out, cmd, jsonMode))
 	})
 }

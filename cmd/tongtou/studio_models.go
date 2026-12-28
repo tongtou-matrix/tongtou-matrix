@@ -25,6 +25,7 @@ type studioModelVariant struct {
 }
 
 type studioModel struct {
+	installation
 	Route               string               `json:"route"`
 	Name                string               `json:"name"`
 	Label               string               `json:"label"`
@@ -116,7 +117,7 @@ var cliCatalog = map[string]struct {
 		},
 	},
 	"grok": {
-		label:  "Grok CLI",
+		label:  "Grok Build",
 		vendor: "xAI",
 		variants: []studioModelVariant{
 			{ID: "grok-4.7", Label: "Grok 4.7", Default: true, DefaultEffort: "medium", Efforts: makeEfforts("medium", "low", "medium", "high", "xhigh")},
@@ -355,13 +356,16 @@ var apiCatalog = map[string]struct {
 }
 
 func (s *studioState) models() []studioModel {
-	seats := collectSeats()
+	return s.modelsFor(s.getWorkspace())
+}
+func (s *studioState) modelsFor(dir string) []studioModel {
+	seats := discoverSeats(dir, true)
 	out := make([]studioModel, 0, len(seats)+11)
 	seatByName := map[string]SeatReadiness{}
 	for _, st := range seats {
 		seatByName[st.Name] = st
 	}
-	for _, name := range []string{"agy", "agy-claude", "grok", "codex", "claude", "gemini"} {
+	for _, name := range []string{"agy", "agy-claude", "grok", "codex", "claude", "gemini", "qwen", "kimi"} {
 		lookupName := name
 		provOverride := ""
 		if name == "agy-claude" {
@@ -394,25 +398,7 @@ func (s *studioState) models() []studioModel {
 			SubscriptionChannel: subChan, BillingMode: "subscription_quota",
 			DefaultModel: defModel, ActiveModel: defModel, DefaultEffort: defEffort,
 			ModelChoices: variantIDs(c.variants), Variants: c.variants,
-			Installed: st.Installed, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
-		})
-	}
-	for _, dc := range domesticCLISpecs {
-		c := cliCatalog[dc.name]
-		installed := false
-		if cand, err := adapter.ResolveCLI(dc.name); err == nil {
-			if info, serr := os.Lstat(cand.Path); serr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
-				installed = true
-			}
-		}
-		defModel := c.variants[0].ID
-		out = append(out, studioModel{
-			Route: "cli:" + dc.name, Name: dc.name, Label: c.label, Group: "cli",
-			Provider: dc.provider, Vendor: c.vendor,
-			SubscriptionChannel: "official_cli_subscription", BillingMode: "subscription_quota",
-			DefaultModel: defModel, ActiveModel: defModel, DefaultEffort: c.variants[0].DefaultEffort,
-			ModelChoices: variantIDs(c.variants), Variants: c.variants,
-			Installed: installed, InstallCommand: dc.command, InstallURL: dc.url,
+			installation: st.installation, Installed: st.Installed, InstallCommand: st.InstallCommand, InstallURL: st.InstallURL,
 		})
 	}
 	for _, sp := range subscriptionSpecs {
@@ -450,7 +436,7 @@ func (s *studioState) models() []studioModel {
 				Provider: p.Provider, Vendor: vendor, BillingMode: "zero_local", DefaultModel: defModel,
 				ActiveModel: active, DefaultEffort: defEffort,
 				ModelChoices: variantIDs(variants), Variants: variants, Host: u.Host,
-				Installed: true, KeyConfigured: true, KeySource: "local", Ready: true,
+				Installed: adapter.OllamaMetadata(), KeySource: "local",
 			})
 			continue
 		}

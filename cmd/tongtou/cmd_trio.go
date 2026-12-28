@@ -92,19 +92,19 @@ func trioSeatCommand(cliName, session, role string) (provider, launchCmd, instal
 	cliCall := formatShellArgs(cliName, defArgs)
 	switch cliName {
 	case "agy":
-		return "google", "env AGY_CLI_AUTO_COMPACT_OVERRIDE=60% " + busEnv + " " + cliCall, "curl -fsSL https://antigravity.google/cli/install.sh | bash", nil
+		return "google", "env AGY_CLI_AUTO_COMPACT_OVERRIDE=60% " + busEnv + " " + cliCall, hostInstall(cliName, "curl -fsSL https://antigravity.google/cli/install.sh | bash"), nil
 	case "grok":
-		return "xai", "env " + busEnv + " " + cliCall, "curl -fsSL https://x.ai/cli/install.sh | bash", nil
+		return "xai", "env " + busEnv + " " + cliCall, hostInstall(cliName, "curl -fsSL https://x.ai/cli/install.sh | bash"), nil
 	case "codex":
-		return "openai", "env " + busEnv + " " + cliCall, "npm install -g @openai/codex", nil
+		return "openai", "env " + busEnv + " " + cliCall, hostInstall(cliName, "npm install -g @openai/codex"), nil
 	case "claude":
-		return "anthropic", "env " + busEnv + " " + cliCall, "curl -fsSL https://claude.ai/install.sh | bash", nil
+		return "anthropic", "env " + busEnv + " " + cliCall, hostInstall(cliName, "curl -fsSL https://claude.ai/install.sh | bash"), nil
 	case "gemini":
-		return "google", "env " + busEnv + " " + cliCall, "npm install -g @google/gemini-cli", nil
+		return "google", "env " + busEnv + " " + cliCall, hostInstall(cliName, "npm install -g @google/gemini-cli"), nil
 	case "qwen":
-		return "qwen", "env " + busEnv + " " + cliCall, "npm install -g @qwen-code/qwen-code", nil
+		return "qwen", "env " + busEnv + " " + cliCall, hostInstall(cliName, "npm install -g @qwen-code/qwen-code"), nil
 	case "kimi":
-		return "kimi", "env " + busEnv + " " + cliCall, "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", nil
+		return "kimi", "env " + busEnv + " " + cliCall, hostInstall(cliName, "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"), nil
 	default:
 		return "", "", "", fmt.Errorf("unsupported CLI seat %q (choose agy, grok, codex, claude, gemini, qwen, or kimi)", cliName)
 	}

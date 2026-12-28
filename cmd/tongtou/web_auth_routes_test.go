@@ -26,7 +26,7 @@ func browserInventory() routeInventory {
  processes tests/evidence worktrees autonomous`,
 		"POST": `ledger/pending ledger/seat-report stream crossexam handoff synthesize demo/run demo/tamper redact provenance/check run/preview run/commit run/seal
  mcp/selfcheck pack verify workspace workspace/revert studio/git/hunk/revert studio/editor/open studio/pr-reply/draft worktrees
- seat/swap models/gateways session/keys security/panic-wipe threads/delete threads/clear-seat stream/stop decompose lifecycle/close-step
+ seat/swap models/cli-bind models/gateways session/keys security/panic-wipe threads/delete threads/clear-seat stream/stop decompose lifecycle/close-step
  transcript/export transcript/purge-preview transcript/purge briefs/preview briefs/commit processes/kill tests/run autonomous
  autonomous/kill-all ollama/confirm auth/logout auth/tab-ticket`,
 		"DELETE": "worktrees models/gateways session/keys",

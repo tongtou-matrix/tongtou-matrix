@@ -414,7 +414,7 @@ func runStreamSim(ctx context.Context, spec seatExecSpec, emit deltaFunc) error 
 		}
 	case spec.Role == "lead":
 		if zh {
-			text = "### 核心方案（左席主写演示）\n\n已收到任务：`「" + truncateTitle(spec.Prompt) + "」`\n\n1. **高内聚分片**：将核心协议、存储与传输边界彻底解耦，确保单模块独立演进。\n2. **执行闭环**：\n   - 先锁定输入/输出契约与异常回退点\n   - 并行补齐边界单测与端到端实测\n   - 点击顶部 **三席综合** 一键合并三厂意见\n\n```go\n// 示例：接口由消费方按最小职责定义\ntype Verifier interface {\n    Verify(ctx context.Context, packDir string) error\n}\n```\n\n> 当前为 `离线快速演示`。可在面板顶部直接切换为本机已登录的 **AGY / Grok / Codex / Claude** 或配置 **DeepSeek / 通义千问 / Kimi / 智谱 / 豆包** 实时流式对话。"
+			text = "### 核心方案（左席主写演示）\n\n已收到任务：`「" + truncateTitle(spec.Prompt) + "」`\n\n1. **高内聚分片**：将核心协议、存储与传输边界彻底解耦，确保单模块独立演进。\n2. **执行闭环**：\n   - 先锁定输入/输出契约与异常回退点\n   - 并行补齐边界单测与端到端实测\n   - 点击顶部 **三席综合** 一键合并三厂意见\n\n```go\n// 示例：接口由消费方按最小职责定义\ntype Verifier interface {\n    Verify(ctx context.Context, packDir string) error\n}\n```\n\n> 当前为 `离线快速演示`。可在面板顶部直接切换为本机已登录的 **AGY / Grok Build / Codex / Claude** 或配置 **DeepSeek / 通义千问 / Kimi / 智谱 / 豆包** 实时流式对话。"
 		} else {
 			text = "### Primary Plan (Lead Seat Demo)\n\nTask: `" + truncateTitle(spec.Prompt) + "`\n\n1. **High-Cohesion Slicing**: Decouple domain logic from transport and storage boundaries.\n2. **Execution Loop**:\n   - Lock input/output contracts and rollback paths\n   - Add deterministic regression tests\n   - Click **Synthesize** in the top bar to merge cross-vendor findings\n\n```go\ntype Verifier interface {\n    Verify(ctx context.Context, packDir string) error\n}\n```"
 		}

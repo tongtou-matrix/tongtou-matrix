@@ -189,6 +189,8 @@ func TestStudioCLIHealthCatalog(t *testing.T) {
 	writeCLISubSnapshot("agy", "agy_signed_in")
 	writeCLISubSnapshot("agy-claude", "agy_builtin")
 	writeCLISubSnapshot("claude", "verified")
+	checkModelHealth(t, models()["cli:claude"], "needs_auth")
+	writeCLISubSnapshot(claudeCacheKey(work), "verified")
 	last := models()
 	for _, route := range []string{"cli:agy", "cli:agy-claude", "cli:claude"} {
 		checkModelHealth(t, last[route], "ready")

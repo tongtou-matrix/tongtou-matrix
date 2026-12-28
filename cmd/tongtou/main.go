@@ -29,7 +29,7 @@ Visual Workbench (Loopback Browser IDE):
 
 Terminal 1-Window 3-Pane Workspace & Multi-Directional Bus:
   trio [-c] [--backend auto|iterm2|tmux] [--lead agy] [--deputy-a grok] [--deputy-b codex] [--pick] [--autonomous] [--dry-run]
-                            Launch a 3-pane workspace (native iTerm2 or tmux; default AGY + Grok 4.7 medium + Codex)
+                            Launch a 3-pane workspace (native iTerm2 or tmux; default AGY + Grok Build 4.7 medium + Codex)
   watch [--session SID] [--interval 10s] [--stall-timeout 8m] [--compact-timeout 15m] [--autonomous] [--once] [--json]
                             Zero-token pure-Go per-session watchdog (copy-mode safe, stall/compact alerts, guarded opt-in)
   bus <send|read|wait|seal|status> [--session SID] ...
@@ -80,7 +80,7 @@ Terminal CLI Commands (Non-Interactive & Scriptable):
 Exit codes: 0 = command succeeded or public verification rules passed;
             1 = verification failed or CLI usage error (see diagnostic).
 
-Models: AGY, Grok and Codex by default. See tongtou seats for nine API presets and local Ollama.
+Models: AGY, Grok Build and Codex by default. See tongtou seats for nine API presets and local Ollama.
 Bus: same-UID writers can change unsigned payload_expires_at_unix. Expired summaries remain visible.
      Missing legacy attachments without a recorded expiry fail closed after GC.
 Releases follow SemVer 2.0.0. Run tongtou --version to check the installed version.

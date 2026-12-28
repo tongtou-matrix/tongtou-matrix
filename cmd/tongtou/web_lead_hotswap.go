@@ -404,7 +404,7 @@ func noReadOnlyCLI(name string) bool {
 }
 
 func readOnlyCLIRefusal(name string) error {
-	return fmt.Errorf("%s: %s CLI lacks a verified read-only no-shell flag; use an API or AGY/Grok/Codex/Claude for read-only convergence", noSandboxCode, name)
+	return fmt.Errorf("%s: %s CLI lacks a verified read-only no-shell flag; use an API or AGY/Grok Build/Codex/Claude for read-only convergence", noSandboxCode, name)
 }
 
 // Cross-examination is mandatory before verdict and voting. Record the

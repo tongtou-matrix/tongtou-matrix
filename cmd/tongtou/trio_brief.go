@@ -42,19 +42,19 @@ func trioSeatDutySummary(role, cli string, flagship bool) (posZH, dutyZH string)
 		if flagship {
 			return posZH, "AGY 负责拆解任务、牵头前端交互与视觉实现，并协调各席复审与汇总结果。"
 		}
-		return posZH, fmt.Sprintf("%s 负责拆解任务、牵头前端实现，并协调各席复审与汇总结果。", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 负责拆解任务、牵头前端实现，并协调各席复审与汇总结果。", trioDisplaySeatName(cli))
 	case "deputy_a":
 		posZH = "右上 (架构复审A)"
 		if flagship {
-			return posZH, "Grok 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。"
+			return posZH, "Grok Build 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。"
 		}
-		return posZH, fmt.Sprintf("%s 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 负责独立复审架构与协议边界，提出问题并参与交叉质询和表决。", trioDisplaySeatName(cli))
 	default:
 		posZH = "右下 (后端/安全B)"
 		if flagship {
 			return posZH, "Codex 牵头后端实现与并发测试，并承担独立安全复审。"
 		}
-		return posZH, fmt.Sprintf("%s 牵头后端实现与并发测试，并承担独立安全复审。", strings.ToUpper(cli))
+		return posZH, fmt.Sprintf("%s 牵头后端实现与并发测试，并承担独立安全复审。", trioDisplaySeatName(cli))
 	}
 }
 
@@ -310,7 +310,7 @@ func formatTrioSeatStatusZH(status string) string {
 }
 
 var trioSeatDisplayNames = map[string]string{
-	"agy": "AGY", "grok": "Grok", "codex": "Codex", "claude": "Claude", "gemini": "Gemini", "qwen": "Qwen", "kimi": "Kimi",
+	"agy": "AGY", "grok": "Grok Build", "codex": "Codex", "claude": "Claude", "gemini": "Gemini", "qwen": "Qwen", "kimi": "Kimi",
 }
 
 func trioDisplaySeatName(cli string) string {
@@ -342,11 +342,11 @@ func formatTrioStartupBanner(plan trioPlan, checks []trioSeatCheck, launchErr er
 		lbl := c.Role
 		switch c.Role {
 		case "lead":
-			lbl = "左 " + strings.ToUpper(c.CLI)
+			lbl = "左 " + trioDisplaySeatName(c.CLI)
 		case "deputy_a":
-			lbl = "右上 " + strings.ToUpper(c.CLI)
+			lbl = "右上 " + trioDisplaySeatName(c.CLI)
 		case "deputy_b":
-			lbl = "右下 " + strings.ToUpper(c.CLI)
+			lbl = "右下 " + trioDisplaySeatName(c.CLI)
 		}
 		parts = append(parts, fmt.Sprintf("%s: %s", lbl, formatTrioSeatStatusZH(c.Status)))
 	}
@@ -359,7 +359,7 @@ func formatTrioStartupBanner(plan trioPlan, checks []trioSeatCheck, launchErr er
 
 func formatTrioReadyBanner(plan trioPlan) string {
 	if len(plan.Panes) == 3 && isFlagshipTrioCLIs(plan.Panes[0].CLI, plan.Panes[1].CLI, plan.Panes[2].CLI) {
-		return "三席已就绪（左 AGY · 右上 Grok 4.7 · 右下 Codex Astra 6.3）。直接问我我来答；需要三席协同随时直说。"
+		return "三席已就绪（左 AGY · 右上 Grok Build 4.7 · 右下 Codex Astra 6.3）。直接问我我来答；需要三席协同随时直说。"
 	}
 	if len(plan.Panes) == 3 {
 		_, b0 := trioSeatDefaultArgs(plan.Panes[0].CLI)

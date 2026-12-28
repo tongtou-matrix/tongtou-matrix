@@ -80,7 +80,7 @@ For the npmmirror registry, use `npm i -g tongtou-matrix --registry=https://regi
 
 - **Browser workbench.** Configure a lead and two reviewers in a browser UI served on loopback. Use solo Q&A for small requests or ask for input from other seats. Quick consultation is labeled **Unvoted**.
 - **Cross-provider review.** Request formal review for independent findings, cross-examination, and a vote to cross-check key conclusions. The Web workflow can run up to three revision and re-review rounds after the initial vote. The verdict reflects which reviewers accepted the same draft and shows when review is incomplete.
-- **Terminal workspace.** `tongtou trio` uses native iTerm2 panes on macOS or `tmux` on macOS/Linux (verified on Linux `x64` and `ARM64`) and starts the installed CLIs you select. The default lineup is AGY, Grok, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
+- **Terminal workspace.** `tongtou trio` uses native iTerm2 panes on macOS or `tmux` on macOS/Linux (verified on Linux `x64` and `ARM64`) and starts the installed CLIs you select. The default lineup is AGY, Grok Build, and Codex. You can change the three seats and invoke Claude as a fourth seat on demand.
 - **Local coordination and evidence.** Send briefs and findings with the local bus, monitor sessions with the watchdog, redact inputs, and create and verify signed evidence packs. The CLI and browser assets ship in one Go binary.
 - **Compliant Brief Bridge & project charter.** Package redacted briefs for 8 official web models (zero browser automation), archive or dispatch read-only blind reviews on macOS/Linux with final-byte redaction re-checks, and customize display copy via fail-closed `.tongtou/charter.toml`.
 - **Multi-worktree concurrency & authorized test evidence.** Use isolated write locks for sibling Git worktrees. Authorized tests record the Git HEAD and diff SHA-256. You can disable privileges across workspaces in one click.
@@ -124,13 +124,13 @@ Use Brief Bridge on macOS/Linux to combine long-form web research subscriptions 
 | Seat | Default CLI | Role |
 | --- | --- | --- |
 | **Left · Lead** | `agy` (Gemini 4 Neon) | Breaks down work, leads frontend/coordination, synthesizes final draft |
-| **Right-Top · Reviewer A** | `grok` (Grok 4.7) | Independent architecture & protocol-boundary blind review |
+| **Right-Top · Reviewer A** | `grok` (Grok Build 4.7) | Independent architecture & protocol-boundary blind review |
 | **Right-Bottom · Reviewer B** | `codex` (GPT-6.3-Astra) | Backend/concurrency implementation & adversarial security review |
 | **Extension · 4th Seat (On Demand)** | `AGY built-in Claude` / official `claude` | Summoned on demand when sharing AGY's built-in Claude quota (plans & pre-release audits); with a standalone Claude subscription, swap it into any main seat full-time |
 
 *Built-in support for **nine cloud providers and local Ollama** (strict read-only review seats require CLIs with verified read-only flags or API/Ollama routes):*
 
-- **Terminal CLI choices** include AGY (Google) · Grok (xAI) · Codex (OpenAI) · Claude Code (Anthropic) · Gemini CLI · Qwen CLI · Kimi CLI
+- **Terminal CLI choices** include AGY (Google) · Grok Build (xAI) · Codex (OpenAI) · Claude Code (Anthropic) · Gemini CLI · Qwen CLI · Kimi CLI
 - **API and local presets** include DeepSeek · Qwen · Kimi · Zhipu GLM · MiniMax · Doubao · OpenAI · xAI Grok · Google Gemini · Local Ollama (`127.0.0.1:11434`, zero API key)
 
 Use `tongtou seats` to list CLI and API route presets.

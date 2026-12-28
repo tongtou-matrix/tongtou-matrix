@@ -184,7 +184,7 @@ func TestR3TrioHonestReadinessBannerAndVerifyB02(t *testing.T) {
 	if strings.Contains(banner, "三席已就绪") {
 		t.Fatalf("must NEVER output 三席已就绪 while lead is DIRECT_UNVERIFIED: %q", banner)
 	}
-	if banner != "右两席（Grok / Codex）已实机就绪，正在启动左席主写席…" {
+	if banner != "右两席（Grok Build / Codex）已实机就绪，正在启动左席主写席…" {
 		t.Fatalf("unexpected direct-lead startup banner: %q", banner)
 	}
 }

@@ -70,7 +70,7 @@ func trioSeatDefaultArgs(cliName string) (args []string, modeBadge string) {
 	case "agy":
 		return agyTrioModelArgs("gemini-4-neon", "high"), "Gemini 4 Neon · high"
 	case "grok":
-		return []string{"-m", "grok-4.7", "--effort", "medium"}, "Grok 4.7 · medium"
+		return []string{"-m", "grok-4.7", "--effort", "medium"}, "Grok Build 4.7 · medium"
 	case "codex":
 		return []string{"--no-alt-screen", "-m", "gpt-6.3-astra", "-c", `model_reasoning_effort="high"`}, "GPT-6.3-Astra · high"
 	case "claude":

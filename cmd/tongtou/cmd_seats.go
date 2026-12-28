@@ -97,8 +97,10 @@ func runSeats(args []string) error {
 	var report strings.Builder
 	fmt.Fprintln(&report, "Official CLI candidates")
 	for _, seat := range seats {
-		state := "not found"
-		if seat.Installed {
+		state := "unavailable"
+		if seat.DiscoveryState == "missing" {
+			state = "not found"
+		} else if seat.Installed {
 			state = "binary found"
 		}
 		state += " (" + seat.DiscoveryState + ", " + seat.DisplayName + ")"

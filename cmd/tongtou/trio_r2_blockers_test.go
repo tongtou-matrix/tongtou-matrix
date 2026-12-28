@@ -215,7 +215,7 @@ func TestR2TrioHonestVerifyAndBannerB02(t *testing.T) {
 	if strings.Contains(directBanner, "三席已就绪") {
 		t.Fatalf("DIRECT_UNVERIFIED lead must NEVER announce 三席已就绪, got %q", directBanner)
 	}
-	if !strings.Contains(directBanner, "右两席（Grok / Codex）已实机就绪，正在启动左席主写席") {
+	if !strings.Contains(directBanner, "右两席（Grok Build / Codex）已实机就绪，正在启动左席主写席") {
 		t.Fatalf("expected honest deputy-ready + launching-lead banner, got %q", directBanner)
 	}
 	// Only when ALL 3 seats are genuinely verified (READY_IDLE/BUSY) may 三席已就绪 appear.

@@ -98,7 +98,7 @@ tongtou --version && tongtou demo && tongtou web --open
 
 - **瀏覽器工作台。** 服務監聽本機回送位址，可設定一位主筆和兩位審查者。簡單問題可交由單一席位回答，也可徵詢其他席位的意見。快速徵詢會標示為**未表決**。
 - **跨供應商審查。** 正式審查包含獨立審視、交叉提問與表決，用於交叉核驗關鍵結論。網頁版在首次表決後最多進行三輪修訂與複審。結論會反映實際接受同一份草稿的審查者，審查未齊時會明確標示。
-- **終端機工作區。** `tongtou trio` 透過 macOS iTerm2 原生窗格或 macOS/Linux `tmux`（已在 Linux `x64` / `ARM64` 驗證）啟動所選的已安裝 CLI。預設陣容為 AGY、Grok 和 Codex。三席皆可替換，也可視需要呼叫第四席 Claude。
+- **終端機工作區。** `tongtou trio` 透過 macOS iTerm2 原生窗格或 macOS/Linux `tmux`（已在 Linux `x64` / `ARM64` 驗證）啟動所選的已安裝 CLI。預設陣容為 AGY、Grok Build 和 Codex。三席皆可替換，也可視需要呼叫第四席 Claude。
 - **本機協作與證據。** 透過本機匯流排交換任務和審查意見，使用監控程序觀察工作階段，遮蔽輸入中的敏感資料，並建立和驗證簽署過的證據套件。CLI 與網頁資源隨單一 Go 執行檔發行。
 - **合規簡報橋與專案章程。** 支援面向 8 家官方網頁模型的雙向脫敏簡報橋（零網頁自動化、macOS/Linux 支援零呼叫歸檔與純對話席位盲審派發 + 終位元組複核），並支援失敗關閉的純展示 `.tongtou/charter.toml` 自訂。
 - **多 Worktree 並行與受控本機測試證據。** 支援本機兄弟目錄多 Worktree 建立、獨立分頁並行切換與受保護清理；支援明確授權執行白名單本機測試，結果與 `(HEAD, Diff SHA-256)` 強綁定並獨立封印，可一鍵關閉全部特權。
@@ -121,11 +121,11 @@ tongtou --version && tongtou demo && tongtou web --open
 | 終端機席位 | 預設 CLI | 分工 |
 | --- | --- | --- |
 | 左側 | `agy`（Gemini 4 Neon） | 主筆。拆解工作、協調席位並彙整稿件。 |
-| 右上 | `grok`（Grok 4.7） | 審查者 A。獨立審查架構與通訊協定邊界。 |
+| 右上 | `grok`（Grok Build 4.7） | 審查者 A。獨立審查架構與通訊協定邊界。 |
 | 右下 | `codex`（GPT-6.3-Astra） | 審查者 B。獨立審查後端行為、並行處理與資安。 |
 | 視需要呼叫 | AGY 內建 Claude 或官方 `claude` | 第四席，可協助審查或擬定計畫。 |
 
-- **終端機 CLI 選項**為 AGY、Grok、Codex、Claude Code、Gemini CLI、Qwen CLI 和 Kimi CLI。
+- **終端機 CLI 選項**為 AGY、Grok Build、Codex、Claude Code、Gemini CLI、Qwen CLI 和 Kimi CLI。
 - **內建 API 與本機預設**包括 DeepSeek、通義千問 Qwen、Kimi、智譜 GLM、MiniMax、豆包 Doubao、OpenAI、xAI Grok、Google Gemini 與本機 Ollama（`127.0.0.1:11434`，無須 API 金鑰）。
 
 執行 `tongtou seats` 可查詢本機 CLI，並列出 API 與本機模型預設。

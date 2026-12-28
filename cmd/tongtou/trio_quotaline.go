@@ -277,18 +277,18 @@ func formatClaudeQuotaLine(toks, cachedLow, cachedLatest int, tmuxStyled bool) s
 func formatGrokQuotaLine(toks int, found, tmuxStyled bool) string {
 	if !found {
 		if !tmuxStyled {
-			return "● | ctx 未知 | Grok 就绪 · /usage查总额"
+			return "● | ctx 未知 | Grok Build · /usage查总额"
 		}
-		return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#c084fc]Grok 就绪 #[fg=#64748b]· /usage查总额"
+		return "#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=#94a3b8]未知 #[fg=#475569]│ #[fg=#c084fc]Grok Build #[fg=#64748b]· /usage查总额"
 	}
 	safeToks := max(0, toks)
 	pct := min(100, int((int64(safeToks)*100)/grokContextWindowTokens))
 	kStr := fmt.Sprintf("%.1fk", float64(safeToks)/1000.0)
 	if !tmuxStyled {
-		return fmt.Sprintf("● | ctx %d%% (%s/256k) | Grok 就绪 · /usage查总额", pct, kStr)
+		return fmt.Sprintf("● | ctx %d%% (%s/256k) | Grok Build · /usage查总额", pct, kStr)
 	}
 	col := tmuxPctColor(pct)
-	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/256k) #[fg=#475569]│ #[fg=#c084fc]Grok 就绪 #[fg=#64748b]· /usage查总额",
+	return fmt.Sprintf("#[fg=#22c55e] ● #[fg=#475569]│ #[fg=#cbd5e1]ctx #[fg=%s]%d%% #[fg=#94a3b8](%s/256k) #[fg=#475569]│ #[fg=#c084fc]Grok Build #[fg=#64748b]· /usage查总额",
 		col, pct, kStr)
 }
 

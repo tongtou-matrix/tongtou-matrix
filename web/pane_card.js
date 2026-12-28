@@ -143,8 +143,8 @@ export function buildSeatPane(spec, deps) {
     paneStatusDot.textContent = health.mark;
     paneStatusDot.className = 'pane-status-dot is-' + health.state;
     localize(paneHealthText, '', health.text);
-    setupBtn.hidden = !m || health.state === 'ready';
-    localize(setupLabel, '', m?.group === 'cli' && m.installed
+    setupBtn.hidden = health.state === 'ready';
+    localize(setupLabel, '', m?.group === 'cli' && m.installed && m.eligible !== false
       ? ['登录命令', 'Sign-in command'] : ['配置指引', 'Setup']);
     setupBtn.onclick = () => ctx.drawer.open('models', m?.route || '');
     updatePaneModeTag();

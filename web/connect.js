@@ -67,7 +67,7 @@ function renderKeyCard(m, ctx, container, focusProvider, isSubscription = false)
   const isOllama = m.group === 'local';
   const card = el('div', 'model-card' + (focusProvider === m.route ? ' is-focused' : ''));
   const statusText = isOllama
-    ? ['本地零 Key', 'Local · No Key']
+    ? modelBadge(m).text
     : (m.ready
       ? (m.key_source === 'keychain'
         ? ['系统钥匙串加密就绪', 'OS Keychain Encrypted']
@@ -207,7 +207,7 @@ function gatewayCard(ctx, container, focusProvider) {
     notify(['已保存，可在席位下拉框选择', 'Saved. Select the gateway in a seat menu.']);
   }, 'btn-primary btn-sm');
   card.append(list, el('div', 'row wrap', field(['名称', 'Name'], name), field(['协议', 'Protocol'], protocol)),
-    field('Base URL', base), el('div', 'row wrap', field(['默认模型', 'Default model'], model), field('API Key', key)),
+    field(['服务地址', 'Base URL'], base), el('div', 'row wrap', field(['默认模型', 'Default model'], model), field(['API 密钥', 'API key'], key)),
     el('div', 'row spread wrap',
       el('label', 'row-sm muted xs', local, [
         '本机推理（仅 127.0.0.1 或 [::1]，可免 Key）',
@@ -260,6 +260,42 @@ function terminalLogin(route, focused) {
   return details;
 }
 
+export async function refreshDiscovery(ctx, signal) {
+  const result = await api('/models?discovery=refresh', undefined, { signal, headers: { 'X-Tongtou-User-Initiated': '1' } });
+  if (signal?.aborted) return;
+  ctx.lineup = result.lineup;
+  ctx.updateModels(result.models);
+  if (Array.isArray(result.guidance)) ctx.guidance = result.guidance;
+}
+
+export function installationActions(m, afterBind, focused = false) {
+  const box = el('div', 'stack-xs');
+  if (m.candidate_id) {
+    const bound = m.discovery_state === 'bound';
+    const button = action(bound ? ['撤销本机核准', 'Revoke approval'] : ['仅本机核准', 'Approve locally'], async () => {
+      await api('/models/cli-bind', {
+        route: m.route, candidate_id: m.candidate_id, generation: m.discovery_generation
+      }, { headers: { 'X-Tongtou-User-Initiated': '1' } });
+      await afterBind();
+    }, 'btn-ghost btn-sm');
+    box.append(el('small', '', [ '本机许可不代表官方认证。', 'Local permission does not certify the publisher.' ]),
+      el('code', 'mono-xs', [m.install_location, m.install_source, m.fingerprint].join(' · ')), button);
+  }
+  if (m.installed && m.eligible !== false) {
+    const login = terminalLogin(m.route, focused);
+    if (login) box.append(login);
+  } else if (m.install_command) {
+    const docs = m.install_url?.startsWith('https://') && Object.assign(el('a', 'btn-ghost btn-sm', ['官方文档', 'Docs']),
+      { href:m.install_url, target:'_blank', rel:'noopener noreferrer' });
+    box.append(el('details', 'tech-details',
+      el('summary', '', ['安装指引', 'Installation']),
+      el('p', 'muted xs', ['在终端安装后重新检测。', 'Install in a terminal and re-scan.']),
+      el('code', 'mono-xs', m.install_command),
+      el('div', 'row-sm', copy(m.install_command, ['复制安装命令', 'Copy install']), docs)));
+  }
+  return box;
+}
+
 function cliBadge(model) {
   const { state, mark, text } = modelBadge(model);
   return el('span', 'status-pill is-' + state, mark + ' ', text);
@@ -301,9 +337,7 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
   const securityCard = renderSecurityAuditCard(ctx, container, focusProvider);
 
   const rescanBtn = action(['重新检测本机 CLI', 'Re-scan Local CLIs'], async () => {
-    const res = await api('/models?rescan=1', undefined, { headers: { 'X-Tongtou-User-Initiated': '1' } });
-    ctx.updateModels(res.models || []);
-    if (Array.isArray(res.guidance)) ctx.guidance = res.guidance;
+    await refreshDiscovery(ctx);
     notify(['已刷新本机 CLI 状态', 'Refreshed local CLI status']);
     renderModelsDrawer(container, ctx, focusProvider);
   }, 'btn-ghost btn-sm', 'refresh');
@@ -351,25 +385,10 @@ export function renderModelsDrawer(container, ctx, focusProvider = '') {
         'Installed, login not verified. This does not require signing in again. If the terminal session is already signed in, try sending.'
       ]));
     }
-    if (state !== 'missing') {
-      const login = terminalLogin(m.route, focusProvider === m.route);
-      if (login) card.append(login);
-    }
-    if (state === 'missing' && m.install_command) {
-      const link = (m.install_url && m.install_url.startsWith('https://'))
-        ? Object.assign(el('a', 'btn-ghost btn-sm ext-link', icon('external'), ['官方文档', 'Docs']), {
-            href: m.install_url, target: '_blank', rel: 'noopener noreferrer'
-          })
-        : null;
-      card.append(
-        el('p', 'muted xs no-margin', [
-          '在终端运行下方官方安装命令并完成登录，再点“重新检测本机 CLI”。',
-          'Run the official install command in your terminal, sign in, then click Re-scan above:'
-        ]),
-        el('div', 'install-row',
-          el('code', 'mono-xs', m.install_command),
-          el('div', 'row-sm', copy(m.install_command, ['复制安装命令', 'Copy install']), link)));
-    }
+    card.append(installationActions(m, async () => {
+      await refreshDiscovery(ctx);
+      renderModelsDrawer(container, ctx, focusProvider);
+    }, focusProvider === m.route));
     cliGrid.append(card);
   }
   cliSection.append(cliGrid);

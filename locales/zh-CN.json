@@ -139,7 +139,7 @@
   "diff.next": "下一页",
   "diff.page": "第 %d 页",
   "diff.unavailable": "变更暂不可用",
-  "qa.badge.single_seat_qa": "[单席直答]",
+  "qa.badge.single_seat_qa": "[单席直聊 · 不计独立评审票]",
   "qa.badge.multi_seat_qa": "[多席合议·咨询]",
   "qa.badge.partial_qa": "[部分合议]",
   "qa.badge.formal_gate": "[正式门禁]",

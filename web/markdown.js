@@ -267,7 +267,7 @@ export function renderReasonTrace(blk, { hasAnswer = false, isLive = false } = {
     const preview = firstLine.length > 64 ? firstLine.slice(0, 64) + '…' : firstLine;
     const sumText = (isLive && !hasAnswer)
       ? `${t('思考中', 'Thinking')} · ${preview}`
-      : `Thought (${preview})`;
+      : `${t("思考", "Thought")} (${preview})`;
     const sumEl = el('summary', 'thought-inline-sum', sumText);
     const det = el('details', 'thought-inline', sumEl, el('div', 'trace-prose', txt));
     if (toggledStates[idx] !== undefined && toggledStates[idx] !== null) {

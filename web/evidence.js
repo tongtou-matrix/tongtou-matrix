@@ -11,10 +11,10 @@ function verifyBadge(report) {
     el('details', 'tech-details',
       el('summary', '', ['查看底层密码学校验细节', 'Show cryptographic details']),
       el('div', 'kv-grid',
-        el('span', 'muted', 'Status'), el('code', '', report.status),
-        el('span', 'muted', 'Signature'), el('code', '', String(report.signature_ok)),
-        el('span', 'muted', 'Anchor Match'), el('code', '', String(report.anchor_match)),
-        el('span', 'muted', 'Integrity'), el('code', '', String(report.integrity_ok)))));
+        el('span', 'muted', ['状态', 'Status']), el('code', '', report.status),
+        el('span', 'muted', ['签名', 'Signature']), el('code', '', String(report.signature_ok)),
+        el('span', 'muted', ['锚点匹配', 'Anchor Match']), el('code', '', String(report.anchor_match)),
+        el('span', 'muted', ['完整性', 'Integrity']), el('code', '', String(report.integrity_ok)))));
 }
 
 export function renderSealDrawer(container, ctx) {
@@ -68,8 +68,8 @@ export function renderSealDrawer(container, ctx) {
       el('details', 'tech-details',
         el('summary', '', ['对比前后 SHA-256 指纹', 'Compare SHA-256 digests']),
         el('div', 'stack-xs',
-          el('span', 'muted small', 'Before'), el('code', 'digest', res.original_sha256),
-          el('span', 'muted small', 'After (1 byte flipped)'), el('code', 'digest', res.tampered_sha256)))));
+          el('span', 'muted small', ['修改前', 'Before']), el('code', 'digest', res.original_sha256),
+          el('span', 'muted small', ['修改 1 字节后', 'After (1 byte flipped)']), el('code', 'digest', res.tampered_sha256)))));
   }, 'btn-ghost', 'zap');
 
   // Saved seals list

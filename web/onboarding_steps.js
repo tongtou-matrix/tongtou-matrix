@@ -1,5 +1,6 @@
+import { installationActions } from './connect.js';
 import { el, icon, localize } from './api.js';
-import { canSubmitModel, defaultVariantFor, evaluateClientHeterogeneity, modelBadge } from './pane_helpers.js';
+import { canSubmitModel, pickDefaults, defaultVariantFor, evaluateClientHeterogeneity, modelBadge } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 
 const trio = SEAT_SPECS.slice(0, 3);
@@ -23,18 +24,15 @@ function config(model, terminal) {
 }
 
 export function initialSeats(models, seatConfig, terminal, locked) {
-  const available = choices(models, terminal);
-  const seats = [];
-  for (const { role } of trio) {
-    const current = seatConfig[role];
-    const match = available.find(m => m.route === current.route);
-    const distinct = m => evaluateClientHeterogeneity([...seats, { role, ...config(m, terminal) }], models).allowed;
-    const fallback = available.find(m => m.group === 'cli' && distinct(m)) || available.find(distinct);
-    const selected = match && distinct(match) ? match : fallback;
-    const seat = !terminal && (locked || (match && match === selected)) ? current : config(selected, terminal);
-    seats.push({ role, ...seat });
-  }
-  return seats;
+  const defaults = pickDefaults(models);
+  return trio.map(({role}) => {
+    const current = seatConfig[role] || defaults[role];
+    return {role, ...(terminal ? config(current, true) : current)};
+  });
+}
+
+export function soloChoices(models) {
+  return choices(models, false).filter(m => m.group === 'cli' && m.route !== 'cli:agy-claude' && m.provider_trust !== 'unverified_relay');
 }
 
 export function lineupCheck(draft, models) {
@@ -45,7 +43,7 @@ export function lineupCheck(draft, models) {
       reasonZH: '只读模式不支持该 CLI，请选择其他通道。', reasonEN: 'Choose a route that supports read-only mode.' };
   }
   const missing = seats.filter(s => !available.some(m => m.route === s.route));
-  if (missing.length || seats.length !== trio.length) {
+  if (missing.length || seats.length !== trio.length || !trio.every(role => seats.some(s => s.role === role.role))) {
     return { allowed: false, conflictingRoles: new Set(missing.map(s => s.role)),
       reasonZH: '请选择三个可用的不同厂商通道。', reasonEN: 'Select three available routes from distinct vendors.' };
   }
@@ -78,18 +76,18 @@ export function cliStep(models, rescan) {
   const clis = models.filter(m => m.group === 'cli');
   const rows = clis.map(m => {
     const badge = modelBadge(m);
-    return el('div', 'ob-line', el('strong', '', m.label || m.route),
-      el('span', 'ob-health is-' + badge.state, badge.mark + ' ', badge.text));
+    return el('div', 'stack-xs', el('div', 'ob-line', el('strong', '', m.label || m.route),
+      el('span', 'ob-health is-' + badge.state, badge.mark + ' ', badge.text)), installationActions(m, rescan));
   });
   const button = el('button', 'btn-ghost btn-sm ob-rescan', icon('refresh'), ['重新检测 CLI', 'Re-scan CLIs']);
   button.type = 'button';
   button.onclick = rescan;
   return el('div', 'ob-stack', rows.length ? el('div', 'ob-list', ...rows) :
     el('span', '', ['未发现官方 CLI', 'No official CLIs found']),
-    el('div', 'ob-line', el('span', '', ['仅手动检测会探活', 'Live checks only on request']), button));
+    el('div', 'ob-line', el('span', '', ['仅检查本机安装', 'Local installation check only']), button));
 }
 
-export function lineupStep(draft, models, validate) {
+export function lineupStep(draft, models, validate, startSolo) {
   const locked = draft.locked && !draft.terminal;
   const available = choices(models, draft.terminal);
   const rows = draft.seats.map((seat, index) => {
@@ -109,7 +107,16 @@ export function lineupStep(draft, models, validate) {
     };
     return el('label', 'ob-seat', el('span', '', trio[index].short), select);
   });
-  return el('div', 'ob-stack', ...rows, locked && el('small', '',
+  const buttons = locked || draft.terminal ? [] : soloChoices(models).map(m => {
+    const button = el('button', 'btn-primary ob-solo', m.label, ' · ', ['单席直聊', 'Solo chat']);
+    button.dataset.route = m.route;
+    button.type = 'button';
+    button.onclick = () => startSolo(config(m, false));
+    return button;
+  });
+  return el('div', 'ob-stack', buttons.length > 0 && el('small', '',
+    ['单席直聊只读，不计独立评审票。', 'Read-only solo chat casts no independent review vote.']),
+    ...buttons, ...rows, locked && el('small', '',
     ['当前会话沿用原阵容。可在席位标题栏换席。', 'Current thread lineup. Switch seats in the pane headers.']));
 }
 

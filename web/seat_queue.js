@@ -183,9 +183,9 @@ export function installSeatQueue(role, ui, deps, clearInput) {
     if (input.value.trim() !== txt || rev !== revision || ui.busy || active()) return;
     if (state.vendorConflict) return notify([state.vendorConflict.reasonZH, state.vendorConflict.reasonEN], true);
     const m = ctx.models.find(x => x.route === state.seatConfig[role].route);
-    if (m && !canSubmitModel(m)) {
-      notify([`${m.label} 需要配置，草稿已保留`, `${m.label} needs setup. Draft kept.`], true);
-      return ctx.drawer.open('models', m.route);
+    if (!canSubmitModel(m)) {
+      notify([`${m?.label || state.seatConfig[role].route} 需要配置，草稿已保留`, `${m?.label || state.seatConfig[role].route} needs setup. Draft kept.`], true);
+      return ctx.drawer.open('models', state.seatConfig[role].route);
     }
     dispatch(takeInput(txt));
   }

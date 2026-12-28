@@ -139,7 +139,7 @@
   "diff.next": "Next",
   "diff.page": "Page %d",
   "diff.unavailable": "Diff unavailable",
-  "qa.badge.single_seat_qa": "[Single-Seat Direct]",
+  "qa.badge.single_seat_qa": "[Solo chat · No review vote]",
   "qa.badge.multi_seat_qa": "[Multi-Seat Consult]",
   "qa.badge.partial_qa": "[Partial Consult]",
   "qa.badge.formal_gate": "[Formal Gate]",

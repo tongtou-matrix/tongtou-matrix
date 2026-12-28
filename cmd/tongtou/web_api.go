@@ -98,7 +98,7 @@ func (a *webApp) postWorkbench(w http.ResponseWriter, name string, body []byte) 
 	case "provenance/check":
 		var lineupReq lineupProvenanceRequest
 		if decodePayload(body, &lineupReq) && len(lineupReq.Seats) > 0 {
-			jsonReply(w, checkStudioHeterogeneity(a.studio.models(), lineupReq.Seats))
+			jsonReply(w, lineupReq.preview(a.studio.models()))
 			return
 		}
 		var in provenanceRequest

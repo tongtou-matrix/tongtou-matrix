@@ -1,6 +1,7 @@
+import { refreshDiscovery } from './connect.js';
 import { api, el, icon, isExplicitNewTab, localize, notify, t } from './api.js';
 import {
-  cliStep, initialSeats, lineupCheck, lineupStep, modeStep, readyStep,
+  cliStep, soloChoices, initialSeats, lineupCheck, lineupStep, modeStep, readyStep,
   safetyStep, terminalCommand, workspaceStep
 } from './onboarding_steps.js';
 
@@ -9,7 +10,7 @@ const label = ['入门向导', 'Setup wizard'];
 const titles = [
   ['选择工作方式', 'Choose how to work'],
   ['本机官方 CLI', 'Local official CLIs'],
-  ['三席 · 三家厂商', 'Three seats, three vendors'],
+  ['选择单席或多席', 'Choose solo chat or a team'],
   ['协作与权限', 'Collaboration & permissions'],
   ['项目与 Git', 'Project & Git'],
   ['准备就绪', 'Ready to start']
@@ -88,7 +89,10 @@ class Onboarding {
     const { ctx, draft, step, pending } = this;
     const { body, warning, next } = this.ui;
     const check = lineupCheck(draft, ctx.models);
-    const conflict = step >= 3 && !check.allowed;
+    const incomplete = !draft.terminal && check.conflictingRoles.size > 0 &&
+      draft.seats.some(s => !ctx.models.some(m => m.route === s.route && m.group !== 'simulated' && (m.group === 'cli' ? m.installed && m.eligible !== false : m.ready)));
+    draft.incomplete = incomplete;
+    const conflict = step >= 3 && !check.allowed && !incomplete;
     const unavailable = step >= 5 && (draft.unchecked || draft.workspace.unavailable ||
       (!draft.terminal && ctx.getLockedWorktree() && draft.workspace === ctx.workspace));
     next.disabled = Boolean(pending || conflict || unavailable);
@@ -96,7 +100,9 @@ class Onboarding {
       select.setAttribute('aria-invalid', String(check.conflictingRoles.has(select.dataset.role)));
     });
     warning.replaceChildren();
-    if (conflict) warning.append(el('span', '', [check.reasonZH, check.reasonEN]));
+    if (step >= 3 && incomplete) {
+      warning.append(el('span', '', ['席位未齐。可保留草稿进入工作台，或返回安装后重新检测。', 'Missing seats. Continue with an unconfirmed draft or go back to install and re-scan.']));
+    } else if (conflict) warning.append(el('span', '', [check.reasonZH, check.reasonEN]));
     else if (unavailable) warning.append(el('span', '', ['请先检查项目目录。', 'Check the project folder first.']));
     return !conflict && !unavailable;
   }
@@ -130,21 +136,31 @@ class Onboarding {
   choose(mode) {
     const { draft, ctx, hooks } = this;
     if (mode === draft.terminal) return;
+    draft[draft.terminal ? 'terminalSeats' : 'webSeats'] = draft.seats;
     draft.terminal = mode;
     draft.workspace = ctx.workspace;
-    draft.seats = initialSeats(ctx.models, hooks.state.seatConfig, mode, draft.locked);
+    draft.seats = draft[mode ? 'terminalSeats' : 'webSeats'] || initialSeats(ctx.models, hooks.state.seatConfig, mode, draft.locked);
     this.render();
     this.ui.body.querySelector('[aria-pressed="true"]')?.focus();
   }
 
   async rescan(signal) {
-    const { ctx, draft, hooks } = this;
-    const snapshot = await api('/models?rescan=1', undefined, {
-      signal, headers: { 'X-Tongtou-User-Initiated': '1' }
-    });
-    if (signal.aborted) return;
-    ctx.updateModels(snapshot.models);
-    draft.seats = initialSeats(ctx.models, hooks.state.seatConfig, draft.terminal, draft.locked);
+    this.assertCurrent();
+    await refreshDiscovery(this.ctx, signal);
+  }
+
+  async solo(selection) {
+    this.assertCurrent(true);
+    const {state, applyMode, refreshModels, focusLeadInput} = this.hooks;
+    if (this.draft.locked || this.draft.terminal || this.ctx.getLockedWorktree() || this.ctx.workspace?.unavailable || !soloChoices(this.ctx.models).some(m => m.route === selection.route)) return;
+    state.savedRoster = structuredClone(state.savedRoster || state.seatConfig);
+    for (const {role, ...choice} of this.draft.seats) state.savedRoster[role] = choice;
+    state.seatConfig.lead = selection;
+    state.permission = 'read_only';
+    applyMode('solo');
+    refreshModels();
+    this.finish(true);
+    focusLeadInput();
   }
 
   async inspect(path, signal) {
@@ -153,7 +169,7 @@ class Onboarding {
     this.draft.workspace = workspace;
   }
 
-  assertCurrent() {
+  assertCurrent(solo = false) {
     const { ctx, wsSeq, generation } = this;
     const { state, anySeatBusy } = this.hooks;
     const changed = this.draft.locked && this.draft.seats.some(({ role, route, model }) => {
@@ -161,7 +177,7 @@ class Onboarding {
       return current.route !== route || current.model !== model;
     });
     if (!ctx.isCurrentWsSeq(wsSeq) || generation !== state.threadGeneration ||
-        changed || state.currentThreadId !== this.thread || state.workspaceSwitching || anySeatBusy() || !this.validate()) {
+        changed || state.currentThreadId !== this.thread || state.workspaceSwitching || anySeatBusy() || (!solo && !this.validate())) {
       throw Error(t('会话忙或已变更，请重新打开向导。', 'Thread busy or changed. Reopen setup.'));
     }
   }
@@ -181,6 +197,13 @@ class Onboarding {
       return;
     }
     this.assertCurrent();
+    if (locked) { this.finish(true); return; }
+    if (!draft.incomplete) {
+      const report = await api('/provenance/check', {mode:'trio', permission:'read_only', seats:draft.seats}, {signal});
+      if (signal.aborted) return;
+      this.assertCurrent();
+      if (!report.allowed) throw Error(t(report.reason_zh, report.reason_en));
+    }
     if (!locked && draft.workspace !== ctx.workspace) {
       const path = draft.workspace.path_id;
       const updated = await api('/workspace', { path_id: path, tab_only: true }, { signal });
@@ -194,6 +217,7 @@ class Onboarding {
     if (!locked) {
       for (const { role, ...selection } of draft.seats) state.seatConfig[role] = selection;
     }
+    state.savedRoster = null;
     state.permission = 'read_only';
     setPureCollab(draft.pure);
     applyMode('trio');
@@ -208,7 +232,7 @@ class Onboarding {
     const pages = [
       () => modeStep(draft, mode => this.choose(mode)),
       () => cliStep(ctx.models, () => this.run(this.rescan)),
-      () => lineupStep(draft, ctx.models, () => this.validate()),
+      () => lineupStep(draft, ctx.models, () => this.validate(), seat => this.run(() => this.solo(seat))),
       () => safetyStep(draft),
       () => workspaceStep(draft, path => this.run(signal => this.inspect(path, signal)), () => this.validate()),
       () => readyStep(draft, ctx.models)

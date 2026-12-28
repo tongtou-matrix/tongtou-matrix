@@ -57,6 +57,8 @@ export function defaultVariantFor(modelObj) {
 // A local scan can miss credentials kept in an OS keychain. Keep health
 // separate from permission to try an installed CLI.
 export function modelHealth(m) {
+  if (m?.discovery_state && m.eligible === false) return m.discovery_state;
+  if (m?.group === 'local') return m.health_state || 'local_preset';
   if (m?.group === 'cli' && m.installed === false) return 'missing';
   if (['ready', 'needs_auth', 'api_env_present', 'missing'].includes(m?.health_state)) return m.health_state;
   if (m?.ready) return 'ready';
@@ -69,7 +71,7 @@ export function mergeModelHealth(current, incoming) {
   const byRoute = new Map(current.map(m => [m.route, m]));
   return incoming.map(m => {
     const old = byRoute.get(m.route);
-    if (m.group !== 'cli' || old?.group !== 'cli' ||
+    if (m.group !== 'cli' || old?.group !== 'cli' || old.installation_id !== m.installation_id || m.eligible === false ||
         !(old.health_generation > (m.health_generation ?? 0))) return m;
     const { health_generation, health_state, health_hint, ready, installed, key_configured, key_source } = old;
     return { ...m, health_generation, health_state, health_hint, ready, installed, key_configured, key_source };
@@ -82,19 +84,39 @@ export function applyLiveReply(ctx, ev, answer) {
   const gen = ev.health_generation;
   if (ev.status !== 'done' || !answer?.trim() || !Number.isSafeInteger(gen) || gen <= 0) return;
   const seat = ctx.models.find(m => m.route === ev.route && m.group === 'cli');
-  if (!seat || gen <= (seat.health_generation ?? 0)) return;
+  if (!seat || seat.eligible === false || (seat.installation_id || "") !== (ev.installation_id || "") || gen <= (seat.health_generation ?? 0)) return;
   const ready = { ...seat, installed: true, ready: true, key_configured: true, key_source: 'cli',
     health_state: 'ready', health_hint: 'ready', health_generation: gen };
   ctx.updateModels(ctx.models.map(m => m === seat ? ready : m));
 }
 
 export function canSubmitModel(m) {
-  if (m.group !== 'cli' && m.route !== 'local:ollama') return Boolean(m.ready);
+  if (!m) return false;
+  if (m.route === 'local:ollama') return true;
+  if (m.group === 'cli' && m.eligible === false) return false;
+  if (m.group !== 'cli') return Boolean(m.ready);
   return modelHealth(m) !== 'missing' && Boolean(m.installed || m.ready);
 }
 
+const diagnosticLabels = {
+  approval_required: ['已发现 · 待本机核准', 'Found · Approve locally'],
+  ambiguous: ['来源冲突 · 请核对候选', 'Multiple sources · Check candidate'],
+  changed: ['安装已变更 · 需重新核准', 'Installation changed · Approve again'],
+  incompatible: ['不兼容的启动文件', 'Unsupported launcher'],
+  source_unknown: ['发现 grok，来源未核实', 'Found grok · Source unverified'],
+  other_grok_package: ['检测到其他同名 npm 包装器，非官方 Grok Build', 'Another npm wrapper named grok · Not Grok Build'],
+  node_missing: ['缺少有效 Node.js', 'Valid Node.js runtime required'],
+  node_proxy: ['请选择真实 Node.js 运行时', 'Select a real Node.js runtime'],
+  inaccessible: ['无法读取或路径已重定向', 'Unreadable or redirected path'],
+  state_error: ['请检查本机核准目录权限', 'Check local approval permissions'],
+  incomplete: ['检测未完成 · 请重试', 'Scan incomplete · Retry'],
+  local_preset: ['本地预设 · 未检测到模型目录', 'Local preset · No model folder found'],
+  local_metadata: ['发现模型目录 · 服务未核实', 'Model folder found · Service unverified']
+};
+
 export function modelBadge(m) {
   const state = modelHealth(m);
+  if (diagnosticLabels[state]) return { state, mark: '▲', text: diagnosticLabels[state] };
   if (state === 'ready') return { state, mark: '●', text: ['已就绪', 'Ready'] };
   if (state === 'api_env_present') return { state, mark: '▲', text: ['已安装 · API 环境变量（登录未核）', 'Installed · API env present, CLI login unverified'] };
   if (state === 'missing') return { state, mark: '○', text: ['未安装', 'Not installed'] };
@@ -104,38 +126,9 @@ export function modelBadge(m) {
 }
 
 export function pickDefaults(models) {
-  // Preserve the local lineup for keychain users. Never replace an installed
-  // preferred CLI with a metered API solely because its credentials are hidden.
-  const eligible = m => canSubmitModel(m) && (m.ready ||
-    (m.group === 'cli' && m.route !== 'cli:claude' && m.route !== 'cli:agy-claude'));
-  const firstEligible = (excludeProviders = []) =>
-    models.find(m => eligible(m) && m.group !== 'simulated' && !excludeProviders.includes(m.provider));
-
-  const chosen = {};
-  const usedProviders = [];
-  const assign = (role, preferred) => {
-    for (const r of preferred) {
-      const m = models.find(item => item.route === r && eligible(item));
-      if (m && !usedProviders.includes(m.provider)) {
-        chosen[role] = { route: m.route, ...defaultVariantFor(m) };
-        usedProviders.push(m.provider);
-        return;
-      }
-    }
-    const fb = firstEligible(usedProviders) || firstEligible([]);
-    if (fb) {
-      chosen[role] = { route: fb.route, ...defaultVariantFor(fb) };
-      usedProviders.push(fb.provider);
-      return;
-    }
-    chosen[role] = { route: 'sim:offline', model: 'offline', effort: '' };
-  };
-
-  assign('lead', ['cli:agy', 'cli:claude', 'cli:codex', 'api:deepseek', 'api:openai', 'local:ollama']);
-  assign('deputy_a', ['cli:grok', 'cli:claude', 'api:qwen', 'api:kimi', 'api:grok', 'local:ollama']);
-  assign('deputy_b', ['cli:codex', 'cli:claude', 'cli:gemini', 'api:glm', 'api:openai', 'local:ollama']);
-  assign('blade', ['cli:agy-claude', 'cli:claude', 'api:deepseek', 'api:gemini', 'cli:gemini']);
-  return chosen;
+  const routes = { lead: 'cli:agy', deputy_a: 'cli:grok', deputy_b: 'cli:codex', blade: 'cli:agy-claude' };
+  return Object.fromEntries(Object.entries(routes).map(([role, route]) =>
+    [role, {route, ...defaultVariantFor(models.find(m => m.route === route))}]));
 }
 
 function isUnverifiedRelay(m) {
@@ -418,6 +411,9 @@ export function populateSelect(models, selectEl, currentRoute, role = '') {
     }
     selectEl.append(og);
   }
+  if (currentRoute && !models.some(m => m.route === currentRoute)) {
+    selectEl.append(Object.assign(el('option', '', currentRoute), {value: currentRoute, selected: true, disabled: true}));
+  }
   selectEl.title = selectEl.selectedOptions[0]?.title || selectEl.selectedOptions[0]?.textContent || '';
 }
 
@@ -430,6 +426,7 @@ export function populateVariantsAndEfforts(models, modelEl, effortEl, route, cur
   if (!variants.length || route === 'sim:offline') {
     modelEl.hidden = true;
     effortEl.hidden = true;
+    if (!m) return {model: curModel, effort: curEffort};
     return { model: route === 'sim:offline' ? 'offline' : m?.active_model || m?.default_model || '', effort: '' };
   }
   modelEl.hidden = false;
@@ -686,7 +683,7 @@ export function replayThreadTurns(thread, state, hooks) {
         ui.statusBadge.className = 'pane-timer ' + (s.status === 'error' ? 'is-err' : s.status === 'done' ? 'is-done' : '');
       }
       if (s.status === 'done' && s.elapsed_ms > 0) {
-        blk.workedFoot.textContent = `Worked for ${sec}`;
+        localize(blk.workedFoot, '', [`用时 ${sec}`, `Worked for ${sec}`]);
         blk.workedFoot.hidden = false;
       }
     }
@@ -742,7 +739,7 @@ export function restoreThreadSeats(thread, state, ctx) {
     if (pending?.route) latestSeats[r] = pending;
     if (r === 'lead' && thread.pending_lead?.route) latestSeats[r] = thread.pending_lead;
     const st = latestSeats[r];
-    if (st && ctx.models.some(m => m.route === st.route)) {
+    if (st) {
       state.seatConfig[r] = { route: st.route, model: st.model || '', effort: st.effort || '' };
       state.paneUI[r]?.syncControls();
     }

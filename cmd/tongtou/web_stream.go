@@ -132,24 +132,14 @@ func (a *webApp) serveStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	models := a.studio.models()
+	models := a.studio.modelsFor(workDir)
 	byRoute := map[string]studioModel{}
 	for _, m := range models {
 		byRoute[m.Route] = m
 	}
-	for _, st := range in.Seats {
-		if _, ok := byRoute[st.Route]; !ok {
-			http.Error(w, fmt.Sprintf("unknown model route %q", st.Route), 400)
-			return
-		}
+	if !readyStreamSeats(w, byRoute, in) {
+		return
 	}
-	for _, st := range in.PeerSeats {
-		if _, ok := byRoute[st.Route]; !ok {
-			http.Error(w, fmt.Sprintf("unknown peer model route %q", st.Route), 400)
-			return
-		}
-	}
-
 	trimmedTID := strings.TrimSpace(in.ThreadID)
 	runID := "run-" + rand.Text()[:16]
 	threadID := trimmedTID

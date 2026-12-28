@@ -243,12 +243,13 @@ async function start() {
       const health = modelHealth(m);
       return health === 'needs_auth' || health === 'api_env_present';
     }).length;
-    const missing = clis.length - cliReady - pending;
+    const missing = clis.filter(m => modelHealth(m) === 'missing').length;
+    const attention = clis.length - cliReady - pending - missing;
     const total = ctx.models.filter(m => m.group !== 'simulated').length;
-    const badge = el('span', 'rail-count', `CLI ●${cliReady} ▲${pending} ○${missing}`);
+    const badge = el('span', 'rail-count', `CLI ●${cliReady} ▲${pending + attention} ○${missing}`);
     localize(badge, 'title', [
-      `${cliReady} 就绪 · ${pending} 已安装（登录未核实） · ${missing} 未安装（共 ${total} 个模型通道）`,
-      `${cliReady} ready · ${pending} installed, login unverified · ${missing} not installed (${total} model channels)`
+      `${cliReady} 就绪 · ${pending} 已安装（登录未核实） · ${attention} 待处理 · ${missing} 未安装（共 ${total} 个模型通道）`,
+      `${cliReady} ready · ${pending} installed, login unverified · ${attention} need attention · ${missing} not installed (${total} model channels)`
     ]);
     find('open-models').replaceChildren(
       icon('sliders'),

@@ -5,7 +5,7 @@ import { resetSeatStatus } from './seat_status.js';
 import { followLatest } from './seat_scroll.js';
 import { appendContextResetDivider, appendUserBubble, createAssistantBlock, renderVoteStrip } from './pane_card.js';
 import { reviewSynthesisLabel } from './pane_metrics.js';
-import { applyLiveReply, applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
+import { pickDefaults, applyLiveReply, applyThreadPanes, canSubmitModel, downloadMarkdownReport, evaluateClientHeterogeneity, isClearCommandText, pushHistoryEntry, restoreThreadSeats, restoreThreadWorkspace } from './pane_helpers.js';
 import { SEAT_SPECS } from './welcome.js';
 import { createProcessSummary } from './process_bar.js';
 
@@ -149,6 +149,12 @@ export function createStreamRunner(deps) {
     for (const r of roles) appendContextResetDivider(state.paneUI, r, idx, { appendOnly: evicted });
   }
 
+  function resetRoster() {
+    state.savedRoster = null;
+    state.seatConfig = pickDefaults(ctx.models);
+    for (const ui of Object.values(state.paneUI)) ui.syncControls?.();
+  }
+
   function newThread() {
     ctx.invalidateNav?.();
     state.threadGeneration++;
@@ -162,6 +168,8 @@ export function createStreamRunner(deps) {
     abortAllStreams();
     syncSeatLockStates();
     state.currentThreadId = '';
+    resetRoster();
+    applyMode('trio', {force:true});
     setPureCollab();
     state.currentThreadObj = null;
     state.knownTurnCount = 0;
@@ -302,12 +310,12 @@ export function createStreamRunner(deps) {
       return;
     }
 
-    const unready = seats.find(s => { const m = ctx.models.find(x => x.route === s.route); return m && !canSubmitModel(m); });
+    const unready = seats.find(s => { const m = ctx.models.find(x => x.route === s.route); return !canSubmitModel(m); });
     if (unready) {
       const m = ctx.models.find(x => x.route === unready.route);
       opts.restoreOnEarlyFail?.();
-      notify([`${m.label} 尚未安装或配置密钥，已为你打开引导面板`, `${m.label} needs setup — opening Models & Keys`], true);
-      ctx.drawer.open('models', m.route);
+      notify([`${m?.label || unready.route} 需要配置，草稿已保留，已为你打开引导面板`, `${m?.label || unready.route} needs setup — opening Models & Keys`], true);
+      ctx.drawer.open('models', unready.route);
       return;
     }
 
@@ -390,8 +398,8 @@ export function createStreamRunner(deps) {
       for (const e of execEntries.values()) clearInterval(e.timer);
     };
 
-    const configuredRoles = seats.length === 1 && state.mode !== 'solo' ? [...activeRoles()] : [];
-    const peerSeats = configuredRoles.length
+    const configuredRoles = state.mode === 'solo' ? ['lead'] : seats.length === 1 ? [...activeRoles()] : [];
+    const peerSeats = state.mode !== 'solo' && configuredRoles.length
       ? configuredRoles.filter(r => r !== seats[0].role && !state.paneUI[r]?.busy && !state.paneUI[r]?.queue.active()).map(r => ({
           role: r, route: state.seatConfig[r].route, model: state.seatConfig[r].model || '', effort: state.seatConfig[r].effort || ''
         }))
@@ -464,7 +472,7 @@ export function createStreamRunner(deps) {
         window_budget: ev => {
           if (!ollamaPage || !ev?.challenge_id || gen !== state.threadGeneration || localAbort.signal.aborted) return;
           const b = ev.budget;
-          const windowSize = b.window || (b.clue_4k ? '未知（4096 仅为线索）' : '未知');
+          const windowSize = b.window || (b.clue_4k ? t('未知（4096 仅为线索）','Unknown (4096 is an estimate)') : t('未知','Unknown'));
           const seat = state.paneUI[seats[0].role];
           seat.awaitingInput = true;
           syncSeatLockStates();
@@ -562,7 +570,8 @@ export function createStreamRunner(deps) {
             followLatest(ui.stream);
           } else if (ev.status === 'done') {
             applyLiveReply(ctx, ev, blk.raw);
-            blk.workedFoot.textContent = ev.vote_status ? `Worked for ${sec} · ${ev.vote_status}` : `Worked for ${sec}`;
+            const suffix = ev.vote_status ? ' · ' + ev.vote_status : '';
+            localize(blk.workedFoot, '', [`用时 ${sec}${suffix}`, `Worked for ${sec}${suffix}`]);
             blk.workedFoot.hidden = false;
           }
           ui.releaseBusy(tok, ev.status === 'done' ? thisRunId : '');
@@ -724,6 +733,7 @@ export function createStreamRunner(deps) {
     activeStreams.clear();
     pendingEvictionResync = null;
     abortAllStreams();
+    resetRoster();
     state.currentThreadId = thread.id;
     setPureCollab();
     state.currentThreadObj = thread;

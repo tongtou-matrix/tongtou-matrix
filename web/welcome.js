@@ -64,14 +64,14 @@ export function renderPaneWelcome({ role, mode, lineup, paneUI, focusLeadInput }
   };
 
   const reviewHint = mode === 'solo'
-    ? ['切换到一窗三屏，邀请不同厂商的模型独立复核。检查票决后点击「封存证明」。', 'Switch to 3-Pane Trio for independent reviews by different vendors. Check the votes, then choose Seal Proof.']
+    ? ['单席直聊不计独立评审票。切换到一窗三屏，邀请不同厂商的模型独立复核。检查票决后点击「封存证明」。', 'Solo chat casts no independent review vote. Switch to 3-Pane Trio for independent reviews by different vendors. Check the votes, then choose Seal Proof.']
     : ['邀请不同厂商的模型独立复核。检查票决后点击「封存证明」。', 'Ask models from different vendors for independent reviews. Check the votes, then choose Seal Proof.'];
 
   const guide = el('div', 'welcome-card',
     el('div', 'welcome-header', el('h2', 'welcome-heading', ['快速上手', 'Getting Started']), dismiss),
     el('ol', 'welcome-steps',
       el('li', '', choose,
-        el('p', 'pane-empty-hint', ['为各席选择已就绪的模型。', 'Select a ready model for each seat.'])),
+        el('p', 'pane-empty-hint', ['只装了一家？在入门向导选择单席直聊。', 'Only one CLI? Choose solo chat in Setup.'])),
       el('li', '', run,
         el('p', 'pane-empty-hint', ['在主写席输入任务并发送。', 'Enter and send a task in the Lead pane.'])),
       el('li', '',

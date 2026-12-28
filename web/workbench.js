@@ -188,8 +188,8 @@ export function createWorkbench(ctx) {
     'The lead can plan and synthesize only. Use a local CLI seat or editor to write files.'
   ];
   const permissionTip = [
-    '切换工作区读写权限：可写模式下单席可改文件（多席同目录并发自动锁单写手，协审席始终只读）；只读模式下 AGY/Grok/Codex/Claude 均启用 CLI 级只读与工具锁（无沙箱锁的 Gemini/Qwen/Kimi CLI 在只读模式下拒绝运行，可改选其 API 通道或切可写模式）',
-    'Toggle workspace write access: Writable enables single-writer file edits; Read-Only enforces CLI-level tool/sandbox locks on AGY/Grok/Codex/Claude (unverified Gemini/Qwen/Kimi CLIs are blocked in Read-Only mode)'
+    '切换工作区读写权限：可写模式下单席可改文件（多席同目录并发自动锁单写手，协审席始终只读）；只读模式下 AGY/Grok Build/Codex/Claude 均启用 CLI 级只读与工具锁（无沙箱锁的 Gemini/Qwen/Kimi CLI 在只读模式下拒绝运行，可改选其 API 通道或切可写模式）',
+    'Toggle workspace write access: Writable enables single-writer file edits; Read-Only enforces CLI-level tool/sandbox locks on AGY/Grok Build/Codex/Claude (unverified Gemini/Qwen/Kimi CLIs are blocked in Read-Only mode)'
   ];
   function syncPermBtn() {
     const isWrite = state.permission === 'workspace';
@@ -287,6 +287,7 @@ export function createWorkbench(ctx) {
   const lineup = createLineupController(ctx, {
     getSeatConfig: () => state.seatConfig,
     getActiveRoles: () => activeRoles(),
+    getPermission: () => state.permission,
     getGeneration: () => state.threadGeneration,
     hasContext: () => Boolean(state.knownTurnCount || state.lifecycle?.steps?.length || state.lifecycle?.compacted_brief),
     setSwapping: value => { swapping = value; syncSeatLockStates(); },
@@ -390,7 +391,9 @@ export function createWorkbench(ctx) {
       ui.el.classList.toggle('is-vendor-conflict', isConflict);
     }
     const g = gradeOverride || computeClientGrade(allActive, ctx.models);
-    const info = gradeMeta(g, allActive, ctx.models);
+    const incomplete = allActive.some(s => !canSubmitModel(ctx.models.find(m => m.route === s.route)));
+    const info = incomplete ? { cls:'is-warn', text:['席位待配置', 'Setup needed'], tip:['请打开模型与密钥', 'Open Models & Keys'] }
+      : gradeMeta(g, allActive, ctx.models);
     lampPill.className = 'lamp-pill ' + info.cls;
     lampText.replaceChildren(el('span', '', info.text));
     if (info.tip) localize(lampPill, 'title', info.tip);
@@ -525,6 +528,16 @@ export function createWorkbench(ctx) {
       return false;
     }
     filePicker.closePopover();
+    if (nextMode !== 'solo' && state.savedRoster) {
+      if (!state.currentThreadId) {
+        state.seatConfig = state.savedRoster;
+        for (const ui of Object.values(state.paneUI)) ui.syncControls();
+      } else if (!opts.force) {
+        notify(['请新建会话后配置多席，当前直聊记录将保留。', 'Start a new thread to configure a team. Your solo chat stays in history.']);
+        return false;
+      }
+      state.savedRoster = null;
+    }
     state.mode = nextMode;
     state.zoomedRole = '';
     stage.dataset.mode = state.mode;

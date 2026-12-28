@@ -1,5 +1,5 @@
 import { api, el, icon, localize, notify, t } from './api.js';
-import { evaluateClientHeterogeneity } from './pane_helpers.js';
+import { evaluateClientHeterogeneity, canSubmitModel } from './pane_helpers.js';
 
 export function isFlagshipLineup(seatConfig) {
   return seatConfig?.lead?.route === 'cli:agy' &&
@@ -102,16 +102,28 @@ export function createLineupController(ctx, hooks) {
     const presetCards = presets.map(p => {
       const presetSeats = (p.seats || []).filter(s => activeRoleSet.has(s.role));
       const pHet = evaluateClientHeterogeneity(presetSeats, ctx.models);
-      const conflictLocked = presetSeats.length > 1 && !pHet.allowed;
+      const missing = presetSeats.length !== roles.length || roles.some(role =>
+        !presetSeats.some(s => s.role === role && canSubmitModel(ctx.models.find(m => m.route === s.route))));
+      const conflictLocked = missing || !pHet.allowed || pHet.grade !== 'cross_vendor_independent';
       const applyBtn = el('button', 'btn-sm ' + (conflictLocked ? 'btn-ghost' : (p.default ? 'btn-primary' : 'btn-ghost')),
-        locked ? ['运行中已锁定', 'Locked'] : (conflictLocked ? ['同源冲突禁套用', 'Vendor Conflict'] : ['一键套用阵容', 'Apply Lineup']));
+        locked ? ['运行中已锁定', 'Locked'] : missing ? ['请补齐席位', 'Complete setup'] : (conflictLocked ? ['同源冲突禁套用', 'Vendor Conflict'] : ['一键套用阵容', 'Apply Lineup']));
       applyBtn.type = 'button';
       applyBtn.disabled = locked || conflictLocked;
       if (conflictLocked) localize(applyBtn, 'title', [pHet.reasonZH, pHet.reasonEN]);
       applyBtn.onclick = async () => {
         if (locked || conflictLocked) return;
+        const generation = hooks.getGeneration();
+        const permission = hooks.getPermission();
+        const seq = ctx.curWsSeq();
+        const mode = ['', 'solo', 'dual', 'trio', 'quad'][roles.length];
+        try {
+          const report = await api('/provenance/check', {seats: presetSeats, mode, permission});
+          if (!report.allowed) return notify([report.reason_zh, report.reason_en], true);
+        } catch (err) { return notify(err.translations || err.message, true); }
+        if (locked || generation !== hooks.getGeneration() || permission !== hooks.getPermission() ||
+            !ctx.isCurrentWsSeq(seq) || roles.join() !== hooks.getActiveRoles().join()) return;
         const messages = [];
-        if (!await hooks.applyPreset(p.seats, (msg, warn) => messages.push({ msg, warn }))) return;
+        if (!await hooks.applyPreset(presetSeats, (msg, warn) => messages.push({ msg, warn }))) return;
         backdrop.hidden = true;
         const label = [`已切换至 ${p.badge_zh}`, `Applied ${p.badge_en}`];
         notify(label.map((text, i) => [text, ...messages.map(m => m.msg[i])].join(' · ')), messages.some(m => m.warn));

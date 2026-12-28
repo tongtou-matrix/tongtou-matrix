@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/tongtou-matrix/tongtou-matrix/internal/adapter"
@@ -22,7 +24,9 @@ type provenanceRequest struct {
 }
 
 type lineupProvenanceRequest struct {
-	Seats []streamSeatReq `json:"seats"`
+	Mode       string          `json:"mode,omitempty"`
+	Permission string          `json:"permission,omitempty"`
+	Seats      []streamSeatReq `json:"seats"`
 }
 
 type provenancePreview struct {
@@ -145,4 +149,48 @@ func previewReview(author provenanceSeat, reviewers []provenanceSeat, primaryCou
 		return previewGrade("cross_vendor_eligible",
 			"The author and both primary reviewers use three distinct providers.", "作者和两名主审分属三家厂商，满足跨厂编组条件。")
 	}
+}
+
+func (in lineupProvenanceRequest) preview(models []studioModel) provenance.HeterogeneityReport {
+	if in.Mode == "" && in.Permission == "" {
+		return checkStudioHeterogeneity(models, in.Seats)
+	}
+	blocked := provenance.HeterogeneityReport{Grade: "incomplete", ReasonCode: "lineup_incomplete", ReasonZH: "请补齐所选模式所需的可用席位并检查权限。", ReasonEN: "Complete the selected lineup and check permissions."}
+	n := map[string]int{"solo": 1, "dual": 2, "trio": 3, "quad": 4}[in.Mode]
+	if n == 0 || len(in.Seats) != n || validateSeatReqs(in.Seats, true) != nil || in.Permission != "read_only" && in.Permission != "workspace" {
+		return blocked
+	}
+	roles := []string{"lead", "deputy_a", "deputy_b", "blade"}
+	byRoute := map[string]studioModel{}
+	for _, m := range models {
+		byRoute[m.Route] = m
+	}
+	for _, st := range in.Seats {
+		m, ok := byRoute[st.Route]
+		permission := in.Permission
+		if st.Role != "lead" {
+			permission = "read_only"
+		}
+		if !ok || !slices.Contains(roles[:n], st.Role) || !m.dispatchable(permission) || m.Group == "simulated" {
+			return blocked
+		}
+	}
+	return checkStudioHeterogeneity(models, in.Seats)
+}
+
+func readyStreamSeats(w http.ResponseWriter, byRoute map[string]studioModel, in streamRequest) bool {
+	for _, list := range [][]streamSeatReq{in.Seats, in.PeerSeats} {
+		for _, st := range list {
+			m, ok := byRoute[st.Route]
+			if !ok {
+				http.Error(w, "unknown model route", 400)
+				return false
+			}
+			if m.Group == "cli" && !m.dispatchable(in.Permission) {
+				http.Error(w, "CLI unavailable or permission incompatible", 409)
+				return false
+			}
+		}
+	}
+	return true
 }

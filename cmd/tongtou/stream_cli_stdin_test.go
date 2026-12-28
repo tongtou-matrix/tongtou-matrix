@@ -65,19 +65,22 @@ func init() {
 
 func installWireCLI(t *testing.T, name string) adapter.CLIExecutable {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "中文 空格 &^%")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
+	return resolveWireCLI(t, installWireBinary(t, name))
+}
+
+func installWireBinary(t *testing.T, name string) string {
+	t.Helper()
+	dir := wireInstallDir(t)
+	if runtime.GOOS == "windows" {
+		name += ".exe"
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, name)
-	if runtime.GOOS == "windows" {
-		path += ".exe"
-	}
-	if err := os.Link(exe, path); err != nil {
+	// Windows fingerprints only single-link files.
+	if runtime.GOOS == "windows" || os.Link(exe, path) != nil {
 		b, err := os.ReadFile(exe)
 		if err != nil {
 			t.Fatal(err)
@@ -86,11 +89,7 @@ func installWireCLI(t *testing.T, name string) adapter.CLIExecutable {
 			t.Fatal(err)
 		}
 	}
-	cli, err := adapter.ResolveCLI(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cli
+	return path
 }
 
 func wireBody(n int) string {
